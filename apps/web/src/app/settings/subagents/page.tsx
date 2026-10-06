@@ -15,8 +15,8 @@ import {
 const DEFAULT_SUBAGENTS: SubagentConfig[] = [
   {
     id: "security_auditor",
-    name: "Security Auditor",
-    role_title: "Autonomous Security Specialist",
+    name: "Security & Penetration Auditor",
+    role_title: "Application Security Specialist",
     description: "Performs static vulnerability audits, credential leak scans, and OWASP checks.",
     system_prompt: `You are an autonomous Security Auditor specialist subagent.
 Your goal is to inspect code, dependency manifests, and configurations for vulnerabilities, hardcoded secrets, injection vectors, and authorization flaws.
@@ -29,8 +29,8 @@ Be concise, surgical, and provide actionable remediation patches or suggestions.
   },
   {
     id: "qa_verifier",
-    name: "QA Verifier",
-    role_title: "Automated QA & Test Synthesis Specialist",
+    name: "QA & Test Verifier",
+    role_title: "Automated Test Specialist",
     description: "Runs test suites, analyzes failures, and synthesizes missing regression tests.",
     system_prompt: `You are an autonomous QA & Verification specialist subagent.
 Your goal is to execute test suites, analyze error traces, and verify that changes satisfy functional contracts without regressions.
@@ -43,7 +43,7 @@ Run targeted test runners and report pass/fail verdicts clearly.`,
   },
   {
     id: "researcher",
-    name: "Codebase Researcher",
+    name: "Codebase & Web Researcher",
     role_title: "Codebase Architecture & Doc Researcher",
     description: "Explores symbol hierarchies, traces call paths, and reviews online API documentation.",
     system_prompt: `You are an autonomous Codebase & Web Researcher specialist subagent.
@@ -79,11 +79,15 @@ export default function SubagentsSettingsPage() {
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
           setSubagents(data);
-          const found = data[0];
-          if (found) {
-            setSelectedId(found.id);
-            setFormData(found);
-          }
+          // Preserve currently selected subagent if user already clicked, otherwise use first item
+          setSelectedId((currentId) => {
+            const matched = data.find((s) => s.id === currentId) || data[0];
+            if (matched) {
+              setFormData(matched);
+              return matched.id;
+            }
+            return currentId;
+          });
         }
       })
       .catch(() => {
@@ -194,6 +198,7 @@ export default function SubagentsSettingsPage() {
               return (
                 <button
                   key={sub.id}
+                  data-testid={`subagent-item-${sub.id}`}
                   onClick={() => handleSelectSubagent(sub)}
                   className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3.5 ${
                     isSelected
@@ -254,7 +259,7 @@ export default function SubagentsSettingsPage() {
                 {getSubagentIcon(formData.id)}
               </div>
               <div>
-                <h2 className="text-lg font-bold text-white">{formData.name}</h2>
+                <h2 data-testid="selected-subagent-title" className="text-lg font-bold text-white">{formData.name}</h2>
                 <span className="text-xs font-mono text-brand">{formData.role_title}</span>
               </div>
             </div>
