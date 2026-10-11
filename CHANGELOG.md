@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `git`/`agent-core`/`api`/`web`: **Sessions can follow a pull request.** `github_watch` / `github_unwatch` tools (and an automatic follow after `git_open_pr`) record a per-session subscription (`github_watches`, migration 026, row-level security). CI results, reviews, comments and merge/close events from the GitHub webhook are delivered to the sessions that follow that pull request or branch in the organization that mapped the installation, shown as a `github_event` line, and - for repository insiders on an idle session, at most five times per watch - start a turn; otherwise they are shown to the agent at its next turn. Archived or deleted sessions stop following.
 - `orchestrator`:
 - `sandboxes`:
 - `api`:
@@ -20,10 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+
+### Fixed
+
+### Security
+
+## [0.2.1] - 2026-10-11
+
+### Added
+- `api`/`web`: **Share dialog: members by email, the whole organization, or a public link.** *Share* in the session header opens a dialog to give named organization members (by email) or everyone in the organization access, and to create a read-only public link (`/shared/<token>`, a signed capability that expires after 1-30 days and is revoked by creating a new link or deleting it). The public view shows only what was asked and answered, never tool calls, reasoning or files, with `no-store` / `noindex` headers. New `general.public_session_links` setting (default off) lets an administrator allow links and ends every issued link when turned off. New endpoints `GET/PUT /v1/sessions/{id}/sharing`, `POST/DELETE /v1/sessions/{id}/sharing/link` and the unauthenticated `GET /v1/shared/{token}`; every change is audited.
+- `git`/`agent-core`/`api`/`web`: **Sessions can follow a pull request.** `github_watch` / `github_unwatch` tools (and an automatic follow after `git_open_pr`) record a per-session subscription (`github_watches`, migration 026, row-level security). CI results, reviews, comments and merge/close events from the GitHub webhook are delivered to the sessions that follow that pull request or branch in the organization that mapped the installation, shown as a `github_event` line, and - for repository insiders on an idle session, at most five times per watch - start a turn; otherwise they are shown to the agent at its next turn. Archived or deleted sessions stop following.
+
+### Changed
 - `agent-core`: **A fresh clone brings the repository's own instructions.** `clone_repository` now appends the repository's `AGENTS.md` (or `CLAUDE.md`), clamped to 12 KB / 250 lines, to its result - once per clone, not on a repeat call - so the agent follows each repository's conventions without reading the file itself. Previously only a file at `/workspace` or a session bound to a repository was loaded, which never covered a repository the agent cloned.
 - `agent-core`/`config-engine`/`api`: **The default turn budget is 60 reasoning steps (was 30).** One shared constant (`DEFAULT_MAX_TURNS`) now defines it for the orchestrator, the resolver and the `general.max_turns` setting; `AGENT_MAX_TURNS`, the organization setting and an agent's own limit still override it.
 
 ### Fixed
+- `web`: the session-delete and MCP-server expand buttons now have accessible names (found by the accessibility suite once the lists were populated).
 - `agent-core`/`api`: **The agent reads a cloned repository from the sandbox, not through the GitHub API.** `github_read_file` now answers "already cloned at /workspace/<name>, read it with `file_read`, `list_dir` and `grep_search`" when the repository is in the running sandbox (another `ref` still reads from GitHub), its description and the system prompt say the same, and the check never starts a sandbox or exposes the clone's credentials.
 - `web`: **The conversation no longer jumps to the bottom at every step.** It follows new content only while you are at the bottom, stays where you are when you have scrolled up to review the reasoning, and shows a "scroll to the latest message" arrow to get back (sending a message also returns you to the end).
 - `web`: **Opening a conversation no longer fills the message box with someone else's text.** A starter prompt stayed in the store and refilled every composer that mounted afterwards, and unsent text followed you from one conversation to the next. A starter now applies once, each conversation keeps its own draft, and a sent message clears its draft at once, so the box stays empty and the next-step suggestion shows as the placeholder.
