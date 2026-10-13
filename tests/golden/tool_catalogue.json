@@ -101,7 +101,7 @@
     }
   },
   {
-    "description": "Update the real-time status indicator displayed to the user in the Cockpit or Slack loader. MANDATORY PROTOCOL: You MUST call this before executing any actionable task, tool sequence, investigation, or code modification to keep the user informed in real time.",
+    "description": "Set the one-line status the user sees in the Cockpit or Slack loader. Call it when you start a new phase of work (not before every tool call), in present tense and describing what you are doing now. It is not a progress report: never use it to claim you are nearly done.",
     "name": "update_status",
     "parameters": {
       "properties": {
@@ -133,7 +133,7 @@
     }
   },
   {
-    "description": "Update or initialize the structured checklist of tasks for the session to track multi-step progress.",
+    "description": "Create or update the task checklist the user follows. Every call REPLACES the whole list, so always send all tasks. Use it for work with three or more steps: create it first, keep exactly one task in_progress, and mark each task completed as soon as it is done, not later. Before your final answer no task may stay pending or in_progress: mark finished work completed and abandoned work failed. Send an empty list to clear it when it no longer helps.",
     "name": "update_task_checklist",
     "parameters": {
       "properties": {
