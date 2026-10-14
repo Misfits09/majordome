@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 interface RocketChatLogoProps {
   className?: string;
@@ -6,106 +6,115 @@ interface RocketChatLogoProps {
   showWordmark?: boolean;
 }
 
-export const RocketChatIcon: React.FC<{ className?: string; size?: number }> = ({
+export const RocketChatIcon: React.FC<{ className?: string; size?: number; alt?: string }> = ({
   className = "w-6 h-6",
   size = 24,
-}) => (
+  alt = "",
+}) => {
+  // Several icons can be mounted at once (top bar, sidebar, flight log…); filter ids must be
+  // unique per instance or every instance's glow/shadow resolves to whichever copy is first in the DOM.
+  const uid = useId();
+  const glowId = `${uid}-glow`;
+  const shadowId = `${uid}-shadow`;
+
+  return (
   <svg
     viewBox="0 0 512 512"
     width={size}
     height={size}
     className={className}
-    shapeRendering="geometricPrecision"
-    fill="none"
+    style={{ overflow: "visible" }}
+    role={alt ? "img" : undefined}
+    aria-label={alt || undefined}
+    aria-hidden={alt ? undefined : true}
     xmlns="http://www.w3.org/2000/svg"
   >
+    {/* Same artwork as /public/logo.svg, kept in sync by hand: the idle launch below animates
+        just the ship group, which an <img>-loaded SVG can't expose to outside CSS. */}
+    <path
+      fill="#07090E"
+      d="M386.327 0H125.673C56.266 0 0 56.266 0 125.673v260.654C0 455.734 56.266 512 125.673 512h260.654C455.734 512 512 455.734 512 386.327V125.673C512 56.266 455.734 0 386.327 0"
+    />
+    <g className="[transform-box:fill-box] [transform-origin:center] animate-rocket-idle-launch">
+      <path
+        fill="#FF5722"
+        d="M154.478 305.366c-42.149 14.05-68.242 60.213-66.235 118.419 58.206 2.007 104.37-24.085 118.419-66.234-24.085 4.014-36.127 4.014-46.163-6.022-10.035-10.035-10.035-22.078-6.021-46.163"
+      />
+      <path
+        fill="#ED6A53"
+        d="M154.478 305.366c-42.149 14.05-68.242 60.213-66.235 118.419 58.206 2.007 104.37-24.085 118.419-66.234-24.085 4.014-36.127 4.014-46.163-6.022-10.035-10.035-10.035-22.078-6.021-46.163"
+      />
+      <path
+        fill="#07090E"
+        d="M154.027 330.954c-23.184 11.592-34.776 38.639-36.708 63.755 25.116-1.932 52.164-13.524 63.756-36.708-13.398-5.817-13.412-5.831-17.276-9.695s-2.585-3.016-9.772-17.352"
+      />
+      <path
+        fill="#FB954B"
+        filter={`url(#${glowId})`}
+        d="M158.152 345.152c-12.302 8.467-21.284 22.562-25.527 34.473 11.911-4.243 26.006-13.225 34.473-25.527-3.473-.723-4.32-2.195-5.598-3.473s-1.375-.875-3.348-5.473"
+      />
+      <path
+        fill="#FB954B"
+        d="M158.152 345.152c-12.302 8.467-21.284 22.562-25.527 34.473 11.911-4.243 26.006-13.225 34.473-25.527-3.473-.723-4.32-2.195-5.598-3.473s-1.375-.875-3.348-5.473"
+      />
+      <path
+        fill="#2F3B53"
+        d="m226.733 200.997-114.404-30.106-28.1 52.184 106.377 18.064zm84.299 84.298L341.138 399.7l-52.185 28.099-18.063-106.376z"
+      />
+      <path
+        fill="#00E5FF"
+        filter={`url(#${glowId})`}
+        d="m112.303 170.893-28.094 52.198 14.498 2.428 27.859-50.891z"
+      />
+      <path fill="#00E5FF" d="m112.303 170.893-28.094 52.198 14.498 2.428 27.859-50.891z" />
+      <path
+        fill="#00E5FF"
+        filter={`url(#${glowId})`}
+        d="m341.741 399.696-52.198 28.094-2.429-14.498 50.892-27.858z"
+      />
+      <path fill="#00E5FF" d="m341.741 399.696-52.198 28.094-2.429-14.498 50.892-27.858z" />
+      <path
+        fill="#2F3B53"
+        d="m186.591 281.281 44.157 44.156-38.135 26.092-16.057-16.056-16.057-16.057z"
+      />
+      <path
+        fill="#fff"
+        filter={`url(#${shadowId})`}
+        d="M425.436 86.592C319.06 108.67 224.726 194.976 158.492 265.224l14.05 14.05 14.385-14.513c19.715 20.513 39.784 40.583 59.877 60.724l-14.049 14.002 14.049 14.049c70.249-66.234 156.554-160.567 178.632-266.944"
+      />
+      <path
+        fill="#DCE3EC"
+        d="M425.436 86.592c-32.113 76.27-100.355 160.568-192.681 252.895l14.049 14.05c70.249-66.235 156.554-160.568 178.632-266.945"
+      />
+      <path
+        fill="#0B0D13"
+        d="M284.939 227.089c12.194 12.194 31.963 12.194 44.156 0 12.194-12.193 12.194-31.962 0-44.156-12.193-12.193-31.962-12.193-44.156 0-12.193 12.194-12.193 31.963 0 44.156"
+      />
+      <path
+        fill="#2F3B53"
+        d="M284.895 227.133c12.218 12.218 32.027 12.218 44.244 0 12.218-12.217 12.218-32.026 0-44.244s-32.026-12.217-44.244 0-12.217 32.027 0 44.244"
+      />
+      <path
+        fill="#00E5FF"
+        filter={`url(#${glowId})`}
+        d="M299.491 212.538c4.157 4.157 10.896 4.157 15.053 0s4.157-10.897 0-15.053-10.896-4.157-15.053 0c-4.157 4.156-4.157 10.896 0 15.053"
+      />
+      <path
+        fill="#00E5FF"
+        d="M299.491 212.538c4.157 4.157 10.896 4.157 15.053 0s4.157-10.897 0-15.053-10.896-4.157-15.053 0c-4.157 4.156-4.157 10.896 0 15.053"
+      />
+    </g>
     <defs>
-      {/* Background Vignette Gradient */}
-      <radialGradient id="rc-bg-grad" cx="50%" cy="38%" r="62%">
-        <stop offset="0%" stopColor="#141923" />
-        <stop offset="100%" stopColor="#07090e" />
-      </radialGradient>
-
-      {/* Badge Rim Metallic Gradient */}
-      <linearGradient id="rc-rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#2a354b" />
-        <stop offset="100%" stopColor="#131926" />
-      </linearGradient>
-
-      {/* Neon Glow Filter */}
-      <filter id="rc-neon-glow" x="-30%" y="-30%" width="160%" height="160%">
-        <feGaussianBlur stdDeviation="5" result="blur1" />
-        <feGaussianBlur stdDeviation="1.5" result="blur2" />
-        <feMerge>
-          <feMergeNode in="blur1" />
-          <feMergeNode in="blur2" />
-          <feMergeNode in="SourceGraphic" />
-        </feMerge>
+      <filter id={glowId} x="-100%" y="-100%" width="300%" height="300%" colorInterpolationFilters="sRGB">
+        <feGaussianBlur stdDeviation="5" />
       </filter>
-
-      {/* Soft Drop Shadow for Rocket Elevation */}
-      <filter id="rc-badge-shadow" x="-20%" y="-20%" width="140%" height="140%">
-        <feDropShadow dx="0" dy="16" stdDeviation="18" floodColor="#000000" floodOpacity="0.65" />
+      <filter id={shadowId} x="-20%" y="-20%" width="140%" height="140%" colorInterpolationFilters="sRGB">
+        <feDropShadow dx="0" dy="6" stdDeviation="6" floodColor="#000000" floodOpacity="0.6" />
       </filter>
     </defs>
-
-    {/* App Badge Squircle */}
-    <rect
-      x="36"
-      y="36"
-      width="440"
-      height="440"
-      rx="108"
-      fill="url(#rc-bg-grad)"
-      stroke="url(#rc-rim-grad)"
-      strokeWidth="6"
-    />
-
-    {/* Rocket Main Group: Centered & Rotated 45° with Drop Shadow */}
-    <g transform="rotate(45 256 256)" filter="url(#rc-badge-shadow)">
-      {/* 1. PROPULSION FLAME */}
-      <path
-        d="M 230 330 C 216 358 226 394 256 422 C 286 394 296 358 282 330 C 272 344 266 350 256 350 C 246 350 240 344 230 330 Z"
-        fill="#ff5722"
-      />
-      <path
-        d="M 242 342 C 236 360 244 380 256 394 C 268 380 276 360 270 342 C 264 350 260 354 256 354 C 252 354 248 350 242 342 Z"
-        fill="#0b0d13"
-      />
-
-      {/* 2. WINGS & FINS */}
-      <polygon points="214,242 142,284 154,324 216,280" fill="#222b3d" />
-      <polygon points="142,284 214,242 208,238 136,278" fill="#00e5ff" filter="url(#rc-neon-glow)" />
-
-      <polygon points="298,242 370,284 358,324 296,280" fill="#222b3d" />
-      <polygon points="370,284 358,324 352,320 364,282" fill="#00e5ff" filter="url(#rc-neon-glow)" />
-
-      {/* 3. ENGINE THRUSTER COLLAR */}
-      <polygon points="234,302 278,302 272,334 240,334" fill="#182030" stroke="#0e131d" strokeWidth="2" />
-      <line x1="256" y1="302" x2="256" y2="334" stroke="#0b0d13" strokeWidth="3" />
-
-      {/* 4. MAIN FUSELAGE */}
-      <path
-        d="M 256 86 C 214 150 210 240 212 308 L 226 308 L 236 280 L 246 294 L 256 264 L 266 294 L 276 280 L 286 308 L 300 308 C 302 240 298 150 256 86 Z"
-        fill="#ffffff"
-      />
-      <path
-        d="M 256 86 C 278 140 286 216 286 308 L 300 308 C 302 240 298 150 256 86 Z"
-        fill="#dce3ec"
-      />
-      <polygon points="246,294 256,264 266,294 256,282" fill="#bac7d5" />
-      <path
-        d="M 256 86 C 246 114 238 138 234 162 L 278 162 C 274 138 266 114 256 86 Z"
-        fill="#3b4861"
-      />
-
-      {/* 5. COCKPIT TELEMETRY SENSOR */}
-      <circle cx="256" cy="204" r="22" fill="#0b0d13" />
-      <circle cx="256" cy="204" r="14" fill="#20293a" />
-      <circle cx="256" cy="204" r="7.5" fill="#00e5ff" filter="url(#rc-neon-glow)" />
-    </g>
   </svg>
-);
+  );
+};
 
 export const RocketChatLogo: React.FC<RocketChatLogoProps> = ({
   className = "",
@@ -132,8 +141,8 @@ export const RocketChatLogo: React.FC<RocketChatLogoProps> = ({
 
   return (
     <div className={`flex items-center gap-2.5 select-none ${className}`}>
-      <div className="relative group flex items-center justify-center">
-        <RocketChatIcon className={`${iconSizes[size]} transition-transform duration-300 group-hover:scale-105`} />
+      <div className="relative flex items-center justify-center">
+        <RocketChatIcon className={iconSizes[size]} alt={showWordmark ? "" : "Rocket Chat"} />
       </div>
 
       {showWordmark && (
