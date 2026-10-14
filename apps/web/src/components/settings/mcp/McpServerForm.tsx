@@ -22,15 +22,28 @@ interface McpServerFormProps {
   runner: McpRunnerStatus | null;
   onSaved: (server: McpServerConfig, message: string) => void;
   onCancel: () => void;
+  /** Edit this registered server instead of registering a new one. */
+  editing?: McpServerConfig;
 }
 
-/** Registers a new MCP server: transport, endpoint, credentials, a connection test. */
+const AUTH_OPTIONS = ["none", "api_key", "custom_headers", "oauth2"];
+
+/** The authentication mode the form opens with: a stored server's own, else none. */
+function initialAuthType(editing?: McpServerConfig): string {
+  if (!editing) return "none";
+  if (editing.transport === "stdio") return "custom_headers";
+  const stored = editing.auth_type === "oauth" ? "oauth2" : editing.auth_type;
+  return stored && AUTH_OPTIONS.includes(stored) ? stored : "none";
+}
+
+/** Registers a new MCP server, or edits a registered one: transport, endpoint, credentials, a connection test. */
 export const McpServerForm: React.FC<McpServerFormProps> = ({
   scope: formScope,
   isAdmin,
   runner,
   onSaved,
   onCancel,
+  editing,
 }) => {
   const [validating, setValidating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -44,23 +57,44 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
   } | null>(null);
 
   // Server Form Fields
-  const [serverName, setServerName] = useState("");
-  const [transport, setTransport] = useState<"http" | "sse" | "streamable_http" | "websocket" | "stdio">("http");
-  const [endpoint, setEndpoint] = useState("");
-  const [guidance, setGuidance] = useState("");
-  const [authType, setAuthType] = useState<string>("none");
+  const [serverName, setServerName] = useState(editing?.name ?? "");
+  const [transport, setTransport] = useState<"http" | "sse" | "streamable_http" | "websocket" | "stdio">(editing?.transport ?? "http");
+  const [endpoint, setEndpoint] = useState(editing?.endpoint_or_command ?? "");
+  const [guidance, setGuidance] = useState(editing?.guidance ?? "");
+  const [authType, setAuthType] = useState<string>(initialAuthType(editing));
   const [apiKey, setApiKey] = useState("");
-  const [authHeaderName, setAuthHeaderName] = useState("Authorization");
-  const [authHeaderPrefix, setAuthHeaderPrefix] = useState("Bearer");
-  const [oauthAuthUrl, setOauthAuthUrl] = useState("");
-  const [oauthTokenUrl, setOauthTokenUrl] = useState("");
-  const [oauthClientId, setOauthClientId] = useState("");
+  const [authHeaderName, setAuthHeaderName] = useState(editing?.header_name || "Authorization");
+  const [authHeaderPrefix, setAuthHeaderPrefix] = useState(editing?.header_prefix ?? "Bearer");
+  const [oauthAuthUrl, setOauthAuthUrl] = useState(editing?.oauth_authorization_url ?? "");
+  const [oauthTokenUrl, setOauthTokenUrl] = useState(editing?.oauth_token_url ?? "");
+  const [oauthClientId, setOauthClientId] = useState(editing?.oauth_client_id ?? "");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
-  const [oauthScopes, setOauthScopes] = useState("");
-  const [oauthMode, setOauthMode] = useState<"org" | "member">("org");
-  const [customHeaders, setCustomHeaders] = useState<Array<{ name: string; value: string; is_secret: boolean }>>([]);
-  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
-  const [installCommand, setInstallCommand] = useState("");
+  const [oauthScopes, setOauthScopes] = useState((editing?.oauth_scopes ?? []).join(" "));
+  const [oauthMode, setOauthMode] = useState<"org" | "member">(editing?.oauth_mode ?? "org");
+  const [customHeaders, setCustomHeaders] = useState<
+    Array<{ name: string; value: string; is_secret: boolean; stored?: boolean }>
+  >(() =>
+    editing && editing.transport !== "stdio"
+      ? (editing.headers_preview ?? []).map((h) => ({
+          name: h.name,
+          // A stored secret is never sent to the page; untouched, it is kept as it is.
+          value: h.is_secret ? "" : h.value,
+          is_secret: h.is_secret,
+          stored: h.is_secret,
+        }))
+      : []
+  );
+  const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
+    (editing?.headers_preview ?? []).map((h) => ({
+      name: h.name,
+      // A stored secret is never sent to the page; empty keeps it, typing replaces it.
+      value: h.is_secret ? "" : h.value,
+      is_secret: h.is_secret,
+      member_override: h.member_override ?? false,
+      stored: h.is_secret && !!h.value,
+    }))
+  );
+  const [installCommand, setInstallCommand] = useState(editing?.install_command ?? "");
   const isCommand = transport === "stdio";
   const [newHeaderKey, setNewHeaderKey] = useState("");
   const [newHeaderVal, setNewHeaderVal] = useState("");
@@ -72,7 +106,13 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
     const rows = envRows.filter((row) => row.name.trim());
     return {
       auth_type: rows.length ? "custom_headers" : "none",
-      headers: rows.map((row) => ({ ...row, name: row.name.trim() })),
+      headers: rows.map((row) => ({
+        name: row.name.trim(),
+        // null = keep what is stored; an empty string = no value (members provide it).
+        value: row.stored && row.value === "" ? null : row.value,
+        is_secret: row.is_secret,
+        member_override: row.member_override,
+      })),
       install_command: installCommand.trim() || undefined,
     };
   };
@@ -82,7 +122,12 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
     api_key: apiKey || undefined,
     header_name: authHeaderName || undefined,
     header_prefix: authHeaderPrefix || undefined,
-    headers: customHeaders,
+    headers: customHeaders.map((h) => ({
+      name: h.name,
+      // null = keep what is stored; an empty string never means "keep".
+      value: h.stored && h.value === "" ? null : h.value,
+      is_secret: h.is_secret,
+    })),
     ...(authType === "oauth2"
       ? {
           oauth_authorization_url: oauthAuthUrl.trim() || undefined,
@@ -139,6 +184,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
     setValidationResult(null);
     try {
       const payload = {
+        id: editing?.id,
         transport,
         endpoint_or_command: endpoint,
         scope: formScope,
@@ -176,6 +222,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
     setFormError(null);
     try {
       const payload: Record<string, unknown> = {
+        id: editing?.id,
         name: serverName.trim(),
         transport,
         endpoint_or_command: endpoint.trim(),
@@ -196,7 +243,12 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
       }
 
       const created: McpServerConfig = await res.json();
-      onSaved(created, `Registered MCP server '${created.name}' (${formScope} scope)`);
+      onSaved(
+        created,
+        editing
+          ? `Updated MCP server '${created.name}'`
+          : `Registered MCP server '${created.name}' (${formScope} scope)`
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error saving MCP server";
       setFormError(msg);
@@ -205,11 +257,17 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
 
   return (
     <Modal
-      title={formScope === "org" ? "Register an organization MCP server" : "Register a personal MCP server"}
+      title={
+        editing
+          ? `Edit ${editing.name}`
+          : formScope === "org"
+            ? "Register an organization MCP server"
+            : "Register a personal MCP server"
+      }
       onClose={onCancel}
       testId="mcp-server-modal"
     >
-              <Field label="Start from a common server (optional)" hint="Fills in the fields below; you can change anything.">
+              {!editing && <Field label="Start from a common server (optional)" hint="Fills in the fields below; you can change anything.">
                 {(control) => (
                   <Select {...control} data-testid="mcp-preset" value={preset?.id ?? ""} onChange={(e) => applyPreset(e.target.value)}>
                     <option value="">Custom server</option>
@@ -227,7 +285,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
                     </optgroup>
                   </Select>
                 )}
-              </Field>
+              </Field>}
 
               {preset && (
                 <div data-testid="mcp-preset-note" className="rounded-lg border border-surface-border bg-surface-card p-3 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
@@ -271,6 +329,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
                     <Select
                       {...control}
                       value={transport}
+                      disabled={!!editing}
                       onChange={(e) => {
                         const next = e.target.value as "http" | "sse" | "streamable_http" | "websocket" | "stdio";
                         setTransport(next);
@@ -304,7 +363,15 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
                           : "https://api.internal.service/mcp"
                       }
                       value={endpoint}
-                      onChange={(e) => setEndpoint(e.target.value)}
+                      onChange={(e) => {
+                        setEndpoint(e.target.value);
+                        // A new address means a new authorization server: let it be discovered again.
+                        if (editing && e.target.value !== editing.endpoint_or_command) {
+                          setOauthAuthUrl("");
+                          setOauthTokenUrl("");
+                          setOauthClientId("");
+                        }
+                      }}
                     />
                   )}
                 </Field>
@@ -381,7 +448,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
                       </label>
                       <input aria-label="Secret API Key (Write-Only)"
                         type="password"
-                        placeholder="sk_live_..."
+                        placeholder={editing?.has_api_key ? "Unchanged (type to replace)" : "sk_live_..."}
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         className="w-full px-2.5 py-1 rounded-lg border border-border bg-surface text-xs"
@@ -449,7 +516,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({
                       </label>
                       <input aria-label="Client Secret (Optional for Public PKCE)"
                         type="password"
-                        placeholder="secret_..."
+                        placeholder={editing?.has_oauth_secret ? "Unchanged (type to replace)" : "secret_..."}
                         value={oauthClientSecret}
                         onChange={(e) => setOauthClientSecret(e.target.value)}
                         className="w-full px-2.5 py-1 rounded-lg border border-border bg-surface text-xs"
