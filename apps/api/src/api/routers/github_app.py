@@ -8,6 +8,8 @@ and GitHub must confirm the installation, before it is mapped.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,7 +18,9 @@ from git_engine.engine import GitEngine
 from pydantic import BaseModel, Field
 
 from api.auth import oauth_state
-from api.auth.access import _get_request_identity, _require_admin
+from api.auth.access import _require_admin
+from api.auth.identity import resolve_identity
+from api.auth.roles import with_live_roles
 from api.services.audit import AuditService
 from api.services.github_installations import (
     bind_installation,
@@ -28,6 +32,10 @@ from api.services.github_installations import (
 router = APIRouter(prefix="/v1", tags=["GitHub App"])
 
 _STATE_PURPOSE = "github_install"
+INSTALLATION_LOOKUP_ATTEMPTS = 4
+INSTALLATION_LOOKUP_DELAY_SECONDS = 1.0
+
+logger = logging.getLogger(__name__)
 
 
 class InstallationInfo(BaseModel):
@@ -51,14 +59,15 @@ def _engine(request: Request) -> GitEngine | None:
 
 @router.get("/admin/github/installations", response_model=InstallationList)
 async def list_installations(request: Request) -> InstallationList:
-    org_id, user_id, _ = _require_admin(request)
+    org_id, _, _ = _require_admin(request)
     engine = _engine(request)
     settings = engine.settings if engine else None
     configured = bool(settings and settings.github_app_id and settings.github_app_private_key)
-    url = None
-    if configured and settings and settings.github_app_slug:
-        state = oauth_state.sign({"purpose": _STATE_PURPOSE, "org_id": org_id, "user_id": user_id})
-        url = install_url(settings.github_app_slug, state)
+    # A link of ours that mints GitHub's install link when clicked: the signed state then lives
+    # ten minutes from the click, not from when the settings page was opened.
+    url = (
+        "/v1/admin/github/install" if configured and settings and settings.github_app_slug else None
+    )
     found = await installations_for_org(getattr(request.app.state, "db_manager", None), org_id)
     return InstallationList(
         app_configured=configured,
@@ -67,34 +76,75 @@ async def list_installations(request: Request) -> InstallationList:
     )
 
 
+@router.get("/admin/github/install")
+async def start_installation(request: Request) -> RedirectResponse:
+    """Send the administrator to GitHub to install the App, with a fresh signed state."""
+    org_id, user_id, _ = _require_admin(request)
+    engine = _engine(request)
+    slug = engine.settings.github_app_slug if engine else None
+    if not slug:
+        raise HTTPException(status_code=409, detail="Set GITHUB_APP_SLUG to install the App.")
+    state = oauth_state.sign({"purpose": _STATE_PURPOSE, "org_id": org_id, "user_id": user_id})
+    return RedirectResponse(install_url(slug, state), status_code=303)
+
+
 @router.get("/github/setup")
 async def finish_installation(
     request: Request, installation_id: int, state: str = "", setup_action: str = ""
 ) -> RedirectResponse:
     """GitHub's post-install redirect: map the installation to the organization in ``state``."""
-    org_id, user_id, roles = _get_request_identity(request)
+    return await map_installation(request, installation_id, state)
+
+
+def is_install_state(state: str | None) -> bool:
+    """Whether ``state`` is a signed install link of ours, expired or not (not a sign-in)."""
+    return oauth_state.signed_purpose(state or "") == _STATE_PURPOSE
+
+
+async def _caller(request: Request) -> tuple[str, str, list[str]]:
+    """The signed-in member, with their roles as stored now.
+
+    GitHub's redirect can land on ``/api/auth/*``, which the authentication middleware does
+    not handle: without it the roles would be the ones frozen in the session cookie at sign-in.
+    """
+    ctx = resolve_identity(request)
+    if ctx is None:
+        raise HTTPException(status_code=401, detail="Sign in to Rocket Chat, then start again.")
+    live = await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
+    return live.org_id, live.user_id, list(live.roles)
+
+
+async def map_installation(request: Request, installation_id: int, state: str) -> RedirectResponse:
+    """Map ``installation_id`` to the organization the signed ``state`` names.
+
+    GitHub sends the administrator back here after an install or a configuration change: to the
+    Setup URL, or, when the App asks for user authorization during installation, to its OAuth
+    callback URL (which hands the request over). The state must verify and name this same
+    administrator, and GitHub must confirm the installation, before it is mapped.
+    """
+    try:
+        org_id, user_id, roles = await _caller(request)
+    except HTTPException as err:
+        raise _refused(err.status_code, str(err.detail), installation_id) from err
     try:
         claims: dict[str, Any] = oauth_state.verify(state)
     except ValueError as err:
-        raise HTTPException(
-            status_code=400, detail="The install link expired; start again."
-        ) from err
+        raise _refused(400, "The install link expired; start again.", installation_id) from err
     if (
         claims.get("purpose") != _STATE_PURPOSE
         or claims.get("org_id") != org_id
         or claims.get("user_id") != user_id
         or not any(role in ("admin", "owner") for role in roles)
     ):
-        raise HTTPException(status_code=403, detail="This install link was not issued to you.")
-    engine = _engine(request)
-    login = await engine.get_installation_account(installation_id) if engine else None
+        raise _refused(403, "This install link was not issued to you.", installation_id)
+    login = await _installation_account(_engine(request), installation_id)
     if login is None:
-        raise HTTPException(status_code=400, detail="GitHub does not know that installation.")
+        raise _refused(400, "GitHub does not know that installation.", installation_id)
     db_mgr = getattr(request.app.state, "db_manager", None)
     try:
         await bind_installation(db_mgr, installation_id, org_id, login, user_id)
     except ValueError as err:
-        raise HTTPException(status_code=409, detail=str(err)) from err
+        raise _refused(409, str(err), installation_id) from err
     await AuditService(db_mgr).record(
         "credential_change",
         org_id=org_id,
@@ -103,6 +153,25 @@ async def finish_installation(
         metadata={"provider": "github_app", "installation_id": installation_id},
     )
     return RedirectResponse("/settings/github?installation=connected", status_code=303)
+
+
+def _refused(status: int, reason: str, installation_id: int) -> HTTPException:
+    # The reason only reaches the browser in a redirect; the operator needs it in the logs.
+    logger.warning("GitHub installation %s was not mapped: %s", installation_id, reason)
+    return HTTPException(status_code=status, detail=reason)
+
+
+async def _installation_account(engine: GitEngine | None, installation_id: int) -> str | None:
+    """The installation's account, asking again briefly: GitHub redirects the administrator
+    back the moment an installation is created, before its API knows the new installation."""
+    if engine is None:
+        return None
+    for attempt in range(INSTALLATION_LOOKUP_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(INSTALLATION_LOOKUP_DELAY_SECONDS)
+        if login := await engine.get_installation_account(installation_id):
+            return login
+    return None
 
 
 @router.delete("/admin/github/installations/{installation_id}", response_model=InstallationList)
