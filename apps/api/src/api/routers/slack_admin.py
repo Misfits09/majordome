@@ -11,6 +11,7 @@ from api.auth.access import _get_request_identity, _require_admin
 from api.services.audit import AuditService
 from api.services.slack_link import (
     PairingCodes,
+    adopt_guest_sessions,
     bind_workspace,
     link_member,
     unbind_workspace,
@@ -60,16 +61,29 @@ async def complete_slack_pairing(body: PairRequest, request: Request) -> dict[st
             status_code=403, detail="This Slack workspace belongs to another organization"
         )
     db_mgr = getattr(request.app.state, "db_manager", None)
-    if not await link_member(db_mgr, user_id, org_id, slack_user_id):
+    if db_mgr is None:
         raise HTTPException(status_code=503, detail="Account linking needs the PostgreSQL store")
+    if not await link_member(db_mgr, user_id, org_id, slack_user_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Your account is not a member of the organization you are signed in to, so it "
+                "cannot be linked. Ask an administrator to check your organization."
+            ),
+        )
+    adopted = await adopt_guest_sessions(db_mgr, org_id, team_id, slack_user_id, user_id)
     await AuditService(db_mgr).record(
         "credential_change",
         org_id=org_id,
         actor_user_id=user_id,
         result_summary="linked Slack account",
-        metadata={"provider": "slack", "slack_user_id": slack_user_id},
+        metadata={
+            "provider": "slack",
+            "slack_user_id": slack_user_id,
+            "sessions_adopted": adopted,
+        },
     )
-    return {"status": "linked", "slack_user_id": slack_user_id}
+    return {"status": "linked", "slack_user_id": slack_user_id, "sessions_adopted": adopted}
 
 
 @router.get("/admin/slack/workspace", response_model=WorkspaceBinding)
