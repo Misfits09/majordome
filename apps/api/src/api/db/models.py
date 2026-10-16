@@ -743,6 +743,8 @@ class SlackBotModel(Base):
     bot_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     handle: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # The bot's slash command; NULL names it after the handle.
+    slash_command: Mapped[str | None] = mapped_column(String(32), nullable=True)
     agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     response_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="thread")
     respond_in_dms: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -1060,7 +1062,7 @@ class SessionEventCounterModel(Base):
 
 
 class SlackPairingCodeModel(Base):
-    """A one-time code a Slack user got from ``/rocket-pair``.
+    """A one-time code a Slack user got from a bot's ``pair`` command.
 
     Stored in PostgreSQL so the member can finish pairing on any API replica. Only a hash of
     the code is kept, and like ``slack_workspaces`` the table has no row-level security: the
