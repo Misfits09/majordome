@@ -57,7 +57,7 @@ auth:
 backend:
   image:
     repository: ghcr.io/rocket-chat/backend
-    tag: "0.3.0"
+    tag: "0.3.1"
     pullPolicy: IfNotPresent
   # Events, sequence numbers, approvals/answers and cancels are shared between replicas
   # through PostgreSQL (see eventBus), so a WebSocket on one pod follows a turn on another.
@@ -133,9 +133,8 @@ backend:
     existingSecret: ""
     existingSecretKey: "ENCRYPTION_MASTER_KEY"
   slack:
-    # Slack Bolt operates 100% via outbound Socket Mode; NO public ingress required.
-    botToken: ""
-    appToken: ""
+    # Slack bots and their tokens are configured in the cockpit (Settings -> Slack); these values
+    # are the operator's limits for every bot. Slack Bolt uses outbound Socket Mode only.
     # Bounded Slack thread context auto-injected into the agent system prompt.
     threadContextLimit: 20
     threadContextMaxChars: 6000
@@ -157,10 +156,6 @@ backend:
     # Outbound capability policy (org-configurable). dmPolicy: none | paired | all.
     dmPolicy: "paired" # Who the agent may DM; default paired (linked Rocket users only).
     outboundChannels: "" # CSV allowlist of channel ids the agent may post/react in; empty = all.
-    # External Secret reference for Slack tokens
-    existingSecret: ""
-    existingSecretBotTokenKey: "SLACK_BOT_TOKEN"
-    existingSecretAppTokenKey: "SLACK_APP_TOKEN"
   # Additional secret names to mount via envFrom
   extraSecretRefs: []
   # Additional custom environment variables
@@ -277,7 +272,7 @@ mcpRunner:
   enabled: true
   image:
     repository: ghcr.io/rocket-chat/mcp-runner
-    tag: "0.3.0"
+    tag: "0.3.1"
     pullPolicy: IfNotPresent
   # Secret shared with the backend. Empty generates one and keeps it across upgrades.
   token: ""
@@ -308,7 +303,7 @@ mcpRunner:
 frontend:
   image:
     repository: ghcr.io/rocket-chat/frontend
-    tag: "0.3.0"
+    tag: "0.3.1"
     pullPolicy: IfNotPresent
   replicas: 2
   service:
