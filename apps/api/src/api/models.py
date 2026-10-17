@@ -33,6 +33,10 @@ class AgentPersonaModel(BaseModel):
         default=False,
         description="A built-in agent whose organization edit is in effect (it can be reset)",
     )
+    enabled: bool = Field(
+        default=True,
+        description="Whether this agent persona is enabled and selectable in the cockpit/sessions",
+    )
     icon: str = Field(default="bot", description="Avatar/icon key")
     sandbox_image: str = Field(
         default="", description="Sandbox image; empty inherits the organization default"
@@ -404,6 +408,10 @@ class SubagentConfigModel(BaseModel):
     whitelisted_tools: list[str] = Field(default_factory=lambda: ["*"])
     temperature: float = 0.2
     enabled: bool = True
+    built_in: bool = Field(default=False, description="Shipped with the platform default fleet")
+    customized: bool = Field(
+        default=False, description="A built-in role customized by the organization"
+    )
 
 
 class GitHubLinkRequest(BaseModel):

@@ -31,6 +31,7 @@ import {
   Code2,
   Database,
   Trash2,
+  RotateCcw,
 } from "lucide-react";
 import { useSession } from "../../../components/AuthProvider";
 import {
@@ -345,6 +346,42 @@ export default function AgentsSettingsPage() {
 
   const handleDeleteAgent = async (agent: AgentPersonaConfig, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (agent.built_in) {
+      if (agent.enabled === false) {
+        if (!confirm(`Re-enable built-in agent '${agent.name}' and reset to factory defaults?`)) return;
+        try {
+          const res = await fetch(`/v1/agents/${agent.id}`, { method: "DELETE" });
+          if (res.ok) {
+            const listRes = await fetch("/v1/agents");
+            if (listRes.ok) {
+              const updated = await listRes.json();
+              setAvailableAgents(updated);
+              const reenabled = updated.find((a: AgentPersonaConfig) => a.id === agent.id);
+              if (reenabled && selectedAgentId === agent.id) setFormData(reenabled);
+            }
+          }
+        } catch {
+          setSaveError("Failed to reset agent persona");
+        }
+        return;
+      }
+
+      if (!confirm(`Disable built-in agent '${agent.name}'? It will be deactivated and hidden from cockpit missions.`)) return;
+      try {
+        const res = await fetch(`/v1/agents/${agent.id}?disable=true`, { method: "DELETE" });
+        if (res.ok) {
+          const updated = availableAgents.map((a) => (a.id === agent.id ? { ...a, enabled: false } : a));
+          setAvailableAgents(updated);
+          if (selectedAgentId === agent.id) {
+            setFormData((prev) => ({ ...prev, enabled: false }));
+          }
+        }
+      } catch {
+        setSaveError("Failed to disable agent persona");
+      }
+      return;
+    }
+
     if (!confirm(`Are you sure you want to delete agent '${agent.name}'?`)) return;
     try {
       const res = await fetch(`/v1/agents/${agent.id}`, { method: "DELETE" });
@@ -363,6 +400,7 @@ export default function AgentsSettingsPage() {
   const renderAgentListItem = (agent: AgentPersonaConfig, canManage: boolean) => {
     const isSelected = agent.id === selectedAgentId;
     const isActiveInCockpit = activeAgent.id === agent.id;
+    const isEnabled = agent.enabled !== false;
 
     return (
       <div
@@ -371,6 +409,8 @@ export default function AgentsSettingsPage() {
         className={`p-3 rounded-lg border transition-all cursor-pointer ${
           isSelected
             ? "border-cyan bg-cyan/10 shadow-sm shadow-cyan/10"
+            : !isEnabled
+            ? "border-border/40 bg-surface-card/40 opacity-70 hover:opacity-100 hover:border-border"
             : "border-border/80 bg-surface-card hover:bg-surface hover:border-border"
         }`}
       >
@@ -380,12 +420,26 @@ export default function AgentsSettingsPage() {
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-xs text-foreground truncate">
+              <span className={`font-semibold text-xs truncate ${!isEnabled ? "line-through text-muted-foreground" : "text-foreground"}`}>
                 {agent.name}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5 shrink-0">
+                {agent.built_in && (
+                  <span className="text-[9px] text-neutral-700 dark:text-neutral-200 bg-surface px-1.5 py-0.5 rounded border border-border font-medium">
+                    Built-in
+                  </span>
+                )}
+                {isEnabled ? (
+                  <span className="text-[9px] text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/30 font-medium">
+                    Active
+                  </span>
+                ) : (
+                  <span className="text-[9px] text-neutral-600 dark:text-neutral-300 bg-surface px-1.5 py-0.5 rounded border border-border">
+                    Off
+                  </span>
+                )}
                 {isActiveInCockpit && (
-                  <span className="text-[9px] text-cyan bg-cyan/20 px-1.5 py-0.2 rounded-lg border border-cyan/30">
+                  <span className="text-[9px] text-cyan bg-cyan/20 px-1.5 py-0.5 rounded-lg border border-cyan/30">
                     ACTIVE
                   </span>
                 )}
@@ -394,9 +448,13 @@ export default function AgentsSettingsPage() {
                     type="button"
                     onClick={(e) => handleDeleteAgent(agent, e)}
                     className="p-1 rounded-lg hover:bg-rose-950/40 text-neutral-500 hover:text-rose-400"
-                    title="Delete agent"
+                    title={agent.built_in ? (isEnabled ? "Disable agent" : "Reset / Re-enable agent") : "Delete agent"}
                   >
-                    <Trash2 className="w-3 h-3" />
+                    {agent.built_in && !isEnabled ? (
+                      <RotateCcw className="w-3 h-3 text-amber-400" />
+                    ) : (
+                      <Trash2 className="w-3 h-3" />
+                    )}
                   </button>
                 )}
               </div>
@@ -495,13 +553,29 @@ export default function AgentsSettingsPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={!canEditCurrentAgent}
+                onClick={() => setFormData({ ...formData, enabled: formData.enabled === false ? true : false })}
+                className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border transition-colors ${
+                  formData.enabled !== false
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20"
+                    : "border-border bg-surface text-neutral-600 dark:text-neutral-300 hover:text-foreground"
+                }`}
+                title={formData.enabled !== false ? "Click to deactivate agent" : "Click to activate agent"}
+              >
+                <span className={`w-2 h-2 rounded-full ${formData.enabled !== false ? "bg-emerald-500" : "bg-neutral-400"}`} />
+                <span>{formData.enabled !== false ? "Active" : "Disabled"}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => selectAgent(formData)}
-                className="px-3 py-1.5 rounded-lg border border-border hover:border-cyan/50 bg-surface text-xs text-muted-foreground hover:text-cyan transition-colors"
-                title="Activate this agent in the Cockpit"
+                disabled={formData.enabled === false}
+                className="px-3 py-1.5 rounded-lg border border-border hover:border-cyan/50 bg-surface text-xs text-muted-foreground hover:text-cyan transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                title={formData.enabled === false ? "Enable this agent to activate in cockpit" : "Activate this agent in the Cockpit"}
               >
                 Set Active
               </button>
-              {editsBuiltInInPlace && formData.customized && (
+              {editsBuiltInInPlace && (formData.customized || formData.enabled === false) && (
                 <button
                   type="button"
                   onClick={handleResetBuiltIn}
@@ -589,7 +663,7 @@ export default function AgentsSettingsPage() {
             )}
           </Field>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Field
               label="Reasoning effort"
               hint="For reasoning models (o1, o3-mini, Claude 3.7 Sonnet). Controls thinking depth."
@@ -613,6 +687,31 @@ export default function AgentsSettingsPage() {
                   <option value="medium">Medium (balanced reasoning)</option>
                   <option value="high">High (deep architectural thinking)</option>
                 </Select>
+              )}
+            </Field>
+
+            <Field
+              label="Thinking token budget"
+              hint="Tokens for extended thinking (Claude 3.7 Sonnet, Gemini 2.5). Empty uses default."
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  data-testid="agent-thinking-budget"
+                  type="number"
+                  min={0}
+                  step={1024}
+                  disabled={!canEditCurrentAgent}
+                  value={formData.thinking_budget_tokens ?? ""}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      thinking_budget_tokens: e.target.value === "" ? undefined : Number(e.target.value),
+                    })
+                  }
+                  placeholder="e.g. 8192"
+                  className="w-full"
+                />
               )}
             </Field>
 
@@ -669,6 +768,42 @@ export default function AgentsSettingsPage() {
               </Select>
             )}
           </Field>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field
+              label="CPU limit"
+              hint="Dedicated CPU cores (e.g. '2' or '4'). Empty inherits sandbox profile default."
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  data-testid="agent-cpu-limit"
+                  disabled={!canEditCurrentAgent}
+                  value={formData.cpu_limit || ""}
+                  onChange={(e) => setFormData({ ...formData, cpu_limit: e.target.value })}
+                  placeholder="Profile default (e.g. 2)"
+                  className="w-full"
+                />
+              )}
+            </Field>
+
+            <Field
+              label="Memory limit"
+              hint="RAM limit (e.g. '4Gi' or '8Gi'). Empty inherits sandbox profile default."
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  data-testid="agent-memory-limit"
+                  disabled={!canEditCurrentAgent}
+                  value={formData.memory_limit || ""}
+                  onChange={(e) => setFormData({ ...formData, memory_limit: e.target.value })}
+                  placeholder="Profile default (e.g. 4Gi)"
+                  className="w-full"
+                />
+              )}
+            </Field>
+          </div>
 
           {/* Step limit: empty inherits the organization's, which is also the ceiling */}
           <Field

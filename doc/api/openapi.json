@@ -50,6 +50,12 @@
             "title": "Description",
             "type": "string"
           },
+          "enabled": {
+            "default": true,
+            "description": "Whether this agent persona is enabled and selectable in the cockpit/sessions",
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "icon": {
             "default": "bot",
             "description": "Avatar/icon key",
@@ -72,7 +78,7 @@
           "max_turns": {
             "anyOf": [
               {
-                "maximum": 200.0,
+                "maximum": 500.0,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -4536,6 +4542,18 @@
       },
       "SubagentConfigModel": {
         "properties": {
+          "built_in": {
+            "default": false,
+            "description": "Shipped with the platform default fleet",
+            "title": "Built In",
+            "type": "boolean"
+          },
+          "customized": {
+            "default": false,
+            "description": "A built-in role customized by the organization",
+            "title": "Customized",
+            "type": "boolean"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -7680,7 +7698,7 @@
     },
     "/v1/agents/{persona_id}": {
       "delete": {
-        "description": "Delete a custom agent persona.",
+        "description": "Delete a custom agent persona, or reset/disable a built-in persona.",
         "operationId": "delete_agent_v1_agents__persona_id__delete",
         "parameters": [
           {
@@ -7690,6 +7708,16 @@
             "schema": {
               "title": "Persona Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "disable",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Disable",
+              "type": "boolean"
             }
           }
         ],
@@ -11390,6 +11418,61 @@
       }
     },
     "/v1/subagents/{subagent_id}": {
+      "delete": {
+        "description": "Delete a custom subagent role or reset/disable an overridden built-in role.",
+        "operationId": "delete_subagent_v1_subagents__subagent_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subagent_id",
+            "required": true,
+            "schema": {
+              "title": "Subagent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "disable",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Disable",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Subagent V1 Subagents  Subagent Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Subagent",
+        "tags": [
+          "Agents"
+        ]
+      },
       "put": {
         "description": "Override a subagent role for this organization (admin only; other orgs are unaffected).",
         "operationId": "update_subagent_config_v1_subagents__subagent_id__put",
