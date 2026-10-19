@@ -19,18 +19,6 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
   sessionsNextCursor: null,
   sessionsIncludeArchived: false,
   sessionsScope: "mine",
-  executingSessionIds: new Set<string>(),
-  setSessionExecuting: (sessionId, active) => {
-    set((state) => {
-      const next = new Set(state.executingSessionIds);
-      if (active) {
-        next.add(sessionId);
-      } else {
-        next.delete(sessionId);
-      }
-      return { executingSessionIds: next };
-    });
-  },
   setSession: (session) => {
     if (!session) {
       set({ session: null });
@@ -89,12 +77,31 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       pendingSelfPrompts: sessionChanged ? [] : get().pendingSelfPrompts,
       pendingAttachments: sessionChanged ? [] : get().pendingAttachments,
       attachmentError: sessionChanged ? null : get().attachmentError,
+      // Per-session ephemeral state: reset on switch
+      fileDiffs: sessionChanged ? [] : get().fileDiffs,
+      activeDiffIndex: sessionChanged ? 0 : get().activeDiffIndex,
+      terminalLogs: sessionChanged
+        ? "\x1b[38;5;208m[SYSTEM]\x1b[0m Session workspace attached.\r\n"
+        : get().terminalLogs,
       checklist: session.checklist ?? [],
       suggestedFollowup:
         session.suggested_followup ||
         ((meta.suggested_followup as string) ?? null),
+      queuedPrompt: sessionChanged ? (meta.queued_prompt as string) || null : get().queuedPrompt,
       statusMessage: "System Ready. Standing by for instructions.",
     });
+
+    // Pre-fetch the session's artifacts so the list is visible without opening the drawer.
+    if (!session.is_draft && session.session_id !== "draft" && session.session_id !== "new") {
+      fetch(`/v1/sessions/${session.session_id}/artifacts`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: unknown) => {
+          if (Array.isArray(data) && session.session_id === get().session?.session_id) {
+            set({ artifacts: data });
+          }
+        })
+        .catch(() => {});
+    }
 
     // If conversation_history was not pre-loaded on this session object, fetch it from backend
     if (!session.conversation_history) {
@@ -139,11 +146,6 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
           set({
             sessions: data,
             sessionsNextCursor: res.headers.get("X-Next-Cursor"),
-            executingSessionIds: new Set(
-              data
-                .filter((s) => s.sandbox_status === "running" || s.sandbox_status === "starting")
-                .map((s) => s.session_id)
-            ),
           });
           if (!get().session && data.length > 0) {
             set({ session: data[0] });
@@ -392,6 +394,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         ...(update.is_pinned !== undefined ? { is_pinned: update.is_pinned } : {}),
         ...(update.is_archived !== undefined ? { is_archived: update.is_archived } : {}),
         ...(update.sandbox_status !== undefined ? { sandbox_status: update.sandbox_status } : {}),
+        ...(update.is_processing !== undefined ? { is_processing: update.is_processing } : {}),
       });
       return {
         sessions: state.sessions.map((s) => (s.session_id === sessionId ? patch(s) : s)),

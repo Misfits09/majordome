@@ -89,7 +89,7 @@ def apply_sharing(record: SessionRecord, is_shared: bool, collaborators: list[st
 # Metadata keys a client may set on its own session. Everything else (toolsets, fork and
 # Slack provenance, title provenance, suggestions) is written by the server only.
 _CLIENT_PATCHABLE_METADATA = frozenset(
-    {"inference_mode", "selected_model", "agent_id", "permission_mode"}
+    {"inference_mode", "selected_model", "agent_id", "permission_mode", "queued_prompt"}
 )
 
 
@@ -140,6 +140,7 @@ def _to_response(s: SessionRecord) -> SessionResponse:
         sandbox_status=s.sandbox_status.value
         if hasattr(s.sandbox_status, "value")
         else str(s.sandbox_status),
+        is_processing=s.is_processing,
         agent_id=agent_id,
         container_image=s.container_image,
         git_repo=s.git_repo,

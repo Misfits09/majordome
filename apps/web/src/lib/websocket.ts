@@ -410,7 +410,6 @@ export class MissionWebSocket {
         if (rawStatus === "running") {
           store.setActiveWait(null);
           store.setIsExecuting(true);
-          if (frameSessionId) store.setSessionExecuting(frameSessionId, true);
           if (typeof payload.model === "string") {
             store.setTurnBinding({ agentName: payload.agent_name || "", model: payload.model });
           }
@@ -426,7 +425,6 @@ export class MissionWebSocket {
         ) {
           store.setIsExecuting(false);
           store.setIsReasoningActive(false);
-          if (frameSessionId) store.setSessionExecuting(frameSessionId, false);
           // A turn that ended (answered, failed, cancelled, or waiting) waits for nobody any more, so a
           // question or approval card left on screen would answer nothing.
           store.setActiveDecision(null);
@@ -746,12 +744,11 @@ export class MissionWebSocket {
       case "session_updated": {
         const targetSessionId = payload.session_id || frameSessionId;
         if (targetSessionId) {
-          // A metadata mutation (rename, pin, archive) broadcast so every other tab
-          // converges without a reload.
           store.applySessionUpdate(targetSessionId, {
             title: typeof payload.title === "string" ? payload.title : undefined,
             is_pinned: typeof payload.is_pinned === "boolean" ? payload.is_pinned : undefined,
             is_archived: typeof payload.is_archived === "boolean" ? payload.is_archived : undefined,
+            is_processing: typeof payload.is_processing === "boolean" ? payload.is_processing : undefined,
           });
         }
         break;
