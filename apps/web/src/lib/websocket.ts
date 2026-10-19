@@ -410,10 +410,11 @@ export class MissionWebSocket {
         if (rawStatus === "running") {
           store.setActiveWait(null);
           store.setIsExecuting(true);
+          if (frameSessionId) store.setSessionExecuting(frameSessionId, true);
           if (typeof payload.model === "string") {
             store.setTurnBinding({ agentName: payload.agent_name || "", model: payload.model });
           }
-        } else if (rawStatus === "retrying") {
+        } else if (rawStatus === "retrying" || rawStatus === "ready") {
           store.setIsExecuting(true);
         } else if (
           rawStatus === "completed" ||
@@ -425,6 +426,7 @@ export class MissionWebSocket {
         ) {
           store.setIsExecuting(false);
           store.setIsReasoningActive(false);
+          if (frameSessionId) store.setSessionExecuting(frameSessionId, false);
           // A turn that ended (answered, failed, cancelled, or waiting) waits for nobody any more, so a
           // question or approval card left on screen would answer nothing.
           store.setActiveDecision(null);
@@ -481,6 +483,10 @@ export class MissionWebSocket {
             role: "SYSTEM",
             content: `⚠️ ${reason}`,
             timestamp: eventTime,
+          });
+        } else if (payload.state) {
+          store.applySessionUpdate(frameSessionId ?? "", {
+            sandbox_status: payload.state,
           });
         }
         break;

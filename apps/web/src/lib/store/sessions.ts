@@ -19,6 +19,18 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
   sessionsNextCursor: null,
   sessionsIncludeArchived: false,
   sessionsScope: "mine",
+  executingSessionIds: new Set<string>(),
+  setSessionExecuting: (sessionId, active) => {
+    set((state) => {
+      const next = new Set(state.executingSessionIds);
+      if (active) {
+        next.add(sessionId);
+      } else {
+        next.delete(sessionId);
+      }
+      return { executingSessionIds: next };
+    });
+  },
   setSession: (session) => {
     if (!session) {
       set({ session: null });
@@ -127,6 +139,11 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
           set({
             sessions: data,
             sessionsNextCursor: res.headers.get("X-Next-Cursor"),
+            executingSessionIds: new Set(
+              data
+                .filter((s) => s.sandbox_status === "running" || s.sandbox_status === "starting")
+                .map((s) => s.session_id)
+            ),
           });
           if (!get().session && data.length > 0) {
             set({ session: data[0] });
@@ -374,6 +391,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         ...(update.title !== undefined ? { title: update.title } : {}),
         ...(update.is_pinned !== undefined ? { is_pinned: update.is_pinned } : {}),
         ...(update.is_archived !== undefined ? { is_archived: update.is_archived } : {}),
+        ...(update.sandbox_status !== undefined ? { sandbox_status: update.sandbox_status } : {}),
       });
       return {
         sessions: state.sessions.map((s) => (s.session_id === sessionId ? patch(s) : s)),
