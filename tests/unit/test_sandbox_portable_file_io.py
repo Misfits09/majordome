@@ -92,20 +92,33 @@ def test_list_files_on_a_single_file_and_a_missing_path(tmp_path: Path) -> None:
 def test_deadline_wrapper_kills_a_hung_command_inside_the_shell() -> None:
     import time
 
-    from sandbox_driver.utils import KILLED_EXIT_CODE, hit_deadline, wrap_with_deadline
+    from sandbox_driver.utils import (
+        DEADLINE_EXIT_CODES,
+        KILLED_EXIT_CODE,
+        hit_deadline,
+        wrap_with_deadline,
+    )
 
     if subprocess.run(["sh", "-c", "command -v timeout"], capture_output=True).returncode != 0:
         pytest.skip("host has no timeout(1)")
+    # The sandbox images ship GNU coreutils, whose timeout kills the command's whole process group.
+    # The uutils timeout (Ubuntu 25.10+ hosts) kills only the shell and leaves its children running,
+    # so on such a host this would test a timeout the sandboxes do not use.
+    version = subprocess.run(["timeout", "--version"], capture_output=True, text=True).stdout
+    if "GNU coreutils" not in version:
+        pytest.skip("host timeout(1) is not GNU coreutils, which the sandbox images ship")
     started = time.monotonic()
     result = _sh(wrap_with_deadline("sleep 30; echo late", 1))
     elapsed = time.monotonic() - started
     # A container runtime reports a SIGKILLed process as 128+9; Python's subprocess reports the
     # signal as -9 because the wrapper `exec`s into timeout(1).
     code = KILLED_EXIT_CODE if result.returncode == -9 else result.returncode
-    assert code == KILLED_EXIT_CODE and "late" not in result.stdout
+    assert code in DEADLINE_EXIT_CODES and "late" not in result.stdout
     assert elapsed < 10
     assert hit_deadline(code, elapsed, 1)
     assert not hit_deadline(KILLED_EXIT_CODE, 0.1, 60), "an early 137 is the command's own failure"
+    assert hit_deadline(124, 1.2, 1), "newer coreutils report the timeout as 124"
+    assert not hit_deadline(124, 0.1, 60)
 
 
 def test_deadline_wrapper_preserves_quoting_and_exit_status() -> None:
