@@ -12,17 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `orchestrator`:
 - `sandboxes`:
-- `api`:
+- `api`: **Teams** inside an organization (`/v1/teams`, `teams` and `team_memberships` with forced row-level security, migration `061_teams`). Organization administrators create and delete teams; a team's administrators rename it and manage its members (`admin` or `member`). Agents, skills, MCP servers and knowledge bases can be owned by a team (`scope: "team"`, `team_id`): its members use them, its administrators change them. Re-saving an object with another owner moves it, which needs the right to manage both owners; a team that still owns objects cannot be deleted. Organization agents can be granted to a team. Team changes and moves are audited (`team.*`).
+- `api`: A team's agent runs in its **team's context** (`ModelScope.team_id`, `ModelAttribution.team_id`). Teams own **provider keys** (`/v1/teams/{id}/credentials`): in their agents' turns the team's key pays before the organization's (after the member's own under `member_keys: preferred`), and a team's key binds to that team's agents only. Teams are a **spend limit subject** (`subject_kind: "team"`, counting the calls made in the team's context), and a team's administrators add limits the team owns on the team and its agents (`/v1/teams/{id}/spend-limits`): every limit applies, so theirs only tighten the organization's. `GET /v1/agents/{id}/bindable-credentials` lists the keys the caller may bind on an agent. Migration `062_team_keys_and_limits`.
+- `api`, `config-engine`: **Team defaults** (`/v1/teams/{id}/settings/{domain}`, `team_settings` with forced row-level security): a team's administrators set organization defaults (`org_default` keys) for their team's agents' turns, between the organization's value and the member's own choice; the organization's locks and ceilings still hold, and the resolver reports the source as `team:<id>`. **Team sandbox types** (`/v1/teams/{id}/sandboxes`, `sandbox_catalogue.team_id`): a team's members and agents use them and nobody else sees them (a type's id alone opens nothing); a team administrator chooses no placement profile and no more CPU, memory or disk than the organization's sandbox settings. Migration `063_team_settings_and_sandboxes`.
+- `api`: **Share a session with a team** (`PUT /v1/sessions/{id}/sharing` takes `team_ids`; session metadata `shared_teams`): the team's members open, list and write in it like collaborators, for as long as they are in the team. The caller's teams are bound per request and per socket (`current_caller_teams`), so the one session access check and the sidebar apply it.
 - `web`:
 - `settings`:
 - `git`:
 - `helm`:
 
 ### Changed
+- `api`: Ownership of agents, skills, MCP servers and knowledge bases goes through one contract (`specifications/interfaces/ownership.py`) and one helper (`services/ownership.py`). An administrator's edit of a member's personal agent, skill or MCP server keeps the member as owner (it used to make the object the administrator's).
 
 ### Fixed
 
 ### Security
+- `api`: A member could change an organization skill by saving it under its id, add documents to any knowledge base of the organization, and query another member's personal knowledge base. Each now requires the right to manage (or, for a query, to use) the object.
 
 ## [0.8.0] - 2026-10-30
 

@@ -108,6 +108,53 @@ class MembershipModel(Base):
     )
 
 
+class TeamModel(Base):
+    """A group of an organization's members that owns objects of its own. Forced RLS."""
+
+    __tablename__ = "teams"
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_teams_org_name"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
+class TeamMembershipModel(Base):
+    """A member's role (``admin`` or ``member``) in one team of their organization. Forced RLS."""
+
+    __tablename__ = "team_memberships"
+    __table_args__ = (UniqueConstraint("team_id", "user_id", name="uq_team_memberships"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    team_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
+def _team_owner_column() -> Mapped[str | None]:
+    # RESTRICT: a team that still owns objects cannot be deleted; they are moved or deleted first.
+    return mapped_column(
+        String(64), ForeignKey("teams.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+
+
 class OrgInviteModel(Base):
     """A link that makes its holder a member of an organization, until it expires or is used."""
 
@@ -188,6 +235,8 @@ class ProviderCredentialModel(Base):
     owner_user_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    # ``owner_kind="team"``: the team whose agents and turns use it.
+    team_id: Mapped[str | None] = _team_owner_column()
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     # ``api_key`` today; ``oauth`` and ``subscription`` logins fit the same row later.
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="api_key")
@@ -354,6 +403,29 @@ class ApprovalRuleModel(Base):
     last_used_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class TeamSettingModel(Base):
+    """A team's own defaults for one domain, used in its context (its agents' turns). Forced
+    RLS; only ``org_default`` keys, still held by the organization's locks and ceilings."""
+
+    __tablename__ = "team_settings"
+    __table_args__ = (UniqueConstraint("team_id", "domain", name="uq_team_settings_domain"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    team_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    domain: Mapped[str] = mapped_column(String(64), nullable=False)
+    config: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict
+    )
+    updated_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
 class OrgSettingModel(Base):
     """Organization-level configuration defaults and lockouts for a domain."""
 
@@ -440,6 +512,7 @@ class KnowledgeBaseModel(Base):
         String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
     scope: Mapped[str] = mapped_column(String(20), default="org", nullable=False, index=True)
+    team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     vector_index: Mapped[str] = mapped_column(String(100), default="pgvector_hnsw_default")
@@ -537,6 +610,7 @@ class CustomSkillModel(Base):
         String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
     scope: Mapped[str] = mapped_column(String(20), default="org", nullable=False, index=True)
+    team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -565,6 +639,7 @@ class McpServerEntityModel(Base):
         String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
     scope: Mapped[str] = mapped_column(String(20), default="org", nullable=False, index=True)
+    team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     transport: Mapped[str] = mapped_column(String(50), default="stdio")
@@ -621,6 +696,7 @@ class AgentPersonaEntityModel(Base):
         String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
     scope: Mapped[str] = mapped_column(String(20), default="org", nullable=False, index=True)
+    team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     role_title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
@@ -1300,6 +1376,8 @@ class SandboxCatalogueModel(Base):
     memory_limit: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     disk_size: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     release_after_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # A team's own type (its members' sessions and its agents only); NULL: the organization's.
+    team_id: Mapped[str | None] = _team_owner_column()
     # [{name, value, secret}]; a secret's value is sealed with the credential cipher.
     env: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
@@ -1547,6 +1625,11 @@ class SpendLimitModel(Base):
     warn_at_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=80)
     # A default-for-each row marked as a ceiling: an explicit row may only lower it.
     is_ceiling: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The team that owns the limit (its administrators manage it); NULL: the organization's.
+    # It goes with its team.
+    team_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False

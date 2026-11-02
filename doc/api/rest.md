@@ -97,7 +97,8 @@ and the caller's own. Administrators also see disabled organization agents.
 
 ### `POST /v1/agents`
 
-Create or update a custom agent persona, enforcing scope boundaries.
+Create or update a custom agent owned by the caller, one of their teams or the
+organization; changing the owner moves it (the caller manages both sides).
 
 A non-administrator who does not name a scope gets a personal persona. The returned
 persona carries the stored id, which can differ from the proposed one.
@@ -115,8 +116,9 @@ persona carries the stored id, which can differ from the proposed one.
 | whitelisted_tools | list of string | no | List of allowed tool names |
 | skill_ids | list of string | no | Attached custom skill IDs |
 | knowledge_base_ids | list of string | no | Attached knowledge base IDs |
-| scope | string | no | 'org' or 'user' |
+| scope | string | no | Owner: 'org', 'team' or 'user' |
 | user_id | string | no | Owner user ID for personal agents |
+| team_id | string | no | Owning team for team objects |
 | built_in | boolean | no | Shipped with the platform; an administrator can edit it for the organization |
 | customized | boolean | no | A built-in agent whose organization edit is in effect (it can be reset) |
 | enabled | boolean | no | Whether this agent persona is enabled and selectable in the cockpit/sessions |
@@ -1186,7 +1188,7 @@ Whether command (stdio) MCP servers can run on this installation (the MCP runner
 
 ### `GET /v1/mcp/servers`
 
-List registered MCP servers scoped to tenant organization and current user.
+The MCP servers the caller may use: the organization's, their teams' and their own.
 
 **Responses:** `200`
 
@@ -1205,6 +1207,7 @@ Register or update an MCP server, securely encrypting secrets with AES-256-GCM.
 | endpoint_or_command | string | yes |  |
 | guidance | string | no | Usage guidance for the agent, in markdown. The first line says when to use the server and is always in the agent's instructions; the rest is given once the agent uses the server. Empty costs nothing. |
 | scope | string | no |  |
+| team_id | string | no |  |
 | auth | McpAuthInput | no |  |
 | tools | list of McpToolItem | no |  |
 
@@ -1228,7 +1231,7 @@ Validate MCP connection and probe tools prior to saving.
 
 ### `DELETE /v1/mcp/servers/{server_id}`
 
-Delete a registered MCP server.
+Delete a registered MCP server (whoever may manage its owner).
 
 **Parameters**
 
@@ -1497,6 +1500,115 @@ Rotate Org Credential
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
+| credential_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| api_key | string | yes |  |
+
+**Responses:** `200`
+
+### `GET /v1/agents/{agent_id}/bindable-credentials`
+
+The keys the caller may bind on this agent (fingerprints only), by the agent's owner:
+
+* personal agent: its owner's own keys;
+* team agent: the team's keys, members' keys shared with this agent, and, for an
+  organization administrator, the organization's;
+* organization agent: the organization's keys and members' keys shared with this agent
+  (administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| agent_id | path | yes | string |
+
+**Responses:** `200`
+
+### `GET /v1/teams/{team_id}/credentials`
+
+The team's provider keys (fingerprints only; its administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/teams/{team_id}/credentials`
+
+Add a team key: the team's agents use it before the organization's.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| provider | string | yes |  |
+| api_key | string | yes | The provider API key |
+| label | string | no |  |
+| api_base | string | no | Endpoint for self-hosted or proxied providers (Ollama, vLLM, ...) |
+| default_for_provider | boolean | no |  |
+| restricted_to_agents | boolean | no | Skip it in the default chain: only the agents bound to it use it (admins) |
+
+**Responses:** `200`
+
+### `PATCH /v1/teams/{team_id}/credentials/{credential_id}`
+
+Update Team Credential
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| credential_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| label | string | no |  |
+| api_base | string | no |  |
+| clear_api_base | boolean | no |  |
+| default_for_provider | boolean | no |  |
+| restricted_to_agents | boolean | no |  |
+| shared_with_org_agents | list of string | no | Organization agents that may use this member credential |
+
+**Responses:** `200`
+
+### `DELETE /v1/teams/{team_id}/credentials/{credential_id}`
+
+Remove a team key; agents bound to it fail with "credential withdrawn".
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| credential_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/teams/{team_id}/credentials/{credential_id}/rotate`
+
+Rotate Team Credential
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
 | credential_id | path | yes | string |
 
 **Request body**
@@ -1912,7 +2024,78 @@ Delete Sandbox
 
 ### `GET /v1/sandboxes`
 
-List Sandboxes
+The types the caller may pick: the organization's and their teams' (every team's for an
+administrator); the variables only of the types they manage.
+
+**Responses:** `200`
+
+### `POST /v1/teams/{team_id}/sandboxes`
+
+Offer a sandbox type to the team (its administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | yes |  |
+| image | string | yes |  |
+| description | string | no |  |
+| capabilities | list of string | no |  |
+| is_default | boolean | no |  |
+| profile | string | no |  |
+| cpu_limit | string | no |  |
+| memory_limit | string | no |  |
+| disk_size | string | no |  |
+| release_after_days | integer | no |  |
+| env | list of SandboxEnvVar | no |  |
+
+**Responses:** `200`
+
+### `PATCH /v1/teams/{team_id}/sandboxes/{sandbox_id}`
+
+Update Team Sandbox
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| sandbox_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | no |  |
+| image | string | no |  |
+| description | string | no |  |
+| capabilities | list of string | no |  |
+| is_default | boolean | no |  |
+| profile | string | no |  |
+| cpu_limit | string | no |  |
+| memory_limit | string | no |  |
+| disk_size | string | no |  |
+| release_after_days | integer | no |  |
+| env | list of SandboxEnvVar | no |  |
+
+**Responses:** `200`
+
+### `DELETE /v1/teams/{team_id}/sandboxes/{sandbox_id}`
+
+Delete Team Sandbox
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| sandbox_id | path | yes | string |
 
 **Responses:** `200`
 
@@ -2058,13 +2241,14 @@ Replace the organization's defaults and locked keys for a domain (admin only).
 
 ### `GET /v1/knowledge/bases`
 
-List all Knowledge Bases accessible to the organization and current user.
+The knowledge bases the caller may use: the organization's, their teams' and their own.
 
 **Responses:** `200`
 
 ### `POST /v1/knowledge/bases`
 
-Create a new pgvector semantic knowledge base collection.
+Create a pgvector knowledge base owned by the caller, one of their teams or the
+organization.
 
 **Request body**
 
@@ -2072,10 +2256,33 @@ Create a new pgvector semantic knowledge base collection.
 | :--- | :--- | :--- | :--- |
 | name | string | yes | Collection name |
 | description | string | no | Collection description |
-| scope | string | no | 'org' or 'user' |
+| scope | string | no | Owner: 'org', 'team' or 'user' |
+| team_id | string | no | Owning team for team objects |
 | vector_index | string | no | Index name |
 | embedding_model | string | no | Embedding model identifier |
 | hybrid_search | boolean | no | Enable hybrid BM25/vector search |
+
+**Responses:** `200`
+
+### `PATCH /v1/knowledge/bases/{kb_id}`
+
+Rename a knowledge base or move it to another owner (whoever manages it, and for a move
+the destination too).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| kb_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | no |  |
+| description | string | no |  |
+| scope | string | no | Owner: 'org', 'team' or 'user' |
+| team_id | string | no | Owning team for team objects |
 
 **Responses:** `200`
 
@@ -2093,7 +2300,7 @@ Delete a Knowledge Base collection and cascade delete documents and chunks.
 
 ### `POST /v1/knowledge/bases/{kb_id}/documents`
 
-Ingest, chunk, and embed a document into the Knowledge Base.
+Ingest, chunk, and embed a document into the Knowledge Base (whoever manages it).
 
 **Parameters**
 
@@ -2549,13 +2756,14 @@ including its later changes.
 
 ### `GET /v1/skills`
 
-List all custom skills registered for the organization and current user.
+The custom skills the caller may use: the organization's, their teams' and their own.
 
 **Responses:** `200`
 
 ### `POST /v1/skills`
 
-Create or update a custom prompt skill with scoping.
+Create or update a custom prompt skill owned by the caller, one of their teams or the
+organization (moving it needs the right to manage it on both sides).
 
 **Request body**
 
@@ -2568,7 +2776,8 @@ Create or update a custom prompt skill with scoping.
 | body | string | no | Prompt instructions and guidelines |
 | code | string | no | Legacy code fallback |
 | signature | string | no | Function signature |
-| scope | string | no | 'org' or 'user' |
+| scope | string | no | Owner: 'org', 'team' or 'user' |
+| team_id | string | no | Owning team for team objects |
 | is_active | boolean | no | Whether skill is active |
 
 **Responses:** `200`
@@ -2582,7 +2791,8 @@ Create or update a prompt skill from a ``SKILL.md`` document (front matter + bod
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | markdown | string | yes | Contents of a SKILL.md file |
-| scope | string | no | 'org' (administrators) or 'user' |
+| scope | string | no | Owner: 'org', 'team' or 'user' |
+| team_id | string | no | Owning team for team objects |
 
 **Responses:** `200`
 
@@ -2595,7 +2805,7 @@ The shipped instruction skills and whether the organization offers each
 
 ### `DELETE /v1/skills/{skill_id}`
 
-Delete a custom skill.
+Delete a custom skill (whoever may manage its owner).
 
 **Parameters**
 
@@ -2729,7 +2939,8 @@ Get Sharing
 
 ### `PUT /v1/sessions/{session_id}/sharing`
 
-Share with the whole organization and/or exactly the members with these emails.
+Share with the whole organization and/or exactly the members with these emails and the
+members of these teams.
 
 **Parameters**
 
@@ -2743,6 +2954,7 @@ Share with the whole organization and/or exactly the members with these emails.
 | :--- | :--- | :--- | :--- |
 | org_wide | boolean | no |  |
 | emails | list of string | no |  |
+| team_ids | list of string | no | Teams of the organization to share with |
 
 **Responses:** `200`
 
@@ -2979,7 +3191,7 @@ Add a spend limit (needs ``manage_spend_limits``).
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| subject_kind | `org` / `member` / `agent` / `agent_member` / `slack_workspace` | yes |  |
+| subject_kind | `org` / `team` / `member` / `agent` / `agent_member` / `slack_workspace` | yes |  |
 | subject_id | string | no |  |
 | member_id | string | no |  |
 | period | `day` / `week` / `month` / `rolling_24h` / `rolling_7d` / `session` / `turn` | yes |  |
@@ -3036,6 +3248,79 @@ What the caller has left under the limits of this session (the header chip).
 
 **Responses:** `200`
 
+### `GET /v1/teams/{team_id}/spend-limits`
+
+The limits that count the team's spend (the organization's and its own), with what
+each has used (the team's administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/teams/{team_id}/spend-limits`
+
+Add a limit the team owns, on the team or one of its agents.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| subject_kind | `org` / `team` / `member` / `agent` / `agent_member` / `slack_workspace` | yes |  |
+| subject_id | string | no |  |
+| member_id | string | no |  |
+| period | `day` / `week` / `month` / `rolling_24h` / `rolling_7d` / `session` / `turn` | yes |  |
+| amount_usd | number | yes |  |
+| mode | `warn` / `block` | no |  |
+| warn_at_percent | integer | no |  |
+| is_ceiling | boolean | no |  |
+
+**Responses:** `200`
+
+### `PATCH /v1/teams/{team_id}/spend-limits/{limit_id}`
+
+Update Team Spend Limit
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| limit_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| amount_usd | number | no |  |
+| mode | `warn` / `block` | no |  |
+| warn_at_percent | integer | no |  |
+| is_ceiling | boolean | no |  |
+
+**Responses:** `200`
+
+### `DELETE /v1/teams/{team_id}/spend-limits/{limit_id}`
+
+Delete Team Spend Limit
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| limit_id | path | yes | string |
+
+**Responses:** `200`
+
 ## Subagents
 
 ### `GET /v1/sessions/{session_id}/subagents`
@@ -3068,6 +3353,149 @@ Get detailed transcript and messages for a delegated subagent
 ### `GET /v1/version`
 
 The running release, or `dev` for a build that is not a tagged release.
+
+**Responses:** `200`
+
+## Teams
+
+### `GET /v1/teams`
+
+The organization's teams, with the caller's role in each.
+
+**Responses:** `200`
+
+### `POST /v1/teams`
+
+Create a team (organization administrators only).
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | yes |  |
+| description | string | no |  |
+
+**Responses:** `201`
+
+### `PATCH /v1/teams/{team_id}`
+
+Rename a team or change its description (its administrators, or the organization's).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | no |  |
+| description | string | no |  |
+
+**Responses:** `200`
+
+### `DELETE /v1/teams/{team_id}`
+
+Delete a team that owns nothing (organization administrators only).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Responses:** `204`
+
+### `GET /v1/teams/{team_id}/candidates`
+
+Members of the organization a team administrator can add (not already in the team).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| q | query | no | string |
+
+**Responses:** `200`
+
+### `GET /v1/teams/{team_id}/members`
+
+Who is in the team, and what it owns (its members and administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+
+**Responses:** `200`
+
+### `PUT /v1/teams/{team_id}/members/{user_id}`
+
+Add a member of the organization to the team, or change their team role.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| user_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| role | string | no | admin \| member |
+
+**Responses:** `200`
+
+### `DELETE /v1/teams/{team_id}/members/{user_id}`
+
+Remove someone from the team (its administrators), or leave it (oneself).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| user_id | path | yes | string |
+
+**Responses:** `204`
+
+### `GET /v1/teams/{team_id}/settings/{domain}`
+
+The team's defaults for a domain, used in the turns of the team's agents (its
+administrators). A member's own choice still wins; the organization's locks still hold.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| domain | path | yes | string |
+
+**Responses:** `200`
+
+### `PUT /v1/teams/{team_id}/settings/{domain}`
+
+Replace the team's defaults for a domain (organization defaults only, not a key the
+organization locked).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| team_id | path | yes | string |
+| domain | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| config | object | no | The team's defaults; only organization defaults |
 
 **Responses:** `200`
 

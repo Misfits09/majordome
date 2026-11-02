@@ -112,6 +112,7 @@
               "everyone",
               "member",
               "role",
+              "team",
               "guests"
             ],
             "title": "Principal Kind",
@@ -262,7 +263,7 @@
           },
           "scope": {
             "default": "org",
-            "description": "'org' or 'user'",
+            "description": "Owner: 'org', 'team' or 'user'",
             "title": "Scope",
             "type": "string"
           },
@@ -284,6 +285,18 @@
             "description": "Agent system prompt / instructions",
             "title": "System Prompt",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning team for team objects",
+            "title": "Team Id"
           },
           "temperature": {
             "anyOf": [
@@ -1021,6 +1034,22 @@
         "title": "BotTestResponse",
         "type": "object"
       },
+      "CandidateList": {
+        "properties": {
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/TeamMemberView"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "title": "CandidateList",
+        "type": "object"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "current_password": {
@@ -1541,6 +1570,17 @@
             "title": "Scope",
             "type": "string"
           },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/McpToolItem"
@@ -1876,6 +1916,7 @@
           "owner": {
             "enum": [
               "org",
+              "team",
               "user"
             ],
             "title": "Owner",
@@ -1906,6 +1947,17 @@
             },
             "title": "Shared With Org Agents",
             "type": "array"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
           },
           "updated_at": {
             "title": "Updated At",
@@ -2010,7 +2062,7 @@
           },
           "scope": {
             "default": "org",
-            "description": "'org' or 'user'",
+            "description": "Owner: 'org', 'team' or 'user'",
             "title": "Scope",
             "type": "string"
           },
@@ -2019,6 +2071,18 @@
             "description": "Function signature",
             "title": "Signature",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning team for team objects",
+            "title": "Team Id"
           },
           "title": {
             "anyOf": [
@@ -2045,9 +2109,21 @@
           },
           "scope": {
             "default": "user",
-            "description": "'org' (administrators) or 'user'",
+            "description": "Owner: 'org', 'team' or 'user'",
             "title": "Scope",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning team for team objects",
+            "title": "Team Id"
           }
         },
         "required": [
@@ -2104,6 +2180,17 @@
             "default": "",
             "title": "Signature",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
           },
           "title": {
             "default": "",
@@ -3167,9 +3254,21 @@
           },
           "scope": {
             "default": "org",
-            "description": "'org' or 'user'",
+            "description": "Owner: 'org', 'team' or 'user'",
             "title": "Scope",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning team for team objects",
+            "title": "Team Id"
           },
           "vector_index": {
             "default": "pgvector_hnsw_default",
@@ -3220,6 +3319,17 @@
             "title": "Scope",
             "type": "string"
           },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
           "updated_at": {
             "title": "Updated At",
             "type": "integer"
@@ -3251,6 +3361,62 @@
           "updated_at"
         ],
         "title": "KnowledgeBaseResponse",
+        "type": "object"
+      },
+      "KnowledgeBaseUpdateRequest": {
+        "description": "What an edit changes; a field left out keeps its value. Naming another owner moves it.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owner: 'org', 'team' or 'user'",
+            "title": "Scope"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning team for team objects",
+            "title": "Team Id"
+          }
+        },
+        "title": "KnowledgeBaseUpdateRequest",
         "type": "object"
       },
       "KnowledgeDocumentCreateRequest": {
@@ -3888,6 +4054,17 @@
             "default": "connected",
             "title": "Status",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
           },
           "tools": {
             "items": {
@@ -5940,7 +6117,7 @@
             "type": "string"
           },
           "env": {
-            "description": "Variables set for every command (administrators only; secrets masked)",
+            "description": "Variables set for every command (those who manage it only; secrets masked)",
             "items": {
               "$ref": "#/components/schemas/SandboxEnvVar"
             },
@@ -5986,6 +6163,18 @@
             ],
             "description": "Days an idle session keeps its workspace; empty inherits",
             "title": "Release After Days"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The team that owns it; empty: organization",
+            "title": "Team Id"
           }
         },
         "required": [
@@ -6761,6 +6950,14 @@
             "title": "Public Links Enabled",
             "type": "boolean"
           },
+          "teams": {
+            "description": "Teams whose members can open and write in it",
+            "items": {
+              "$ref": "#/components/schemas/TeamRef"
+            },
+            "title": "Teams",
+            "type": "array"
+          },
           "unknown_emails": {
             "description": "Addresses that are not members of the organization",
             "items": {
@@ -7404,6 +7601,7 @@
           "subject_kind": {
             "enum": [
               "org",
+              "team",
               "member",
               "agent",
               "agent_member",
@@ -7567,6 +7765,17 @@
           "subject_kind": {
             "title": "Subject Kind",
             "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
           },
           "updated_at": {
             "title": "Updated At",
@@ -8103,6 +8312,261 @@
           "roles"
         ],
         "title": "SwitchOrgResponse",
+        "type": "object"
+      },
+      "TeamBody": {
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TeamBody",
+        "type": "object"
+      },
+      "TeamList": {
+        "properties": {
+          "teams": {
+            "items": {
+              "$ref": "#/components/schemas/TeamView"
+            },
+            "title": "Teams",
+            "type": "array"
+          }
+        },
+        "required": [
+          "teams"
+        ],
+        "title": "TeamList",
+        "type": "object"
+      },
+      "TeamMemberBody": {
+        "properties": {
+          "role": {
+            "default": "member",
+            "description": "admin | member",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "title": "TeamMemberBody",
+        "type": "object"
+      },
+      "TeamMemberList": {
+        "properties": {
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/TeamMemberView"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "owned": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Owned",
+            "type": "object"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "title": "TeamMemberList",
+        "type": "object"
+      },
+      "TeamMemberView": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "name",
+          "role"
+        ],
+        "title": "TeamMemberView",
+        "type": "object"
+      },
+      "TeamPatch": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "TeamPatch",
+        "type": "object"
+      },
+      "TeamRef": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "TeamRef",
+        "type": "object"
+      },
+      "TeamSettingsBody": {
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "description": "The team's defaults; only organization defaults",
+            "title": "Config",
+            "type": "object"
+          }
+        },
+        "title": "TeamSettingsBody",
+        "type": "object"
+      },
+      "TeamSettingsView": {
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "title": "Config",
+            "type": "object"
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "locked_by_org": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Locked By Org",
+            "type": "array"
+          },
+          "provenance": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Provenance",
+            "type": "object"
+          },
+          "writable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Writable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "domain",
+          "config",
+          "writable",
+          "locked_by_org",
+          "effective",
+          "provenance"
+        ],
+        "title": "TeamSettingsView",
+        "type": "object"
+      },
+      "TeamView": {
+        "properties": {
+          "can_manage": {
+            "default": false,
+            "title": "Can Manage",
+            "type": "boolean"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "member_count": {
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "my_role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "My Role"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "member_count"
+        ],
+        "title": "TeamView",
         "type": "object"
       },
       "TemplateBody": {
@@ -9454,6 +9918,15 @@
             "default": false,
             "title": "Org Wide",
             "type": "boolean"
+          },
+          "team_ids": {
+            "description": "Teams of the organization to share with",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Team Ids",
+            "type": "array"
           }
         },
         "title": "UpdateSharingRequest",
@@ -12794,7 +13267,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a custom agent persona, enforcing scope boundaries.\n\nA non-administrator who does not name a scope gets a personal persona. The returned\npersona carries the stored id, which can differ from the proposed one.",
+        "description": "Create or update a custom agent owned by the caller, one of their teams or the\norganization; changing the owner moves it (the caller manages both sides).\n\nA non-administrator who does not name a scope gets a personal persona. The returned\npersona carries the stored id, which can differ from the proposed one.",
         "operationId": "create_or_update_agent_v1_agents_post",
         "requestBody": {
           "content": {
@@ -12895,6 +13368,53 @@
         "summary": "Lint Agent Prompt",
         "tags": [
           "Agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/bindable-credentials": {
+      "get": {
+        "description": "The keys the caller may bind on this agent (fingerprints only), by the agent's owner:\n\n* personal agent: its owner's own keys;\n* team agent: the team's keys, members' keys shared with this agent, and, for an\n  organization administrator, the organization's;\n* organization agent: the organization's keys and members' keys shared with this agent\n  (administrators).",
+        "operationId": "bindable_credentials_v1_agents__agent_id__bindable_credentials_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CredentialView"
+                  },
+                  "title": "Response Bindable Credentials V1 Agents  Agent Id  Bindable Credentials Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bindable Credentials",
+        "tags": [
+          "Model credentials"
         ]
       }
     },
@@ -13471,7 +13991,7 @@
     },
     "/v1/knowledge/bases": {
       "get": {
-        "description": "List all Knowledge Bases accessible to the organization and current user.",
+        "description": "The knowledge bases the caller may use: the organization's, their teams' and their own.",
         "operationId": "list_knowledge_bases_v1_knowledge_bases_get",
         "responses": {
           "200": {
@@ -13495,7 +14015,7 @@
         ]
       },
       "post": {
-        "description": "Create a new pgvector semantic knowledge base collection.",
+        "description": "Create a pgvector knowledge base owned by the caller, one of their teams or the\norganization.",
         "operationId": "create_knowledge_base_v1_knowledge_bases_post",
         "requestBody": {
           "content": {
@@ -13580,11 +14100,62 @@
         "tags": [
           "Sessions & Telemetry"
         ]
+      },
+      "patch": {
+        "description": "Rename a knowledge base or move it to another owner (whoever manages it, and for a move\nthe destination too).",
+        "operationId": "update_knowledge_base_v1_knowledge_bases__kb_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kb_id",
+            "required": true,
+            "schema": {
+              "title": "Kb Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeBaseUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeBaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Knowledge Base",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
       }
     },
     "/v1/knowledge/bases/{kb_id}/documents": {
       "post": {
-        "description": "Ingest, chunk, and embed a document into the Knowledge Base.",
+        "description": "Ingest, chunk, and embed a document into the Knowledge Base (whoever manages it).",
         "operationId": "ingest_knowledge_document_v1_knowledge_bases__kb_id__documents_post",
         "parameters": [
           {
@@ -13839,7 +14410,7 @@
     },
     "/v1/mcp/servers": {
       "get": {
-        "description": "List registered MCP servers scoped to tenant organization and current user.",
+        "description": "The MCP servers the caller may use: the organization's, their teams' and their own.",
         "operationId": "list_mcp_servers_v1_mcp_servers_get",
         "responses": {
           "200": {
@@ -13947,7 +14518,7 @@
     },
     "/v1/mcp/servers/{server_id}": {
       "delete": {
-        "description": "Delete a registered MCP server.",
+        "description": "Delete a registered MCP server (whoever may manage its owner).",
         "operationId": "delete_mcp_server_v1_mcp_servers__server_id__delete",
         "parameters": [
           {
@@ -14872,6 +15443,7 @@
     },
     "/v1/sandboxes": {
       "get": {
+        "description": "The types the caller may pick: the organization's and their teams' (every team's for an\nadministrator); the variables only of the types they manage.",
         "operationId": "list_sandboxes_v1_sandboxes_get",
         "responses": {
           "200": {
@@ -17609,7 +18181,7 @@
         ]
       },
       "put": {
-        "description": "Share with the whole organization and/or exactly the members with these emails.",
+        "description": "Share with the whole organization and/or exactly the members with these emails and the\nmembers of these teams.",
         "operationId": "update_sharing_v1_sessions__session_id__sharing_put",
         "parameters": [
           {
@@ -18937,7 +19509,7 @@
     },
     "/v1/skills": {
       "get": {
-        "description": "List all custom skills registered for the organization and current user.",
+        "description": "The custom skills the caller may use: the organization's, their teams' and their own.",
         "operationId": "list_custom_skills_v1_skills_get",
         "responses": {
           "200": {
@@ -18961,7 +19533,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a custom prompt skill with scoping.",
+        "description": "Create or update a custom prompt skill owned by the caller, one of their teams or the\norganization (moving it needs the right to manage it on both sides).",
         "operationId": "create_or_update_custom_skill_v1_skills_post",
         "requestBody": {
           "content": {
@@ -19071,7 +19643,7 @@
     },
     "/v1/skills/{skill_id}": {
       "delete": {
-        "description": "Delete a custom skill.",
+        "description": "Delete a custom skill (whoever may manage its owner).",
         "operationId": "delete_custom_skill_v1_skills__skill_id__delete",
         "parameters": [
           {
@@ -19392,6 +19964,1129 @@
         "summary": "Update Subagent Config",
         "tags": [
           "Agents"
+        ]
+      }
+    },
+    "/v1/teams": {
+      "get": {
+        "description": "The organization's teams, with the caller's role in each.",
+        "operationId": "get_teams_v1_teams_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Teams",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "post": {
+        "description": "Create a team (organization administrators only).",
+        "operationId": "post_team_v1_teams_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Team",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}": {
+      "delete": {
+        "description": "Delete a team that owns nothing (organization administrators only).",
+        "operationId": "remove_team_v1_teams__team_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Team",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "patch": {
+        "description": "Rename a team or change its description (its administrators, or the organization's).",
+        "operationId": "patch_team_v1_teams__team_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Team",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/candidates": {
+      "get": {
+        "description": "Members of the organization a team administrator can add (not already in the team).",
+        "operationId": "get_candidates_v1_teams__team_id__candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by e-mail or name (substring).",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by e-mail or name (substring).",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Candidates",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/credentials": {
+      "get": {
+        "description": "The team's provider keys (fingerprints only; its administrators).",
+        "operationId": "list_team_credentials_v1_teams__team_id__credentials_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CredentialView"
+                  },
+                  "title": "Response List Team Credentials V1 Teams  Team Id  Credentials Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Team Credentials",
+        "tags": [
+          "Model credentials"
+        ]
+      },
+      "post": {
+        "description": "Add a team key: the team's agents use it before the organization's.",
+        "operationId": "create_team_credential_v1_teams__team_id__credentials_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Team Credential",
+        "tags": [
+          "Model credentials"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/credentials/{credential_id}": {
+      "delete": {
+        "description": "Remove a team key; agents bound to it fail with \"credential withdrawn\".",
+        "operationId": "delete_team_credential_v1_teams__team_id__credentials__credential_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "title": "Credential Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Team Credential V1 Teams  Team Id  Credentials  Credential Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Team Credential",
+        "tags": [
+          "Model credentials"
+        ]
+      },
+      "patch": {
+        "operationId": "update_team_credential_v1_teams__team_id__credentials__credential_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "title": "Credential Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Team Credential",
+        "tags": [
+          "Model credentials"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/credentials/{credential_id}/rotate": {
+      "post": {
+        "operationId": "rotate_team_credential_v1_teams__team_id__credentials__credential_id__rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "title": "Credential Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rotate Team Credential",
+        "tags": [
+          "Model credentials"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/members": {
+      "get": {
+        "description": "Who is in the team, and what it owns (its members and administrators).",
+        "operationId": "get_team_members_v1_teams__team_id__members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMemberList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Team Members",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/members/{user_id}": {
+      "delete": {
+        "description": "Remove someone from the team (its administrators), or leave it (oneself).",
+        "operationId": "delete_team_member_v1_teams__team_id__members__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Team Member",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "put": {
+        "description": "Add a member of the organization to the team, or change their team role.",
+        "operationId": "put_team_member_v1_teams__team_id__members__user_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamMemberBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMemberView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Team Member",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/sandboxes": {
+      "post": {
+        "description": "Offer a sandbox type to the team (its administrators).",
+        "operationId": "create_team_sandbox_v1_teams__team_id__sandboxes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Team Sandbox",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/sandboxes/{sandbox_id}": {
+      "delete": {
+        "operationId": "delete_team_sandbox_v1_teams__team_id__sandboxes__sandbox_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sandbox_id",
+            "required": true,
+            "schema": {
+              "title": "Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Delete Team Sandbox V1 Teams  Team Id  Sandboxes  Sandbox Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Team Sandbox",
+        "tags": [
+          "Sandboxes"
+        ]
+      },
+      "patch": {
+        "operationId": "update_team_sandbox_v1_teams__team_id__sandboxes__sandbox_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sandbox_id",
+            "required": true,
+            "schema": {
+              "title": "Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Team Sandbox",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/settings/{domain}": {
+      "get": {
+        "description": "The team's defaults for a domain, used in the turns of the team's agents (its\nadministrators). A member's own choice still wins; the organization's locks still hold.",
+        "operationId": "get_team_settings_v1_teams__team_id__settings__domain__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "title": "Domain",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamSettingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Team Settings",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "put": {
+        "description": "Replace the team's defaults for a domain (organization defaults only, not a key the\norganization locked).",
+        "operationId": "put_team_settings_v1_teams__team_id__settings__domain__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "title": "Domain",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamSettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamSettingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Team Settings",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/spend-limits": {
+      "get": {
+        "description": "The limits that count the team's spend (the organization's and its own), with what\neach has used (the team's administrators).",
+        "operationId": "list_team_spend_limits_v1_teams__team_id__spend_limits_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SpendLimitView"
+                  },
+                  "title": "Response List Team Spend Limits V1 Teams  Team Id  Spend Limits Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Team Spend Limits",
+        "tags": [
+          "Spend limits"
+        ]
+      },
+      "post": {
+        "description": "Add a limit the team owns, on the team or one of its agents.",
+        "operationId": "create_team_spend_limit_v1_teams__team_id__spend_limits_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpendLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendLimitView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Team Spend Limit",
+        "tags": [
+          "Spend limits"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/spend-limits/{limit_id}": {
+      "delete": {
+        "operationId": "delete_team_spend_limit_v1_teams__team_id__spend_limits__limit_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "limit_id",
+            "required": true,
+            "schema": {
+              "title": "Limit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Team Spend Limit V1 Teams  Team Id  Spend Limits  Limit Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Team Spend Limit",
+        "tags": [
+          "Spend limits"
+        ]
+      },
+      "patch": {
+        "operationId": "update_team_spend_limit_v1_teams__team_id__spend_limits__limit_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "title": "Team Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "limit_id",
+            "required": true,
+            "schema": {
+              "title": "Limit Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpendLimitUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendLimitView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Team Spend Limit",
+        "tags": [
+          "Spend limits"
         ]
       }
     },
