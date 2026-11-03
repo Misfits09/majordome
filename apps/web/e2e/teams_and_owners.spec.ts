@@ -12,7 +12,11 @@ async function expectNoBlockingViolations(page: Page): Promise<void> {
 async function createTeam(page: Page, prefix: string): Promise<{ id: string; name: string }> {
   const name = `${prefix} ${Date.now().toString(36)}`;
   await page.goto("/settings/members");
+  // The server renders a lone Teams tab with no handler yet; the administrator's Members tab
+  // appears once the page is hydrated and knows the role, so a click before it is lost.
+  await expect(page.getByTestId("members-tab-members")).toBeVisible();
   await page.getByTestId("members-tab-teams").click();
+  await expect(page.getByTestId("members-tab-teams")).toHaveAttribute("aria-selected", "true");
   await page.getByTestId("team-new-name").fill(name);
   const created = page.waitForResponse((res) => res.url().endsWith("/v1/teams") && res.request().method() === "POST");
   await page.getByTestId("team-create").click();
@@ -75,7 +79,13 @@ test.describe("settings reorganized by owner", () => {
     await expect(page.getByTestId("owner-filter")).toHaveCount(0);
   });
 
-  test("an administrator creates a team and adds a member to it", async ({ page }) => {
+  test("an administrator creates a team and adds a member to it", async ({ page, request }) => {
+    // Only members of the organization can join a team: on PostgreSQL the teammate's first call
+    // provisions them as one, so adding them below is accepted.
+    const teammate = await request.get("http://localhost:8000/v1/me/access", {
+      headers: { "X-Tenant-User-Id": "teammate_e2e", "X-User-Role": "developer" },
+    });
+    expect(teammate.ok()).toBe(true);
     const team = await createTeam(page, "Platform");
     // Searching the organization needs its member directory (a database); the reply is fixed here.
     await page.route(`**/v1/teams/${team.id}/candidates**`, (route) =>
@@ -446,6 +456,52 @@ test.describe("a team's defaults and sandboxes", () => {
     await panel.getByTestId("team-sandbox-add").click();
     await expect(panel.getByTestId("sandbox-profile")).toHaveCount(0);
     await expect(panel.getByText(/the organization's sandbox settings/).first()).toBeVisible();
+  });
+});
+
+test.describe("move previews", () => {
+  test("moving a sandbox type an organization agent starts in to a team is refused, with the agent named", async ({ page }) => {
+    const team = await createTeam(page, "Move team");
+    const stamp = Date.now().toString(36);
+    const box = await page.request.post("/v1/admin/sandboxes", { data: { name: `Shared box ${stamp}`, image: "registry.example.com/box:1" } });
+    expect(box.status()).toBe(200);
+    const { id: boxId, name: boxName } = (await box.json()) as { id: string; name: string };
+    const agent = await page.request.post("/v1/agents", {
+      data: { id: `persona-mv-${stamp}`, name: `Boxed agent ${stamp}`, role_title: "S", system_prompt: "x", model: "", scope: "org", sandbox_id: boxId },
+    });
+    expect(agent.status()).toBe(200);
+
+    await page.goto("/settings/org/sandboxes?owner=org");
+    const row = page.getByTestId("sandbox-catalogue").getByTestId("sandbox-row").filter({ hasText: boxName });
+    await row.getByTestId("sandbox-move").click();
+    const dialog = page.getByTestId("confirm-dialog");
+    await expect(dialog.getByTestId("confirm-accept")).toBeDisabled();
+    await dialog.getByTestId("move-owner").selectOption(`team:${team.id}`);
+    await expect(dialog.getByTestId("move-problem-breaks")).toContainText(`Boxed agent ${stamp}`);
+    await expect(dialog.getByTestId("move-refused")).toContainText("would break");
+    await expect(dialog.getByTestId("confirm-accept")).toBeDisabled();
+    await dialog.getByTestId("confirm-cancel").click();
+    await page.request.delete(`/v1/agents/persona-mv-${stamp}`);
+    await page.request.delete(`/v1/admin/sandboxes/${boxId}`);
+  });
+
+  test("an organization key moves to a team after its preview", async ({ page }) => {
+    const team = await createTeam(page, "Key move team");
+    const key = await page.request.post("/v1/admin/credentials", {
+      data: { provider: "anthropic", api_key: "sk-ant-move-0123456789", label: `Movable key ${Date.now().toString(36)}` },
+    });
+    expect(key.status()).toBe(200);
+    const { id, label } = (await key.json()) as { id: string; label: string };
+    await page.goto("/settings/org/models?owner=org");
+    await page.getByTestId(`credential-move-${id}`).click();
+    const dialog = page.getByTestId("confirm-dialog");
+    await dialog.getByTestId("move-owner").selectOption(`team:${team.id}`);
+    await expect(dialog.getByTestId("move-audience")).toContainText(`the members of the team ${team.name}`);
+    const moved = page.waitForResponse((res) => res.url().endsWith(`/v1/credentials/${id}/move`));
+    await dialog.getByTestId("confirm-accept").click();
+    expect((await moved).status()).toBe(200);
+    await page.goto(`/settings/org/models?owner=team:${team.id}`);
+    await expect(page.getByTestId(`credentials-panel-team-${team.id}`).getByText(label)).toBeVisible();
   });
 });
 
