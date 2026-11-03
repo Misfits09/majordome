@@ -117,6 +117,8 @@ async def record_answer(ctx: TurnContext) -> str:
         if not isinstance(record.metadata, dict):
             record.metadata = {}
         record.metadata["active_context"] = {
+            # The model the turn ran on: its window, not the session's selection, bounds the figure.
+            "model": ctx.effective_model,
             "tokens": ctx_stats["context_tokens"],
             "limit": ctx_stats["context_limit"],
             "model_limit": ctx_stats["context_model_limit"],
