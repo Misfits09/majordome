@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.9.1] - 2026-11-10
+
+### Added
+
+### Changed
+
+### Fixed
+- `slack`: a running turn is no longer stopped and re-run ("Stopped: the request was edited") when Slack updates its request without changing the text: a link unfurled, a reply in its thread, file metadata. Only a new text counts as an edit.
+
+### Security
+
 ## [0.9.0] - 2026-11-09
 
 ### Added
