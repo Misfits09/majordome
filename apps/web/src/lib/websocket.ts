@@ -1,3 +1,4 @@
+import type { HarnessQuota } from "./harness";
 import { useMissionStore } from "./store";
 import { formatEventTime } from "./store/helpers";
 import {
@@ -679,6 +680,9 @@ export class MissionWebSocket {
         if (rawStatus === "running") {
           store.setActiveWait(null);
           store.setIsExecuting(true);
+          if (typeof payload.runtime === "string" && payload.runtime !== store.harnessStatus?.kind) {
+            store.setHarnessStatus({ kind: payload.runtime, quota: null });
+          }
           if (typeof payload.model === "string") {
             store.setTurnBinding({ agentName: payload.agent_name || "", model: payload.model });
           }
@@ -770,10 +774,29 @@ export class MissionWebSocket {
             message: errText,
             kind: payload.error_kind || "internal",
             prompt: lastPrompt,
+            resetsAt: typeof payload.resets_at === "number" ? payload.resets_at : null,
             ...(this.pendingRefusal ?? {}),
           },
         });
         this.pendingRefusal = null;
+        break;
+      }
+
+      case "harness_status": {
+        // An external harness reported what its plan has left, or its context use.
+        const kind = String(payload.kind ?? "");
+        if (payload.quota && typeof payload.quota === "object") {
+          const previous = store.harnessStatus?.kind === kind ? store.harnessStatus.quota : null;
+          const quota = payload.quota as HarnessQuota;
+          store.setHarnessStatus({
+            kind,
+            quota: { ...(previous ?? {}), ...quota, windows: { ...(previous?.windows ?? {}), ...(quota.windows ?? {}) } },
+          });
+        }
+        const context = payload.context as { total_tokens?: number; max_tokens?: number } | undefined;
+        if (context && typeof context.total_tokens === "number" && typeof context.max_tokens === "number" && context.max_tokens > 0) {
+          store.setContextUsage(context.total_tokens, context.max_tokens, { source: kind || "harness" });
+        }
         break;
       }
 

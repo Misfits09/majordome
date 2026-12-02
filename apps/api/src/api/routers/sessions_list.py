@@ -12,7 +12,7 @@ without a reload.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -26,6 +26,7 @@ from api.services.session_updates import publish_session_update
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.session import (
     SessionCursor,
+    SessionListView,
     SessionStoreProtocol,
     decode_session_cursor,
 )
@@ -99,6 +100,16 @@ async def list_sessions(
             "`organization`: every session of the organization (administrators only)."
         ),
     ),
+    view: Annotated[
+        SessionListView,
+        Query(
+            description=(
+                "Within `mine`: `personal` the caller's own sessions (not their team or "
+                "organization missions' runs), `team` the other sessions of the caller's teams, "
+                "`shared` everything else shared with them or the organization, `all` every one."
+            ),
+        ),
+    ] = "all",
     limit: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     cursor: str | None = Query(None, description="Opaque keyset cursor from X-Next-Cursor"),
     archived: bool = Query(False, description="Include archived sessions"),
@@ -127,6 +138,7 @@ async def list_sessions(
         tenant_org_id=req_org,
         visible_to_user_id=None if scope == "organization" else req_user,
         visible_to_teams=sorted(caller_teams(req_user)),
+        view=view,
         include_archived=archived,
         query=q,
         limit=limit,

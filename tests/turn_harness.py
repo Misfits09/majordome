@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_core.harness.engine import HarnessEngine
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.summarizer import FLATTENED_SUMMARY_SYSTEM
 from agent_core.tools.registry import ToolRegistry
@@ -239,6 +240,8 @@ async def run_turn(
     author: str | None = None,
     model: ScriptedModel | None = None,
     tools: Callable[[ToolRegistry, InMemorySessionStore], None] | None = None,
+    harness: bool = False,
+    on_orchestrator: Callable[[AsyncReActOrchestrator], None] | None = None,
 ) -> TurnOutcome:
     """Run a web-cockpit style turn for ``org`` and return what happened.
 
@@ -266,6 +269,10 @@ async def run_turn(
         transcript_store=transcript_store or InMemoryTranscriptStore(),
         compaction_store=compaction_store or InMemoryCompactionStore(),
     )
+    if harness:
+        orchestrator.harness = HarnessEngine(registry, orchestrator.dispatcher.run_guarded)
+    if on_orchestrator is not None:
+        on_orchestrator(orchestrator)
     token = current_tenant_org_id.set(org)
     try:
         # A second turn on the same store continues the session instead of starting it over.

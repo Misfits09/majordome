@@ -15,6 +15,8 @@ This package implements the `SandboxDriverProtocol` defined in `specifications/i
 - **Node Autoscaling & Eviction Lifecycle:** Solves unmanaged naked pod lifecycle constraints. Injects `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` and `karpenter.sh/do-not-disrupt: "false"` when idle so nodepool downscaling and upgrades are not blocked. Dynamically toggles eviction protection during active command executions, and recovers evicted pods automatically via PVC-backed hibernation.
 - **Command Execution & Streaming:** Runs commands inside containers or pods with stdout/stderr chunk streaming, timeout enforcement, and exit code capture via Docker Engine or Kubernetes Exec WebSocket API.
 - **Atomic Filesystem Operations:** Direct read, write, directory listing, and diff patching inside workspace directories.
+- **Long-lived processes (`open_process`, `process.py`):** a process with stdin open and no TTY (the external-harness supervisor), over the demultiplexed Docker exec socket or the Kubernetes exec WebSocket; the fake driver runs a local subprocess (with `mirror_root`, written files are mirrored to disk for it).
+- **Harness tools:** with `WorkspaceSpec.harness_tools`, the tools image is mounted read-only at `/opt/rocket-harness` (Docker: one volume per host and image; Kubernetes: an init container and an `emptyDir`).
 
 ## Installation
 

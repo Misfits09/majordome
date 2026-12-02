@@ -356,6 +356,8 @@ export interface TurnErrorInfo {
   limit?: BudgetBlockedInfo;
   /** The agent the person may not use (`agent_access_denied`). */
   agent?: { id: string; name: string };
+  /** When the limit that stopped an external harness resets (`harness_limit`), epoch seconds. */
+  resetsAt?: number | null;
 }
 
 export interface BudgetBlockedInfo {
@@ -668,6 +670,24 @@ export interface AgentPersonaConfig {
   reads_agent_sessions?: boolean;
   /** Propose changes to its instructions and skills, for a person to approve. */
   proposes_changes?: boolean;
+  /** Run the agent's turns through an external harness (Claude Code, Codex); null: the platform's loop. */
+  harness?: HarnessSpec | null;
+}
+
+export type HarnessKind = "claude_code" | "codex";
+export type HarnessAuth = "subscription" | "api_key" | "subscription_then_api_key";
+export type HarnessHost = "sandbox" | "runner" | "runner_then_sandbox";
+
+/** How an agent runs through an external harness CLI. */
+export interface HarnessSpec {
+  kind: HarnessKind;
+  auth: HarnessAuth;
+  host: HarnessHost;
+  /** An alias (sonnet) or a model id; empty: the CLI's default. */
+  model: string;
+  reasoning_effort?: string | null;
+  /** When the harness cannot run: refuse the turn, or run the platform's own loop. */
+  fallback: "refuse" | "native";
 }
 
 export interface CredentialBinding {

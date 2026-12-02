@@ -6,10 +6,12 @@ from dataclasses import replace
 
 from specifications.interfaces.session import (
     SessionCursor,
+    SessionListView,
     SessionPage,
     SessionRecord,
     SessionStoreProtocol,
     encode_session_cursor,
+    session_list_view,
     shared_teams_of,
 )
 
@@ -95,6 +97,7 @@ class InMemorySessionStore(SessionStoreProtocol):
         limit: int = 50,
         cursor: SessionCursor | None = None,
         visible_to_teams: Sequence[str] = (),
+        view: SessionListView = "all",
     ) -> SessionPage:
         """List one keyset page, newest ``(updated_at, session_id)`` first.
 
@@ -109,6 +112,15 @@ class InMemorySessionStore(SessionStoreProtocol):
             matching = [
                 s for s in matching if _is_visible_to(s, visible_to_user_id, visible_to_teams)
             ]
+            if view != "all":
+                matching = [
+                    s
+                    for s in matching
+                    if session_list_view(
+                        s.tenant_user_id, s.metadata, visible_to_user_id, visible_to_teams
+                    )
+                    == view
+                ]
         if not include_archived:
             matching = [s for s in matching if not s.is_archived]
         if query:

@@ -2,12 +2,16 @@
 
 import { renameSession, threadBindingOf } from "../../lib/channels";
 import { ChannelIcon } from "../ChannelIcon";
+import { HarnessTag } from "../HarnessIcon";
+import { sessionHarnesses } from "../../lib/harness";
+import type { HarnessKind } from "../../types/mission";
 import { useShallow } from "zustand/react/shallow";
 import React, { useCallback, useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMissionStore } from "../../lib/store";
 import { SessionData } from "../../types/mission";
+import type { SessionsView } from "../../lib/store/types";
 import { RocketChatIcon } from "../RocketChatLogo";
 import { OrgSwitcher } from "../OrgSwitcher";
 import { ThemeToggle } from "../Theme/ThemeToggle";
@@ -27,6 +31,7 @@ import {
   CalendarClock,
   Brain,
   History,
+  Building2,
   Users,
   Loader2,
   Search,
@@ -59,17 +64,19 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
     loadMoreSessions,
     sessionsNextCursor,
     sessionsScope,
+    sessionsView,
     isLoadingSessions,
     setIsMemoryInspectorOpen,
     setIsTurnInspectorOpen,
   } = useMissionStore(
-    useShallow((state) => ({ session: state.session, sessions: state.sessions, initDraftSession: state.initDraftSession, deleteSession: state.deleteSession, resetAllSessions: state.resetAllSessions, isLeftSidebarOpen: state.isLeftSidebarOpen, setIsLeftSidebarOpen: state.setIsLeftSidebarOpen, setSessionFlags: state.setSessionFlags, fetchSessions: state.fetchSessions, loadMoreSessions: state.loadMoreSessions, sessionsNextCursor: state.sessionsNextCursor, sessionsScope: state.sessionsScope, isLoadingSessions: state.isLoadingSessions, setIsMemoryInspectorOpen: state.setIsMemoryInspectorOpen, setIsTurnInspectorOpen: state.setIsTurnInspectorOpen }))
+    useShallow((state) => ({ session: state.session, sessions: state.sessions, initDraftSession: state.initDraftSession, deleteSession: state.deleteSession, resetAllSessions: state.resetAllSessions, isLeftSidebarOpen: state.isLeftSidebarOpen, setIsLeftSidebarOpen: state.setIsLeftSidebarOpen, setSessionFlags: state.setSessionFlags, fetchSessions: state.fetchSessions, loadMoreSessions: state.loadMoreSessions, sessionsNextCursor: state.sessionsNextCursor, sessionsScope: state.sessionsScope, sessionsView: state.sessionsView, isLoadingSessions: state.isLoadingSessions, setIsMemoryInspectorOpen: state.setIsMemoryInspectorOpen, setIsTurnInspectorOpen: state.setIsTurnInspectorOpen }))
   );
 
   const router = useRouter();
   const [showArchived, setShowArchived] = useState(false);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "shared" | "slack">("all");
+  // Slack narrows the loaded list in the browser; the other views are listed by the server.
+  const [slackOnly, setSlackOnly] = useState(false);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const updateSessionTitle = useMissionStore((state) => state.updateSessionTitle);
@@ -87,6 +94,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
   const roles = (authSession?.user as unknown as { roles?: string[] })?.roles || [];
   const isAdmin = !authSession || roles.includes("admin") || roles.includes("owner");
   const showingOrganization = sessionsScope === "organization";
+  // The view a chip shows as pressed: none while the whole organization is listed.
+  const viewing: SessionsView | null = showingOrganization || slackOnly ? null : sessionsView;
 
   const handleCreateNewSession = useCallback(() => {
     if (typeof window !== "undefined" && window.innerWidth < 768) {
@@ -155,7 +164,20 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
   };
 
   const handleToggleOrganizationView = async () => {
+    setSlackOnly(false);
     await fetchSessions(showArchived, showingOrganization ? "mine" : "organization");
+  };
+
+  // Mine is the default; Team and Shared are one click away, and a second click comes back.
+  const showView = async (view: SessionsView) => {
+    setSlackOnly(false);
+    await fetchSessions(showArchived, "mine", view);
+  };
+  const toggleView = (view: SessionsView) => void showView(viewing === view ? "personal" : view);
+  const toggleSlack = async () => {
+    const next = !slackOnly;
+    await fetchSessions(showArchived, "mine", next ? "all" : "personal");
+    setSlackOnly(next);
   };
 
   const handleClearOwnSessions = async () => {
@@ -185,7 +207,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
     // Archived sessions are listed only in their own view, and leave the default one the moment
     // they are archived instead of waiting for the next fetch.
     .filter((s) => Boolean(s.is_archived) === showArchived)
-    .filter((s) => (filter === "shared" ? Boolean(s.is_shared) : filter === "slack" ? isSlackSession(s) : true))
+    .filter((s) => (slackOnly ? isSlackSession(s) : true))
     .filter((s) => {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean);
       const haystack = `${s.title ?? ""} ${s.git_repo ?? ""}`.toLowerCase();
@@ -308,21 +330,41 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
             </div>
 
             <div className="flex items-center gap-1.5" role="group" aria-label="Filter conversations">
-              <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")} className={chip(filter === "all")}>All</button>
+              <button
+                type="button"
+                data-testid="sessions-view-personal"
+                aria-pressed={viewing === "personal"}
+                title="Mine: the conversations you started"
+                onClick={() => void showView("personal")}
+                className={chip(viewing === "personal")}
+              >
+                Mine
+              </button>
+              <IconButton
+                label="Team"
+                title="Team: your teams' conversations, such as their missions' runs"
+                data-testid="sessions-view-team"
+                pressed={viewing === "team"}
+                onClick={() => toggleView("team")}
+                className="h-7 w-7"
+              >
+                <Users className="h-3.5 w-3.5" />
+              </IconButton>
               <IconButton
                 label="Shared"
-                title="Shared: conversations shared with you, or that you shared"
-                pressed={filter === "shared"}
-                onClick={() => setFilter(filter === "shared" ? "all" : "shared")}
+                title="Shared: other people's conversations shared with you or the organization"
+                data-testid="sessions-view-shared"
+                pressed={viewing === "shared"}
+                onClick={() => toggleView("shared")}
                 className="h-7 w-7"
               >
                 <Share2 className="h-3.5 w-3.5" />
               </IconButton>
               <IconButton
                 label="Slack"
-                title="Slack: conversations started from Slack"
-                pressed={filter === "slack"}
-                onClick={() => setFilter(filter === "slack" ? "all" : "slack")}
+                title="Slack: every conversation started from Slack"
+                pressed={slackOnly}
+                onClick={() => void toggleSlack()}
                 className="h-7 w-7"
               >
                 <Slack className="h-3.5 w-3.5" />
@@ -346,7 +388,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
                   onClick={handleToggleOrganizationView}
                   className="h-7 w-7"
                 >
-                  <Users className="h-3.5 w-3.5" />
+                  <Building2 className="h-3.5 w-3.5" />
                 </IconButton>
               )}
             </div>
@@ -368,7 +410,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
               </div>
             ) : groups.length === 0 ? (
               <p className="px-3 py-6 text-center text-xs text-neutral-500">
-                {showArchived ? "No archived conversations." : query || filter !== "all" ? "No conversation matches." : "No conversations yet. Start one above."}
+                {showArchived ? "No archived conversations." : query || viewing !== "personal" ? "No conversation matches." : "No conversations yet. Start one above."}
               </p>
             ) : null}
             {groups.map((group) => (
@@ -527,6 +569,9 @@ interface SessionRowProps {
 const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner, onOpen, onFlag, onDelete, onMenu, renaming, onRenamed }) => {
   const fallbackTitle = s.session_id.startsWith("session_") ? `Chat ${s.session_id.slice(8, 16)}` : `Chat ${s.session_id.slice(0, 8)}`;
   const binding = threadBindingOf(s);
+  const agentId = typeof s.metadata?.agent_id === "string" ? s.metadata.agent_id : "";
+  const agentHarness = useMissionStore((state) => state.availableAgents.find((a) => a.id === agentId)?.harness ?? null);
+  const harnesses = sessionHarnesses(s.metadata, agentHarness);
   const forkedFrom = s.forked_from ?? (s.metadata?.forked_from as { session_id?: string } | undefined);
   const repo = (s.git_repo ?? "").split("/").pop();
   const detail = [repo, ago(s)].filter(Boolean).join(" · ");
@@ -587,6 +632,15 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
                 )}
               </span>
             )}
+            {harnesses.map((kind) => (
+              <HarnessTag
+                key={kind}
+                spec={agentHarness?.kind === kind ? agentHarness : { kind: kind as HarnessKind }}
+                label="none"
+                testId="session-harness"
+                className="mr-1.5 text-neutral-600 dark:text-neutral-300"
+              />
+            ))}
             {renaming ? (
               <input
                 autoFocus

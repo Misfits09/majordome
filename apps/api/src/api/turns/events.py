@@ -199,6 +199,8 @@ class TurnEventHandlers:
             "context_compacted": self._context_compacted,
             "post_failure_synthesis": self._post_failure_synthesis,
             "user_steer": self._user_steer,
+            "harness_quota": self._harness_status("quota"),
+            "harness_context": self._harness_status("context"),
             "steering_untaken": self._steering_untaken,
         }
 
@@ -618,6 +620,10 @@ class TurnEventHandlers:
         if event.payload.get("status") == "error":
             self.ctx.state.orchestrator_error = str(event.payload.get("error") or "The turn failed")
             self.ctx.state.orchestrator_refusal = refusal
+            if kind := event.payload.get("error_kind"):
+                self.ctx.state.orchestrator_error_kind = str(kind)
+            if resets := event.payload.get("resets_at"):
+                self.ctx.state.orchestrator_resets_at = int(resets)
         if event.payload.get("status") == "waiting":
             self.ctx.state.is_waiting = True
         await self._publish(EventType.STATUS_CHANGED, event.payload)
@@ -667,6 +673,19 @@ class TurnEventHandlers:
                 "author_user_id": author,
             },
         )
+
+    def _harness_status(self, field: str) -> Handler:
+        """An external harness's quota or context breakdown: kept on the trace and shown live."""
+
+        async def publish(event: AgentEvent) -> None:
+            spec = self.ctx.binding.policy.harness
+            self.ctx.trace.record_harness(field, event.payload)
+            await self._publish(
+                EventType.HARNESS_STATUS,
+                {"kind": spec.kind if spec is not None else "", field: event.payload},
+            )
+
+        return publish
 
     async def _steering_untaken(self, event: AgentEvent) -> None:
         """Messages that arrived as the turn ended: the runner starts them as the next turns

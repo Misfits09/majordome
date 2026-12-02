@@ -1,4 +1,5 @@
 import type { SessionData } from "../types/mission";
+import { timeAgo } from "./relative-time";
 
 export type SessionStatus = "needs_you" | "working" | "waiting" | "failed" | "idle";
 
@@ -47,12 +48,7 @@ export function groupOf(session: SessionData, now: number = Date.now()): GroupNa
 /** "5 min ago", "3 h ago", "2 d ago": enough to tell recent work apart in a list. */
 export function ago(session: SessionData, now: number = Date.now()): string {
   const time = timeOf(session);
-  if (time === null) return "";
-  const minutes = Math.max(0, Math.round((now - time) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
-  return `${Math.round(minutes / (60 * 24))} d ago`;
+  return time === null ? "" : timeAgo(time, now);
 }
 
 export function groupSessions(sessions: SessionData[], now: number = Date.now()): { name: GroupName; sessions: SessionData[] }[] {

@@ -132,7 +132,108 @@ ROLES = ("owner", "admin", "member", "viewer")
 # Read by the cockpit, which alerts the member; the API only stores the choice.
 _TURN_ATTENTION = "apps/web/src/lib/turn-attention.ts"
 
+_HARNESS_ADMISSION = "apps/api/src/api/services/harness/admission.py"
+_HARNESS_CREDENTIALS = "apps/api/src/api/services/harness/credentials.py"
+
 _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
+    "harness": (
+        _spec(
+            "blocked_kinds",
+            "list",
+            [],
+            "org",
+            _HARNESS_ADMISSION,
+            "External harnesses agents may not run through in this organization: claude_code "
+            "(Claude Code), codex (Codex). Every other harness is available; an agent whose "
+            "harness is blocked is refused, and the agent editor greys it out.",
+            label="Blocked harnesses",
+        ),
+        _spec(
+            "hosts",
+            "list",
+            ["sandbox", "runner"],
+            "org",
+            _HARNESS_ADMISSION,
+            "Where harness CLIs may run: sandbox (the session's sandbox) and runner (a member's "
+            "own machine or VM, connected with a runner token).",
+            label="Allowed hosts",
+        ),
+        _spec(
+            "allow_subscriptions",
+            "bool",
+            False,
+            "org",
+            _HARNESS_CREDENTIALS,
+            "Let members connect their own Claude or ChatGPT subscription and use it for their own "
+            "requests. Each member accepts that their plan's terms apply to their use (personal or "
+            "work). In sandboxes this also needs the operator's switch.",
+            label="Allow members' subscriptions",
+        ),
+        _spec(
+            "subscriptions_in_sandboxes",
+            "bool",
+            False,
+            "instance",
+            _HARNESS_ADMISSION,
+            "Whether a member's subscription may run in this deployment's sandboxes (otherwise only "
+            "on the member's own runner). Anthropic's terms allow a person to run the official Claude "
+            "Code with their own subscription; check that this deployment's use fits them.",
+            env=("ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES",),
+        ),
+        _spec(
+            "disabled_kinds",
+            "list",
+            [],
+            "instance",
+            _HARNESS_ADMISSION,
+            "Harnesses the operator switched off for every organization (for example after a "
+            "vendor changes its terms): claude_code, codex.",
+            env=("ROCKET_HARNESS_DISABLED_KINDS",),
+        ),
+        _spec(
+            "org_keys",
+            "bool",
+            False,
+            "org",
+            _HARNESS_CREDENTIALS,
+            "Let the organization's and teams' provider keys pay for harness turns on API-key "
+            "agents. The key reaches the CLI on a file descriptor, never in the environment the "
+            "agent's commands see.",
+            label="Organization keys pay for harness turns",
+        ),
+        _spec(
+            "max_concurrent_turns_per_member",
+            "int",
+            2,
+            "org",
+            _HARNESS_ADMISSION,
+            "Harness turns one member may run at once (a subscription serves one person's pace).",
+            minimum=1,
+            maximum=20,
+            ceiling=True,
+        ),
+        _spec(
+            "api_key_fallback",
+            "bool",
+            False,
+            "member",
+            _HARNESS_CREDENTIALS,
+            "When my subscription's limit is reached, run the turn on my own API key instead (on "
+            "agents that allow it).",
+            label="Fall back to my API key",
+        ),
+        _spec(
+            "runner_native_allowed",
+            "bool",
+            False,
+            "org",
+            "apps/api/src/api/services/harness/runners.py",
+            "Let runners run jobs directly on the member's machine instead of in a local container. "
+            "Without a container, an agent's commands run with the member's own permissions.",
+            label="Allow runners without a container",
+            advanced=True,
+        ),
+    ),
     "general": (
         _spec(
             "company_name",

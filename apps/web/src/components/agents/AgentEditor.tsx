@@ -9,6 +9,7 @@ import { fromMarkdown, toMarkdown, type AgentDraft } from "./draft";
 import type { AgentRegistries } from "./useAgentRegistries";
 import { IdentitySection } from "./sections/IdentitySection";
 import { ModelSection } from "./sections/ModelSection";
+import { RuntimeSection } from "./sections/RuntimeSection";
 import { ToolsSection } from "./sections/ToolsSection";
 import { SandboxSection } from "./sections/SandboxSection";
 import { AccessSection } from "./sections/AccessSection";
@@ -18,6 +19,7 @@ import { TestRunButton } from "./TestRunButton";
 const SECTIONS = [
   { key: "identity", label: "Identity & prompt", Component: IdentitySection },
   { key: "model", label: "Model & credentials", Component: ModelSection },
+  { key: "runtime", label: "Runtime", Component: RuntimeSection, agentOnly: true },
   { key: "tools", label: "Tools & knowledge", Component: ToolsSection },
   { key: "sandbox", label: "Sandbox", Component: SandboxSection, agentOnly: true },
   { key: "access", label: "Access", Component: AccessSection, sharedAgentOnly: true },

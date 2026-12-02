@@ -23,7 +23,7 @@ from api.services.mcp_runtime import McpToolProvider
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.redaction import Redactor
 from api.services.turn_trace import TurnTraceAccumulator
-from specifications.interfaces.agent import AgentBinding, TurnOverlay
+from specifications.interfaces.agent import AgentBinding, SystemPrompt, TurnOverlay
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import CallRefusal
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -97,6 +97,12 @@ class TurnState:
     # The question the turn is paused on, until the next event shows it was answered.
     open_decision: dict[str, Any] | None = None
     orchestrator_error: str | None = None
+    # What kind of failure the orchestrator reported, when it named one (an external harness's
+    # ``harness_limit``...), and when a limit it hit resets.
+    orchestrator_error_kind: str | None = None
+    orchestrator_resets_at: int | None = None
+    # The turn's system prompt, as built (an external harness sends its parts its own way).
+    system_prompt: SystemPrompt | None = None
     # The platform's refusal behind ``orchestrator_error`` (a spend limit, a withdrawn key).
     orchestrator_refusal: CallRefusal | None = None
     # What the orchestrator said the turn answers with; None when it ended without one (an

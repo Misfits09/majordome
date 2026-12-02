@@ -6,6 +6,7 @@ from agent_core.guidance import MAX_GUIDANCE_CHARS
 from pydantic import BaseModel, Field, model_validator
 
 from specifications.interfaces.agent import DEFAULT_SUBAGENT_COST_USD, DEFAULT_SUBAGENT_INHERIT
+from specifications.interfaces.harness import harness_spec_problem
 
 SubagentInherit = Literal["agents_md", "memory", "checklist", "skills"]
 
@@ -15,6 +16,38 @@ class CredentialBindingModel(BaseModel):
 
     provider: str = Field(..., min_length=1, max_length=50)
     credential_id: str = Field(..., min_length=1, max_length=64)
+
+
+class HarnessSpecModel(BaseModel):
+    """How an agent runs through an external harness CLI (``HarnessSpec``)."""
+
+    kind: Literal["claude_code", "codex"] = Field(..., description="The CLI: Claude Code or Codex")
+    auth: Literal["subscription", "api_key", "subscription_then_api_key"] = Field(
+        default="subscription",
+        description=(
+            "Who pays: the requester's own subscription, an API key, or the subscription then "
+            "the requester's API key once its limit is reached"
+        ),
+    )
+    host: Literal["sandbox", "runner", "runner_then_sandbox"] = Field(
+        default="sandbox",
+        description="Where the CLI runs: the session's sandbox, the requester's runner, or the runner when it is online",
+    )
+    model: str = Field(
+        default="", max_length=120, description="Model alias or id; empty: the CLI's default"
+    )
+    reasoning_effort: str | None = Field(default=None, description="The CLI's reasoning effort")
+    fallback: Literal["refuse", "native"] = Field(
+        default="refuse",
+        description="When the harness cannot run (no subscription, runner offline): refuse, or run the native loop",
+    )
+
+    @model_validator(mode="after")
+    def _valid(self) -> "HarnessSpecModel":
+        problem = harness_spec_problem(self.model_dump())
+        if problem is not None:
+            raise ValueError(problem)
+        return self
 
 
 class AgentPersonaModel(BaseModel):
@@ -118,6 +151,13 @@ class AgentPersonaModel(BaseModel):
         description=(
             "Let the agent propose changes to its own instructions and skills; a person who "
             "administers the agent or skill approves, edits or rejects each proposal"
+        ),
+    )
+    harness: HarnessSpecModel | None = Field(
+        default=None,
+        description=(
+            "Run the agent's turns through an external harness (the Claude Code or Codex CLI) "
+            "instead of the platform's loop; empty: the platform's loop"
         ),
     )
 

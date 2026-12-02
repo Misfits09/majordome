@@ -69,6 +69,10 @@ class StatusPayload(TypedDict):
     context_tier3_tokens: NotRequired[int]
     # On the closing status of a completed or waiting turn: what its model calls cost.
     cost_usd: NotRequired[float]
+    # The external harness running the turn (``claude_code``, ``codex``); absent: the native loop.
+    runtime: NotRequired[str]
+    # On a failed turn whose limit resets later (a subscription's window): when, epoch seconds.
+    resets_at: NotRequired[int]
 
 
 class ToolStartedPayload(TypedDict):
@@ -252,7 +256,36 @@ class PostFailureSynthesisPayload(TypedDict):
 
 # What ended a turn, for the client's way out: retry, another model, the settings to fix, or
 # (``access``) another agent.
-TurnErrorKind = Literal["provider", "budget", "sandbox", "model", "access", "internal"]
+TurnErrorKind = Literal[
+    "provider",
+    "budget",
+    "sandbox",
+    "model",
+    "access",
+    "internal",
+    # External harnesses: no usable sign-in or key, the CLI or runner could not run, a
+    # subscription's limit (with ``resets_at``), a model the organization does not allow.
+    "harness_auth",
+    "harness_unavailable",
+    "harness_limit",
+    "model_not_allowed",
+]
+
+
+class HarnessQuotaWindowPayload(TypedDict, total=False):
+    utilization: float
+    resets_at: int
+    status: str
+
+
+class HarnessStatusPayload(TypedDict):
+    """What an external harness reported during a turn: its plan's quota, or its context use."""
+
+    kind: str
+    # ``{"plan", "windows": {name: window}, "overage", "expires_at", "as_of"}``.
+    quota: NotRequired[dict[str, Any]]
+    # ``{"total_tokens", "max_tokens", "percentage", "categories": [{"name", "tokens", "kind"}]}``.
+    context: NotRequired[dict[str, Any]]
 
 
 class SpendLimitPayload(TypedDict):
@@ -321,6 +354,8 @@ class ErrorPayload(TypedDict):
     error: str
     # One of ``TurnErrorKind``.
     error_kind: NotRequired[str]
+    # When the limit behind ``harness_limit`` resets, epoch seconds.
+    resets_at: NotRequired[int]
 
 
 class ProcessPayload(TypedDict):
@@ -359,8 +394,12 @@ class ContextCompactedPayload(TypedDict):
     tokens_after: int
     compacted_messages_count: int
     summary: NotRequired[str | None]
-    # "model", "model_retry" or "digest" (rebuilt from the tool history), see session_compactions.
+    # "model", "model_retry" or "digest" (rebuilt from the tool history), see session_compactions;
+    # "harness" when an external harness compacted its own context.
     summary_status: NotRequired[str]
+    # The external harness that compacted (``claude_code``, ``codex``) and why ("auto", "manual").
+    by: NotRequired[str]
+    trigger: NotRequired[str]
 
 
 class GoalUpdatedPayload(TypedDict):
@@ -459,5 +498,6 @@ PAYLOAD_TYPES: dict[EventType, Any] = {
     EventType.AGENT_ACCESS_DENIED: AgentAccessDeniedPayload,
     EventType.PLAN_DECIDED: PlanDecidedPayload,
     EventType.GIT_PUBLISHED: GitPublishedPayload,
+    EventType.HARNESS_STATUS: HarnessStatusPayload,
     EventType.ERROR: ErrorPayload,
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { MissionBanner, ThreadBanner } from "./ThreadBanner";
+import { HarnessBanner, MissionBanner, ThreadBanner } from "./ThreadBanner";
 import React, { useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { PanelGroup, Panel, PanelResizeHandle } from "react-resizable-panels";
@@ -223,6 +223,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
       <FlightTelemetryHeader />
       {!isDraft && <ConnectionBanner key={activeSessionId} />}
       {!isDraft && <ThreadBanner />}
+      {!isDraft && <HarnessBanner />}
       {!isDraft && <MissionBanner />}
 
       {/* Main Cockpit Layout with Collapsible Session Sidebar */}

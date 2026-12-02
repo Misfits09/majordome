@@ -37,6 +37,10 @@ EXEMPT_PREFIXES = (
     # A preview link is its own capability (a signed token in the path): the sandboxed iframe
     # that loads it has an opaque origin and sends no cookies.
     "/v1/preview/",
+    # A runner authenticates its WebSocket with its own token (first message); its package is
+    # public (it holds no secret).
+    "/v1/runners/connect",
+    "/v1/runners/package",
     # The git gateway authenticates sandbox git with the session's gateway capability header.
     "/v1/git/",
     # Read by an MCP server's authorization server when our client ID is this document's URL.

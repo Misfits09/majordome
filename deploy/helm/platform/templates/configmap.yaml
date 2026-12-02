@@ -71,6 +71,14 @@ data:
   ROCKET_DEFAULT_SANDBOX_IMAGE: {{ . | quote }}
   {{- end }}
   K8S_SANDBOX_NAMESPACE: {{ .Values.sandbox.namespace | default "agent-sandboxes" | quote }}
+  {{- with .Values.harness }}
+  {{- with .toolsImage }}
+  ROCKET_HARNESS_TOOLS_IMAGE: {{ . | quote }}
+  {{- end }}
+  ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES: {{ .subscriptionsInSandboxes | default false | quote }}
+  ROCKET_HARNESS_DISABLED_KINDS: {{ join "," (.disabledKinds | default list) | quote }}
+  ROCKET_HARNESS_IDLE_SECONDS: {{ .idleSeconds | default 600 | quote }}
+  {{- end }}
   # Sandboxes clone and fetch through the API's read-only git gateway (they hold no GitHub
   # credential); restricted sandboxes are given a NetworkPolicy rule for these pods and port.
   ROCKET_GIT_GATEWAY_URL: {{ printf "http://%s-backend.%s.svc:%v" (include "rocket-chat.fullname" .) .Release.Namespace (.Values.backend.service.port | default 8000) | quote }}

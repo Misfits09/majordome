@@ -44,6 +44,7 @@ from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
 from api.routers.gitlab_credentials import router as gitlab_credentials_router
 from api.routers.goals import router as goals_router
+from api.routers.harness import router as harness_router
 from api.routers.knowledge import router as knowledge_router
 from api.routers.mcp_oauth import router as mcp_oauth_router
 from api.routers.mcp_servers import router as mcp_servers_router
@@ -139,6 +140,9 @@ async def _shut_down(
 
     await background.wait_for_running_turns(drain_wait_seconds())
     await background.stop()
+    if core.orchestrator.harness is not None:
+        # The warm CLIs end with the process; their sessions resume their threads next turn.
+        await core.orchestrator.harness.shutdown()
     if core.shared_bus is not None:
         await core.shared_bus.close()
     await _cleanup_warm_pool(core.sandbox_driver)
@@ -181,7 +185,7 @@ async def _cleanup_warm_pool(driver: SandboxDriverProtocol) -> None:
 app = FastAPI(
     title="Rocket Chat Control Plane",
     description="FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    version="0.11.2",
+    version="0.12.0",
     lifespan=lifespan,
 )
 sandbox_mcp_app = sandbox_mcp_http_app(app.state)
@@ -293,6 +297,7 @@ async def _provision_identity_if_enabled(request: Request, org_id: str, user_id:
 
 
 app.include_router(admin_audit_router)
+app.include_router(harness_router)
 app.include_router(admin_users_router)
 app.include_router(organizations_router)
 app.include_router(teams_router)

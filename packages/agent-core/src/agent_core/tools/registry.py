@@ -523,6 +523,11 @@ class ToolRegistry:
         except Exception as err:
             logger.debug("Skipping automatic checkpoint for %s: %s", session_id, err)
 
+    async def checkpoint_turn(self) -> None:
+        """Snapshot every repository before the turn changes anything (an external harness's
+        edits happen outside the registry, so its turn is checkpointed at its start)."""
+        await self._checkpoint_before_first_change("file_write", {})
+
     async def _permission_refusal(self, name: str, arguments: dict[str, Any]) -> str | None:
         """Raise the human gate the session's permission mode requires; the refusal if denied.
 
@@ -653,6 +658,28 @@ class ToolRegistry:
             and name not in ctx.allowed_tools
             and name not in ESSENTIAL_TOOLS
         )
+
+    def blocked_for_turn(self, name: str) -> bool:
+        """Whether this turn may not use ``name`` (its scope, or a toolset it did not enable)."""
+        return self._scope_tool_blocked(name) or self._toolset_blocked(name)
+
+    async def gate_call(self, name: str, arguments: dict[str, Any]) -> str | None:
+        """The gates a call passes before it runs, without running it: plan mode, the session's
+        permission mode, always-gated tools and remembered approvals. ``None`` lets it run;
+        otherwise the refusal to report. Used for the actions of an external harness, whose
+        own tools run outside the registry."""
+        if self._plan_mode_blocked(name, arguments):
+            return (
+                f"Blocked: '{name}' is not permitted while the session is in plan mode "
+                "(read-only). Finish investigating and present the plan instead."
+            )
+        refusal = await self._permission_refusal(name, arguments)
+        if refusal is not None:
+            return refusal
+        blocked = await self._run_hooks("pre_tool", name, arguments)
+        if blocked is not None:
+            return f"Blocked by an organization hook: {blocked}"
+        return None
 
     def _is_known_tool(self, name: str) -> bool:
         provider = self._external_provider()

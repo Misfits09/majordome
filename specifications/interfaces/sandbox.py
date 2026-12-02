@@ -33,6 +33,32 @@ class PtyChannel(ABC):
         """End the shell and release the connection."""
 
 
+class ProcessChannel(ABC):
+    """A long-lived process in the sandbox with its stdin open: bytes in, stdout and stderr out.
+
+    Unlike ``exec_command`` (one command, output collected) the caller talks to the process
+    while it runs; unlike ``open_pty`` there is no terminal, so stdout and stderr stay apart
+    and nothing is echoed. Closing stdin is how the caller asks the process to end.
+    """
+
+    @abstractmethod
+    async def read(self) -> tuple[str, bytes]:
+        """The next chunk as ``("stdout" | "stderr", data)``; ``("", b"")`` once the process
+        has exited and both streams are drained."""
+
+    @abstractmethod
+    async def write(self, data: bytes) -> None:
+        """Send bytes to the process's stdin."""
+
+    @abstractmethod
+    async def close_stdin(self) -> None:
+        """Signal end of input; a well-behaved process exits once it has finished."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Release the connection; the process is killed if it is still running."""
+
+
 class SandboxStatus(str, Enum):
     NON_EXISTENT = "non_existent"
     HIBERNATED = "hibernated"  # Volume preserved, zero compute running
@@ -71,6 +97,10 @@ class WorkspaceSpec:
     # A placement profile the operator defined (node pool, tolerations, sizing); drivers that
     # place nothing (Docker) ignore it. Empty: the deployment's default placement.
     profile: str = ""
+    # The external-harness tools image (the pinned Claude Code and Codex CLIs and the supervisor)
+    # to mount read-only at ``/opt/rocket-harness``; empty: none. Only sessions whose agent runs a
+    # harness ask for it, so every other sandbox is unchanged.
+    harness_tools: str = ""
 
 
 @dataclass
@@ -261,6 +291,21 @@ class SandboxDriverProtocol(ABC):
         the channel and must ``close()`` it.
         """
         raise NotImplementedError("This sandbox driver has no interactive terminal.")
+
+    async def open_process(
+        self,
+        session_id: str,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+        workdir: str = "/workspace",
+    ) -> "ProcessChannel":
+        """Start ``argv`` in the running sandbox with stdin open and no terminal.
+
+        The process gets the session's command environment (``set_session_env`` and its
+        layers) plus ``env``. Optional: drivers that cannot keep a process's stdin open raise
+        ``NotImplementedError``. The caller owns the channel and must ``close()`` it.
+        """
+        raise NotImplementedError("This sandbox driver cannot run interactive processes.")
 
 
 @dataclass(frozen=True)

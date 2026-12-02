@@ -251,12 +251,58 @@ class ProviderCredentialModel(Base):
     shared_with_org_agents: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
+    # A subscription's accepted responsibility notice: {"version", "at"}.
+    terms_ack: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    # What a subscription had left when its CLI last reported it (``HarnessQuota``).
+    quota: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
     updated_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class HarnessRunnerModel(Base):
+    """A member's runner: their machine or VM running harness CLIs with their own sign-in.
+
+    Only a hash of its token is stored; the token names its organization so it can be looked
+    up under that organization's context. Protected by PostgreSQL Row-Level Security (RLS).
+    """
+
+    __tablename__ = "harness_runners"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # What the runner reported at connect: CLIs found and their versions, platform.
+    capabilities: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    # The latest plan usage its CLI reported, per harness kind (each with ``as_of``).
+    quota: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
+    # ``container`` (jobs run in a local container) or ``native`` (on the machine itself).
+    isolation: Mapped[str] = mapped_column(String(20), nullable=False, default="container")
+    # The API replica holding the runner's socket ("" while it is offline).
+    connected_replica: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    last_seen_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+    revoked_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class ApiTokenModel(Base):
@@ -745,6 +791,11 @@ class AgentPersonaEntityModel(Base):
         Boolean, default=True, server_default="true", nullable=False
     )
     default_permission_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The external harness the agent runs through (``HarnessSpec`` as a mapping); ``None``: the
+    # platform's own loop.
+    harness: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )

@@ -55,3 +55,11 @@ jobs:
       image: sandbox
       file: deploy/docker/Dockerfile.sandbox
       tags: ${{ inputs.tag || 'dev' }}
+
+  # The pinned Claude Code and Codex CLIs and their supervisor, mounted into harness sandboxes.
+  harness-tools:
+    uses: ./.github/workflows/image.yml
+    with:
+      image: harness-tools
+      file: deploy/docker/Dockerfile.harness-tools
+      tags: ${{ inputs.tag || 'dev' }}

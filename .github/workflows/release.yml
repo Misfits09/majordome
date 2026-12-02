@@ -105,6 +105,14 @@ jobs:
       tags: ${{ needs.verify.outputs.tags }}
       build-args: BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/sandbox:${{ needs.verify.outputs.primary }}
 
+  harness-tools:
+    needs: verify
+    uses: ./.github/workflows/image.yml
+    with:
+      image: harness-tools
+      file: deploy/docker/Dockerfile.harness-tools
+      tags: ${{ needs.verify.outputs.tags }}
+
   helm:
     name: Package & push the OCI Helm chart
     needs: verify
@@ -138,7 +146,7 @@ jobs:
 
   sbom:
     name: Software bill of materials
-    needs: [verify, backend, frontend, mcp-runner, sandbox, sandbox-browser, sandbox-polyglot]
+    needs: [verify, backend, frontend, mcp-runner, sandbox, sandbox-browser, sandbox-polyglot, harness-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -160,7 +168,7 @@ jobs:
         run: |
           curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b "$RUNNER_TEMP/bin"
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for image in backend frontend mcp-runner sandbox sandbox-browser sandbox-polyglot; do
+          for image in backend frontend mcp-runner sandbox sandbox-browser sandbox-polyglot harness-tools; do
             "$RUNNER_TEMP/bin/syft" "ghcr.io/$OWNER/$image:$TAG" -o spdx-json="sbom/$image-image.spdx.json" &
           done
           wait
@@ -171,7 +179,7 @@ jobs:
 
   github-release:
     name: Publish the GitHub release
-    needs: [verify, backend, frontend, mcp-runner, sandbox, sandbox-browser, helm, sbom]
+    needs: [verify, backend, frontend, mcp-runner, sandbox, sandbox-browser, harness-tools, helm, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -185,6 +193,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: The runner package (members may also install it from their deployment)
+        run: uv build --wheel --package rocket-runner --out-dir dist
       - name: Release notes from the changelog
         run: python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" --output "$RUNNER_TEMP/RELEASE_NOTES.md"
       - uses: softprops/action-gh-release@v2
@@ -194,4 +205,5 @@ jobs:
           files: |
             deploy/docker-compose.prod.yml
             sbom/*.json
+            dist/rocket_runner-*.whl
           generate_release_notes: false

@@ -1,0 +1,419 @@
+"""Codex (``codex app-server``) over JSON-RPC, as a turn's agent loop.
+
+Method names follow OpenAI's app-server documentation (``initialize``, ``account/login/start``,
+``thread/start``/``thread/resume``, ``turn/start``, ``turn/steer``, ``turn/interrupt``, and the
+``item/*``, ``turn/*``, ``thread/tokenUsage/updated`` and ``account/rateLimits/updated``
+notifications). Payload fields were not observed on a live CLI, so every read is tolerant: a
+missing field degrades what the cockpit shows, never the turn. The API key goes over the
+app-server's own stdin (``account/login/start``) with an ephemeral credential store, so no
+variable, argument or file holds it.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import re
+import time
+from typing import Any
+
+from agent_core.harness.cli_tools import BRIDGE_PREFIX, bridge_tool_name, codex_gate
+from agent_core.harness.protocol import (
+    MAX_SHOWN_RESULT_CHARS,
+    CliAdapter,
+    HarnessSink,
+    StepUsage,
+    TurnEnd,
+)
+from agent_core.tools.clamp import clamp_output
+from specifications.interfaces.harness import (
+    HARNESS_MCP_SERVER,
+    HarnessFile,
+    HarnessLaunch,
+    HarnessQuota,
+    QuotaWindow,
+)
+
+_FILE_HEADER = re.compile(r"^diff --git a/(\S+) b/(\S+)", re.MULTILINE)
+
+
+class CodexAdapter(CliAdapter):
+    kind = "codex"
+    supports_steering = True
+
+    def __init__(self, launch: HarnessLaunch, sink: HarnessSink) -> None:
+        super().__init__(launch, sink)
+        self._ids = itertools.count(1)
+        self._pending: dict[int, str] = {}
+        self._thread_id: str | None = launch.thread_id
+        self._turn_id: str | None = None
+        self._ready = False
+        self._queued_prompt: str | None = None
+        self._answer = ""
+        self._items: dict[str, tuple[str, dict[str, Any], float]] = {}
+
+    # -- start -------------------------------------------------------------------------
+
+    @property
+    def _home(self) -> str:
+        return f"{self.launch.home}/codex"
+
+    def config_files(self, mcp_command: list[str]) -> list[HarnessFile]:
+        launch = self.launch
+        lines = [
+            f"model = {json.dumps(launch.model)}",
+            'model_provider = "openai"',
+            'cli_auth_credentials_store = "ephemeral"',
+            "",
+            "[shell_environment_policy]",
+            'inherit = "core"',
+            "ignore_default_excludes = false",
+            "",
+            f"[mcp_servers.{HARNESS_MCP_SERVER}]",
+            f"command = {json.dumps(mcp_command[0])}",
+            f"args = {json.dumps(mcp_command[1:])}",
+            # The registry gates each platform call itself when it runs.
+            'default_tools_approval_mode = "approve"',
+        ]
+        skills = sorted({f.path for f in launch.files if f.path.startswith("skills/")})
+        for path in skills:
+            if path.endswith("/SKILL.md"):
+                lines += [
+                    "",
+                    "[[skills.config]]",
+                    f"path = {json.dumps(self.place(path))}",
+                    "enabled = true",
+                ]
+        return [
+            HarnessFile(f"{self._home}/config.toml", "\n".join(lines) + "\n"),
+            HarnessFile(f"{self._home}/AGENTS.md", launch.instructions),
+        ]
+
+    def argv(self, mcp_command: list[str]) -> list[str]:
+        return [f"{self.launch.tools_dir}/bin/codex", "app-server", "--listen", "stdio://"]
+
+    def env(self) -> dict[str, str]:
+        return {"CODEX_HOME": self._home, "CODEX_NON_INTERACTIVE": "1"}
+
+    async def begin(self) -> None:
+        await self._request(
+            "initialize",
+            {"clientInfo": {"name": "rocket-chat", "title": "Rocket Chat", "version": "1"}},
+        )
+
+    # -- turns ------------------------------------------------------------------------------
+
+    async def start_turn(self, prompt: str) -> None:
+        self._answer = ""
+        if not self._ready:
+            self._queued_prompt = prompt
+            return
+        await self._turn(prompt)
+
+    async def _turn(self, prompt: str) -> None:
+        await self._request(
+            "turn/start",
+            {"threadId": self._thread_id, "input": [{"type": "text", "text": prompt}]},
+        )
+
+    async def steer(self, text: str) -> bool:
+        if not self._thread_id or not self._turn_id:
+            return False
+        await self._request(
+            "turn/steer",
+            {
+                "threadId": self._thread_id,
+                "turnId": self._turn_id,
+                "input": [{"type": "text", "text": text}],
+            },
+        )
+        return True
+
+    async def interrupt(self) -> None:
+        if self._thread_id and self._turn_id:
+            await self._request(
+                "turn/interrupt", {"threadId": self._thread_id, "turnId": self._turn_id}
+            )
+
+    async def _request(self, method: str, params: dict[str, Any]) -> None:
+        request_id = next(self._ids)
+        self._pending[request_id] = method
+        await self.sink.send(
+            json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        )
+
+    async def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        await self.sink.send(json.dumps(message))
+
+    async def _reply(self, request_id: Any, result: dict[str, Any]) -> None:
+        await self.sink.send(json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}))
+
+    # -- the CLI's output -------------------------------------------------------------------
+
+    async def on_line(self, line: str) -> TurnEnd | None:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(message, dict):
+            return None
+        method = message.get("method")
+        if method and "id" in message:
+            await self._server_request(message["id"], str(method), message.get("params") or {})
+            return None
+        if method:
+            return await self._notification(str(method), message.get("params") or {})
+        if "id" in message:
+            return await self._response(message)
+        return None
+
+    async def _response(self, message: dict[str, Any]) -> TurnEnd | None:
+        method = (
+            self._pending.pop(int(message["id"]), "") if str(message.get("id")).isdigit() else ""
+        )
+        if "error" in message:
+            error = message.get("error") or {}
+            text = str(error.get("message") or error)
+            if method in ("account/login/start", "initialize"):
+                return TurnEnd(error=f"Codex sign-in failed: {text}", error_kind="harness_auth")
+            if method in ("thread/start", "thread/resume", "turn/start"):
+                if method == "thread/resume":
+                    # A thread Codex no longer has: start a fresh one (the engine seeded the
+                    # first message with the conversation already).
+                    self._thread_id = None
+                    await self._start_thread()
+                    return None
+                return TurnEnd(error=f"Codex refused {method}: {text}", error_kind=_kind_of(text))
+            return None
+        result = message.get("result") or {}
+        if method == "initialize":
+            await self._notify("initialized")
+            credential = self.launch.credential
+            if credential is not None and credential.kind == "api_key":
+                await self._request(
+                    "account/login/start", {"type": "apiKey", "apiKey": credential.secret}
+                )
+            else:
+                await self._start_thread()
+        elif method == "account/login/start":
+            await self._start_thread()
+        elif method in ("thread/start", "thread/resume"):
+            thread = result.get("thread") or {}
+            self._thread_id = str(
+                thread.get("id") or result.get("threadId") or self._thread_id or ""
+            )
+            if self._thread_id:
+                await self.sink.thread(self._thread_id)
+            if model := thread.get("model") or result.get("model"):
+                await self.sink.model_seen(str(model))
+            self._ready = True
+            if self._queued_prompt is not None:
+                prompt, self._queued_prompt = self._queued_prompt, None
+                await self._turn(prompt)
+        elif method == "turn/start":
+            turn = result.get("turn") or {}
+            self._turn_id = str(turn.get("id") or self._turn_id or "")
+        return None
+
+    async def _start_thread(self) -> None:
+        params: dict[str, Any] = {
+            "model": self.launch.model,
+            "cwd": self.launch.workdir,
+            "approvalPolicy": "never" if self.permission_mode == "bypass" else "on-request",
+            "sandbox": "read-only" if self.permission_mode == "plan" else "danger-full-access",
+        }
+        if self._thread_id:
+            await self._request("thread/resume", {"threadId": self._thread_id})
+        else:
+            await self._request("thread/start", params)
+
+    async def _server_request(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+        if method.endswith("commandExecution/requestApproval"):
+            await self._decide(request_id, codex_gate("command", params))
+        elif method.endswith("fileChange/requestApproval"):
+            await self._decide(request_id, codex_gate("file_change", params))
+        elif method.endswith("requestApproval"):
+            await self._decide(
+                request_id, codex_gate(method.split("/")[1] if "/" in method else method, params)
+            )
+        elif method.startswith("mcpServer/elicitation"):
+            await self._reply(request_id, {"action": "decline"})
+        else:
+            await self.sink.send(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32601, "message": f"{method} is not supported here"},
+                    }
+                )
+            )
+
+    async def _decide(self, request_id: Any, call: Any) -> None:
+        refusal = await self.sink.gate(call)
+        await self._reply(request_id, {"decision": "accept" if refusal is None else "decline"})
+
+    async def _notification(self, method: str, params: dict[str, Any]) -> TurnEnd | None:
+        if method == "item/agentMessage/delta":
+            delta = str(params.get("delta") or "")
+            self._answer += delta
+            await self.sink.emit("thought", {"delta": delta, "is_reasoning": False})
+        elif method.startswith("item/reasoning") and method.endswith("Delta"):
+            await self.sink.emit(
+                "thought", {"delta": str(params.get("delta") or ""), "is_reasoning": True}
+            )
+        elif method == "item/started":
+            await self._item_started(params.get("item") or {})
+        elif method == "item/completed":
+            await self._item_completed(params.get("item") or {})
+        elif method == "turn/started":
+            self._turn_id = str((params.get("turn") or {}).get("id") or self._turn_id or "")
+        elif method == "turn/plan/updated":
+            await self.sink.emit("plan_updated", {"tasks": _checklist(params.get("plan"))})
+        elif method == "turn/diff/updated":
+            for path in _changed_paths(str(params.get("diff") or "")):
+                await self.sink.file_changed(path)
+        elif method == "thread/tokenUsage/updated":
+            await self._usage(params)
+        elif method == "account/rateLimits/updated":
+            await self.sink.quota(_quota(params.get("rateLimits") or params))
+        elif method == "turn/completed":
+            return self._turn_end(params.get("turn") or {})
+        return None
+
+    async def _item_started(self, item: dict[str, Any]) -> None:
+        shown = _shown(item)
+        if shown is None:
+            return
+        item_id = str(item.get("id") or "")
+        self._items[item_id] = (shown[0], shown[1], time.monotonic())
+        await self.sink.emit(
+            "tool_call", {"id": item_id, "name": shown[0], "arguments": json.dumps(shown[1])}
+        )
+
+    async def _item_completed(self, item: dict[str, Any]) -> None:
+        if item.get("type") == "agentMessage" and item.get("text"):
+            self._answer = str(item["text"])
+            return
+        item_id = str(item.get("id") or "")
+        if item_id not in self._items:
+            return
+        name, arguments, started = self._items.pop(item_id)
+        output = item.get("aggregatedOutput") or item.get("output") or item.get("result") or ""
+        status = str(item.get("status") or "completed")
+        failed = status in ("failed", "declined") or (item.get("exitCode") not in (None, 0))
+        await self.sink.emit(
+            "tool_completed",
+            {
+                "id": item_id,
+                "name": name,
+                "arguments": json.dumps(arguments),
+                "result": clamp_output(
+                    output if isinstance(output, str) else json.dumps(output),
+                    max_bytes=MAX_SHOWN_RESULT_CHARS,
+                ),
+                "status": "error" if failed else "completed",
+                "duration_ms": max(1, int((time.monotonic() - started) * 1000)),
+            },
+        )
+
+    async def _usage(self, params: dict[str, Any]) -> None:
+        usage = params.get("tokenUsage") or params
+        last = usage.get("last") or usage.get("lastTokenUsage") or {}
+        if not isinstance(last, dict) or not last:
+            return
+        cached = int(last.get("cachedInputTokens") or 0)
+        await self.sink.usage(
+            StepUsage(
+                model=self.launch.model,
+                input_tokens=max(0, int(last.get("inputTokens") or 0) - cached),
+                output_tokens=int(last.get("outputTokens") or 0),
+                cache_read_tokens=cached,
+                context_window=int(usage.get("modelContextWindow") or 0),
+            )
+        )
+
+    def _turn_end(self, turn: dict[str, Any]) -> TurnEnd:
+        status = str(turn.get("status") or "completed")
+        self._turn_id = None
+        if status == "interrupted":
+            return TurnEnd(answer=self._answer, interrupted=True)
+        if status == "failed":
+            error = turn.get("error") or {}
+            text = str(error.get("message") if isinstance(error, dict) else error or "Codex failed")
+            return TurnEnd(error=text, error_kind=_kind_of(json.dumps(error)))
+        return TurnEnd(answer=self._answer)
+
+
+def _shown(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    kind = item.get("type")
+    if kind == "commandExecution":
+        command = item.get("command")
+        if isinstance(command, list):
+            command = " ".join(str(part) for part in command)
+        return "bash_exec", {"command": str(command or ""), "cwd": str(item.get("cwd") or "")}
+    if kind == "fileChange":
+        return "apply_patch", {"changes": item.get("changes") or []}
+    if kind == "mcpToolCall":
+        server, tool = str(item.get("server") or ""), str(item.get("tool") or "")
+        name = bridge_tool_name(tool) if server == HARNESS_MCP_SERVER else f"mcp__{server}__{tool}"
+        if name.startswith(BRIDGE_PREFIX):
+            name = name[len(BRIDGE_PREFIX) :]
+        arguments = item.get("arguments")
+        return name, arguments if isinstance(arguments, dict) else {}
+    if kind == "webSearch":
+        return "web_search", {"query": str(item.get("query") or "")}
+    return None
+
+
+def _checklist(plan: Any) -> list[dict[str, Any]]:
+    tasks = []
+    for index, step in enumerate(plan if isinstance(plan, list) else []):
+        if not isinstance(step, dict):
+            continue
+        status = str(step.get("status") or "pending").replace("inProgress", "in_progress")
+        tasks.append(
+            {
+                "id": str(index + 1),
+                "title": str(step.get("step") or step.get("title") or ""),
+                "status": status
+                if status in ("pending", "in_progress", "completed")
+                else "pending",
+            }
+        )
+    return tasks
+
+
+def _changed_paths(diff: str) -> list[str]:
+    return list(dict.fromkeys(match.group(2) for match in _FILE_HEADER.finditer(diff)))
+
+
+def _quota(limits: dict[str, Any]) -> HarnessQuota:
+    windows: dict[str, QuotaWindow] = {}
+    for name in ("primary", "secondary"):
+        window = limits.get(name)
+        if not isinstance(window, dict):
+            continue
+        entry: QuotaWindow = {"status": "allowed"}
+        if window.get("usedPercent") is not None:
+            entry["utilization"] = float(window["usedPercent"])
+        resets = window.get("resetsAt") or window.get("resetsInSeconds")
+        if isinstance(resets, int | float):
+            entry["resets_at"] = int(resets if resets > 1_000_000_000 else time.time() + resets)
+        windows[name] = entry
+    quota: HarnessQuota = {"windows": windows, "as_of": int(time.time())}
+    if plan := limits.get("planType"):
+        quota["plan"] = str(plan)
+    return quota
+
+
+def _kind_of(text: str) -> str | None:
+    lowered = text.lower()
+    if "usagelimit" in lowered or "usage limit" in lowered or "rate limit" in lowered:
+        return "harness_limit"
+    if "unauthorized" in lowered or "401" in lowered or "api key" in lowered:
+        return "harness_auth"
+    return None

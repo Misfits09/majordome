@@ -1,6 +1,7 @@
 "use client";
 
 import { launchRocket } from "./LaunchRocket";
+import { HarnessTag } from "./HarnessIcon";
 import { useShallow } from "zustand/react/shallow";
 import React, { useState, useRef, useEffect } from "react";
 import { useMissionStore } from "../lib/store";
@@ -645,9 +646,13 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                     <span className="font-medium text-xs truncate max-w-[92px] sm:max-w-[200px]">
                       {activeAgent?.name || "Agent"}
                     </span>
-                    <span className="text-[10px] text-muted-foreground font-mono hidden md:inline">
-                      ({activeAgent?.model?.split("/").pop() || "default"})
-                    </span>
+                    {activeAgent?.harness ? (
+                      <HarnessTag spec={activeAgent.harness} label="model" className="hidden text-[10px] text-muted-foreground md:inline-flex" />
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground font-mono hidden md:inline">
+                        ({activeAgent?.model?.split("/").pop() || "default"})
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
@@ -702,8 +707,13 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                                 <div className="mt-0.5 shrink-0">{getAgentIcon(agent.icon)}</div>
                                 <div className="truncate">
                                   <div className="font-semibold text-xs truncate">{agent.name}</div>
-                                  <div className="text-[10px] text-muted-foreground font-mono truncate">
-                                    Model: {agent.model?.split("/").pop()} • {agent.role_title}
+                                  <div className="flex items-center gap-1 text-[10px] text-muted-foreground font-mono truncate">
+                                    {agent.harness ? (
+                                      <HarnessTag spec={agent.harness} label="model" />
+                                    ) : (
+                                      <span>Model: {agent.model?.split("/").pop()}</span>
+                                    )}
+                                    <span className="truncate">• {agent.role_title}</span>
                                   </div>
                                 </div>
                               </div>

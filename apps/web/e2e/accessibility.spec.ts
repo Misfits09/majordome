@@ -11,6 +11,7 @@ const PAGES = [
   "/settings/agents?owner=me",
   "/settings/skills",
   "/settings/sources",
+  "/settings/user/harness",
   "/settings/knowledge",
   "/settings/proposals",
   "/settings/slack",

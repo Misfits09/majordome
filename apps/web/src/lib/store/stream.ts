@@ -71,6 +71,8 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
     get().setIsRightPanelOpen(true);
   },
   setTurnBinding: (turnBinding) => set({ turnBinding }),
+  harnessStatus: null,
+  setHarnessStatus: (harnessStatus) => set({ harnessStatus }),
   setConnected: (connected) => set({ connected }),
   setStatusMessage: (msg) => set({ statusMessage: msg }),
   setIsExecuting: (exec) => set({ isExecuting: exec }),

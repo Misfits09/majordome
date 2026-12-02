@@ -4,6 +4,20 @@
 
 Every setting declares who decides it (**Policy**), its type, its default and the runtime file that reads it. *Operator* settings come from the environment and are read-only in the product. *Organization* settings are edited by administrators at `PUT /v1/admin/settings/{domain}`; *Member* settings at `PUT /v1/settings/{domain}`. *Org default* settings may be changed by members, sessions and agents (or, where noted, a Slack bot) unless an administrator **locks** them. A *ceiling* lets those levels lower a number but never raise it, and an *operator default* is an environment variable used under the organization's value. Unknown keys, wrong-policy writes and out-of-range values are rejected with `422`.
 
+## harness (`harness`)
+
+| Setting | Policy | Type / values | Default | Description |
+| :-- | :-- | :-- | :-- | :-- |
+| `blocked_kinds` | Organization | list | empty | External harnesses agents may not run through in this organization: claude_code (Claude Code), codex (Codex). Every other harness is available; an agent whose harness is blocked is refused, and the agent editor greys it out. |
+| `hosts` | Organization | list | `['sandbox', 'runner']` | Where harness CLIs may run: sandbox (the session's sandbox) and runner (a member's own machine or VM, connected with a runner token). |
+| `allow_subscriptions` | Organization | bool | `False` | Let members connect their own Claude or ChatGPT subscription and use it for their own requests. Each member accepts that their plan's terms apply to their use (personal or work). In sandboxes this also needs the operator's switch. |
+| `subscriptions_in_sandboxes` | Operator (environment) | bool | `False` | Whether a member's subscription may run in this deployment's sandboxes (otherwise only on the member's own runner). Anthropic's terms allow a person to run the official Claude Code with their own subscription; check that this deployment's use fits them. |
+| `disabled_kinds` | Operator (environment) | list | empty | Harnesses the operator switched off for every organization (for example after a vendor changes its terms): claude_code, codex. |
+| `org_keys` | Organization | bool | `False` | Let the organization's and teams' provider keys pay for harness turns on API-key agents. The key reaches the CLI on a file descriptor, never in the environment the agent's commands see. |
+| `max_concurrent_turns_per_member` | Organization (ceiling: may only be lowered) | min 1, max 20 | `2` | Harness turns one member may run at once (a subscription serves one person's pace). |
+| `api_key_fallback` | Member | bool | `False` | When my subscription's limit is reached, run the turn on my own API key instead (on agents that allow it). |
+| `runner_native_allowed` | Organization | bool | `False` | Let runners run jobs directly on the member's machine instead of in a local container. Without a container, an agent's commands run with the member's own permissions. |
+
 ## General (`general`)
 
 | Setting | Policy | Type / values | Default | Description |
@@ -67,7 +81,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `use_devcontainer_image` | Organization | bool | `True` | When a cloned repository's .devcontainer/devcontainer.json names an image that the sandbox catalogue offers, run the session on it (the workspace is kept). Images the catalogue does not offer are never used. |
 | `workspace_snapshots_kept` | Organization | min 1, max 20 | `3` | How many workspace snapshots a session keeps; the oldest is deleted past it. |
 | `workspace_release_days` | Organization | min 0, max 365 | `7` | Days an idle session keeps its workspace volume (the repositories it cloned) after its sandbox stopped; then the volume is deleted and the next turn starts blank. 0 keeps it as long as the session exists. A sandbox type can set its own. |
-| `default_image` *(deprecated)* | Organization | str | `ghcr.io/rocket-chat/sandbox:0.11.2` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
+| `default_image` *(deprecated)* | Organization | str | `ghcr.io/rocket-chat/sandbox:0.12.0` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
 | `allowed_images` *(deprecated)* | Organization | list | empty | Legacy fnmatch patterns of extra images sessions may use. Literal images seed the sandbox catalogue; prefer adding entries to the catalogue, which also declares what each image can do. |
 | `cpu_limit` | Organization | min 0.1 | `2.0` | CPU cores per sandbox when its sandbox type sets none. |
 | `memory_limit` | Organization | str | `4Gi` | Memory limit per sandbox (e.g. 4Gi) when its sandbox type sets none. |

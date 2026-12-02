@@ -78,6 +78,8 @@ test.describe("Provider credentials and spend limits", () => {
   });
 
   test("what is left this month follows a running turn's spend", async ({ page, request }) => {
+    // A limit with room left shows only on a wide screen; one running low shows on any.
+    await page.setViewportSize({ width: 1600, height: 900 });
     const created = await request.post("http://localhost:8000/v1/sessions", { data: { title: "Spend live" } });
     const sessionId: string = (await created.json()).session_id;
     let remaining = 10;
@@ -96,6 +98,6 @@ test.describe("Provider credentials and spend limits", () => {
     socket.emit("status_changed", { status: "running" });
     await expect(chip).toContainText("$9.00 left");
     await expect(chip).toContainText("$8.00 left", { timeout: 20_000 });
-    await expect(chip).toContainText("left this month");
+    await expect(chip).toHaveAttribute("title", /left this month/);
   });
 });

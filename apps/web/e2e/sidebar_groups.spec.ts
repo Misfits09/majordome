@@ -132,13 +132,14 @@ test.describe("Session sidebar", () => {
     await expect(row).toHaveCount(0);
   });
 
-  test("the filters other than All are icons that explain themselves on hover", async ({ page, request }) => {
+  test("the filters other than Mine are icons that explain themselves on hover", async ({ page, request }) => {
     const sessionId = await newSession(request, "Filters");
     await page.goto(`/chat/${sessionId}`);
 
     const filters = page.getByRole("group", { name: "Filter conversations" });
-    await expect(filters.getByRole("button", { name: "All" })).toHaveText("All");
+    await expect(filters.getByRole("button", { name: "Mine" })).toHaveText("Mine");
     for (const [name, detail] of [
+      ["Team", /your teams' conversations/],
       ["Shared", /shared with you/],
       ["Slack", /started from Slack/],
       ["Archived", /archived conversations/],
@@ -147,5 +148,44 @@ test.describe("Session sidebar", () => {
       await expect(button).toHaveText("");
       await expect(button).toHaveAttribute("title", detail);
     }
+  });
+
+  test("the sidebar opens on your own conversations, and Team and Shared list the others", async ({ page }) => {
+    const byView: Record<string, { session_id: string; title: string }[]> = {
+      personal: [{ session_id: "session_view_mine", title: "My own work" }],
+      team: [{ session_id: "session_view_team", title: "Team mission run" }],
+      shared: [{ session_id: "session_view_shared", title: "Shared by a colleague" }],
+    };
+    const asked: string[] = [];
+    await page.route("**/v1/sessions?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("q")) return route.fallback();
+      const view = url.searchParams.get("view") ?? "all";
+      asked.push(view);
+      const now = Math.floor(Date.now() / 1000);
+      await route.fulfill({
+        json: (byView[view] ?? []).map((s) => ({ ...s, tenant_org_id: "default_org", tenant_user_id: "u", created_at: now, updated_at: now, sandbox_status: "NON_EXISTENT", metadata: {} })),
+      });
+    });
+    await page.goto("/");
+    const sidebar = page.getByRole("complementary");
+    const filters = page.getByRole("group", { name: "Filter conversations" });
+
+    await expect(sidebar.getByText("My own work")).toBeVisible();
+    await expect(sidebar.getByText("Team mission run")).toHaveCount(0);
+    await expect(filters.getByTestId("sessions-view-personal")).toHaveAttribute("aria-pressed", "true");
+
+    await filters.getByTestId("sessions-view-team").click();
+    await expect(sidebar.getByText("Team mission run")).toBeVisible();
+    await expect(sidebar.getByText("My own work")).toHaveCount(0);
+
+    await filters.getByTestId("sessions-view-shared").click();
+    await expect(sidebar.getByText("Shared by a colleague")).toBeVisible();
+
+    // A second click on the pressed icon comes back to your own conversations.
+    await filters.getByTestId("sessions-view-shared").click();
+    await expect(sidebar.getByText("My own work")).toBeVisible();
+    expect(asked).toEqual(expect.arrayContaining(["personal", "team", "shared"]));
+    expect(asked).not.toContain("all");
   });
 });

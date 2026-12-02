@@ -4,6 +4,7 @@ import logging
 import os
 from dataclasses import dataclass
 
+from agent_core.harness.engine import HarnessEngine
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from fastapi import FastAPI
@@ -38,7 +39,7 @@ from api.services.metrics import (
 )
 from api.services.mission_delivery import register_deliver_tool
 from api.services.model_catalogue import default_catalogue
-from api.services.model_credentials import CredentialResolver, ModelCredentialStore
+from api.services.model_credentials import CredentialResolver, shared_credential_store
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import load_org_config
 from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptStore
@@ -100,6 +101,7 @@ async def assemble_core(app: FastAPI) -> CoreServices:
     db_manager = persistence.db_manager
     app.state.code_index_cache = register_code_search(tool_registry, sandbox_driver, db_manager)
     usage_ledger = _bind_spend_tracking(app, llm_gateway, db_manager)
+    _bind_harness(orchestrator, tool_registry, usage_ledger)
 
     shared_bus = await _start_shared_bus(orchestrator, db_manager, database_url)
     event_bus: EventBusProtocol = shared_bus or AsyncIOEventBus()
@@ -154,7 +156,7 @@ def _bind_spend_tracking(
     """Spend, caps and provider keys live in PostgreSQL, so every replica enforces the same
     budgets and survives restarts; the gateway consults them for every model call."""
     usage_ledger = UsageLedger(db_manager)
-    model_credentials = ModelCredentialStore(db_manager)
+    model_credentials = shared_credential_store(db_manager)
     budget_service = BudgetService(db_manager, usage_ledger)
     llm_gateway.usage_sink = usage_ledger
     llm_gateway.budget_guard = budget_service
@@ -171,6 +173,28 @@ def _bind_spend_tracking(
     app.state.model_credentials = model_credentials
     app.state.budget_service = budget_service
     return usage_ledger
+
+
+def _bind_harness(
+    orchestrator: AsyncReActOrchestrator, registry: ToolRegistry, usage_ledger: UsageLedger
+) -> None:
+    """Agents with an external harness (the Claude Code or Codex CLI) run their turns through it;
+    their calls to platform tools go through the orchestrator's guarded dispatch."""
+    engine = HarnessEngine(
+        registry,
+        orchestrator.dispatcher.run_guarded,
+        idle_seconds=harness_idle_seconds(),
+    )
+    engine.usage_sink = usage_ledger
+    orchestrator.harness = engine
+
+
+def harness_idle_seconds() -> float:
+    """How long a session's harness CLI stays warm between turns (``ROCKET_HARNESS_IDLE_SECONDS``)."""
+    try:
+        return max(30.0, float(os.getenv("ROCKET_HARNESS_IDLE_SECONDS", "600")))
+    except ValueError:
+        return 600.0
 
 
 async def _start_shared_bus(

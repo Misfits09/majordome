@@ -815,3 +815,47 @@ def test_a_sandbox_start_waits_two_minutes_for_a_node() -> None:
     from sandbox_driver.k8s_driver import POD_START_TIMEOUT_SECONDS
 
     assert POD_START_TIMEOUT_SECONDS == 120.0
+
+
+@pytest.mark.parametrize(
+    ("image", "policy"),
+    [
+        ("ghcr.io/rocket-chat/harness-tools:dev", "Always"),
+        ("ghcr.io/rocket-chat/harness-tools:latest", "Always"),
+        ("ghcr.io/rocket-chat/harness-tools", "Always"),
+        ("ghcr.io/rocket-chat/harness-tools:feat-external-harnesses", "Always"),
+        ("ghcr.io/rocket-chat/harness-tools:0.11.2", "IfNotPresent"),
+        ("registry:5000/mirror/harness-tools:v0.12.0", "IfNotPresent"),
+        ("ghcr.io/rocket-chat/harness-tools@sha256:" + "a" * 64, "IfNotPresent"),
+    ],
+)
+def test_a_moving_harness_tools_tag_is_pulled_on_every_start(image: str, policy: str) -> None:
+    from sandbox_driver.image_policy import pull_policy_for
+    from sandbox_driver.k8s_driver import _harness_tools_init
+
+    assert pull_policy_for(image) == policy
+    spec = WorkspaceSpec("s1", "org", "u1", "sandbox:0.11.2", harness_tools=image)
+    init = _harness_tools_init(spec)
+    assert init is not None and init[0].image_pull_policy == policy
+
+
+@pytest.mark.asyncio
+async def test_exec_streams_send_heartbeats_so_an_idle_one_is_not_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sandbox_driver import k8s_driver
+
+    made: list[float | None] = []
+
+    class RecordingWsApiClient:
+        def __init__(self, configuration: object = None, heartbeat: float | None = None) -> None:
+            made.append(heartbeat)
+
+    monkeypatch.setattr(k8s_driver, "WsApiClient", RecordingWsApiClient)
+    monkeypatch.setattr(k8s_driver.client, "CoreV1Api", lambda api_client=None: object())
+    driver = K8sSandboxDriver()
+    driver._core_v1 = k8s_driver.client.CoreV1Api()
+
+    await driver._ensure_clients()
+
+    assert made == [k8s_driver.EXEC_HEARTBEAT_SECONDS] and made[0] > 0

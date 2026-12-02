@@ -134,6 +134,7 @@ persona carries the stored id, which can differ from the proposed one.
 | sandbox_enabled | boolean | no | Run with a sandbox. Off: no shell, git or workspace tools, and no sandbox is ever started; file_read, file_write, file_edit and list_dir work on files kept with the session |
 | reads_agent_sessions | boolean | no | Let the agent list and read the other sessions of the organization it answered in (never direct messages or private threads); every read is audited |
 | proposes_changes | boolean | no | Let the agent propose changes to its own instructions and skills; a person who administers the agent or skill approves, edits or rejects each proposal |
+| harness | HarnessSpecModel | no | Run the agent's turns through an external harness (the Claude Code or Codex CLI) instead of the platform's loop; empty: the platform's loop |
 
 **Responses:** `200`
 
@@ -857,6 +858,96 @@ An organization credential needs an administrator; one's own needs ``bring_own_k
 | :--- | :--- | :--- | :--- |
 | provider | path | yes | string |
 | owner | query | no | `member` / `org` |
+
+**Responses:** `200`
+
+## External harnesses
+
+### `GET /v1/harness`
+
+The external harnesses, their models, and what this organization allows.
+
+**Responses:** `200`
+
+### `GET /v1/harness/quota`
+
+The signed-in member's plan usage as their CLIs last reported it, newest first: from
+their connected subscriptions and their runners. Nothing is known before a first turn.
+
+**Responses:** `200`
+
+### `GET /v1/harness/runners`
+
+The signed-in member's runners.
+
+**Responses:** `200`
+
+### `POST /v1/harness/runners`
+
+A new runner for the signed-in member, with its token (shown once) and commands.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | no |  |
+
+**Responses:** `200`
+
+### `DELETE /v1/harness/runners/{runner_id}`
+
+Revoke one of the member's runners; a connected one is disconnected.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| runner_id | path | yes | string |
+
+**Responses:** `204`
+
+### `GET /v1/harness/subscriptions`
+
+The signed-in member's own subscriptions (fingerprints and quota, never the token).
+
+**Responses:** `200`
+
+### `POST /v1/harness/subscriptions`
+
+Connect the member's own subscription; the notice must be accepted.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| provider | string | no | Claude (the token from `claude setup-token`) |
+| token | string | yes | The long-lived token |
+| label | string | no |  |
+| accept_terms | boolean | no | The member accepts the responsibility notice |
+
+**Responses:** `200`
+
+### `DELETE /v1/harness/subscriptions/{item_id}`
+
+Remove the member's subscription; nothing uses it from now on.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| item_id | path | yes | string |
+
+**Responses:** `204`
+
+### `POST /v1/harness/subscriptions/{item_id}/accept-terms`
+
+Accept the current responsibility notice for the member's subscription.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| item_id | path | yes | string |
 
 **Responses:** `200`
 
@@ -2361,6 +2452,7 @@ own sessions like everyone else unless they ask for the whole organization.
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | scope | query | no | `mine` / `organization` |
+| view | query | no | `all` / `personal` / `team` / `shared` |
 | limit | query | no | integer |
 | cursor | query | no | string |
 | archived | query | no | boolean |

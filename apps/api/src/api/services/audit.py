@@ -99,6 +99,9 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "external_source.imported",
     "external_source.synced",
     "external_source.change_proposed",
+    # External harnesses: subscriptions and runners changed, and each turn run through one.
+    "harness.change",
+    "harness.turn",
 )
 APPROVAL_DECISIONS: tuple[str, ...] = ("approved", "denied")
 APPROVAL_RISK_LEVELS: tuple[str, ...] = ("low", "medium", "high", "critical")

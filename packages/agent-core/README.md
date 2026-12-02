@@ -15,12 +15,16 @@ This package implements the core agent execution layer as defined in `specificat
    - Dynamic prompt injection, context compaction, and loop termination detection.
    - Context windows resolve through `ContextManager.resolve_context_limit` (override, catalogue, LiteLLM, model family, flagged default); `pace.py` holds the reminders derived from the conversation (research without change, single reads, dependency source, environment failures, credential workarounds); `tools/shell_intent.py` recognises shell commands a dedicated tool covers.
 
-2. **Resilient AST/Block Code Editor (`agent_core.editor`):**
+2. **External harnesses (`agent_core.harness`):**
+   - `HarnessEngine` runs a turn through the official Claude Code or Codex CLI under the `rocket-harness` supervisor (in the session's sandbox or on a member's runner) and speaks the same `AgentEvent`s; the orchestrator delegates to it when `TurnPolicy.harness` is set.
+   - `claude.py` / `codex.py` translate each CLI's protocol; `bridge.py` serves the turn's platform tools and MCP servers to the CLI over MCP and answers its permission prompts with the registry's gates (`cli_tools.py` maps the CLIs' tools onto the platform's).
+
+3. **Resilient AST/Block Code Editor (`agent_core.editor`):**
    - Whitespace/indentation-tolerant multi-line block replacement (`replace_block`).
    - Ambiguity prevention ensuring edits only match unique target blocks.
    - Unified diff generation producing structured `FileDiff` telemetry events.
 
-3. **Two-Tier FastMCP Tool Architecture (`agent_core.tools`):**
+4. **Two-Tier FastMCP Tool Architecture (`agent_core.tools`):**
    - **Tier 1 (In-Process Tools):**
      - `web_fetch`: Async HTTP request with HTML-to-Markdown conversion and noise removal.
      - `web_search`: Async web search with structured snippet retrieval.

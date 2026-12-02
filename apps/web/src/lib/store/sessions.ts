@@ -7,11 +7,16 @@ import type {
   SessionData,
 } from "../../types/mission";
 import { convertHistoryToFlightLogs, usableDefaultAgent } from "./helpers";
-import type { MissionStore, SessionsSlice } from "./types";
+import type { MissionStore, SessionsScope, SessionsSlice, SessionsView } from "./types";
 
 // Listing requests overlap (switching scope or the archived view while a CLEAR re-lists): only
 // the latest one may write the list, or a slow earlier response shows the view just left.
 let latestListing = 0;
+
+/** The first page of a listing; the organization-wide view (administrators) is never narrowed. */
+function listingParams(scope: SessionsScope, view: SessionsView): URLSearchParams {
+  return new URLSearchParams({ limit: "50", scope, view: scope === "organization" ? "all" : view });
+}
 
 interface FirstTurn {
   prompt: string;
@@ -105,6 +110,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
   sessionsNextCursor: null,
   sessionsIncludeArchived: false,
   sessionsScope: "mine",
+  sessionsView: "personal",
   hasOlderHistory: false,
   isLoadingOlderHistory: false,
   historyStartIndex: 0,
@@ -196,6 +202,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         session.suggested_followup ||
         ((meta.suggested_followup as string) ?? null),
       statusMessage: "System Ready. Standing by for instructions.",
+      harnessStatus: null,
     });
 
     // Pre-fetch the session's artifacts so the list is visible without opening the drawer.
@@ -274,13 +281,13 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     }
   },
   setSessions: (sessions) => set({ sessions }),
-  fetchSessions: async (includeArchived = get().sessionsIncludeArchived, scope = get().sessionsScope) => {
+  fetchSessions: async (includeArchived = get().sessionsIncludeArchived, scope = get().sessionsScope, view = get().sessionsView) => {
     const ticket = ++latestListing;
-    set({ isLoadingSessions: true, sessionsIncludeArchived: includeArchived, sessionsScope: scope });
+    set({ isLoadingSessions: true, sessionsIncludeArchived: includeArchived, sessionsScope: scope, sessionsView: view });
     try {
       // The backend always lists the authenticated identity's organization; the client
       // only chooses between its own sessions and (administrators) the whole organization.
-      const params = new URLSearchParams({ limit: "50", scope });
+      const params = listingParams(scope, view);
       if (includeArchived) params.set("archived", "true");
       const res = await fetch(`/v1/sessions?${params.toString()}`, {
         signal: AbortSignal.timeout(8000),
@@ -293,7 +300,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
             sessions: data,
             sessionsNextCursor: res.headers.get("X-Next-Cursor"),
           });
-          writeCachedSessions(data);
+          if (scope === "mine" && view === "personal") writeCachedSessions(data);
         }
       }
     } catch {
@@ -303,10 +310,10 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     }
   },
   refreshSessionStatuses: async () => {
-    const { sessionsIncludeArchived, sessionsScope } = get();
+    const { sessionsIncludeArchived, sessionsScope, sessionsView } = get();
     const ticket = latestListing;
     try {
-      const params = new URLSearchParams({ limit: "50", scope: sessionsScope });
+      const params = listingParams(sessionsScope, sessionsView);
       if (sessionsIncludeArchived) params.set("archived", "true");
       const res = await fetch(`/v1/sessions?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) return;
@@ -319,7 +326,8 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         // refresh must not forget "load more".
         const loadedLater = state.sessions.filter((s) => !listed.has(s.session_id));
         const sessions = [...(fresh as SessionData[]), ...loadedLater];
-        writeCachedSessions(sessions);
+        // The cache seeds the next page load, which opens on the person's own sessions.
+        if (state.sessionsScope === "mine" && state.sessionsView === "personal") writeCachedSessions(sessions);
         return { sessions };
       });
     } catch {
@@ -327,16 +335,13 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     }
   },
   loadMoreSessions: async () => {
-    const { sessionsNextCursor, sessionsIncludeArchived, sessionsScope, isLoadingSessions } = get();
+    const { sessionsNextCursor, sessionsIncludeArchived, sessionsScope, sessionsView, isLoadingSessions } = get();
     if (!sessionsNextCursor || isLoadingSessions) return;
     const ticket = ++latestListing;
     set({ isLoadingSessions: true });
     try {
-      const params = new URLSearchParams({
-        limit: "50",
-        cursor: sessionsNextCursor,
-        scope: sessionsScope,
-      });
+      const params = listingParams(sessionsScope, sessionsView);
+      params.set("cursor", sessionsNextCursor);
       if (sessionsIncludeArchived) params.set("archived", "true");
       const res = await fetch(`/v1/sessions?${params.toString()}`, {
         signal: AbortSignal.timeout(8000),
@@ -399,6 +404,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       checklist: [],
       suggestedFollowup: null,
       statusMessage: "System Ready. Standing by for instructions.",
+      harnessStatus: null,
     });
     return draft;
   },

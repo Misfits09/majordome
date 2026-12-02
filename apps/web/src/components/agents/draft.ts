@@ -1,6 +1,7 @@
 import type {
   AgentPersonaConfig,
   CredentialBinding,
+  HarnessSpec,
   PermissionMode,
   SubagentConfig,
   SubagentInherit,
@@ -60,6 +61,8 @@ export interface AgentDraft {
   sandbox_enabled: boolean;
   reads_agent_sessions: boolean;
   proposes_changes: boolean;
+  /** The external harness the agent runs through; null: the platform's loop. */
+  harness: HarnessSpec | null;
   enabled: boolean;
   built_in: boolean;
   customized: boolean;
@@ -94,6 +97,7 @@ export function fromAgent(agent: AgentPersonaConfig): AgentDraft {
     sandbox_enabled: agent.sandbox_enabled !== false,
     reads_agent_sessions: agent.reads_agent_sessions ?? false,
     proposes_changes: agent.proposes_changes ?? false,
+    harness: agent.harness ?? null,
     enabled: agent.enabled !== false,
     built_in: !!agent.built_in,
     customized: !!agent.customized,
@@ -126,6 +130,7 @@ export function toAgent(draft: AgentDraft): AgentPersonaConfig {
     sandbox_enabled: draft.sandbox_enabled,
     reads_agent_sessions: draft.reads_agent_sessions,
     proposes_changes: draft.proposes_changes,
+    harness: draft.harness,
     enabled: draft.enabled,
     built_in: draft.built_in,
     scope: draft.scope,

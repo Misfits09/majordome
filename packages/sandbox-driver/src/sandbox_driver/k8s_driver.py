@@ -33,7 +33,9 @@ from sandbox_driver.exceptions import (
     SandboxStartError,
     SandboxTimeoutError,
 )
+from sandbox_driver.image_policy import pull_policy_for
 from sandbox_driver.patcher import apply_unified_diff
+from sandbox_driver.process import K8sProcess, shell_command
 from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, configured_profiles
 from sandbox_driver.pty import SHELL_LAUNCHER, K8sPty
 from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixin
@@ -54,6 +56,7 @@ from sandbox_driver.utils import (
 from specifications.interfaces.sandbox import (
     ExecResult,
     FileStat,
+    ProcessChannel,
     PtyChannel,
     SandboxDriverProtocol,
     SandboxStatus,
@@ -338,7 +341,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             if self._ws_core_v1 is None:
                 api_client = getattr(self._core_v1, "api_client", None)
                 conf = api_client.configuration if api_client is not None else None
-                ws_api_client = WsApiClient(configuration=conf)
+                # Pings keep an idle exec stream open: a load balancer or the control plane drops
+                # a silent one after minutes, and a warm harness CLI waits between turns on it.
+                ws_api_client = WsApiClient(configuration=conf, heartbeat=EXEC_HEARTBEAT_SECONDS)
                 self._ws_core_v1 = client.CoreV1Api(api_client=ws_api_client)
 
         return self._core_v1, self._ws_core_v1
@@ -552,7 +557,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 and existing_pod.metadata.deletion_timestamp is not None
             )
 
-            if phase == "Running" and not is_evicted and not is_terminating:
+            annotations = (existing_pod.metadata.annotations or {}) if existing_pod.metadata else {}
+            # A pod started before its agent ran a harness lacks the tools: recreate it (the PVC,
+            # and so the workspace, stays).
+            tools_match = annotations.get(HARNESS_TOOLS_ANNOTATION, "") == spec.harness_tools
+            if phase == "Running" and not is_evicted and not is_terminating and tools_match:
                 if existing_pod.spec and existing_pod.spec.node_name:
                     self._node_affinity_cache[session_id] = existing_pod.spec.node_name
                 return
@@ -638,6 +647,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "true",
             KARPENTER_DO_NOT_DISRUPT: "false",
             **(profile.annotations if profile else {}),
+            **({HARNESS_TOOLS_ANNOTATION: spec.harness_tools} if spec.harness_tools else {}),
         }
         # The platform's own labels win: they are how it finds and isolates its pods.
         labels = {**(profile.labels if profile else {}), **self._build_labels(spec)}
@@ -686,17 +696,20 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                             client.V1VolumeMount(
                                 name="workspace-storage",
                                 mount_path="/workspace",
-                            )
+                            ),
+                            *_harness_tools_mounts(spec),
                         ],
                     )
                 ],
+                init_containers=_harness_tools_init(spec),
                 volumes=[
                     client.V1Volume(
                         name="workspace-storage",
                         persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(
                             claim_name=pvc_name,
                         ),
-                    )
+                    ),
+                    *_harness_tools_volumes(spec),
                 ],
             ),
         )
@@ -1231,6 +1244,38 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         await pty.resize(cols, rows)
         return pty
 
+    async def open_process(
+        self,
+        session_id: str,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+        workdir: str = "/workspace",
+    ) -> ProcessChannel:
+        """Start ``argv`` in the pod with stdin open and no TTY, over the exec WebSocket."""
+        pod_name = self._pod_name(session_id)
+        status = await self.get_status(session_id)
+        if status != SandboxStatus.RUNNING:
+            raise SandboxNotFoundError(
+                f"Pod {pod_name} is in status {status}, not {SandboxStatus.RUNNING}."
+            )
+        _, ws_core_v1 = await self._ensure_clients()
+        # The session's environment cannot travel on stdin (the process owns it): it is written
+        # to a private file the command reads and deletes, as for the terminal.
+        prelude = await self._terminal_environment(session_id)
+        ws_conn: Any = await ws_core_v1.connect_get_namespaced_pod_exec(
+            name=pod_name,
+            namespace=self.namespace,
+            command=["/bin/sh", "-c", shell_command(argv, workdir, env or {}, prelude)],  # type: ignore[arg-type]
+            stderr=True,
+            stdin=True,
+            stdout=True,
+            tty=False,
+            _preload_content=False,
+        )
+        if not hasattr(ws_conn, "receive"):
+            ws_conn = await ws_conn
+        return K8sProcess(ws_conn)
+
     def _warm_pod_name(self, index: int) -> str:
         return f"pod-warm-{index}"
 
@@ -1536,3 +1581,46 @@ def parse_storage_bytes(quantity: str) -> int | None:
     if not match:
         return None
     return int(match.group(1)) * _STORAGE_UNITS.get(match.group(2) or "", 1)
+
+
+# External-harness tools: copied from their image into an emptyDir by an init container (it works
+# on every cluster; the node caches the image), mounted read-only at /opt/rocket-harness.
+EXEC_HEARTBEAT_SECONDS = 30.0
+HARNESS_TOOLS_MOUNT = "/opt/rocket-harness"
+HARNESS_TOOLS_ANNOTATION = "rocket.chat/harness-tools"
+_HARNESS_TOOLS_VOLUME = "harness-tools"
+
+
+def _harness_tools_volumes(spec: WorkspaceSpec) -> list[client.V1Volume]:
+    if not spec.harness_tools:
+        return []
+    return [client.V1Volume(name=_HARNESS_TOOLS_VOLUME, empty_dir=client.V1EmptyDirVolumeSource())]
+
+
+def _harness_tools_mounts(spec: WorkspaceSpec) -> list[client.V1VolumeMount]:
+    if not spec.harness_tools:
+        return []
+    return [
+        client.V1VolumeMount(
+            name=_HARNESS_TOOLS_VOLUME, mount_path=HARNESS_TOOLS_MOUNT, read_only=True
+        )
+    ]
+
+
+def _harness_tools_init(spec: WorkspaceSpec) -> list[client.V1Container] | None:
+    if not spec.harness_tools:
+        return None
+    return [
+        client.V1Container(
+            name="harness-tools",
+            image=spec.harness_tools,
+            image_pull_policy=pull_policy_for(spec.harness_tools),
+            command=["sh", "-c", f"cp -a {HARNESS_TOOLS_MOUNT}/. /target/"],
+            volume_mounts=[client.V1VolumeMount(name=_HARNESS_TOOLS_VOLUME, mount_path="/target")],
+            security_context=client.V1SecurityContext(
+                allow_privilege_escalation=False,
+                capabilities=client.V1Capabilities(drop=["ALL"]),
+                seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault"),
+            ),
+        )
+    ]

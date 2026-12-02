@@ -24,6 +24,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.12.0] - 2026-12-02
+
+### Added
+- `orchestrator`: agents can run their turns through an **external harness**, the official Claude Code or Codex CLI, instead of Rocket's loop (`agent_personas.harness`, migration `074`). The turn engine, cockpit, Slack, missions, approvals, questions and steering work unchanged; the agent's prompt, skills, memories, knowledge bases and MCP servers reach the CLI (skills as `SKILL.md` folders, platform tools and MCP servers through one `rocket` MCP server tunnelled to the turn's tool registry, with its gates). The session's permission mode applies to the CLI's own commands and edits. A warm CLI per session resumes its thread between turns.
+- `sandboxes`: `SandboxDriverProtocol.open_process` (Docker, Kubernetes, fake) runs a long-lived process with stdin open; the **harness tools image** (`ghcr.io/rocket-chat/harness-tools`, pinned Claude Code 2.1.333 and Codex 0.172.0, a standalone Python and the `rocket-harness` supervisor) is mounted read-only into the sandboxes of harness agents only.
+- `api`: members connect their own **Claude subscription** (`claude setup-token`) after accepting a responsibility notice (`/v1/harness/subscriptions`), and **runners** (`/v1/harness/runners`, `/v1/runners/connect`): the new `rocket-runner` package runs a member's harness turns on their own machine, in a local container by default, with their own sign-in. `GET /v1/harness` describes the harnesses and the organization's rules. Harness turns report quota and context use (`harness_status` events) and end with `harness_auth`, `harness_unavailable`, `harness_limit` or `model_not_allowed` when they cannot run.
+- `web`: the agent editor's **Runtime** section (Rocket, Claude Code or Codex; model, host, who pays, fallback), **Settings → Subscriptions & runners**, the harness chip with the plan's windows in the session header, and error cards for harness failures.
+- `settings`: the `harness` domain (`blocked_kinds`: every harness is available until an organization blocks it, `hosts`, `allow_subscriptions`, `org_keys`, `max_concurrent_turns_per_member`, `api_key_fallback`, `runner_native_allowed`; the operator's `subscriptions_in_sandboxes` and `disabled_kinds`).
+- `helm`: `harness.toolsImage`, `harness.subscriptionsInSandboxes`, `harness.disabledKinds`, `harness.idleSeconds`; releases publish the harness tools image and attach the runner wheel.
+
+### Changed
+- `web`: sessions and agents that run through Claude Code or Codex carry its mark, explained on hover: in the sidebar, a banner above the conversation (with a link to your plan and runners), the header, the composer's agent picker (which names the harness and its model instead of "default") and the agent list.
+- `web`: the session header stays on one line: one agent pill names the harness (the plan's windows and when they were reported in its tooltip, a warning once a window passes 80%), the status is one word with the sentence on hover, and the spend limit, context share, labels and account name show only where there is room (a limit running low always shows). In the sidebar, **Everyone** has its own icon.
+- `web`: a member's plan usage (Claude Code, Codex) shows in the session header between turns, in the usage panel and on runners too, each with when the CLI last reported it; `GET /v1/harness/quota` lists it, and runners keep the usage their CLI reported (`harness_runners.quota`, migration `075`).
+- `web`: the sidebar opens on **Mine**, your own conversations; your teams' conversations (team missions' runs) and the others shared with you move behind the **Team** and **Shared** icons. `GET /v1/sessions` takes `view` (`personal`, `team`, `shared`, default `all`).
+
+### Fixed
+- `orchestrator`: a harness follow-up after a few idle minutes no longer fails with "Cannot write to closing transport": exec streams send heartbeats, a warm CLI whose connection dropped is replaced (it resumes its thread), and a write that finds it gone starts a new one. Claude Code's output tokens are counted from each message's final usage, not its first block's.
+- `sandboxes`: a harness tools image on a moving tag (`:dev`, `:latest`, a branch) is pulled again when a sandbox starts (Kubernetes `imagePullPolicy: Always`, Docker a volume per image build); a node kept the first `:dev` it pulled.
+
+### Security
+- `api`: a credential handed to a harness CLI reaches it on a file descriptor (Claude Code) or its stdin (Codex), never an environment variable, argument or file, and the commands it runs get scrubbed environments. A member's subscription is never in the default key chain, never bound to an agent or shared, and used only for its owner's own requests in sessions nobody else uses; every harness turn is audited (`harness.turn`). Anthropic and OpenAI project keys and runner tokens are now redacted from output.
+
 ## [0.11.2] - 2026-11-26
 
 ### Added

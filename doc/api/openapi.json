@@ -194,6 +194,17 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "harness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HarnessSpecModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run the agent's turns through an external harness (the Claude Code or Codex CLI) instead of the platform's loop; empty: the platform's loop"
+          },
           "icon": {
             "default": "bot",
             "description": "Avatar/icon key",
@@ -1597,6 +1608,41 @@
         "title": "CompactionSummaryResponse",
         "type": "object"
       },
+      "ConnectSubscriptionRequest": {
+        "properties": {
+          "accept_terms": {
+            "default": false,
+            "description": "The member accepts the responsibility notice",
+            "title": "Accept Terms",
+            "type": "boolean"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Label",
+            "type": "string"
+          },
+          "provider": {
+            "const": "anthropic",
+            "default": "anthropic",
+            "description": "Claude (the token from `claude setup-token`)",
+            "title": "Provider",
+            "type": "string"
+          },
+          "token": {
+            "description": "The long-lived token",
+            "maxLength": 4000,
+            "minLength": 20,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "ConnectSubscriptionRequest",
+        "type": "object"
+      },
       "CreateApiTokenRequest": {
         "properties": {
           "expires_in_days": {
@@ -1828,6 +1874,19 @@
           "endpoint_or_command"
         ],
         "title": "CreateMcpServerRequest",
+        "type": "object"
+      },
+      "CreateRunnerRequest": {
+        "properties": {
+          "name": {
+            "default": "My runner",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "title": "CreateRunnerRequest",
         "type": "object"
       },
       "CreateSessionRequest": {
@@ -3869,6 +3928,206 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HarnessKindView": {
+        "properties": {
+          "enabled": {
+            "description": "Whether agents may run through it in this organization",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessModelView"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it cannot run, when it cannot",
+            "title": "Problem"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "provider",
+          "enabled",
+          "models"
+        ],
+        "title": "HarnessKindView",
+        "type": "object"
+      },
+      "HarnessModelView": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "small": {
+            "title": "Small",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "aliases",
+          "title",
+          "small"
+        ],
+        "title": "HarnessModelView",
+        "type": "object"
+      },
+      "HarnessOverview": {
+        "properties": {
+          "hosts": {
+            "description": "Where harness CLIs may run: sandbox, runner",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hosts",
+            "type": "array"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessKindView"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "org_keys": {
+            "title": "Org Keys",
+            "type": "boolean"
+          },
+          "subscriptions_allowed": {
+            "title": "Subscriptions Allowed",
+            "type": "boolean"
+          },
+          "subscriptions_in_sandboxes": {
+            "title": "Subscriptions In Sandboxes",
+            "type": "boolean"
+          },
+          "terms_text": {
+            "title": "Terms Text",
+            "type": "string"
+          },
+          "terms_version": {
+            "title": "Terms Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kinds",
+          "hosts",
+          "subscriptions_allowed",
+          "subscriptions_in_sandboxes",
+          "org_keys",
+          "terms_version",
+          "terms_text"
+        ],
+        "title": "HarnessOverview",
+        "type": "object"
+      },
+      "HarnessSpecModel": {
+        "description": "How an agent runs through an external harness CLI (``HarnessSpec``).",
+        "properties": {
+          "auth": {
+            "default": "subscription",
+            "description": "Who pays: the requester's own subscription, an API key, or the subscription then the requester's API key once its limit is reached",
+            "enum": [
+              "subscription",
+              "api_key",
+              "subscription_then_api_key"
+            ],
+            "title": "Auth",
+            "type": "string"
+          },
+          "fallback": {
+            "default": "refuse",
+            "description": "When the harness cannot run (no subscription, runner offline): refuse, or run the native loop",
+            "enum": [
+              "refuse",
+              "native"
+            ],
+            "title": "Fallback",
+            "type": "string"
+          },
+          "host": {
+            "default": "sandbox",
+            "description": "Where the CLI runs: the session's sandbox, the requester's runner, or the runner when it is online",
+            "enum": [
+              "sandbox",
+              "runner",
+              "runner_then_sandbox"
+            ],
+            "title": "Host",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The CLI: Claude Code or Codex",
+            "enum": [
+              "claude_code",
+              "codex"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "description": "Model alias or id; empty: the CLI's default",
+            "maxLength": 120,
+            "title": "Model",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The CLI's reasoning effort",
+            "title": "Reasoning Effort"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "HarnessSpecModel",
         "type": "object"
       },
       "HealthCheckView": {
@@ -6112,6 +6371,48 @@
         "title": "PlanTaskInput",
         "type": "object"
       },
+      "PlanUsageView": {
+        "properties": {
+          "kind": {
+            "description": "claude_code or codex",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "The subscription's label or the runner's name",
+            "title": "Name",
+            "type": "string"
+          },
+          "quota": {
+            "additionalProperties": true,
+            "description": "windows (utilization %, resets_at, status), plan, and as_of: when the CLI last reported it",
+            "title": "Quota",
+            "type": "object"
+          },
+          "source": {
+            "description": "Where it was kept: the connected subscription, or the runner that ran it",
+            "enum": [
+              "subscription",
+              "runner"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "source",
+          "name",
+          "quota"
+        ],
+        "title": "PlanUsageView",
+        "type": "object"
+      },
       "PlatformKeyView": {
         "properties": {
           "env_var": {
@@ -7236,6 +7537,89 @@
           "finished_at"
         ],
         "title": "RunView",
+        "type": "object"
+      },
+      "RunnerCreated": {
+        "properties": {
+          "connect_command": {
+            "title": "Connect Command",
+            "type": "string"
+          },
+          "install_command": {
+            "title": "Install Command",
+            "type": "string"
+          },
+          "runner": {
+            "$ref": "#/components/schemas/RunnerView"
+          },
+          "token": {
+            "description": "Shown once: the runner authenticates with it",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner",
+          "token",
+          "install_command",
+          "connect_command"
+        ],
+        "title": "RunnerCreated",
+        "type": "object"
+      },
+      "RunnerView": {
+        "properties": {
+          "capabilities": {
+            "additionalProperties": true,
+            "title": "Capabilities",
+            "type": "object"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "isolation": {
+            "title": "Isolation",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "title": "Last Seen At",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "quota": {
+            "additionalProperties": true,
+            "description": "The latest plan usage its CLI reported, per harness kind (with as_of)",
+            "title": "Quota",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "version",
+          "isolation",
+          "online",
+          "capabilities",
+          "last_seen_at",
+          "created_at"
+        ],
+        "title": "RunnerView",
         "type": "object"
       },
       "SandboxBody": {
@@ -9825,6 +10209,59 @@
         "title": "SubagentTranscriptSummary",
         "type": "object"
       },
+      "SubscriptionView": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "description": "A preview of the token, never the token",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "quota": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the plan had left",
+            "title": "Quota"
+          },
+          "terms_accepted": {
+            "description": "Whether the current notice is accepted",
+            "title": "Terms Accepted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "label",
+          "fingerprint",
+          "created_at",
+          "terms_accepted"
+        ],
+        "title": "SubscriptionView",
+        "type": "object"
+      },
       "SwitchOrgRequest": {
         "properties": {
           "org_id": {
@@ -12040,7 +12477,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Rocket Chat Control Plane",
-    "version": "0.11.2"
+    "version": "0.12.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -15563,6 +16000,301 @@
         ]
       }
     },
+    "/v1/harness": {
+      "get": {
+        "description": "The external harnesses, their models, and what this organization allows.",
+        "operationId": "harness_overview_v1_harness_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Harness Overview",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/quota": {
+      "get": {
+        "description": "The signed-in member's plan usage as their CLIs last reported it, newest first: from\ntheir connected subscriptions and their runners. Nothing is known before a first turn.",
+        "operationId": "plan_usage_v1_harness_quota_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlanUsageView"
+                  },
+                  "title": "Response Plan Usage V1 Harness Quota Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Plan Usage",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/runners": {
+      "get": {
+        "description": "The signed-in member's runners.",
+        "operationId": "list_runners_v1_harness_runners_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunnerView"
+                  },
+                  "title": "Response List Runners V1 Harness Runners Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Runners",
+        "tags": [
+          "External harnesses"
+        ]
+      },
+      "post": {
+        "description": "A new runner for the signed-in member, with its token (shown once) and commands.",
+        "operationId": "add_runner_v1_harness_runners_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRunnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Runner",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/runners/{runner_id}": {
+      "delete": {
+        "description": "Revoke one of the member's runners; a connected one is disconnected.",
+        "operationId": "remove_runner_v1_harness_runners__runner_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runner_id",
+            "required": true,
+            "schema": {
+              "title": "Runner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Runner",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/subscriptions": {
+      "get": {
+        "description": "The signed-in member's own subscriptions (fingerprints and quota, never the token).",
+        "operationId": "list_subscriptions_v1_harness_subscriptions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SubscriptionView"
+                  },
+                  "title": "Response List Subscriptions V1 Harness Subscriptions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Subscriptions",
+        "tags": [
+          "External harnesses"
+        ]
+      },
+      "post": {
+        "description": "Connect the member's own subscription; the notice must be accepted.",
+        "operationId": "connect_subscription_v1_harness_subscriptions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Connect Subscription",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/subscriptions/{item_id}": {
+      "delete": {
+        "description": "Remove the member's subscription; nothing uses it from now on.",
+        "operationId": "disconnect_subscription_v1_harness_subscriptions__item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disconnect Subscription",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
+    "/v1/harness/subscriptions/{item_id}/accept-terms": {
+      "post": {
+        "description": "Accept the current responsibility notice for the member's subscription.",
+        "operationId": "accept_subscription_terms_v1_harness_subscriptions__item_id__accept_terms_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Subscription Terms",
+        "tags": [
+          "External harnesses"
+        ]
+      }
+    },
     "/v1/health": {
       "get": {
         "description": "Static **liveness** signal: healthy while the process runs, no dependency is checked.\n\nUse `/v1/ready` for the database check; conflating the two would restart pods for a\ndatabase outage they cannot fix.",
@@ -17641,6 +18373,24 @@
                 "organization"
               ],
               "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Within `mine`: `personal` the caller's own sessions (not their team or organization missions' runs), `team` the other sessions of the caller's teams, `shared` everything else shared with them or the organization, `all` every one.",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "Within `mine`: `personal` the caller's own sessions (not their team or organization missions' runs), `team` the other sessions of the caller's teams, `shared` everything else shared with them or the organization, `all` every one.",
+              "enum": [
+                "all",
+                "personal",
+                "team",
+                "shared"
+              ],
+              "title": "View",
               "type": "string"
             }
           },

@@ -2,8 +2,10 @@
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
+from config_engine.sandbox_images import HARNESS_TOOLS_IMAGE
 from sandbox_driver.exceptions import SandboxError
 
 from api.services.git_credentials import (
@@ -150,18 +152,17 @@ async def provision_session_sandbox(
         session_id=session_id,
         limit=int(sandbox_cfg.get("max_running_sandboxes") or 0),
     )
-    await driver.ensure_workspace(
-        _workspace_spec(
-            session_id,
-            t_org,
-            t_user,
-            image,
-            sandbox_type,
-            sandbox_cfg,
-            egress_allowed_cidrs,
-            block_internal_subnets,
-        )
+    spec = _workspace_spec(
+        session_id,
+        t_org,
+        t_user,
+        image,
+        sandbox_type,
+        sandbox_cfg,
+        egress_allowed_cidrs,
+        block_internal_subnets,
     )
+    await driver.ensure_workspace(with_harness(spec, binding))
     await _start_sandbox_or_report(driver, event_bus, session_id)
     await inject_git_credentials_into_sandbox(
         driver,
@@ -304,6 +305,27 @@ def _workspace_spec(
         # Git reaches GitHub through the platform's gateway, whatever the egress policy.
         platform_endpoints=[gateway_endpoint()],
     )
+
+
+# The hosts a harness CLI calls directly (never through the platform), added to a restricted
+# organization's allowlist only for the sandboxes of agents that run that harness.
+HARNESS_EGRESS: dict[str, tuple[str, ...]] = {
+    "claude_code": ("api.anthropic.com", "claude.ai", "statsig.anthropic.com"),
+    "codex": ("api.openai.com", "chatgpt.com", "auth.openai.com"),
+}
+
+
+def with_harness(spec: WorkspaceSpec, binding: Any) -> WorkspaceSpec:
+    """The workspace of an agent that runs a harness in its sandbox: the tools mounted, and its
+    vendor reachable under an egress allowlist."""
+    policy = getattr(binding, "policy", None)
+    harness = getattr(policy, "harness", None)
+    if harness is None or harness.host != "sandbox":
+        return spec
+    allowlist = list(spec.egress_allowlist)
+    if allowlist:
+        allowlist += [h for h in HARNESS_EGRESS.get(harness.kind, ()) if h not in allowlist]
+    return replace(spec, harness_tools=HARNESS_TOOLS_IMAGE, egress_allowlist=allowlist)
 
 
 async def child_workspace_spec(

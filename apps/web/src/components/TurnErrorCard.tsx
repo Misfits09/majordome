@@ -13,6 +13,9 @@ const SETTINGS_FOR: Record<string, { href: string; label: string }> = {
   provider: { href: "/settings/org/models", label: "Open model settings" },
   model: { href: "/settings/org/models", label: "Open model settings" },
   budget: { href: "/settings/org/spend", label: "Open spend limits" },
+  harness_auth: { href: "/settings/user/harness", label: "Open subscriptions & runners" },
+  harness_unavailable: { href: "/settings/user/harness", label: "Open subscriptions & runners" },
+  model_not_allowed: { href: "/settings/agents", label: "Open the agent's runtime" },
 };
 
 const HEADLINE: Record<string, string> = {
@@ -22,6 +25,10 @@ const HEADLINE: Record<string, string> = {
   access: "You do not have access to this conversation's agent.",
   sandbox: "The workspace failed.",
   internal: "The turn failed.",
+  harness_auth: "The agent's harness has no sign-in or key it may use.",
+  harness_unavailable: "The agent's harness could not run.",
+  harness_limit: "A usage limit of the subscription was reached.",
+  model_not_allowed: "The harness used a model this organization does not allow.",
 };
 
 /** A failed turn, where it happened, with the ways out: retry, retry on another model, or fix a setting. */
@@ -63,6 +70,11 @@ export const TurnErrorCard: React.FC<{
           {error.message}
         </p>
       )}
+      {error.resetsAt ? (
+        <p data-testid="turn-error-resets" className="mt-1 text-xs text-neutral-700 dark:text-neutral-300">
+          It resets {new Date(error.resetsAt * 1000).toLocaleString()}.
+        </p>
+      ) : null}
       <div className="mt-3 flex flex-wrap items-end gap-2">
         {error.kind === "access" && (
           <>

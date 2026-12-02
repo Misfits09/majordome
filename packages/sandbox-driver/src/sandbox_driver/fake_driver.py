@@ -16,18 +16,22 @@ from __future__ import annotations
 import asyncio
 import base64
 import fnmatch
+import os
 import re
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping
 
 from sandbox_driver.exceptions import SandboxError, SandboxFilesystemError, SandboxNotFoundError
 from sandbox_driver.patcher import apply_unified_diff
+from sandbox_driver.process import LocalProcess
 from sandbox_driver.session_env import SessionEnvMixin
 from sandbox_driver.tracing import traced_exec
 from specifications.interfaces.sandbox import (
     ExecResult,
     FileStat,
+    ProcessChannel,
     PtyChannel,
     SandboxDriverProtocol,
     SandboxStatus,
@@ -62,10 +66,26 @@ _CANNED_COMMANDS: tuple[tuple[str, ExecResult], ...] = (
 )
 
 
+def _mirror(root: str, path: str, content: str) -> None:
+    mirrored = os.path.join(root, path.lstrip("/"))
+    os.makedirs(os.path.dirname(mirrored), exist_ok=True)
+    with open(mirrored, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+
+# What a local process (``open_process``) keeps of the host's environment.
+_HOST_BASICS = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "VIRTUAL_ENV"})
+
+
 class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
     """Deterministic, dependency-free sandbox with an in-memory filesystem."""
 
-    def __init__(self, seed_files: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, seed_files: dict[str, str] | None = None, mirror_root: str | None = None
+    ) -> None:
+        # Tests that run real local processes (``open_process``) give a folder: every written
+        # file is also written under it at its absolute path, so the processes can read it.
+        self.mirror_root = mirror_root
         self._files: dict[str, dict[str, str]] = {}
         self._status: dict[str, SandboxStatus] = {}
         self._specs: dict[str, WorkspaceSpec] = {}
@@ -74,6 +94,9 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         # Audit trail: every command the harness ran, in order.
         self.exec_calls: list[tuple[str, str]] = []
         self.ptys: list[FakePty] = []
+        # Every process started with ``open_process``, in order, and each session's local folder.
+        self.process_argvs: list[list[str]] = []
+        self._process_dirs: dict[str, str] = {}
         self.exec_envs: list[dict[str, str]] = []
         self._holds: dict[str, dict[str, float]] = {}
         self._held_until: dict[str, float] = {}
@@ -162,6 +185,36 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         pty = FakePty(self, session_id, cols, rows)
         self.ptys.append(pty)
         return pty
+
+    async def open_process(
+        self,
+        session_id: str,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+        workdir: str = "/workspace",
+    ) -> ProcessChannel:
+        """A real local subprocess (the files it reads are the host's, not this driver's).
+
+        Tests and the stub stack point the harness tools at local scripts, so a harness turn
+        runs the actual supervisor against a scripted CLI.
+        """
+        if self._status.get(session_id) != SandboxStatus.RUNNING:
+            raise SandboxNotFoundError(f"Sandbox for session {session_id} is not running.")
+        self.process_argvs.append(list(argv))
+        local_dir = self._process_dirs.setdefault(
+            session_id, tempfile.mkdtemp(prefix="rocket-fake-")
+        )
+        # Like a sandbox, the process gets no variable of the host but the basics it needs to
+        # run (and the ``ROCKET_*`` switches tests set), plus the session's own environment.
+        host = {
+            name: value
+            for name, value in os.environ.items()
+            if name in _HOST_BASICS or name.startswith("ROCKET_")
+        }
+        merged = {**host, **self.merged_env(session_id, env)}
+        if self.mirror_root:
+            merged["ROCKET_FAKE_SANDBOX_ROOT"] = self.mirror_root
+        return await LocalProcess.start(argv, merged, local_dir)
 
     def hold_awake(self, session_id: str, seconds: float, reason: str = "process") -> None:
         if seconds <= 0:
@@ -295,6 +348,8 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         if key in files and not overwrite:
             raise SandboxFilesystemError(f"fake driver: file exists: {key}")
         files[key] = content
+        if self.mirror_root and path.startswith("/"):
+            await asyncio.to_thread(_mirror, self.mirror_root, path, content)
 
     async def list_files(
         self,

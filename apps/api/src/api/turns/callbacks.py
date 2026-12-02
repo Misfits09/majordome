@@ -29,6 +29,7 @@ from api.services.github_watches import (
     watch_callbacks,
 )
 from api.services.github_write_access import github_write_access
+from api.services.harness.launch import launch_callback, quota_callback, thread_callback
 from api.services.knowledge import search_knowledge
 from api.services.mcp_runtime import McpToolProvider
 from api.services.memory import MemoryService, configured_embedding_model
@@ -981,7 +982,19 @@ async def build_turn_callbacks(
         redact_tool_output=ctx.redactor.redact_text
         if getattr(ctx, "redactor", None) is not None
         else None,
+        **_harness_callbacks(ctx),
     )
+
+
+def _harness_callbacks(ctx: TurnContext) -> dict[str, Any]:
+    """An external harness's launch, thread and quota collaborators (none for the native loop)."""
+    if ctx.binding.policy.harness is None:
+        return {}
+    return {
+        "harness_launch": launch_callback(ctx),
+        "harness_thread": thread_callback(ctx),
+        "harness_quota": quota_callback(ctx),
+    }
 
 
 class _SessionRecordCallbacks(TypedDict):

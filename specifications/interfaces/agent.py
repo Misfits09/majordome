@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, Protocol, TypedDict
 
 from specifications.interfaces.git import SigningKey
+from specifications.interfaces.harness import HarnessLaunch, HarnessQuota, HarnessSpec
 from specifications.interfaces.llm import (
     AttachmentRef,
     CredentialBinding,
@@ -653,6 +654,16 @@ class TurnCallbacks:
     # answered: what the person decided on the plan card (mode, edited checklist, feedback), or
     # None when the gate was answered without one (a plain approval, Slack).
     plan_decision: Callable[[str, float], Awaitable[PlanDecision | None]] | None = None
+    # External harness (``TurnPolicy.harness``): resolves the turn's launch (credential, model,
+    # files, per-turn context) from the spec and the person's message, raising
+    # ``HarnessUnavailableError`` when the harness cannot run.
+    harness_launch: Callable[[HarnessSpec, str], Awaitable[HarnessLaunch]] | None = None
+    # Called with (harness kind, the CLI's thread id) once the CLI named its thread, so the next
+    # turn resumes it.
+    harness_thread: Callable[[str, str], Awaitable[None]] | None = None
+    # Called with (the platform credential's id, quota) when the CLI reported what the plan has
+    # left; the id is None when the CLI signed in by itself (a member's runner).
+    harness_quota: Callable[[str | None, HarnessQuota], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -997,6 +1008,9 @@ class TurnPolicy:
     reads_agent_sessions: bool = False
     # The agent may propose changes to its instructions and skills (``propose_change``).
     proposes_changes: bool = False
+    # The turn runs through an external harness (the Claude Code or Codex CLI) instead of the
+    # platform's ReAct loop. ``None``: the native loop.
+    harness: HarnessSpec | None = None
 
 
 @dataclass(frozen=True)

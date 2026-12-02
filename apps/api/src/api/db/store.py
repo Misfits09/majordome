@@ -6,18 +6,31 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, and_, func, or_, select, update
+from sqlalchemy import (
+    CursorResult,
+    and_,
+    false,
+    func,
+    literal_column,
+    not_,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import array as sql_array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer
+from sqlalchemy.sql.elements import ColumnElement
 
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
+    MISSION_RUN_KEY,
     SHARED_TEAMS_KEY,
     SessionCursor,
+    SessionListView,
     SessionPage,
     SessionRecord,
     SessionSource,
@@ -749,6 +762,7 @@ class PostgresSessionStore(SessionStoreProtocol):
         limit: int = 50,
         cursor: SessionCursor | None = None,
         visible_to_teams: Sequence[str] = (),
+        view: SessionListView = "all",
     ) -> SessionPage:
         """List one keyset page of sessions, newest ``(updated_at, session_id)`` first.
 
@@ -782,6 +796,10 @@ class PostgresSessionStore(SessionStoreProtocol):
                         ),
                     )
                 )
+                if view != "all":
+                    stmt = stmt.where(
+                        _list_view_clause(metadata, visible_to_user_id, visible_to_teams, view)
+                    )
             if cursor is not None:
                 stmt = stmt.where(
                     or_(
@@ -870,3 +888,28 @@ def _with_sharing(record: SessionRecord) -> dict[str, Any]:
     collaborators = list(record.collaborators or metadata.get("collaborators") or [])
     metadata["collaborators"] = list(dict.fromkeys(collaborators))
     return metadata
+
+
+def _list_view_clause(
+    metadata: Any, user_id: str, teams: Sequence[str], view: SessionListView
+) -> Any:
+    """``session_list_view`` in SQL, every branch NULL-safe (a missing key is "no")."""
+    empty: ColumnElement[Any] = literal_column("'[]'::jsonb")
+    shared_run = and_(
+        func.coalesce(metadata[MISSION_RUN_KEY].astext, "") != "",
+        or_(
+            func.coalesce(metadata[SHARED_TEAMS_KEY], empty) != empty,
+            func.coalesce(metadata["is_shared"].as_boolean(), False),
+        ),
+    )
+    personal = and_(SessionModel.user_id == user_id, not_(shared_run))
+    team = (
+        func.coalesce(metadata[SHARED_TEAMS_KEY].has_any(sql_array(list(teams))), False)
+        if teams
+        else false()
+    )
+    if view == "personal":
+        return personal
+    if view == "team":
+        return and_(not_(personal), team)
+    return and_(not_(personal), not_(team))

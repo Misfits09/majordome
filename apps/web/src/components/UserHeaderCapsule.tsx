@@ -28,10 +28,13 @@ export function UserHeaderCapsule() {
 
   return (
     <div className="flex items-center gap-2">
-      <div className="w-7 h-7 rounded-full bg-brand/20 border border-brand/40 flex items-center justify-center text-brand font-bold text-xs">
+      <div
+        title={`${displayName} · ${orgId}`}
+        className="w-7 h-7 shrink-0 rounded-full bg-brand/20 border border-brand/40 flex items-center justify-center text-brand font-bold text-xs"
+      >
         {userInitials}
       </div>
-      <div className="hidden md:flex flex-col text-left">
+      <div className="hidden 2xl:flex flex-col text-left">
         <span className="text-xs font-medium text-foreground leading-tight truncate max-w-[120px]">
           {displayName}
         </span>

@@ -52,6 +52,14 @@ export default function Page() {
           controls={MODEL_CONTROLS}
         />
       )}
+      {showOrg && (
+        <SchemaSettingsForm
+          domain="harness"
+          mode="org"
+          title="External harnesses"
+          description="Agents whose runtime is Claude Code or Codex run the vendor's program in their sandbox or on a member's runner. Members are responsible for using their own subscriptions as their plans allow."
+        />
+      )}
       {access.loaded && !showOrg && teams.length === 0 && !unmanaged && <NotManaged team={null} what="keys" />}
     </SettingsPage>
   );

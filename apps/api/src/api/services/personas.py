@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 
 from api.auth.capabilities import Capability, member_has
 from api.db.models import AgentPersonaEntityModel
-from api.models import AgentPersonaModel, CredentialBindingModel
+from api.models import AgentPersonaModel, CredentialBindingModel, HarnessSpecModel
 from api.services.agent_access import (
     AgentAccessDenied,
     Principal,
@@ -28,7 +28,8 @@ from api.services.agent_access import (
     may_use,
     principal_for,
 )
-from api.services.model_credentials import ModelCredentialStore
+from api.services.harness.admission import harness_setup_problem
+from api.services.model_credentials import HARNESS_ONLY_KINDS, ModelCredentialStore
 from api.services.ownership import (
     OwnershipError,
     manageable,
@@ -42,6 +43,7 @@ from api.services.settings import effective_settings, resolve_settings
 from api.services.teams import list_teams, note_memory_owned
 from api.services.turn_limits import organization_max_turns
 from specifications.interfaces.agent import NO_STEP_LIMIT
+from specifications.interfaces.harness import HarnessSpec
 from specifications.interfaces.ownership import Owner, Viewer
 
 # The default agent's prompt, also used when a session's agent has none. Model-agnostic: the
@@ -243,6 +245,7 @@ def _from_entity(entity: AgentPersonaEntityModel) -> AgentPersonaModel:
         if getattr(entity, "enabled", True) is not None
         else True,
         default_permission_mode=getattr(entity, "default_permission_mode", None),
+        harness=_harness_of(getattr(entity, "harness", None)),
         scope=entity.scope,
         user_id=entity.user_id,
         team_id=entity.team_id,
@@ -279,7 +282,15 @@ def _fields(persona: AgentPersonaModel) -> dict[str, Any]:
     """The stored columns of ``persona``."""
     fields = {name: getattr(persona, name) for name in _COPIED_FIELDS}
     fields["credential_bindings"] = [b.model_dump() for b in persona.credential_bindings]
+    fields["harness"] = persona.harness.model_dump() if persona.harness is not None else None
     return fields
+
+
+def _harness_of(raw: Any) -> HarnessSpecModel | None:
+    """The stored harness spec, or ``None`` for none or one a release no longer accepts."""
+    if not isinstance(raw, dict) or HarnessSpec.from_mapping(raw) is None:
+        return None
+    return HarnessSpecModel(**raw)
 
 
 async def list_personas(
@@ -554,6 +565,19 @@ async def _validate_sandbox_type(db_mgr: Any, org_id: str, persona: AgentPersona
         raise PersonaError(422, "That sandbox type is not in the organization's catalogue.")
 
 
+async def _validate_harness(db_mgr: Any, org_id: str, persona: AgentPersonaModel) -> None:
+    """A harness the organization enabled, on an agent that has a sandbox (the CLI needs one)."""
+    if persona.harness is None:
+        return
+    if not persona.sandbox_enabled:
+        raise PersonaError(422, "An agent that runs a harness needs a sandbox: the CLI runs in it.")
+    problem = await harness_setup_problem(
+        db_mgr, org_id, persona.harness.kind, persona.harness.host
+    )
+    if problem is not None:
+        raise PersonaError(422, problem)
+
+
 async def _validate_permission_mode(
     db_mgr: Any, org_id: str, user_id: str, persona: AgentPersonaModel
 ) -> None:
@@ -608,6 +632,8 @@ async def _validate_bindings(
         found = await store.get(org_id, binding.credential_id)
         if found is None or found.provider != binding.provider:
             raise PersonaError(422, f"No {binding.provider} credential {binding.credential_id}.")
+        if found.kind in HARNESS_ONLY_KINDS:
+            raise PersonaError(422, "A subscription is personal: it cannot be bound to an agent.")
         if found.owner_kind == "member":
             if member_keys == "off":
                 raise PersonaError(422, "Your organization does not use members' own keys.")
@@ -640,6 +666,7 @@ async def _validate(
     await _validate_step_limit(db_mgr, org_id, persona)
     await _validate_sandbox_type(db_mgr, org_id, persona)
     await _validate_permission_mode(db_mgr, org_id, user_id, persona)
+    await _validate_harness(db_mgr, org_id, persona)
     kept = frozenset(await stored_bindings(db_mgr, org_id, persona.id))
     await _validate_bindings(db_mgr, org_id, user_id, is_admin, persona, credentials, kept)
 

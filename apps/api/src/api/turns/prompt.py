@@ -17,6 +17,7 @@ from agent_core.tools.switches import switched_off_tools
 from api.auth.origin import public_base_url
 from api.services.git_credentials import GitCredentialBundle
 from api.services.github_watches import GithubWatchStore, pending_events_notice
+from api.services.harness.preamble import HARNESS_PREAMBLE
 from api.services.personas import DEFAULT_AGENT_PROMPT
 from api.services.process_tracker import (
     REPORTED_METADATA_KEY,
@@ -489,6 +490,10 @@ async def build_system_prompt(
     """Compose the cacheable prefix and the per-turn suffix."""
     overlay = ctx.req.overlay
     base = ctx.binding.system_prompt or DEFAULT_AGENT_PROMPT
+    if ctx.binding.policy.harness is not None:
+        built = await _harness_prompt(ctx, base, member_prefs)
+        ctx.state.system_prompt = built
+        return built
 
     tools = prompt_tools(ctx)
     env_details = [
@@ -526,7 +531,7 @@ async def build_system_prompt(
     unavailable_note = _mcp_unavailable_note(ctx.state.mcp_unavailable)
     env_note = _session_env_note(ctx.binding.policy)
     released_note = await _released_workspace_note(ctx)
-    return SystemPrompt(
+    built = SystemPrompt(
         stable=base
         + "\n"
         + "\n".join(env_details)
@@ -540,6 +545,33 @@ async def build_system_prompt(
         + (f"\n{unavailable_note}" if unavailable_note else "")
         + (f"\n{env_note}" if env_note else "")
         + (f"\n{overlay.dynamic}" if overlay and overlay.dynamic else ""),
+    )
+    ctx.state.system_prompt = built
+    return built
+
+
+async def _harness_prompt(
+    ctx: TurnContext, base: str, member_prefs: dict[str, Any]
+) -> SystemPrompt:
+    """An external harness's instructions: the agent's persona and a short preamble on the
+    platform (the CLI brings its own working guidance), and the same per-turn context."""
+    overlay = ctx.req.overlay
+    stable = [base.strip(), HARNESS_PREAMBLE, *await _organization_guidance(ctx, member_prefs)]
+    if overlay and overlay.stable_suffix:
+        stable.append(overlay.stable_suffix)
+    dynamic = [
+        await _project_instructions(ctx),
+        await _released_workspace_note(ctx),
+        await _processes_note(ctx),
+        await _github_activity_note(ctx),
+        _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
+        _mcp_unavailable_note(ctx.state.mcp_unavailable),
+        _session_env_note(ctx.binding.policy),
+        overlay.dynamic if overlay else "",
+    ]
+    return SystemPrompt(
+        stable="\n\n".join(part for part in stable if part and part.strip()),
+        dynamic="\n".join(part for part in dynamic if part),
     )
 
 

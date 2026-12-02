@@ -24,6 +24,7 @@ from api.turns.context import TurnContext, TurnRequest, TurnState
 from api.turns.followup import EARLIER_REQUESTS, suggest_followup
 from api.turns.shared import platform_default_model
 from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.harness import HARNESS_ERROR_KINDS, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelExecutionError
 from specifications.interfaces.session import SessionRecord
 
@@ -76,9 +77,17 @@ async def record_answer(ctx: TurnContext) -> str:
         failure: Exception = (
             ModelExecutionError(state.orchestrator_error, state.orchestrator_refusal)
             if state.orchestrator_refusal is not None
+            else HarnessUnavailableError(
+                state.orchestrator_error_kind,
+                state.orchestrator_error,
+                resets_at=state.orchestrator_resets_at,
+            )
+            if state.orchestrator_error_kind in HARNESS_ERROR_KINDS
             else RuntimeError(state.orchestrator_error)
         )
-        if not content:
+        # A harness refusal (a forbidden model, a spent limit) fails the turn whatever it
+        # streamed before it was stopped: that text is not an answer to keep.
+        if not content or isinstance(failure, HarnessUnavailableError):
             raise failure
         state.turn_error = failure
     # What came before each call is saved with that call; the answer keeps what followed.

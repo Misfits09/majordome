@@ -168,9 +168,9 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | :--- | :--- | :--- | :--- |
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
-| `ROCKET_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox:0.11.2` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
-| `ROCKET_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-polyglot:0.11.2` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
-| `ROCKET_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-browser:0.11.2` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
+| `ROCKET_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox:0.12.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
+| `ROCKET_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-polyglot:0.12.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
+| `ROCKET_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-browser:0.12.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. |
@@ -200,6 +200,21 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | `ROCKET_PROVIDER_CATALOGUE` | bool | `1` | Read each model's context window and largest reply from OpenRouter's public listing at start-up and every six hours, so a new model is not held to a default window. Set `0` for an air-gapped deployment (LiteLLM's table and the model family are used instead). |
 | `ROCKET_DRAIN_WAIT_SECONDS` | int | `0` | When the API stops, wait up to this long for the turns it is running to finish instead of interrupting them (they resume with a recap otherwise). Raise `backend.terminationGracePeriodSeconds` above it. Useful with several replicas or the cluster bus. |
 | `ROCKET_GIT_GATEWAY_URL` | string | `http://host.docker.internal:8000` | The API's address **as a sandbox reaches it**, for the git gateway: sandboxes hold no GitHub credential and clone and fetch through `<url>/v1/git/…`. The Docker driver maps `host.docker.internal` to the host on every engine, so the default works when the API publishes port 8000 on the host; the Helm chart sets the backend Service's in-cluster address. |
+
+### External harnesses (Claude Code and Codex)
+
+Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandbox (or on a member's runner). See [External harnesses](/use/external-harnesses) and [Harness settings](/administer/external-harnesses).
+
+| Environment Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `ROCKET_HARNESS_TOOLS_IMAGE` | string | `ghcr.io/rocket-chat/harness-tools:0.11.2` | The tools image (pinned Claude Code and Codex CLIs, a standalone Python and the `rocket-harness` supervisor) mounted read-only at `/opt/rocket-harness` in harness sandboxes and runners' containers. Docker fills one volume per host from it; Kubernetes copies it with an init container. Point it at a mirror for private registries. |
+| `ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES` | bool | `false` | Whether members' own subscriptions may run in this deployment's sandboxes (`harness.subscriptions_in_sandboxes`); otherwise only on their runners. Anthropic's terms allow a person to run the official Claude Code with their own subscription: check that your deployment's use fits them. |
+| `ROCKET_HARNESS_DISABLED_KINDS` | csv | *(empty)* | Harnesses switched off for every organization (`claude_code`, `codex`), whatever the organizations chose. |
+| `ROCKET_HARNESS_IDLE_SECONDS` | int | `600` | How long a session's CLI process stays warm after a turn, so a follow-up skips the start. |
+| `ROCKET_HARNESS_TOOLS_DIR` | path | `/opt/rocket-harness` | Where the harness tools are found in a sandbox. Only for development with the fake driver (point it at `tests/fixtures/harness/tools`). |
+| `ROCKET_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
+| `ROCKET_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `rocket-runner connect --token`. |
+| `ROCKET_RUNNER_HOME` | path | `~/.rocket-runner` | On a member's machine: where the runner keeps sessions and the member's own sign-in (readable by them alone). |
 
 ### Sandbox sizing, web access, tracing and tuning
 

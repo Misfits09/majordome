@@ -6,6 +6,7 @@ from sandbox_driver.exceptions import SandboxError
 
 from api.services.agent_access import AgentAccessDenied
 from specifications.interfaces.event_payloads import TurnErrorKind
+from specifications.interfaces.harness import HARNESS_ERROR_KINDS, HarnessUnavailableError
 from specifications.interfaces.llm import (
     BudgetExceededError,
     CallRefusal,
@@ -40,6 +41,8 @@ def classify_turn_error(err: BaseException) -> TurnErrorKind:
     ``sandbox`` (the workspace) or ``internal``."""
     if isinstance(err, AgentAccessDenied):
         return "access"
+    if isinstance(err, HarnessUnavailableError) and err.error_kind in HARNESS_ERROR_KINDS:
+        return err.error_kind  # type: ignore[return-value]
     refusal = refusal_of(err)
     if isinstance(err, BudgetExceededError) or (refusal is not None and refusal.kind == "budget"):
         return "budget"

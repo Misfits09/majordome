@@ -41,6 +41,7 @@ from agent_core.guidance import (
     render_note,
     servers_of_tools,
 )
+from agent_core.harness.engine import HarnessEngine
 from agent_core.interaction import DecisionGateManager
 from agent_core.leaked_calls import (
     LEAK_GIVE_UP,
@@ -466,6 +467,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self._live_turns: set[str] = set()
         self._steering: dict[str, list[SteeringMessage]] = {}
         self._overhead_cache: dict[tuple[str, int, tuple[str, ...]], dict[str, int]] = {}
+        # Runs the turns of agents whose ``TurnPolicy.harness`` is set (the Claude Code or
+        # Codex CLI); ``None``: such turns run the native loop.
+        self.harness: HarnessEngine | None = None
 
         # The durable log is the source of truth; this is a bounded cache of live
         # conversations, rehydrated from the store when a session is not resident.
@@ -902,6 +906,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
         self._cancel_flags[session_id] = False
         self._session_states[session_id] = OrchestratorState.RUNNING.value
+        harness_spec = exec_ctx.policy.harness
+        if harness_spec is not None and self.harness is not None:
+            self._active_tasks[session_id] = asyncio.create_task(
+                self._run_harness_turn(
+                    session_id, user_message, event_queue, exec_ctx, synthetic_prompt
+                )
+            )
+            return self._drain(session_id, event_queue)
         system_prompt, system_prompt_parts = self._defer_tools(
             exec_ctx, whitelisted_tools, system_prompt, system_prompt_parts
         )
@@ -923,18 +935,55 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
         )
         self._active_tasks[session_id] = task
+        return self._drain(session_id, event_queue)
 
-        async def _generator() -> AsyncIterator[AgentEvent]:
-            try:
-                while True:
-                    event = await event_queue.get()
-                    if event is None:
-                        break
-                    yield event
-            finally:
-                self._active_tasks.pop(session_id, None)
+    async def _drain(
+        self, session_id: str, event_queue: asyncio.Queue[AgentEvent | None]
+    ) -> AsyncIterator[AgentEvent]:
+        """The turn's events until its task puts the end marker."""
+        try:
+            while True:
+                event = await event_queue.get()
+                if event is None:
+                    break
+                yield event
+        finally:
+            self._active_tasks.pop(session_id, None)
 
-        return _generator()
+    async def _run_harness_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        event_queue: asyncio.Queue[AgentEvent | None],
+        exec_ctx: ExecutionContext,
+        synthetic_prompt: bool,
+    ) -> None:
+        """Run the turn through the agent's external harness instead of the ReAct loop."""
+        current_execution_ctx.set(exec_ctx)
+        org_id = exec_ctx.tenant_org_id
+        spec = exec_ctx.policy.harness
+        assert self.harness is not None and spec is not None
+        try:
+            end = await self.harness.run_turn(
+                spec=spec, prompt=user_message, exec_ctx=exec_ctx, synthetic=synthetic_prompt
+            )
+            # The exchange joins the model transcript, so a native turn later in the session
+            # (the agent switched back) reads it like any earlier turn.
+            conversation = await self._conversation_for(session_id, org_id)
+            conversation.append(
+                automatic_turn_prompt(user_message)
+                if synthetic_prompt
+                else ChatMessage(role="user", content=user_message)
+            )
+            if end.answer:
+                conversation.append(ChatMessage(role="assistant", content=end.answer))
+            await self._flush_transcript(session_id, org_id, conversation)
+            self._session_states[session_id] = (
+                OrchestratorState.ERROR.value if end.error else OrchestratorState.COMPLETED.value
+            )
+        finally:
+            self._evict_idle_sessions()
+            await event_queue.put(None)
 
     @staticmethod
     async def _emit_answer_text(
@@ -1845,15 +1894,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
     def is_running(self, session_id: str) -> bool:
         """Whether a turn of ``session_id`` runs in this process."""
-        return session_id in self._live_turns
+        return session_id in self._live_turns or (
+            self.harness is not None and self.harness.is_running(session_id)
+        )
 
     def withdraw_steering(self, session_id: str, message_id: str) -> None:
         """Drop a steering message the turn has not taken yet (the person withdrew it)."""
+        if self.harness is not None:
+            self.harness.withdraw_steering(session_id, message_id)
         pending = self._steering.get(session_id)
         if pending:
             self._steering[session_id] = [m for m in pending if m.message_id != message_id]
 
     def steer(self, session_id: str, message: SteeringMessage) -> bool:
+        if self.harness is not None and self.harness.is_running(session_id):
+            return self.harness.steer(session_id, message)
         if session_id not in self._live_turns:
             return False
         self._steering.setdefault(session_id, []).append(message)

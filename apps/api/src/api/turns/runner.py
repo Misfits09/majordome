@@ -34,6 +34,9 @@ from api.services.git_signing import (
     effective_signing_policy,
     member_signing_for_turn,
 )
+from api.services.harness.admission import RUNNING_KEY, admit, running_marker
+from api.services.harness.catalogue import shown_model
+from api.services.harness.launch import note_thread_seen
 from api.services.mcp_turn import _mcp_tools_for_turn
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore
@@ -80,6 +83,7 @@ from specifications.interfaces.agent import (
     TurnOverlay,
 )
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
+from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelScope
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import (
@@ -311,9 +315,10 @@ class TurnRunner:
         await req.store.create_session(session)
         return session
 
-    async def _record_binding(self, ctx: TurnContext, agent: tuple[str, str]) -> None:
+    async def _record_binding(self, ctx: TurnContext, agent: tuple[str, str], shown: str) -> None:
         """Record the agent and model this turn runs with on its user message (the history
-        keeps who answered) and as the session's selection (its next turn and tab start there)."""
+        keeps who answered, ``shown``) and as the session's selection (its next turn and tab
+        start there: the platform's model, which a harness agent does not use)."""
         req = self.req
         raw = not agent[0]
         agent_id, agent_name = agent
@@ -325,7 +330,7 @@ class TurnRunner:
                     message.agent_id, message.agent_name, message.model = (
                         agent_id,
                         agent_name,
-                        model,
+                        shown,
                     )
                     break
             if req.selection is None:
@@ -467,20 +472,27 @@ class TurnRunner:
         req, session = self.req, ctx.session
         await self._auto_title(ctx)
         agent = _answering_agent(ctx)
-        await self._record_binding(ctx, agent)
+        try:
+            harness = await self._admit_harness(ctx)
+        except HarnessUnavailableError:
+            # A refused harness turn still records which agent and harness were asked.
+            await self._record_binding(ctx, agent, _shown_model(ctx))
+            raise
+        shown_model = _shown_model(ctx)
+        await self._record_binding(ctx, agent, shown_model)
         await self._announce_start(
             {
                 "message": "Analyzing instruction...",
                 "agent_id": agent[0],
                 "agent_name": agent[1],
-                "model": ctx.effective_model,
+                "model": shown_model,
             }
         )
 
         _active_running_turns[req.session_id] = {
             "turn_index": ctx.trace.turn_index,
             "started_at": ctx.trace.started_at,
-            "model": ctx.effective_model,
+            "model": shown_model,
             "status": "running",
             "steps": ctx.state.executed_tools,
             "ctx": ctx,
@@ -488,6 +500,8 @@ class TurnRunner:
 
         def _mark_processing(record: SessionRecord) -> None:
             record.is_processing = True
+            if harness is not None:
+                record.metadata[RUNNING_KEY] = running_marker(self._requester(ctx), harness)
 
         await req.store.mutate_session(session.session_id, session.tenant_org_id, _mark_processing)
         await publish_session_update(
@@ -560,6 +574,33 @@ class TurnRunner:
         finally:
             handlers.close()
             await handlers.flush()
+
+    @staticmethod
+    def _requester(ctx: TurnContext) -> str:
+        return ctx.binding.policy.attribution.requester_user_id or ctx.session.tenant_user_id
+
+    async def _admit_harness(self, ctx: TurnContext) -> HarnessSpec | None:
+        """The external harness this turn runs through, after the platform's rules; ``None``
+        for the native loop (none set, or the agent falls back to it)."""
+        spec = ctx.binding.policy.harness
+        if spec is None:
+            return None
+        admitted = await admit(self.req.db_mgr, ctx.session, self._requester(ctx), spec)
+        ctx.binding = replace(ctx.binding, policy=replace(ctx.binding.policy, harness=admitted))
+        if admitted is not None:
+            # A record that shows each subscription turn was its owner's own request.
+            await ctx.audit.record(
+                "harness.turn",
+                org_id=ctx.session.tenant_org_id,
+                actor_user_id=self._requester(ctx),
+                session_id=ctx.session_id,
+                tool_name=admitted.kind,
+                result_summary=(
+                    f"{admitted.kind} on {admitted.host}, paid by {admitted.auth}"
+                    f" (started by {'a person' if not self.req.synthetic_prompt else 'the platform'})"
+                ),
+            )
+        return admitted
 
     async def _auto_title(self, ctx: TurnContext) -> None:
         """Silently name a default-titled session after its first message."""
@@ -740,7 +781,9 @@ class TurnRunner:
             "budget.blocked" if kind == "budget" else "turn.failed",
             {"error_kind": kind, "error": str(err)},
         )
-        await self._publish(EventType.ERROR, {"error": str(err), "error_kind": kind})
+        resets_at = err.resets_at if isinstance(err, HarnessUnavailableError) else None
+        resets = {"resets_at": resets_at} if resets_at else {}
+        await self._publish(EventType.ERROR, {"error": str(err), "error_kind": kind, **resets})
         await self._publish(
             EventType.STATUS_CHANGED,
             {
@@ -748,6 +791,7 @@ class TurnRunner:
                 "message": f"The turn failed: {err!s}",
                 "final": True,
                 "error_kind": kind,
+                **resets,
             },
         )
         try:
@@ -818,6 +862,13 @@ class TurnRunner:
 
             def _clear_processing(record: SessionRecord) -> None:
                 record.is_processing = False
+                marker = (
+                    record.metadata.pop(RUNNING_KEY, None)
+                    if isinstance(record.metadata, dict)
+                    else None
+                )
+                if isinstance(marker, dict):
+                    note_thread_seen(record, marker)
 
             try:
                 await self.req.store.mutate_session(
@@ -976,6 +1027,12 @@ def _raw(binding: AgentBinding) -> AgentBinding:
         whitelisted_tools=None,
         policy=replace(binding.policy, tool_loading=loading),
     )
+
+
+def _shown_model(ctx: TurnContext) -> str:
+    """The model the cockpit names for this turn: the harness's when one runs it."""
+    spec = ctx.binding.policy.harness
+    return shown_model(spec) if spec is not None else ctx.effective_model
 
 
 def _answering_agent(ctx: TurnContext) -> tuple[str, str]:

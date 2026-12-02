@@ -256,3 +256,28 @@ async def test_concurrent_starts_create_exactly_one_container() -> None:
     assert created == ["sandbox_ctr_session_race"]
     assert fresh_client.containers.get.call_count >= 1
     assert fresh_client.containers.run.call_count == 1
+
+
+def test_a_new_build_of_a_moving_tools_tag_fills_a_new_volume() -> None:
+    client = MagicMock()
+    client.volumes.get.side_effect = docker.errors.NotFound("absent")
+    builds = iter([MagicMock(id="sha256:" + "1" * 64), MagicMock(id="sha256:" + "2" * 64)])
+    client.images.pull.side_effect = lambda image: next(builds)
+    driver = DockerSandboxDriver(client=client)
+
+    first = driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev")
+    second = driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev")
+
+    assert first != second and client.images.pull.call_count == 2
+
+
+def test_a_pinned_tools_image_is_not_pulled_again_and_offline_uses_the_local_copy() -> None:
+    client = MagicMock()
+    client.images.get.return_value = MagicMock(id="sha256:" + "3" * 64)
+    driver = DockerSandboxDriver(client=client)
+
+    driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:0.11.2")
+    client.images.pull.assert_not_called()
+
+    client.images.pull.side_effect = docker.errors.APIError("registry unreachable")
+    assert driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev").endswith("3" * 32)

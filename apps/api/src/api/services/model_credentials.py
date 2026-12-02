@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -47,6 +47,9 @@ from specifications.interfaces.llm import (
 KEY_CACHE_TTL_SECONDS = 10.0
 
 OwnerKind = Literal["org", "team", "member"]
+# Credentials only an external harness CLI may use (a member's subscription sign-in): never an
+# API key for the gateway, never in the default chain, never bound to an agent.
+HARNESS_ONLY_KINDS = frozenset({"subscription"})
 MEMBER_KEY_MODES = ("off", "fallback", "preferred")
 
 
@@ -77,6 +80,10 @@ class StoredCredential:
     created_at: int
     updated_at: int
     team_id: str | None = None
+    # A subscription's accepted responsibility notice ({"version", "at"}) and what it had left
+    # when its CLI last reported it (``HarnessQuota``); ``None`` for an API key.
+    terms_ack: Mapping[str, Any] | None = None
+    quota: Mapping[str, Any] | None = None
 
     @property
     def owner(self) -> Literal["org", "team", "user"]:
@@ -142,6 +149,8 @@ def _stored(row: ProviderCredentialModel) -> StoredCredential:
         shared_with_org_agents=tuple(row.shared_with_org_agents or ()),
         created_at=row.created_at,
         updated_at=row.updated_at or row.created_at,
+        terms_ack=dict(row.terms_ack) if isinstance(row.terms_ack, dict) else None,
+        quota=dict(row.quota) if isinstance(row.quota, dict) else None,
     )
 
 
@@ -306,6 +315,35 @@ class ModelCredentialStore:
             await self._clear_default(org_id, updated)
         return updated
 
+    async def set_harness_fields(
+        self,
+        org_id: str,
+        credential_id: str,
+        *,
+        terms_ack: Mapping[str, Any] | None = None,
+        quota: Mapping[str, Any] | None = None,
+    ) -> StoredCredential | None:
+        """Record a subscription's accepted terms or its latest quota (each when given)."""
+        if self._db is None:
+            row = self._memory.get(credential_id)
+            if row is None or row.stored.org_id != org_id:
+                return None
+            row.stored = replace(
+                row.stored,
+                terms_ack=dict(terms_ack) if terms_ack is not None else row.stored.terms_ack,
+                quota=dict(quota) if quota is not None else row.stored.quota,
+            )
+            return row.stored
+        async with self._db.session(tenant_org_id=org_id) as session:
+            found = await session.get(ProviderCredentialModel, credential_id)
+            if found is None or found.org_id != org_id:
+                return None
+            if terms_ack is not None:
+                found.terms_ack = dict(terms_ack)
+            if quota is not None:
+                found.quota = dict(quota)
+            return _stored(found)
+
     async def move(
         self,
         org_id: str,
@@ -434,11 +472,26 @@ class ModelCredentialStore:
             for item in await self.list(
                 org_id, owner_user_id=owner_user_id, owner_kind=kind, team_id=team_id
             )
-            if item.provider == provider and not item.restricted_to_agents
+            if item.provider == provider
+            and not item.restricted_to_agents
+            and item.kind not in HARNESS_ONLY_KINDS
         ]
         if not candidates:
             return None
         return max(candidates, key=lambda c: (c.default_for_provider, c.created_at))
+
+
+_SHARED_STORES: dict[int, ModelCredentialStore] = {}
+
+
+def shared_credential_store(db_mgr: Any) -> ModelCredentialStore:
+    """The process's store for ``db_mgr``: one per database (and one in memory), so every
+    reader sees the credentials every writer saved, and the short secret cache is shared."""
+    key = id(db_mgr) if db_mgr is not None and getattr(db_mgr, "session_factory", None) else 0
+    store = _SHARED_STORES.get(key)
+    if store is None:
+        store = _SHARED_STORES[key] = ModelCredentialStore(db_mgr)
+    return store
 
 
 # Whether the member's role holds ``bring_own_keys`` now: (org_id, user_id) -> bool.

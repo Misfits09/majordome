@@ -52,6 +52,7 @@ class EventType(str, Enum):
     AGENT_ACCESS_DENIED = "agent_access_denied"  # The requester may not use the session's agent
     PLAN_DECIDED = "plan_decided"  # A person approved or rejected a proposed plan on its card
     GIT_PUBLISHED = "git_published"  # A person committed, pushed or opened a PR from the cockpit
+    HARNESS_STATUS = "harness_status"  # An external harness reported its quota or context use
     ERROR = "error"  # Unrecoverable or tool error
 
 

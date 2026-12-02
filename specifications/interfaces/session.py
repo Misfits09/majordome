@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from .llm import ChatMessage
 from .sandbox import SandboxStatus
@@ -66,6 +66,34 @@ def shared_teams_of(metadata: object) -> tuple[str, ...]:
     """The teams a session's metadata shares it with."""
     raw = metadata.get(SHARED_TEAMS_KEY) if isinstance(metadata, dict) else None
     return tuple(str(team) for team in raw) if isinstance(raw, list) else ()
+
+
+# How the sidebar splits what a person can see (``list_sessions_page(view=...)``): ``personal``
+# their own sessions, ``team`` the other sessions of their teams (a team mission's runs), and
+# ``shared`` everything else shared with them or the organization; ``all`` is every one.
+SessionListView = Literal["all", "personal", "team", "shared"]
+SESSION_LIST_VIEWS: tuple[SessionListView, ...] = ("all", "personal", "team", "shared")
+# The session metadata key a mission run carries (``api.services.mission_records``).
+MISSION_RUN_KEY = "mission_id"
+
+
+def is_shared_mission_run(metadata: object) -> bool:
+    """A run of a team's or the organization's mission: their work, even though its session
+    belongs to the person who created the mission."""
+    if not isinstance(metadata, dict) or not metadata.get(MISSION_RUN_KEY):
+        return False
+    return bool(shared_teams_of(metadata)) or bool(metadata.get("is_shared"))
+
+
+def session_list_view(
+    owner_user_id: str, metadata: object, viewer_user_id: str, viewer_teams: Sequence[str]
+) -> SessionListView:
+    """Which view a session the viewer can see falls in (never ``all``)."""
+    if owner_user_id == viewer_user_id and not is_shared_mission_run(metadata):
+        return "personal"
+    if set(shared_teams_of(metadata)) & set(viewer_teams):
+        return "team"
+    return "shared"
 
 
 def session_reasoning_effort(metadata: dict[str, Any] | None) -> str | None:
@@ -189,12 +217,14 @@ class SessionStoreProtocol(ABC):
         limit: int = 50,
         cursor: SessionCursor | None = None,
         visible_to_teams: Sequence[str] = (),
+        view: SessionListView = "all",
     ) -> SessionPage:
         """Lists one keyset page of sessions, newest ``(updated_at, session_id)`` first.
 
         ``visible_to_user_id`` applies the non-admin access rule (owner, shared, collaborator,
         or shared with one of ``visible_to_teams``, the person's teams); ``tenant_user_id`` is
-        an exact owner filter an admin may request.
+        an exact owner filter an admin may request. With ``visible_to_user_id``, ``view``
+        keeps the sessions :func:`session_list_view` puts in that view for that person.
         ``query`` is a case-insensitive substring match on the title.
         """
         pass

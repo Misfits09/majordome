@@ -196,6 +196,10 @@ class TurnTraceAccumulator:
         self._usage_by_model: dict[str, dict[str, int]] = {}
         self._model_calls: list[dict[str, Any]] = []
         self._metrics = TurnMetrics()
+        # An external harness's latest quota and context breakdown, and what its subscription
+        # calls would have cost at API list prices (``tokens.harness``).
+        self._harness: dict[str, Any] = {}
+        self._list_cost_micro_usd = 0
 
     def start_record(self) -> TurnTraceRecord:
         """The durable ``running`` marker persisted before the turn does any work."""
@@ -216,6 +220,10 @@ class TurnTraceAccumulator:
         """Record a completed tool call — the same dict published as ``tool_completed``."""
         self._tool_calls.append(dict(tool_call))
         self._metrics.add_tool_call(tool_call)
+
+    def record_harness(self, field: str, payload: Mapping[str, Any]) -> None:
+        """Keep an external harness's latest ``quota`` or ``context`` report."""
+        self._harness[field] = dict(payload)
 
     def record_compaction(self, payload: Mapping[str, Any]) -> None:
         """Count a context compaction, and whether its summary was the model's own."""
@@ -278,6 +286,7 @@ class TurnTraceAccumulator:
             self._usage.get("cache_creation_tokens", 0) + cache_creation
         )
         self._cost_micro_usd += int(cost * 1_000_000)
+        self._list_cost_micro_usd += int(float(payload.get("list_cost_usd") or 0.0) * 1_000_000)
         self._usage["model_calls"] = self._usage.get("model_calls", 0) + 1
 
         model = str(payload.get("model") or "unknown")
@@ -352,6 +361,11 @@ class TurnTraceAccumulator:
             tokens["calls"] = list(self._model_calls)
         if self._metrics.steps or self._metrics.tool_calls:
             tokens["metrics"] = self._metrics.as_dict()
+        if self._harness or self._list_cost_micro_usd:
+            tokens["harness"] = {
+                **self._harness,
+                "list_cost_usd": round(self._list_cost_micro_usd / 1_000_000.0, 6),
+            }
         return TurnTraceRecord(
             id=self.trace_id,
             session_id=self.session_id,

@@ -93,6 +93,7 @@ In-memory stores share one object between a writer and a reader; PostgreSQL does
 * Code is written for humans first: explicit names over jargon, idiomatic and self-documenting.
 * Single Responsibility. `ruff` enforces **cyclomatic complexity ≤ 15, ≤ 60 statements, ≤ 15 branches per function** in every source file. There are **no per-file exemptions** (only `tests/` and `scripts/` are exempt, and `tests/unit/test_complexity_guardrail.py` fails if one is added). If a function does not fit, split it into named private helpers or a small class; if it still does not, the design is wrong. Aim for functions under ~40 lines.
 * Start-up work goes in the matching `api/bootstrap/` module, never into `lifespan`; routers stay thin and delegate to `services/` and `turns/`.
+* **Reuse before you write.** Before adding a component, hook, helper, formatter or service, search for the one that exists (`components/ui/`, `lib/`, `services/`, the package helpers) and use or extend it. Each rule, format and piece of markup has one implementation: a second place that needs the same strip, list, label table, time format or storage branch takes the shared one (extract it the moment a second copy would appear), and a value both the backend and the cockpit compute is computed once (by the API, or in `specifications` when a store must mirror it in SQL, with a test that runs both).
 
 ### B. The anti-slop commenting standard
 No comments that restate the code (`# increment count`, `# fetch user from db`, `# return user`). Comment only the **why**:
@@ -171,6 +172,7 @@ The full table is in `dev/architecture.md` §11. In short:
 
 ## 6. Testing policy
 
+* **Tests prove behaviour, not code.** Each test names the behaviour it protects and would fail if that behaviour broke. No tests that restate a constant, a mapping or a framework, assert a mock was called with what the line above passed it, or repeat what another test already proves; prefer one test over a real path (a store, a whole turn, the page) to several over its pieces.
 * **Zero untested code.** A feature or fix is not done without tests that you have run. Unit tests in `tests/unit`, HTTP/DB integration in `tests/integration`, authorisation and isolation in `tests/security`, wire contracts in `tests/contract`, races in `tests/concurrency`, end-to-end agent behaviour in `tests/harness` and `apps/web/e2e`.
 * Every backend route or feature has unit tests and an integration test; every UI change passes type-check, build and the Playwright suite, and its spec is updated in the same change. Run the **whole** Playwright suite, not only the spec you touched, and confirm zero regressions.
 * Fix flakes at the cause; do not retry around them. A test that passes only in isolation is a finding.

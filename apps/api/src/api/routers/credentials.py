@@ -21,6 +21,7 @@ from api.auth.capabilities import Capability, require
 from api.auth.roles import require_writer
 from api.services.audit import AuditService
 from api.services.model_credentials import (
+    HARNESS_ONLY_KINDS,
     CredentialChanges,
     ModelCredentialStore,
     NewCredential,
@@ -181,11 +182,13 @@ async def _org(request: Request, org_id: str, credential_id: str) -> StoredCrede
 async def list_my_credentials(request: Request) -> list[CredentialView]:
     """The signed-in member's own provider credentials (fingerprints only)."""
     org_id, user_id, _ = _get_request_identity(request)
+    # Subscriptions are managed under /v1/harness/subscriptions: they are no API key.
     return [
         _view(c)
         for c in await credential_store(request).list(
             org_id, owner_user_id=user_id, owner_kind="member"
         )
+        if c.kind not in HARNESS_ONLY_KINDS
     ]
 
 
@@ -222,6 +225,11 @@ async def update_my_credential(
     org_id, user_id, roles = _get_request_identity(request)
     require_writer(roles, "change credentials")
     current = await _own(request, org_id, user_id, credential_id)
+    if current.kind in HARNESS_ONLY_KINDS:
+        raise HTTPException(
+            status_code=422,
+            detail="A subscription is personal: it cannot be shared, made a default or re-pointed.",
+        )
     await _validate_api_base(body.api_base, "member")
     updated = await credential_store(request).update(
         org_id,

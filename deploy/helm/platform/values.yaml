@@ -57,7 +57,7 @@ auth:
 backend:
   image:
     repository: ghcr.io/rocket-chat/backend
-    tag: "0.11.2"
+    tag: "0.12.0"
     pullPolicy: IfNotPresent
   # Events, sequence numbers, approvals/answers and cancels are shared between replicas
   # through PostgreSQL (see eventBus), so a WebSocket on one pod follows a turn on another.
@@ -305,7 +305,7 @@ mcpRunner:
   enabled: true
   image:
     repository: ghcr.io/rocket-chat/mcp-runner
-    tag: "0.11.2"
+    tag: "0.12.0"
     pullPolicy: IfNotPresent
   # Secret shared with the backend. Empty generates one and keeps it across upgrades.
   token: ""
@@ -336,7 +336,7 @@ mcpRunner:
 frontend:
   image:
     repository: ghcr.io/rocket-chat/frontend
-    tag: "0.11.2"
+    tag: "0.12.0"
     pullPolicy: IfNotPresent
   replicas: 2
   service:
@@ -423,6 +423,21 @@ search:
 observability:
   otlpEndpoint: "" # e.g. http://otel-collector.observability:4318
   serviceName: "rocket-chat-api"
+
+# External harnesses: agents that run their turns through the Claude Code or Codex CLI.
+harness:
+  # The tools image (the pinned CLIs and the supervisor) mounted read-only into the sandboxes of
+  # harness agents. Empty uses the image published with this release; set a mirror for private
+  # or air-gapped registries.
+  toolsImage: ""
+  # Let members' own subscriptions run in this deployment's sandboxes (otherwise only on their
+  # own runners). Check that this deployment's use fits Anthropic's and OpenAI's terms.
+  subscriptionsInSandboxes: false
+  # Harnesses switched off for every organization (for example after a vendor changes its
+  # terms): a list of claude_code, codex.
+  disabledKinds: []
+  # How long a session's CLI stays warm between turns.
+  idleSeconds: 600
 
 sandbox:
   # The image new sandboxes start from unless an organization or agent chooses another. Empty

@@ -55,17 +55,17 @@ export const SpendLimitChip: React.FC<{ sessionId: string | undefined; running: 
   return (
     <div
       data-testid="spend-limit-chip"
-      title={`${tightest.label}: $${tightest.remaining.toFixed(2)} of $${tightest.amount.toFixed(2)} left${
+      title={`${tightest.label}: $${tightest.remaining.toFixed(2)} of $${tightest.amount.toFixed(2)} left ${PERIOD_WORDS[tightest.period] ?? ""}${
         tightest.resets_at ? `, resets ${new Date(tightest.resets_at * 1000).toLocaleString()}` : ""
       }`}
-      className={`hidden items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] md:flex ${
+      className={`h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] ${low ? "hidden md:flex" : "hidden 2xl:flex"} ${
         low
           ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
           : "border-surface-border bg-surface-card text-neutral-600 dark:text-neutral-400"
       }`}
     >
       <Wallet className="h-3 w-3" aria-hidden="true" />
-      ${tightest.remaining.toFixed(2)} left {PERIOD_WORDS[tightest.period] ?? ""}
+      ${tightest.remaining.toFixed(2)} left
     </div>
   );
 };

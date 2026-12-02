@@ -46,10 +46,11 @@ export const ViewMenu: React.FC<ViewMenuProps> = ({ artifactCount, onMemory, onT
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2.5 text-xs text-foreground transition-colors hover:bg-surface-elevated"
+        aria-label="View"
+        className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-surface-border bg-surface-card px-2.5 text-xs text-foreground transition-colors hover:bg-surface-elevated"
       >
         <LayoutPanelLeft className="h-4 w-4" aria-hidden="true" />
-        <span className="hidden sm:inline">View</span>
+        <span className="hidden xl:inline">View</span>
         <ChevronDown className="h-3 w-3 text-neutral-500" aria-hidden="true" />
       </button>
       {open && (

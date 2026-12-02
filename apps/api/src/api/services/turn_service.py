@@ -54,6 +54,7 @@ from specifications.interfaces.agent import (
     TurnCallbacks,
     TurnPolicy,
 )
+from specifications.interfaces.harness import HarnessSpec
 from specifications.interfaces.llm import CredentialBinding
 
 ResolveAgent = Callable[[Any, str, str, str | None], Awaitable[Any]]
@@ -371,6 +372,15 @@ def with_switched_tools(tools: list[str], agent: Any) -> list[str]:
     return [*tools, *sorted(switched_on_tools(policy) - set(tools))]
 
 
+def _harness_of(agent: Any) -> HarnessSpec | None:
+    """The external harness the agent runs through, with the turn's reasoning effort."""
+    raw = getattr(agent, "harness", None)
+    if raw is None:
+        return None
+    mapping = raw.model_dump() if hasattr(raw, "model_dump") else raw
+    return HarnessSpec.from_mapping(mapping if isinstance(mapping, dict) else None)
+
+
 class TurnService:
     """Resolves the turn plan for a session and invokes the orchestrator.
 
@@ -561,6 +571,7 @@ class TurnService:
             sandbox_enabled=bool(getattr(agent, "sandbox_enabled", True)),
             reads_agent_sessions=bool(getattr(agent, "reads_agent_sessions", False)),
             proposes_changes=bool(getattr(agent, "proposes_changes", False)),
+            harness=_harness_of(agent),
         )
 
     async def stream_turn(
