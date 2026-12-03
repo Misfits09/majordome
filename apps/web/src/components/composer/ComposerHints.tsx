@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { useDismiss } from "../../lib/useDismiss";
 import { Keyboard } from "lucide-react";
+import { Kbd } from "../ui/Kbd";
 
 const SEEN_KEY = "rocket.composerHintsSeen";
 
@@ -30,19 +32,7 @@ export const ComposerHints: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  useDismiss(ref, open, () => setOpen(false));
 
   return (
     <div className="relative" ref={ref}>
@@ -62,8 +52,14 @@ export const ComposerHints: React.FC = () => {
           <p className="mb-2 text-xs font-medium text-foreground">Shortcuts</p>
           <dl className="space-y-1.5">
             {HINTS.map(([keys, what]) => (
-              <div key={keys} className="flex items-baseline justify-between gap-3 text-[11px]">
-                <dt><kbd className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-foreground">{keys}</kbd></dt>
+              <div key={keys} className="flex items-baseline justify-between gap-3 text-[12px]">
+                <dt>
+                  {/[⌘⇧⌥⌃⏎]/.test(keys) ? (
+                    <Kbd keys={keys} className="bg-transparent py-0.5 text-foreground" />
+                  ) : (
+                    <kbd className="rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-foreground">{keys}</kbd>
+                  )}
+                </dt>
                 <dd className="text-right text-muted-foreground">{what}</dd>
               </div>
             ))}

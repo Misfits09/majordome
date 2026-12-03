@@ -1,11 +1,10 @@
 import { test, expect } from "@playwright/test";
-
-const BACKEND = "http://localhost:8000";
+import { API_URL } from "./support/env";
 
 /** A member makes the organization's git policy their own, and gives it back. */
 test.describe("Personal git policy", () => {
   test.afterEach(async ({ request }) => {
-    await request.delete(`${BACKEND}/v1/settings/github`);
+    await request.delete(`${API_URL}/v1/settings/github`);
   });
 
   test("a member chooses who publishes, then follows the organization again", async ({ page }) => {
@@ -20,7 +19,11 @@ test.describe("Personal git policy", () => {
     await expect(provenance).toHaveAttribute("data-provenance", "member");
     await expect(badge).toContainText("Yours");
 
-    await badge.getByRole("button", { name: "Use the organization's value" }).click();
+    const reset = badge.getByRole("button", { name: "Use the organization's value" });
+    await reset.hover();
+    // The hover tint is visible: a faded `currentColor` class built nothing and left it transparent.
+    await expect(reset).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await reset.click();
     await expect(provenance).not.toHaveAttribute("data-provenance", "member");
     await expect(page.getByText("follows the organization again")).toBeVisible();
   });

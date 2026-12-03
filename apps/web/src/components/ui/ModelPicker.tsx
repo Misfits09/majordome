@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDismiss } from "../../lib/useDismiss";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useMissionStore } from "../../lib/store";
 import type { ModelOption } from "../../types/mission";
@@ -79,14 +80,9 @@ export function ModelPicker({
     if (!sessionLoaded) fetchModels();
   }, [sessionLoaded, fetchModels]);
 
+  useDismiss(rootRef, open, () => setOpen(false));
   useEffect(() => {
-    if (!open) return;
-    searchRef.current?.focus();
-    const close = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    if (open) searchRef.current?.focus();
   }, [open]);
 
   const matches = useMemo(() => {
@@ -118,7 +114,6 @@ export function ModelPicker({
         aria-controls={open ? listId : undefined}
         aria-describedby={describedBy}
         onClick={() => setOpen(!open)}
-        onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
         className="flex w-full items-center justify-between gap-2 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-left text-sm text-foreground hover:border-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand/20 disabled:opacity-60 dark:hover:border-neutral-600"
       >
         <span className="min-w-0 truncate">
@@ -131,7 +126,6 @@ export function ModelPicker({
       {open && (
         <div
           className="absolute left-0 right-0 z-50 mt-1 rounded-xl border border-surface-border bg-surface-card p-2 shadow-xl"
-          onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
         >
           <div className="relative mb-2">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-neutral-500" aria-hidden="true" />
@@ -155,11 +149,11 @@ export function ModelPicker({
             {matches.slice(0, MAX_SHOWN).map((m) => (
               <Option key={m.id} selected={m.id === value} onChoose={() => choose(m.id)}>
                 <span className="font-medium">{m.name}</span>
-                <span className="ml-2 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">{m.id}</span>
+                <span className="ml-2 font-mono text-[12px] text-neutral-500 dark:text-neutral-400">{m.id}</span>
               </Option>
             ))}
             {matches.length > MAX_SHOWN && (
-              <li className="px-2 py-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <li className="px-2 py-1.5 text-[12px] text-neutral-500 dark:text-neutral-400">
                 {matches.length - MAX_SHOWN} more: refine the search.
               </li>
             )}

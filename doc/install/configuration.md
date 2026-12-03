@@ -168,16 +168,16 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | :--- | :--- | :--- | :--- |
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
-| `ROCKET_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox:0.12.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
-| `ROCKET_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-polyglot:0.12.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
-| `ROCKET_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-browser:0.12.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
+| `ROCKET_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox:0.13.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
+| `ROCKET_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-polyglot:0.13.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
+| `ROCKET_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-browser:0.13.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. |
 | `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on GitHub events (see Missions). |
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
 | `GITLAB_WEBHOOK_SECRET` | string | `None` | The secret token of GitLab webhooks (`POST /v1/webhooks/gitlab?org=<organization id>`). Without it every GitLab webhook is refused. |
-| `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git & version control). |
+| `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |
 | `JIRA_WEBHOOK_SECRET` | string | `None` | Secret of Jira webhooks (`POST /v1/webhooks/jira?org=<organization id>`, `X-Hub-Signature: sha256=…`). Without it Jira webhooks are refused. |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | string | `None` | Where and as whom a session started from a Jira issue comments its outcome on the issue. |
 | `LINEAR_WEBHOOK_SECRET` | string | `None` | Signing secret of Linear webhooks (`POST /v1/webhooks/linear?org=<organization id>`). Without it Linear webhooks are refused. |

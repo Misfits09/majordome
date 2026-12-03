@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
+import { useDismiss } from "../lib/useDismiss";
 import Link from "next/link";
 import { Brain, ChevronDown, FileText, History, LayoutPanelLeft, Settings } from "lucide-react";
 import { ThemeToggle } from "./Theme/ThemeToggle";
@@ -17,19 +18,7 @@ export const ViewMenu: React.FC<ViewMenuProps> = ({ artifactCount, onMemory, onT
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("mousedown", away);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  useDismiss(ref, open, () => setOpen(false));
 
   const item =
     "flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-foreground hover:bg-surface-elevated focus-visible:bg-surface-elevated focus-visible:outline-none";
@@ -58,7 +47,7 @@ export const ViewMenu: React.FC<ViewMenuProps> = ({ artifactCount, onMemory, onT
           <button role="menuitem" type="button" data-testid="artifacts-drawer-toggle" className={item} onClick={choose(onArtifacts)}>
             <FileText className="h-4 w-4 text-orange-500" aria-hidden="true" />
             <span className="flex-1">Artifacts</span>
-            {artifactCount > 0 && <span className="rounded-full bg-brand/15 px-1.5 text-[10px] font-semibold text-brand">{artifactCount}</span>}
+            {artifactCount > 0 && <span className="rounded-full bg-brand/15 px-1.5 text-[11px] font-semibold text-brand">{artifactCount}</span>}
           </button>
           <button role="menuitem" type="button" data-testid="turn-inspector-toggle" className={item} onClick={choose(onTurns)}>
             <History className="h-4 w-4" aria-hidden="true" />

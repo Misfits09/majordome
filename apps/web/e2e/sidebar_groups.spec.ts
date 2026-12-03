@@ -1,10 +1,9 @@
 import { test, expect, type Locator } from "@playwright/test";
 import { routeSessionSocket } from "./support/session-socket";
-
-const API = "http://localhost:8000";
+import { API_URL } from "./support/env";
 
 async function newSession(request: import("@playwright/test").APIRequestContext, title: string): Promise<string> {
-  const created = await request.post(`${API}/v1/sessions`, { data: { title } });
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title } });
   return (await created.json()).session_id;
 }
 

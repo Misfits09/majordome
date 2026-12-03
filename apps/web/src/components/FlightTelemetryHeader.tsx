@@ -8,7 +8,6 @@ import { SessionUsageChip } from "./SessionUsageChip";
 import { SpendLimitChip } from "./SpendLimitChip";
 import { useShallow } from "zustand/react/shallow";
 import React, { useState } from "react";
-import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMissionStore } from "../lib/store";
 import { ViewMenu } from "./ViewMenu";
@@ -50,7 +49,7 @@ const StatusChip: React.FC<{ status: SessionStatus; tokenRate: number }> = ({ st
       data-testid="status-chip"
       data-status={status}
       title={status === "idle" ? "Ready for your next message" : STATUS_LABEL[status]}
-      className={`flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border bg-surface-card px-2.5 text-[11px] ${tone[status]}`}
+      className={`flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border bg-surface-card px-2.5 text-[12px] ${tone[status]}`}
     >
       {status === "working" ? (
         <Zap className="h-3.5 w-3.5 animate-pulse" aria-hidden="true" />
@@ -113,27 +112,27 @@ export const FlightTelemetryHeader: React.FC = () => {
       : selectedModel.split("/").pop() || selectedModel;
 
   return (
-    <header className="sticky top-0 z-30 h-14 shrink-0 px-4 sm:px-6 bg-surface-base/90 backdrop-blur-md border-b border-surface-border flex items-center justify-between select-none transition-colors">
-      {/* Left: Sidebar toggle, Thread Title & Model Tag */}
+    <header className="sticky top-0 z-30 h-14 shrink-0 pl-3 pr-1.5 sm:pl-4 sm:pr-2 bg-surface-sidebar/90 backdrop-blur-md border-b border-surface-border flex items-center justify-between gap-2 select-none transition-colors">
+      {/* Left: Sidebar toggle (mobile only — the collapsed rail has its own at md+; the sidebar
+          itself, open or as that rail, is where the brand mark lives here), Thread Title & Model Tag */}
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {!isLeftSidebarOpen && (
-          <div className="flex items-center gap-2">
-            <IconButton label="Expand Sessions Sidebar" onClick={() => setIsLeftSidebarOpen(true)}>
-              <PanelLeftOpen className="h-4 w-4" />
-            </IconButton>
-            <Link href="/" className="flex items-center gap-2">
-              <span className="hidden font-display text-sm font-semibold tracking-tight text-foreground sm:inline">
-                Rocket Chat
-              </span>
-            </Link>
-          </div>
+          <IconButton
+            label="Expand Sessions Sidebar"
+            onClick={() => setIsLeftSidebarOpen(true)}
+            className="shrink-0 md:hidden"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </IconButton>
         )}
 
         {/* Thread Title (click to rename) */}
-        <SessionTitle
-          title={displayTitle}
-          sessionId={session && !session.is_draft && session.session_id === (routeSessionId ?? session.session_id) ? session.session_id : null}
-        />
+        <div className="min-w-0 flex-1">
+          <SessionTitle
+            title={displayTitle}
+            sessionId={session && !session.is_draft && session.session_id === (routeSessionId ?? session.session_id) ? session.session_id : null}
+          />
+        </div>
         {binding?.url && (
           <a
             href={binding.url}
@@ -147,7 +146,7 @@ export const FlightTelemetryHeader: React.FC = () => {
           </a>
         )}
 
-        <div className="h-3.5 w-px bg-surface-border hidden sm:block" />
+        <div className="h-3.5 w-px bg-surface-border hidden lg:block shrink-0" />
 
         {/* Who answers: the agent or model, and the harness that runs it */}
         <AgentChip name={activeModelDisplayName} harnessKind={harnessKind} quota={chipQuota} />
@@ -165,16 +164,18 @@ export const FlightTelemetryHeader: React.FC = () => {
           running={isExecuting}
         />
 
-        <SpendLimitChip
-          sessionId={session && !session.is_draft ? session.session_id : undefined}
-          running={isExecuting}
-        />
+        <div className="hidden sm:block">
+          <SpendLimitChip
+            sessionId={session && !session.is_draft ? session.session_id : undefined}
+            running={isExecuting}
+          />
+        </div>
 
         {goal && goal.status === "active" && (
           <div
             data-testid="goal-chip"
             title="Budget used by this long task across its continuation turns"
-            className="hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-surface-border bg-surface-card px-2.5 text-[11px] text-neutral-600 dark:text-neutral-400 2xl:flex"
+            className="hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-surface-border bg-surface-card px-2.5 text-[12px] text-neutral-600 dark:text-neutral-400 2xl:flex"
           >
             <span>Long task</span>
             <span className="font-mono">{formatTokens(goal.consumedTokens)}</span>

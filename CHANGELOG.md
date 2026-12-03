@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.13.0] - 2026-12-03
+
+### Changed
+- `web`: one visual language across the cockpit and settings. Buttons, icon buttons, badges (a square tag names a category, a round pill reports a state), keyboard hints, checkboxes, the active navigation row and page widths each come from one shared component or class; settings pages have shorter titles (Skills, Slack, Git identity), small text is at least 11px, and dark mode is softer (background off true black, a less saturated brand orange).
+- `web`: the account in the top-right is a menu with your name, email and **Sign out**, reachable from the keyboard; the sessions sidebar collapses from its own header to a rail that reopens it; the top bar keeps to one line on a phone.
+- `web`: shortcut hints show the keys of the visitor's keyboard (⌘ on a Mac, Ctrl elsewhere).
+- `web`: the end-to-end suite runs on other ports when 3000 or 8000 are taken (`E2E_WEB_PORT`, `E2E_API_PORT`).
+
+### Fixed
+- `web`: colours with an opacity (`bg-surface-elevated/60`, `border-border/70`, ...) were silently dropped by Tailwind, so those borders fell back to a bright grey in dark mode; every theme colour is now defined as channels and accepts an opacity.
+- `web`: warning and purple badges and notices showed as plain text: the theme replaced Tailwind's `amber` and `violet` scales with a single colour, so `text-amber-700`, `bg-violet-500/10` and the like built nothing (164 uses). Both scales are back beside the theme's own colour, and the purple badge is readable in light mode.
+- `web`: the reset button on a setting's "Yours" badge has a hover tint again.
+- `web`: menus, pickers and popovers all close the same way, on a click outside or Escape (the composer's mode menu ignored Escape).
+
 ## [0.12.0] - 2026-12-02
 
 ### Added

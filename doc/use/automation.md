@@ -69,4 +69,4 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 ## GitLab
 
-Repositories on GitLab (gitlab.com or your organization's own, set by the operator) work like GitHub ones: the agent clones them through the platform, publishes branches and opens merge requests with **your** GitLab token (Settings → Git & version control → GitLab), and the session follows the merge request's pipeline and comments. GitLab has no App to sign commits: commits are pushed as they are, or signed with your GPG key. Review and comment deliveries post on GitHub only.
+Repositories on GitLab (gitlab.com or your organization's own, set by the operator) work like GitHub ones: the agent clones them through the platform, publishes branches and opens merge requests with **your** GitLab token (Settings → Git identity → GitLab), and the session follows the merge request's pipeline and comments. GitLab has no App to sign commits: commits are pushed as they are, or signed with your GPG key. Review and comment deliveries post on GitHub only.
