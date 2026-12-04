@@ -54,11 +54,22 @@ INTERRUPT_GRACE_SECONDS = 10.0
 SOCKET_DIR = "/tmp/rocket-harness"
 # Platform tools that act on the session's cloud sandbox: off when the CLI runs on a runner.
 SANDBOX_BOUND_TOOLS = frozenset(
-    {"git_push", "git_open_pr", "process_start", "process_list", "process_output", "process_stop"}
+    {
+        "clone_repository",
+        "set_active_repository",
+        "git_push",
+        "git_open_pr",
+        "process_start",
+        "process_list",
+        "process_output",
+        "process_stop",
+        "process_wait",
+    }
 )
 RUNNER_NOTE = (
-    "You run on the person's own machine (their runner), not in a cloud sandbox: publish with "
-    "git as usual there; the rocket git_push and git_open_pr tools are not available."
+    "You run on the person's own machine (their runner), not in a cloud sandbox: clone and "
+    "publish with git as usual there; the rocket clone_repository, git_push and git_open_pr "
+    "tools are not available."
 )
 
 ToolRunner = Callable[[str, str, dict[str, Any]], Awaitable[str]]
@@ -234,6 +245,7 @@ class _Run:
         self.launch: HarnessLaunch | None = None
         self.process: _Process | None = None
         self.violation: str | None = None
+        self.waiting = False
         self._steering: list[SteeringMessage] = []
         self._live = False
         self._tasks: set[asyncio.Task[None]] = set()
@@ -342,6 +354,22 @@ class _Run:
             with contextlib.suppress(Exception):
                 await store(credential.credential_id if credential else None, quota)
         await self.emit("harness_quota", dict(quota))
+
+    async def _record_credential_health(self, end: TurnEnd) -> None:
+        """Tell the platform whether the provider accepted the credential that paid: a refusal
+        alone fails a turn without anyone seeing why, and a scheduled run has no one watching."""
+        credential = self.launch.credential if self.launch is not None else None
+        record = self.ctx.callbacks.harness_credential_health
+        if credential is None or not credential.credential_id or record is None:
+            return
+        if end.error_kind == "harness_auth":
+            refusal: str | None = end.error or "refused"
+        elif end.error is None and not end.interrupted:
+            refusal = None
+        else:
+            return
+        with contextlib.suppress(Exception):
+            await record(credential.credential_id, refusal)
 
     async def thread(self, thread_id: str) -> None:
         if self.process is not None:
@@ -617,7 +645,19 @@ class _Run:
                     )
                 )
 
+    async def _end_if_waiting(self, process: _Process) -> None:
+        """A wait registered by the call just answered ends the turn, as in the native loop:
+        the CLI is interrupted once it has the tool's result, and the wake turn resumes it."""
+        if self.waiting or not self.ctx.wait_registered:
+            return
+        self.ctx.wait_registered = False
+        self.waiting = True
+        with contextlib.suppress(Exception):
+            await process.adapter.interrupt()
+
     def _judged(self, end: TurnEnd) -> TurnEnd:
+        if self.waiting and end.error is None:
+            return TurnEnd(answer=end.answer, waiting=True)
         if self.violation:
             return TurnEnd(
                 error=(
@@ -637,6 +677,7 @@ class _Run:
             reply = await bridge.handle(data)
             if reply is not None:
                 await process.channel.send({"t": "mcp", "conn": conn, "data": reply})
+            await self._end_if_waiting(process)
 
         # In the turn's own task context: the call sees this turn's gates and callbacks.
         task = asyncio.ensure_future(answer())
@@ -695,6 +736,7 @@ class _Run:
         self._live = False
         for task in list(self._tasks):
             task.cancel()
+        await self._record_credential_health(end)
         if end.error is not None:
             payload: dict[str, Any] = {
                 "state": "error",
@@ -708,6 +750,17 @@ class _Run:
             if end.resets_at:
                 payload["resets_at"] = end.resets_at
             await self.emit("status", payload)
+            return
+        if end.waiting:
+            await self.emit(
+                "status",
+                {
+                    "state": "waiting",
+                    "status": "waiting",
+                    "message": "Turn entered waiting state for external condition.",
+                    "runtime": self.spec.kind,
+                },
+            )
             return
         await self.emit("answer", {"content": end.answer})
         await self.emit(

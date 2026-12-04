@@ -53,6 +53,10 @@ A webhook delivery is signed the same way, with its own secret (shown once), and
 
 **Supervision and access.** A mission has nobody watching, so a run that needs an approval waits in its session: use a permission mode that fits unattended work. If the agent a mission runs with stops being usable by its runs (access withdrawn), the mission is turned off with the status *blocked: agent access revoked*; pick another agent and turn it back on.
 
+**When a run fails.** The mission's run list shows why under the failed run (with a link to the setting that fixes it, when one does), and the mission's owner (whoever created a team's or the organization's mission) gets a Slack direct message from the organization's bot when their account is linked to Slack. They hear of it once per cause: on the first failed run after one that worked, and once per Claude subscription the provider refused, however many missions it pays for. A run that a harness usage limit kept from starting is **postponed** instead: the same event starts a new run when the plan's window resets (or ten minutes later for the limit on a member's concurrent harness turns), up to three times, without an alert.
+
+**Missions on Claude Code or Codex agents** run in the session's sandbox, never on a member's runner: an agent set to *the requester's runner* cannot be chosen (one set to *their runner when it is online, else the sandbox* runs in the sandbox). A subscription pays only for its owner's personal missions, and a Codex subscription never runs in a sandbox: a team's or the organization's mission, or a Codex mission, needs an agent that pays with an API key.
+
 **Built-in missions.** An organization with no mission on GitHub events keeps the deployment's built-in one: the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author.
 
 **Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker.

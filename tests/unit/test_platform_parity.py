@@ -17,7 +17,7 @@ from agent_core.tools.git_tools import parse_pull_request_url
 from api.services import knowledge_import, repository_skills, workspace_snapshots
 from api.services.code_index import CodeEmbeddings, build_code_index
 from api.services.git_gateway import GatewayRefusal, parse_repository_path
-from api.services.git_gateway_env import sandbox_git_environment
+from api.services.git_gateway_env import sandbox_git_config
 from api.services.repo_setup import devcontainer_image
 from git_engine.gitlab import GitLabHost, GitLabSettings
 from git_engine.publish import PublishError, repository_of
@@ -104,11 +104,9 @@ def test_a_merge_request_url_is_followed_like_a_pull_request() -> None:
 
 
 def test_the_sandbox_clones_gitlab_through_the_gateway() -> None:
-    environment = sandbox_git_environment(
-        "cap", "https://api.github.com", "https://gitlab.example.com"
-    )
-    values = [v for k, v in environment.items() if k.startswith("GIT_CONFIG_VALUE_")]
-    assert "https://gitlab.example.com/" in values and "https://github.com/" in values
+    config = sandbox_git_config("cap", "https://api.github.com", "https://gitlab.example.com")
+    assert '"https://gitlab.example.com/"' in config and '"https://github.com/"' in config
+    assert "/v1/git/gitlab/" in config
     assert parse_repository_path("group/sub/app.git", nested=True) == "group/sub/app"
     with pytest.raises(GatewayRefusal):
         parse_repository_path("group/sub/app.git")

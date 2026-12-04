@@ -27,6 +27,7 @@ from sqlalchemy import select
 from api.db.models import SessionModel
 from api.services.agent_sessions import PRIVATE_MARKERS
 from api.services.harness.runners import online_runner
+from api.services.mission_records import MISSION_ID_KEY
 from api.services.settings import effective_settings
 from specifications.interfaces.harness import (
     HARNESS_TITLES,
@@ -98,6 +99,47 @@ async def running_harness_turns(db_mgr: Any, org_id: str, requester: str, exclud
         )
 
 
+def mission_harness_problem(spec: HarnessSpec, scope: str) -> str | None:
+    """Why missions of ``scope`` cannot run on ``spec``, or ``None``.
+
+    A mission runs unattended in the session's sandbox: never on a member's runner, which may be
+    asleep when the schedule fires and is not the platform's to drive; and a subscription pays
+    only for its owner's own requests, so only for their personal missions.
+    """
+    title = HARNESS_TITLES.get(spec.kind, spec.kind)
+    if spec.host == "runner":
+        return (
+            f"Missions run only in a sandbox, and this agent runs {title} on the requester's "
+            "runner: set its runtime to the sandbox (or to the runner when it is online, else "
+            "the sandbox)."
+        )
+    if spec.kind == "codex" and spec.auth != "api_key":
+        return (
+            "A Codex subscription runs only on a member's runner, and missions run in a sandbox: "
+            "use an agent that pays for Codex with an API key."
+        )
+    if scope != "user" and spec.auth == "subscription":
+        return (
+            f"A {title} subscription pays only for its owner's own requests: a team's or the "
+            "organization's mission needs an agent that pays with an API key."
+        )
+    return None
+
+
+def is_mission_session(session: SessionRecord) -> bool:
+    return bool((session.metadata or {}).get(MISSION_ID_KEY))
+
+
+def for_mission(spec: HarnessSpec, session: SessionRecord) -> HarnessSpec:
+    """The spec a mission run uses: in the sandbox, never on a runner."""
+    if not is_mission_session(session):
+        return spec
+    scope = "user" if is_private(session) else "shared"
+    if problem := mission_harness_problem(spec, scope):
+        raise HarnessUnavailableError("harness_unavailable", problem)
+    return replace(spec, host="sandbox") if spec.host != "sandbox" else spec
+
+
 async def choose_host(db_mgr: Any, org_id: str, requester: str, spec: HarnessSpec) -> HarnessSpec:
     """The host this turn runs on: the member's runner when it is online and wanted."""
     if spec.host == "sandbox":
@@ -121,7 +163,7 @@ async def check(
     problem = await harness_setup_problem(db_mgr, org_id, spec.kind, spec.host)
     if problem is not None:
         raise HarnessUnavailableError("harness_unavailable", problem)
-    spec = await choose_host(db_mgr, org_id, requester, spec)
+    spec = await choose_host(db_mgr, org_id, requester, for_mission(spec, session))
     settings = await effective_settings(db_mgr, org_id, "harness", requester)
     if spec.host == "sandbox" and spec.auth != "api_key":
         if not settings.get("subscriptions_in_sandboxes"):

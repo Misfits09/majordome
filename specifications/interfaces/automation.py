@@ -249,10 +249,14 @@ class TriggerEvent:
     trusted: bool = False
     # A comment that addresses the agent ("@rocketchat", "/agent", ...).
     mentions_agent: bool = False
+    # How many times a run of this event was postponed because it could not start (a harness's
+    # usage or concurrency limit); bounds the retries.
+    attempt: int = 0
 
 
+# ``postponed``: a harness limit kept the run from starting; its event waits to start again.
 MissionRunStatus = Literal[
-    "scheduled", "running", "completed", "failed", "delivered", "delivery_failed"
+    "scheduled", "running", "completed", "failed", "postponed", "delivered", "delivery_failed"
 ]
 # How one delivery of a run went; ``skipped``: an optional delivery the run had nothing for.
 DeliveryStatus = Literal["delivered", "pending", "failed", "skipped"]
@@ -319,6 +323,9 @@ class MissionRun:
     deliveries: tuple[dict[str, str], ...] = ()
     started_at: int = 0
     finished_at: int | None = None
+    # A failed run: what ended its turn (as a person reads it) and its ``TurnErrorKind``.
+    error: str | None = None
+    error_kind: str | None = None
 
 
 def _any_glob(value: str, patterns: tuple[str, ...]) -> bool:

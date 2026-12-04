@@ -34,6 +34,8 @@ from api.auth.identity import (
 from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.audit import AuditService
+from api.services.git_gateway_config import ensure_gateway_config
+from api.services.git_gateway_env import github_api_url_of
 from api.services.settings import effective_settings
 from specifications.interfaces.sandbox import PtyChannel, SandboxStatus
 
@@ -109,6 +111,14 @@ async def _open_shell(
             "The sandbox is not running. Send a message to start it, then open the terminal.",
         )
         return None
+    # The shell's git reads the gateway file; one left by a turn hours ago holds a spent capability.
+    await ensure_gateway_config(
+        driver,
+        session_id,
+        org_id=caller.org_id,
+        user_id=caller.user_id,
+        api_url=github_api_url_of(getattr(app_state, "git_engine", None)),
+    )
     try:
         pty: PtyChannel = await driver.open_pty(session_id, cols, rows)
     except NotImplementedError:

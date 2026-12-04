@@ -30,6 +30,7 @@ from git_engine.engine import GitEngine
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.git_gateway import capability_in, gateway_writes
 
 
 def test_encryption_roundtrip() -> None:
@@ -187,19 +188,21 @@ async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPat
         driver, "session_xyz", bundle, org_id="o", user_id="u", api_url="https://api.github.com"
     )
 
-    script = driver.exec_calls[-1][1]
+    script = next(c for _, c in driver.exec_calls if "user.name" in c)
     assert "user.name 'Alice Developer'" in script
     assert "user.email alice@company.com" in script or "user.email 'alice@company.com'" in script
     # The sandbox holds no GitHub token: not on disk, not in git config, not in its environment.
     env = driver.merged_env("session_xyz", None)
-    assert "gho_test_token" not in script and "gho_test_token" not in str(env)
+    (config,) = gateway_writes(driver, "session_xyz")
+    assert "gho_test_token" not in script + str(env) + config
     assert "GITHUB_TOKEN" not in env and "GH_TOKEN" not in env
     assert "--unset-all credential.helper" in script, "the old token helper is removed"
-    # Its git reaches GitHub through the gateway, with a session-scoped capability.
-    assert env["GIT_CONFIG_KEY_0"] == "url.http://gw.internal:8000/v1/git/.insteadOf"
-    header = env[f"GIT_CONFIG_VALUE_{int(env['GIT_CONFIG_COUNT']) - 1}"]
-    grant = git_gateway_token.verify(header.split(": ", 1)[1])
+    # Its git reaches GitHub through the gateway file, with a session-scoped capability.
+    assert "include.path '~/.rocket/git-gateway.conf'" in script
+    assert '[url "http://gw.internal:8000/v1/git/"]' in config
+    grant = git_gateway_token.verify(capability_in(config))
     assert (grant.session_id, grant.org_id, grant.user_id) == ("session_xyz", "o", "u")
+    assert capability_in(config) not in str(env) + "".join(c for _, c in driver.exec_calls)
 
 
 @pytest.mark.asyncio
@@ -215,9 +218,8 @@ async def test_no_credential_mode_hands_the_sandbox_a_github_token() -> None:
         await inject_git_credentials_into_sandbox(
             driver, "s", bundle, org_id="o", user_id="u", api_url="https://api.github.com"
         )
-        env = driver.merged_env("s", None)
-        assert "GIT_CONFIG_COUNT" in env
-        assert not any(value.startswith(("ghs_", "gho_")) for value in env.values()), mode
+        config = gateway_writes(driver, "s")[-1]
+        assert "ghs_" not in config and "gho_" not in config, mode
 
 
 _REAL_CLIENT = httpx.AsyncClient

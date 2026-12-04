@@ -2,7 +2,7 @@
 
 The gateway's router and service run in a real HTTP server; its upstream is a local bare
 repository served with ``git upload-pack --stateless-rpc`` (git's smart-HTTP protocol), so the
-whole path - the sandbox's ``GIT_CONFIG_*`` environment, the capability header, the credential
+whole path - the gateway file the platform writes in the sandbox's home, the capability header, the credential
 the gateway adds - is exercised with real git on both ends.
 """
 
@@ -25,10 +25,8 @@ from api.auth import git_gateway_token
 from api.routers.git_gateway import router
 from api.services import git_gateway as gateway_module
 from api.services.git_gateway import GitGateway
-from api.services.git_gateway_env import (
-    CAPABILITY_HEADER,
-    sandbox_git_environment,
-)
+from api.services.git_gateway_config import CONTENT_VARIABLE, INCLUDE_SETUP, WRITE
+from api.services.git_gateway_env import CAPABILITY_HEADER, sandbox_git_config
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from git_engine.config import github_web_url
@@ -148,12 +146,15 @@ class Rig:
         return git_gateway_token.mint(session_id, org_id, USER)
 
     def sandbox_env(self, capability: str) -> dict[str, str]:
-        return {
-            "PATH": os.environ["PATH"],
-            "HOME": str(self.home),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            **sandbox_git_environment(capability, "https://api.github.com"),
-        }
+        """The sandbox's environment, its gateway file written by the platform's own commands."""
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1"}
+        content = sandbox_git_config(capability, "https://api.github.com")
+        subprocess.run(
+            ["/bin/sh", "-c", f"{INCLUDE_SETUP} && {WRITE}"],
+            env={**env, CONTENT_VARIABLE: content},
+            check=True,
+        )
+        return env
 
     def clone(self, slug: str, capability: str, *extra: str) -> subprocess.CompletedProcess[str]:
         target = self.sandbox / slug.split("/")[1]
@@ -329,23 +330,20 @@ async def test_a_capability_that_just_expired_still_works_for_a_session_with_a_t
     assert forged.status_code == 401, "a bad signature gets no grace"
 
 
-def test_the_sandbox_environment_points_every_github_url_at_the_gateway(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_gateway_file_points_every_github_url_at_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.setenv("ROCKET_GIT_GATEWAY_URL", "http://gw.internal:8000/")
-    env = sandbox_git_environment("CAP", "https://ghe.acme.io/api/v3")
+    path = tmp_path / "gateway.conf"
+    path.write_text(sandbox_git_config("CAP", "https://ghe.acme.io/api/v3"))
 
-    pairs = [
-        (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
-        for i in range(int(env["GIT_CONFIG_COUNT"]))
-    ]
-    base = "url.http://gw.internal:8000/v1/git/.insteadOf"
-    assert (base, "https://ghe.acme.io/") in pairs
-    assert (base, "git@ghe.acme.io:") in pairs
-    assert (
-        "http.http://gw.internal:8000/v1/git/.extraHeader",
-        f"{CAPABILITY_HEADER}: CAP",
-    ) in pairs
+    listed = subprocess.run(
+        ["git", "config", "--file", str(path), "--list"], check=True, capture_output=True, text=True
+    ).stdout.splitlines()
+    base = "url.http://gw.internal:8000/v1/git/.insteadof"
+    assert f"{base}=https://ghe.acme.io/" in listed
+    assert f"{base}=git@ghe.acme.io:" in listed
+    assert f"http.http://gw.internal:8000/v1/git/.extraheader={CAPABILITY_HEADER}: CAP" in listed
     assert github_web_url("https://api.github.com") == "https://github.com"
 
 

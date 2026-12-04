@@ -28,6 +28,7 @@ from api.services.git_credentials import (
     inject_git_credentials_into_sandbox,
     resolve_session_git_credentials,
 )
+from api.services.git_gateway_config import renew_gateway_config
 from api.services.git_gateway_env import github_api_url_of
 from api.services.git_signing import (
     SIGNED_MODE,
@@ -69,7 +70,12 @@ from api.turns.callbacks import build_turn_callbacks
 from api.turns.context import TurnContext, TurnRequest, TurnSelection, TurnState, publisher_of
 from api.turns.continuation import check_and_schedule_continuation
 from api.turns.events import TurnEventHandlers
-from api.turns.failure import FAILED_ANSWER_PREFIX, classify_turn_error, refusal_of
+from api.turns.failure import (
+    FAILED_ANSWER_PREFIX,
+    LAST_TURN_ERROR_KEY,
+    classify_turn_error,
+    refusal_of,
+)
 from api.turns.finalise import housekeeping, persist_trace, publish_followup, record_answer
 from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
@@ -139,6 +145,8 @@ class TurnRunner:
                         seconds=LEASE_TTL_SECONDS * 2,
                         reason="turn",
                     )
+                    # A CLI's git reads the gateway file afresh; renew it before its hour ends.
+                    await renew_gateway_config(driver, session_id)
                     await asyncio.sleep(LEASE_HEARTBEAT_SECONDS)
                 except asyncio.CancelledError:
                     break
@@ -796,12 +804,16 @@ class TurnRunner:
         )
         try:
             failure = ChatMessage(role="assistant", content=f"{FAILED_ANSWER_PREFIX} {err!s}")
+            noted = {"kind": kind, "error": str(err), "at": failure.created_at, **resets}
+
+            def record_failure(record: SessionRecord) -> None:
+                record.conversation_history.append(failure)
+                metadata = dict(record.metadata) if isinstance(record.metadata, dict) else {}
+                metadata[LAST_TURN_ERROR_KEY] = noted
+                record.metadata = metadata
+
             if self._org_id is not None:
-                await req.store.mutate_session(
-                    req.session_id,
-                    self._org_id,
-                    lambda record: record.conversation_history.append(failure),
-                )
+                await req.store.mutate_session(req.session_id, self._org_id, record_failure)
         except Exception:
             pass
 

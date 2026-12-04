@@ -64,6 +64,11 @@ def terms_accepted(credential: StoredCredential) -> bool:
     return str(ack.get("version") or "") == HARNESS_TERMS_VERSION
 
 
+def is_refused(credential: StoredCredential | None) -> bool:
+    """Whether the provider refused the credential on its latest turn."""
+    return credential is not None and (credential.health or {}).get("status") == "rejected"
+
+
 def limit_reached(quota: Mapping[str, Any] | None, now: float | None = None) -> int | None:
     """When a window the CLI reported as refused resets, if one still is; else ``None``."""
     moment = now if now is not None else time.time()
@@ -119,12 +124,17 @@ class HarnessCredentials:
         if spec.auth in ("subscription", "subscription_then_api_key"):
             subscription, problem = await self.subscription_problem(org_id, requester, spec)
             resets_at = limit_reached(subscription.quota) if subscription else None
-            if subscription is not None and resets_at is None:
+            # A subscription its provider refused is still tried when nothing else may pay (the
+            # refusal may have passed); with a key to fall back on, the key pays instead.
+            refused = spec.auth == "subscription_then_api_key" and is_refused(subscription)
+            if subscription is not None and resets_at is None and not refused:
                 return await self._subscription(org_id, subscription)
             fallback = spec.auth == "subscription_then_api_key" and await self._member_fallback(
                 org_id, requester
             )
             if not fallback:
+                if refused and resets_at is None and subscription is not None:
+                    return await self._subscription(org_id, subscription)
                 if subscription is not None and resets_at is not None:
                     raise HarnessUnavailableError(
                         "harness_limit",
@@ -242,6 +252,21 @@ class HarnessCredentials:
             return
         merged = merge_quota(stored.quota, quota)
         await self._store.set_harness_fields(org_id, credential_id, quota=merged)
+
+    async def record_health(self, org_id: str, credential_id: str, refusal: str | None) -> None:
+        """Record the provider's refusal of a credential (its first one kept, with when), or
+        forget an earlier refusal once a turn on it worked."""
+        stored = await self._store.get(org_id, credential_id)
+        if stored is None:
+            return
+        refused = (stored.health or {}).get("status") == "rejected"
+        if refusal is None:
+            if refused:
+                await self._store.set_harness_fields(org_id, credential_id, clear_health=True)
+            return
+        if not refused:
+            health = {"status": "rejected", "error": refusal[:500], "at": int(time.time())}
+            await self._store.set_harness_fields(org_id, credential_id, health=health)
 
     async def accept_terms(self, org_id: str, credential_id: str) -> StoredCredential | None:
         return await self._store.set_harness_fields(

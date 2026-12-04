@@ -1,7 +1,7 @@
 """The read-only git gateway: how a sandbox with no GitHub credential clones and fetches.
 
-The sandbox's git is configured (through ``GIT_CONFIG_*`` environment variables, so nothing is
-written to the workspace) to rewrite ``https://github.com/…`` and ``git@github.com:…`` to the
+The sandbox's git is configured (through a file of the sandbox user's home, outside the workspace,
+written and renewed by the platform: ``services/git_gateway_config.py``) to rewrite ``https://github.com/…`` and ``git@github.com:…`` to the
 gateway and to send its gateway capability with every request. The gateway checks the capability,
 adds the GitHub App's read token for that repository or the member's own token, and passes git's
 smart-HTTP protocol through to GitHub as a stream. Only ``git-upload-pack`` (clone, fetch) is

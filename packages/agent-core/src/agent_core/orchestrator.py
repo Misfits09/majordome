@@ -959,6 +959,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         synthetic_prompt: bool,
     ) -> None:
         """Run the turn through the agent's external harness instead of the ReAct loop."""
+        # The CLI has no context note the platform rebuilds each step: guidance and a cloned
+        # repository's instructions reach it in the tool's result.
+        exec_ctx.guidance_in_result = True
         current_execution_ctx.set(exec_ctx)
         org_id = exec_ctx.tenant_org_id
         spec = exec_ctx.policy.harness
@@ -979,7 +982,11 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 conversation.append(ChatMessage(role="assistant", content=end.answer))
             await self._flush_transcript(session_id, org_id, conversation)
             self._session_states[session_id] = (
-                OrchestratorState.ERROR.value if end.error else OrchestratorState.COMPLETED.value
+                OrchestratorState.ERROR.value
+                if end.error
+                else OrchestratorState.WAITING.value
+                if end.waiting
+                else OrchestratorState.COMPLETED.value
             )
         finally:
             self._evict_idle_sessions()

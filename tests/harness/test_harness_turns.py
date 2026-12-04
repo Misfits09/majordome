@@ -174,7 +174,10 @@ async def test_the_cli_gets_the_persona_the_model_and_the_platform_tools(harness
     persona = (harness.tmp / "sandbox" / "workspace/.rocket/harness/claude/persona.md").read_text()
     assert "HARNESS-PERSONA-MARKER" in persona and "Working in Rocket Chat" in persona
     tools = next(entry for entry in harness.log() if "mcp_tools" in entry)["mcp_tools"]
-    assert {"approve", "remember", "git_push"} <= set(tools)
+    # The platform's clone: the repository's setup, and the one git_push publishes.
+    assert {"approve", "remember", "git_push", "clone_repository", "set_active_repository"} <= set(
+        tools
+    )
     assert "bash_exec" not in tools  # the CLI keeps its own shell
     threads = outcome.session.metadata["harness_threads"]
     assert threads["claude_code:sandbox"]["id"] == "fake-thread-1"
@@ -345,8 +348,77 @@ async def test_a_runner_runs_the_turn_with_the_members_own_token(
         outcome.session.metadata["harness_threads"]["claude_code:runner"]["id"] == "fake-thread-1"
     )
     assert (home / "sessions").is_dir()
+    # The sandbox's tools would act on a sandbox this turn does not use.
+    tools = next(entry for entry in harness.log() if "mcp_tools" in entry)["mcp_tools"]
+    assert not {"clone_repository", "git_push"} & set(tools)
     # The member's own plan usage, kept on the runner that ran it: no subscription is stored.
     from api.services.harness.runners import member_runners
 
     kept = (await member_runners(None, org, "u1"))[0].quota["claude_code"]
     assert kept["windows"]["five_hour"]["utilization"] == 40.0 and kept["as_of"] > 0
+
+
+async def test_a_subscription_the_provider_refuses_is_recorded_until_a_turn_on_it_works(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.services.harness.credentials import SUBSCRIPTION_KIND, HarnessCredentials
+    from api.services.model_credentials import NewCredential, shared_credential_store
+    from api.turns.failure import LAST_TURN_ERROR_KEY
+
+    org = "harness_refused"
+    monkeypatch.setenv("ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")
+    agent = await harness.agent(org, harness={"kind": "claude_code", "auth": "subscription"})
+    await save_org_config(
+        None, org, "harness",
+        {"org_keys": True, "allow_subscriptions": True}, [],
+    )  # fmt: skip
+    store = shared_credential_store(None)
+    created = await store.create(
+        org,
+        NewCredential(
+            owner_kind="member", owner_user_id="u1", provider="anthropic",
+            api_key="sk-ant-oat01-revoked-overnight", label="Claude subscription",
+            kind=SUBSCRIPTION_KIND, default_for_provider=False,
+        ),
+    )  # fmt: skip
+    await HarnessCredentials(None, store).accept_terms(org, created.id)
+    harness.script([{"refused": {"status": 401, "text": "Invalid bearer token"}}])
+
+    refused = await harness.turn(org, agent)
+
+    assert _status(refused)["error_kind"] == "harness_auth"
+    health = (await store.get(org, created.id)).health  # type: ignore[union-attr]
+    assert health is not None and health["status"] == "rejected"
+    assert "Invalid bearer token" in health["error"]
+    # What a mission run reads to say why it failed.
+    noted = refused.session.metadata[LAST_TURN_ERROR_KEY]
+    assert noted["kind"] == "harness_auth" and "Invalid bearer token" in noted["error"]
+
+    # A refused credential ends its process: the next turn starts a new one.
+    harness.script([{"answer": "ok"}])
+    await harness.turn(org, agent)
+
+    assert (await store.get(org, created.id)).health is None  # type: ignore[union-attr]
+
+
+async def test_a_wait_the_cli_registers_ends_the_turn_waiting(harness: Harness) -> None:
+    org = "harness_wait"
+    agent = await harness.agent(org)
+    harness.script(
+        [
+            {"mcp": "wait_for", "input": {"target": "time", "identifier": "600"}},
+            # The CLI would go on working: the platform interrupts it once the wait is set.
+            {"wait_for_steer": True},
+            {"answer": "I kept going instead of waiting."},
+        ]
+    )
+
+    outcome = await harness.turn(org, agent)
+
+    call = next(entry for entry in harness.log() if entry.get("mcp_call") == "wait_for")
+    assert "not available in this turn" not in call["result"]
+    assert _status(outcome)["status"] == "waiting"
+    assert all(
+        m.content != "I kept going instead of waiting."
+        for m in outcome.session.conversation_history
+    )

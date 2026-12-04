@@ -9,7 +9,7 @@ import { useMissionStore } from "../lib/store";
 import { Field, Select } from "./ui/Field";
 
 /** Where the fix for each kind of failure lives, when a setting can fix it. */
-const SETTINGS_FOR: Record<string, { href: string; label: string }> = {
+export const SETTINGS_FOR: Record<string, { href: string; label: string }> = {
   provider: { href: "/settings/org/models", label: "Open model settings" },
   model: { href: "/settings/org/models", label: "Open model settings" },
   budget: { href: "/settings/org/spend", label: "Open spend limits" },

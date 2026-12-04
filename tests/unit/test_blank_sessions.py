@@ -113,7 +113,9 @@ async def test_a_sandbox_that_cannot_get_git_says_so_instead_of_trying_to_clone(
 def test_a_named_repository_becomes_a_line_of_the_instruction() -> None:
     prompt = with_repository_hint("Fix the bug", "acme/widgets", "develop")
     assert prompt.startswith("Repository for this task: `acme/widgets` (branch `develop`).")
-    assert "clone_repository" in prompt and prompt.endswith("Fix the bug")
+    # No tool named: a harness on a runner has no clone_repository.
+    assert "Clone it first." in prompt and "clone_repository" not in prompt
+    assert prompt.endswith("Fix the bug")
     assert with_repository_hint("Fix the bug", None) == "Fix the bug"
 
 

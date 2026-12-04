@@ -63,6 +63,8 @@ _CANNED_COMMANDS: tuple[tuple[str, ExecResult], ...] = (
     # The fake workspace is itself one repository (as `git status` above says).
     ("git rev-parse --show-toplevel", ExecResult(0, f"{DEFAULT_WORKSPACE_PREFIX}\n", "", 5)),
     ("rev-parse --git-dir", ExecResult(0, ".git\n", "", 5)),
+    # The platform writing the sandbox's git gateway file.
+    ("umask 077 && mkdir -p", ExecResult(0, "", "", 1)),
 )
 
 

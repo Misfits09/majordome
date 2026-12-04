@@ -102,6 +102,12 @@ export const SubscriptionsPanel: React.FC = () => {
             ) : (
               <p className="text-muted-foreground">Plan usage shows after your first turn on it.</p>
             )}
+            {item.refused && (
+              <p role="alert" data-testid="subscription-refused" className="rounded-md bg-red-500/5 p-2 text-red-700 dark:text-red-400">
+                Refused by the provider on {new Date(item.refused.at * 1000).toLocaleString()} ({item.refused.error}). Turns and
+                missions it pays for fail until you connect a new token below.
+              </p>
+            )}
             {!item.terms_accepted && overview && (
               <div className="space-y-1 rounded-md bg-amber-500/5 p-2">
                 <p className="text-foreground">The notice changed; accept it before your subscription is used again.</p>

@@ -71,11 +71,17 @@ On a runner the work happens on your machine, so the session's **Changes** and *
 
 The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. Through Rocket it also gets:
 
-* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, `ask_question`, artifacts and mission deliveries;
+* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, `ask_question` and `request_approval`, artifacts, change proposals and mission deliveries;
+* **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
 * **publishing**: `git_push` and `git_open_pr` with your identity and the organization's signing (the sandbox holds no forge credential, so the program cannot push by itself);
+* **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request;
 * your **permission mode**: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass.
 
-Not available in a harness turn: Rocket's own subagent roles, durable waits (`wait_for`) and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn.
+Not available in a harness turn: Rocket's own subagent roles and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes) are not offered: clone and publish with git on your machine.
+
+### In missions
+
+A mission's runs use the sandbox, never a runner, and a subscription pays only for its owner's personal missions (see [Missions](/use/automation#missions)). When Anthropic refuses your subscription's token, **Settings → Subscriptions & runners** marks it *refused* with the provider's answer, every turn and mission run it pays for fails until you connect a new token, and you get one Slack message about it. An agent that pays with *your subscription, then your own API key* switches to the key while the token is refused.
 
 ## When a turn cannot run
 
@@ -83,7 +89,7 @@ The error card says what to fix:
 
 | Card | What happened |
 | --- | --- |
-| *The agent's harness has no sign-in or key it may use* | No subscription connected or accepted, a shared session on a subscription, or no API key the agent may use. |
+| *The agent's harness has no sign-in or key it may use* | No subscription connected or accepted, a token the provider refused, a shared session on a subscription, or no API key the agent may use. |
 | *A usage limit of the subscription was reached* | Your plan's window is spent; the card says when it resets. |
 | *The agent's harness could not run* | Your runner is offline, or the program could not start in the sandbox. |
 | *The harness used a model this organization does not allow* | The turn was stopped; choose an allowed model in the agent's Runtime. |

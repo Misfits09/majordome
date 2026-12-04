@@ -51,6 +51,8 @@ export interface Subscription {
   created_at: number;
   terms_accepted: boolean;
   quota: HarnessQuota | null;
+  /** Set once the provider refused the token on a turn: runs it pays for fail until replaced. */
+  refused?: { error: string; at: number } | null;
 }
 
 export interface Runner {

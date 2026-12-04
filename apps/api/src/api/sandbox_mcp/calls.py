@@ -24,6 +24,7 @@ from api.sandbox_mcp.callbacks import CallScope, model_free_callbacks
 from api.sandbox_mcp.platform import Platform
 from api.services.audit import AuditService, GovernancePolicy
 from api.services.git_credentials import inject_git_credentials_into_sandbox
+from api.services.git_gateway_config import renew_gateway_config
 from api.services.git_gateway_env import github_api_url_of
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.sandbox_catalogue import SandboxCatalogue, SandboxEntry
@@ -253,18 +254,19 @@ async def _sandbox_type(
 
 
 async def _configure_git_once(scope: CallScope) -> None:
-    """Point a sandbox this process did not start at the git gateway, once.
+    """Point a sandbox this process did not start at the git gateway, once; then keep its
+    gateway file valid.
 
     A sandbox this process provisions is configured by provisioning itself; one already running
     (started before a restart or by another replica) is configured here, like a turn's start.
     """
     platform, record = scope.platform, scope.record
     session_id = record.session_id
+    if session_id in _git_configured:
+        await renew_gateway_config(platform.driver, session_id)
+        return
     # Not yet running: the call that starts it provisions it, git included.
-    if (
-        session_id in _git_configured
-        or await platform.driver.get_status(session_id) != SandboxStatus.RUNNING
-    ):
+    if await platform.driver.get_status(session_id) != SandboxStatus.RUNNING:
         return
     await inject_git_credentials_into_sandbox(
         platform.driver,

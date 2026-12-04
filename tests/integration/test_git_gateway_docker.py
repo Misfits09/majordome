@@ -18,10 +18,10 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import uvicorn
-from api.auth import git_gateway_token
 from api.routers.git_gateway import router
 from api.services.git_gateway import GitGateway
-from api.services.git_gateway_env import gateway_endpoint, sandbox_git_environment
+from api.services.git_gateway_config import INCLUDE_SETUP, write_gateway_config
+from api.services.git_gateway_env import gateway_endpoint
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from sandbox_driver.docker_driver import DockerSandboxDriver
@@ -98,15 +98,15 @@ async def test_a_docker_sandbox_clones_a_private_repository_through_the_gateway(
     )
     try:
         await driver.start_sandbox(session_id)
-        capability = git_gateway_token.mint(session_id, ORG, USER)
-        driver.set_session_env(
-            session_id, sandbox_git_environment(capability, "https://api.github.com")
+        await driver.exec_command(session_id, INCLUDE_SETUP)
+        assert await write_gateway_config(
+            driver, session_id, org_id=ORG, user_id=USER, api_url="https://api.github.com"
         )
 
         cloned = await driver.exec_command(
             session_id,
             "git clone -q --filter=blob:none https://github.com/acme/widgets /workspace/widgets "
-            "&& cat /workspace/widgets/README.md && env",
+            "&& cat /workspace/widgets/README.md && env && stat -c %a ~/.rocket/git-gateway.conf",
             timeout_seconds=120,
         )
 
@@ -114,5 +114,7 @@ async def test_a_docker_sandbox_clones_a_private_repository_through_the_gateway(
         assert "# acme/widgets" in cloned.stdout
         assert "ghs_" not in cloned.stdout, "the sandbox never sees the GitHub credential"
         assert github.authorizations, "the clone went through the gateway"
+        assert "X-Rocket-Git-Capability" not in cloned.stdout, "not in the environment"
+        assert cloned.stdout.rstrip().endswith("600"), "readable by the sandbox user only"
     finally:
         await driver.destroy_workspace(session_id)

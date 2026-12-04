@@ -664,6 +664,9 @@ class TurnCallbacks:
     # Called with (the platform credential's id, quota) when the CLI reported what the plan has
     # left; the id is None when the CLI signed in by itself (a member's runner).
     harness_quota: Callable[[str | None, HarnessQuota], Awaitable[None]] | None = None
+    # Called with (the platform credential's id, the provider's refusal) when a turn it paid
+    # for ended: the refusal when the provider rejected the credential, ``None`` when it worked.
+    harness_credential_health: Callable[[str, str | None], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)

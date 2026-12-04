@@ -13,7 +13,7 @@ from dataclasses import replace
 import pytest
 from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
-from api.services.mission_delays import DelayedRunStore
+from api.services.mission_delayed import DelayedRunStore
 from api.services.missions import MissionStore
 from sqlalchemy import text
 

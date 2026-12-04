@@ -27,6 +27,7 @@ from api.db.session import current_tenant_org_id
 from api.db.store import ensure_tenant_identity
 from api.services.github_watches import AUTO_FIX_KEY
 from api.services.memberships import ensure_membership
+from api.services.mission_delayed import event_json
 from api.services.mission_delivery import complete_run_soon, mission_store
 from api.services.mission_records import (
     GITHUB_WRITE_KEY,
@@ -409,8 +410,12 @@ async def start_run(
     return RunOutcome("resumed" if existing else "created", session_id, mission.id, run_id)
 
 
-def _item(event: TriggerEvent) -> dict[str, Any]:
+def _item(event: TriggerEvent, owner: str) -> dict[str, Any]:
     return {
+        # The whole event and who the run ran as: a run that could not start is tried again
+        # exactly as it was received (``mission_delayed.postpone_run``).
+        "event": event_json(event),
+        "owner": owner,
         "source": event.source,
         "repository": event.repository,
         "number": event.number,
@@ -442,7 +447,7 @@ async def _record_and_spawn(
             title=event.title or mission.name,
             started_at=int(time.time()),
         ),
-        _item(event),
+        _item(event, owner),
     )
     prompt = prompt_for(
         mission,

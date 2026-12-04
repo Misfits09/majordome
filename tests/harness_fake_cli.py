@@ -10,7 +10,8 @@ read what it received from a log (``ROCKET_FAKE_CLI_LOG``).
 Script: ``{"session_id": str, "turns": [[step, ...], ...]}``; a step is one of
 ``{"say": text}``, ``{"tool": name, "input": {...}, "result": text}``,
 ``{"mcp": tool, "input": {...}}``, ``{"rate_limit": {...}}``, ``{"model": id}`` (a message
-from another model), ``{"wait_for_steer": true}`` and ``{"answer": text}`` (the turn's result).
+from another model), ``{"wait_for_steer": true}``, ``{"answer": text}`` (the turn's result) and
+``{"refused": {"status": 401, "text": ...}}`` (the API refused the credential: an error result).
 """
 
 from __future__ import annotations
@@ -219,6 +220,8 @@ class FakeClaude:
                 self._message(step["model"], [{"type": "text", "text": "..."}])
             elif "answer" in step:
                 answer = step["answer"]
+            elif "refused" in step:
+                return self._refused(step["refused"])
         _emit(
             {
                 "type": "result",
@@ -234,6 +237,20 @@ class FakeClaude:
                     }
                 },
                 "credential_expires_at": "2027-01-01T00:00:00Z",
+            }
+        )
+
+    def _refused(self, refusal: dict[str, Any]) -> None:
+        text = str(refusal.get("text") or "Invalid bearer token")
+        status = int(refusal.get("status") or 401)
+        _emit(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": True,
+                "api_error_status": status,
+                "result": f"Failed to authenticate. API Error: {status} {text}",
+                "modelUsage": {},
             }
         )
 

@@ -7490,6 +7490,30 @@
             "title": "Deliveries",
             "type": "array"
           },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a failed run failed",
+            "title": "Error"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What kind of failure (a turn error kind: harness_auth, ...)",
+            "title": "Error Kind"
+          },
           "finished_at": {
             "anyOf": [
               {
@@ -10209,6 +10233,26 @@
         "title": "SubagentTranscriptSummary",
         "type": "object"
       },
+      "SubscriptionRefusal": {
+        "properties": {
+          "at": {
+            "description": "When it first refused the token (Unix seconds)",
+            "title": "At",
+            "type": "integer"
+          },
+          "error": {
+            "description": "What the provider answered",
+            "title": "Error",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "at"
+        ],
+        "title": "SubscriptionRefusal",
+        "type": "object"
+      },
       "SubscriptionView": {
         "properties": {
           "created_at": {
@@ -10244,6 +10288,17 @@
             ],
             "description": "What the plan had left",
             "title": "Quota"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set once the provider refused the token on a turn: runs it pays for fail until a new token is connected"
           },
           "terms_accepted": {
             "description": "Whether the current notice is accepted",
@@ -12477,7 +12532,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Rocket Chat Control Plane",
-    "version": "0.13.0"
+    "version": "0.13.1"
   },
   "openapi": "3.1.0",
   "paths": {

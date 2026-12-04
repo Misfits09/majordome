@@ -84,6 +84,8 @@ class StoredCredential:
     # when its CLI last reported it (``HarnessQuota``); ``None`` for an API key.
     terms_ack: Mapping[str, Any] | None = None
     quota: Mapping[str, Any] | None = None
+    # ``{"status": "rejected", "error", "at", "alerted_at"}`` once the provider refused it.
+    health: Mapping[str, Any] | None = None
 
     @property
     def owner(self) -> Literal["org", "team", "user"]:
@@ -151,6 +153,7 @@ def _stored(row: ProviderCredentialModel) -> StoredCredential:
         updated_at=row.updated_at or row.created_at,
         terms_ack=dict(row.terms_ack) if isinstance(row.terms_ack, dict) else None,
         quota=dict(row.quota) if isinstance(row.quota, dict) else None,
+        health=dict(row.health) if isinstance(row.health, dict) else None,
     )
 
 
@@ -322,8 +325,11 @@ class ModelCredentialStore:
         *,
         terms_ack: Mapping[str, Any] | None = None,
         quota: Mapping[str, Any] | None = None,
+        health: Mapping[str, Any] | None = None,
+        clear_health: bool = False,
     ) -> StoredCredential | None:
-        """Record a subscription's accepted terms or its latest quota (each when given)."""
+        """Record a subscription's accepted terms, its latest quota or its health (each when
+        given; ``clear_health`` forgets a refusal once the credential works again)."""
         if self._db is None:
             row = self._memory.get(credential_id)
             if row is None or row.stored.org_id != org_id:
@@ -332,6 +338,9 @@ class ModelCredentialStore:
                 row.stored,
                 terms_ack=dict(terms_ack) if terms_ack is not None else row.stored.terms_ack,
                 quota=dict(quota) if quota is not None else row.stored.quota,
+                health=None
+                if clear_health
+                else (dict(health) if health is not None else row.stored.health),
             )
             return row.stored
         async with self._db.session(tenant_org_id=org_id) as session:
@@ -342,6 +351,10 @@ class ModelCredentialStore:
                 found.terms_ack = dict(terms_ack)
             if quota is not None:
                 found.quota = dict(quota)
+            if clear_health:
+                found.health = None
+            elif health is not None:
+                found.health = dict(health)
             return _stored(found)
 
     async def move(

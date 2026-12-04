@@ -3,8 +3,8 @@
 A repository can say how to prepare a workspace: ``.rocket/setup.sh``, or the
 ``onCreateCommand`` / ``postCreateCommand`` of a ``.devcontainer/devcontainer.json`` (the rest
 of a dev container - image, features, mounts - is the platform's job, not the repository's).
-The command runs once per workspace, right after the clone, as the sandbox user, with the
-GitHub credentials removed from its environment: setup needs the network, not the token.
+The command runs once per workspace, right after the clone, as the sandbox user, without the
+git gateway's capability or any token: setup needs the network, not the member's access.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 
 import json5
 
+from api.services.git_gateway_config import HIDE, renew_gateway_config
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -28,15 +29,10 @@ MARKER_DIR = f"{WORKSPACE}/.rocket"
 SETUP_TIMEOUT_SECONDS = 900
 MAX_COMMAND_CHARS = 8000
 _DEVCONTAINER_HOOKS = ("onCreateCommand", "postCreateCommand")
-# Setup scripts are the repository's own code: they run without the gateway capability (and
-# without any token an older sandbox may still carry), so they can only fetch public code.
-_NO_CREDENTIALS = {
-    "GITHUB_TOKEN": "",
-    "GH_TOKEN": "",
-    "GIT_ASKPASS": "",
-    "GIT_CONFIG_COUNT": "0",
-    **{f"GIT_CONFIG_{part}_{index}": "" for part in ("KEY", "VALUE") for index in range(8)},
-}
+# Setup scripts are the repository's own code: they run without the gateway capability (its file
+# is removed for the length of the setup, then written again) and without any token an older
+# sandbox may still carry, so they can only fetch public code.
+_NO_CREDENTIALS = {"GITHUB_TOKEN": "", "GH_TOKEN": "", "GIT_ASKPASS": ""}
 
 
 @dataclass(frozen=True)
@@ -133,13 +129,18 @@ async def run_setup(
     done = await driver.exec_command(session_id, f"cat {marker} 2>/dev/null", timeout_seconds=15)
     if done.exit_code == 0 and done.stdout.strip() == plan.fingerprint:
         return True, "already done"
-    result = await driver.exec_command(
-        session_id,
-        plan.command,
-        workdir=directory,
-        timeout_seconds=timeout_seconds,
-        env=dict(trusted_env) if trusted_env is not None else dict(_NO_CREDENTIALS),
-    )
+    trusted = trusted_env is not None
+    try:
+        result = await driver.exec_command(
+            session_id,
+            plan.command if trusted else f"{HIDE}; {plan.command}",
+            workdir=directory,
+            timeout_seconds=timeout_seconds,
+            env=dict(trusted_env) if trusted_env is not None else dict(_NO_CREDENTIALS),
+        )
+    finally:
+        if not trusted:
+            await renew_gateway_config(driver, session_id, force=True)
     output = (result.stdout + result.stderr).strip()[-1500:]
     if result.exit_code != 0:
         return False, output or f"exited {result.exit_code}"

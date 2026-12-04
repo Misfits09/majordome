@@ -6,15 +6,13 @@ import logging
 import os
 import shlex
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
 from git_engine.engine import GitEngine, pick_installation
-from git_engine.gitlab import GitLabSettings
 
-from api.auth import git_gateway_token
 from api.db.session import DatabaseSessionManager
 from api.services.credentials import (
     UserCredentialData,
@@ -23,7 +21,7 @@ from api.services.credentials import (
     get_user_credential,
     store_user_credential,
 )
-from api.services.git_gateway_env import sandbox_git_environment
+from api.services.git_gateway_config import INCLUDE_SETUP, write_gateway_config
 from api.services.git_signing import MemberSigning
 from api.services.github_identity import (
     GITHUB_API,
@@ -460,33 +458,6 @@ _LEGACY_SIGNING_CLEANUP = (
 )
 
 
-def _gateway_environment(
-    session_id: str, org_id: str, user_id: str, api_url: str
-) -> dict[str, str]:
-    capability = git_gateway_token.mint(session_id, org_id, user_id)
-    return sandbox_git_environment(capability, api_url, GitLabSettings.from_env().url)
-
-
-def _capability_refresher(
-    session_id: str, org_id: str, user_id: str, api_url: str
-) -> Callable[[], dict[str, str] | None]:
-    """A callback for the driver: a new gateway environment once the capability is nearly spent.
-
-    Called before every command of the session. Minting is a signature, not a network call, so
-    asking is cheap; the capability lasts an hour and a turn can outlast it.
-    """
-    valid_until = time.time() + git_gateway_token.GIT_GATEWAY_TTL_SECONDS
-
-    def refresh() -> dict[str, str] | None:
-        nonlocal valid_until
-        if valid_until - time.time() > git_gateway_token.RENEW_BEFORE_SECONDS:
-            return None
-        valid_until = time.time() + git_gateway_token.GIT_GATEWAY_TTL_SECONDS
-        return _gateway_environment(session_id, org_id, user_id, api_url)
-
-    return refresh
-
-
 async def inject_git_credentials_into_sandbox(
     driver: SandboxDriverProtocol | None,
     session_id: str,
@@ -500,26 +471,20 @@ async def inject_git_credentials_into_sandbox(
 
     The sandbox receives no GitHub credential. Its git reaches GitHub through the gateway, which
     adds the credential on the platform; the sandbox only holds a session-scoped, read-only
-    gateway capability, handed to the driver as per-session environment (supplied to each command,
-    never written to the workspace). Called at every turn start; the driver then asks a refresher
-    before every command, so the capability is renewed whenever less than twenty minutes of its
-    hour are left, however long the turn runs.
+    gateway capability, in a configuration file of its home (``services/git_gateway_config.py``)
+    that the platform renews before the capability's hour is out. Called at every turn start.
     """
     if not driver:
         return
 
     try:
-        driver.set_session_env(
-            session_id, _gateway_environment(session_id, org_id, user_id, api_url)
-        )
-        driver.set_session_env_refresher(
-            session_id, _capability_refresher(session_id, org_id, user_id, api_url)
-        )
+        driver.set_session_env(session_id, {"GIT_TERMINAL_PROMPT": "0"})
         setup = " && ".join(
             [
                 f"git config --global user.name {shlex.quote(bundle.author_name)}",
                 f"git config --global user.email {shlex.quote(bundle.author_email)}",
                 "git config --global init.defaultBranch main",
+                INCLUDE_SETUP,
                 _PUSH_GUARD_SETUP,
             ]
         )
@@ -532,5 +497,8 @@ async def inject_git_credentials_into_sandbox(
             )
         else:
             logger.info("Configured git for session %s (mode=%s)", session_id, bundle.mode)
+        await write_gateway_config(
+            driver, session_id, org_id=org_id, user_id=user_id, api_url=api_url
+        )
     except Exception as err:
         logger.warning("Exception configuring git for session %s: %s", session_id, err)

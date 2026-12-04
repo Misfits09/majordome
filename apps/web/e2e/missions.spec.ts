@@ -285,6 +285,33 @@ test.describe("Missions", () => {
     await expect(page.getByTestId("mission-trigger-delay-0")).toHaveValue("60");
   });
 
+  test("a failed run says why, with the setting that fixes it; a postponed run says when it starts", async ({ page, request }) => {
+    const name = `Nightly triage ${Date.now().toString(36)}`;
+    const res = await request.post(`${API_URL}/v1/missions`, { data: { name, instructions: "Triage", triggers: [{ source: "schedule", schedule: "0 8 * * 1" }] } });
+    expect(res.status()).toBe(200);
+    const mission = await res.json();
+    const now = Math.floor(Date.now() / 1000);
+    const run = { session_id: "s-run", source: "schedule", title: name, deliveries: [], started_at: now - 60, finished_at: now - 30 };
+    await page.route(`**/v1/missions/${mission.id}/runs`, (route) =>
+      route.fulfill({
+        json: [
+          { ...run, id: "run_limited", status: "postponed", error: "Your subscription's usage limit is reached. The run starts again at 2026-12-04 08:00 UTC.", error_kind: "harness_limit" },
+          { ...run, id: "run_refused", status: "failed", error: "Failed to authenticate. API Error: 401 Invalid bearer token", error_kind: "harness_auth" },
+        ],
+      }),
+    );
+
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-runs-toggle").click();
+    const runs = card.getByTestId("mission-runs").getByTestId("mission-run");
+    await expect(runs.first()).toContainText("postponed");
+    await expect(runs.first().getByTestId("mission-run-error")).toContainText("starts again at 2026-12-04 08:00 UTC");
+    const refused = runs.nth(1).getByTestId("mission-run-error");
+    await expect(refused).toContainText("401 Invalid bearer token");
+    await expect(refused.getByRole("link", { name: "Open subscriptions & runners" })).toHaveAttribute("href", "/settings/user/harness");
+  });
+
   test("an unsafe schedule is explained, not silently accepted", async ({ request }) => {
     const res = await request.post(`${API_URL}/v1/missions`, {
       data: { name: "x", triggers: [{ source: "schedule", schedule: "* * * * *" }] },

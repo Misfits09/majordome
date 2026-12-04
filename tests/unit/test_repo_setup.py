@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from api.services.git_gateway_config import CONTENT_VARIABLE, HIDE, write_gateway_config
 from api.services.repo_setup import (
     DEVCONTAINER,
     MARKER_DIR,
@@ -107,19 +108,33 @@ async def test_setup_runs_once_per_workspace_and_without_git_credentials() -> No
     assert ok and "installed 3 packages" in output
     env = driver.calls[0][1]
     assert env["GITHUB_TOKEN"] == env["GH_TOKEN"] == env["GIT_ASKPASS"] == ""
-    # No gateway capability either: the repository's own script can only fetch public code.
-    assert env["GIT_CONFIG_COUNT"] == "0"
-    assert all(env[f"GIT_CONFIG_VALUE_{i}"] == "" for i in range(4))
+    # No gateway capability either: its file is gone while the repository's own script runs.
+    assert driver.calls[0][0].startswith(f"{HIDE}; ")
 
     again, note = await run_setup(driver, "s1", PLAN)
     assert again and note == "already done" and len(driver.calls) == 1
+
+
+async def test_the_gateway_file_is_back_once_the_repositorys_setup_is_done() -> None:
+    driver = _Driver()
+    await driver.start_sandbox("s1")
+    await write_gateway_config(driver, "s1", org_id="o", user_id="u", api_url="https://x")
+
+    await run_setup(driver, "s1", PLAN)
+
+    hidden_at = next(i for i, (c, _) in enumerate(driver.calls) if c.startswith(HIDE))
+    rewrites = [env for c, env in driver.calls[hidden_at:] if CONTENT_VARIABLE in env]
+    assert rewrites, "the agent's git reaches the gateway again after the setup"
 
 
 async def test_a_changed_setup_runs_again() -> None:
     driver = _Driver()
     await run_setup(driver, "s1", PLAN)
     await run_setup(driver, "s1", SetupPlan(source=DEVCONTAINER, command="make deps"))
-    assert [c for c, _ in driver.calls] == ["sh .rocket/setup.sh", "make deps"]
+    assert [c for c, _ in driver.calls] == [
+        f"{HIDE}; sh .rocket/setup.sh",
+        f"{HIDE}; make deps",
+    ]
 
 
 async def test_a_failed_setup_is_reported_and_retried_next_time() -> None:
@@ -151,7 +166,7 @@ async def test_setup_runs_in_the_cloned_folder_and_the_agent_is_told() -> None:
     driver = _Driver(seed_files={f"widgets/{SETUP_SCRIPT}": "make deps\n"})
     note, messages = await _after_clone(driver)
     assert any("Running repository setup (.rocket/setup.sh)" in m for m in messages)
-    assert _setup_calls(driver) == ["sh .rocket/setup.sh"]
+    assert _setup_calls(driver) == [f"{HIDE}; sh .rocket/setup.sh"]
     assert note is not None and "completed" in note
 
 

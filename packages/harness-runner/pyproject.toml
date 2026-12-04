@@ -1,6 +1,6 @@
 [project]
 name = "rocket-runner"
-version = "0.13.0"
+version = "0.13.1"
 description = "Runs Rocket Chat agents' Claude Code and Codex turns on your own machine, with your own sign-in"
 readme = "README.md"
 requires-python = ">=3.10"

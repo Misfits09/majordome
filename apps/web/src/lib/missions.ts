@@ -75,10 +75,14 @@ export interface MissionRun {
   source: string;
   title: string;
   /** `scheduled`: waiting for its trigger's delay; `started_at` is then when it starts. */
-  status: "scheduled" | "running" | "completed" | "failed" | "delivered" | "delivery_failed";
+  /** `postponed`: a harness usage limit kept it from starting; it starts again (see `error`). */
+  status: "scheduled" | "running" | "completed" | "failed" | "postponed" | "delivered" | "delivery_failed";
   deliveries: { kind: string; status: string; error?: string; url?: string }[];
   started_at: number;
   finished_at: number | null;
+  /** A failed run: what ended its turn, and the kind of failure (a turn error kind). */
+  error?: string | null;
+  error_kind?: string | null;
 }
 
 export interface MissionPreset {

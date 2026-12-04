@@ -135,7 +135,7 @@ Rocket Chat implements a two-tier hybrid GitHub engine designed for enterprise c
 ### Layer 2: User Personal OAuth & Git Credential Broker
 * **Scope**: Each member's own GitHub account, linked under **Settings → Git identity** (`/settings/github`).
 * **Role**: Allows the AI agent to open Pull Requests and publish commits **as the authenticated user**, preserving developer identity in git log and PR metrics. Commits made as the member carry their GitHub **username** and e-mail by default (their primary e-mail, else the account's `id+login@users.noreply.github.com` address); the member can change either under **Settings → Git identity**.
-* **Credentials never rest in the sandbox**: git reads the token from the command's environment through a credential helper, so nothing is written to disk. The sandbox holds no GitHub token at all: its git reads through the platform's git gateway, and every token stays on the platform.
+* **Credentials never rest in the sandbox**: the sandbox holds no GitHub token at all. Its git reads through the platform's read-only git gateway, using a file in the sandbox's home (`~/.rocket/git-gateway.conf`) that holds only a capability for that one session, renewed by the platform every hour. Every token stays on the platform, and commits leave only through `git_push`.
 
 ---
 
@@ -219,7 +219,7 @@ The sandbox has no GitHub credential, so the `gh` CLI cannot work there: the san
 
 ## Templates, schedules and webhooks name a repository for you
 
-A session never starts from a repository: the workspace is always blank and the agent clones what the task needs. Sources that know the repository in advance say so in the instruction instead: a session template or a schedule with a **Repository** (and optional branch) begins its prompt with *"Repository for this task: `owner/name`. Clone it with `clone_repository` first."*, and a GitHub webhook does the same for the repository of the issue or pull request (on a new `agent/issue-<n>-fix` branch unless the event names one). Repositories are `owner/name` or an `https://github.com/owner/name` URL; other schemes, credentials in the URL and local paths are refused. Your branch prefix (**Settings > Git identity**) is part of the agent's context, so the branches it creates follow it.
+A session never starts from a repository: the workspace is always blank and the agent clones what the task needs. Sources that know the repository in advance say so in the instruction instead: a session template or a schedule with a **Repository** (and optional branch) begins its prompt with *"Repository for this task: `owner/name`. Clone it first."* (the agent's own tools say how it clones), and a GitHub webhook does the same for the repository of the issue or pull request (on a new `agent/issue-<n>-fix` branch unless the event names one). Repositories are `owner/name` or an `https://github.com/owner/name` URL; other schemes, credentials in the URL and local paths are refused. Your branch prefix (**Settings > Git identity**) is part of the agent's context, so the branches it creates follow it.
 
 ### Repository setup
 

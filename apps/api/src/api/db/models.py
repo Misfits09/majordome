@@ -259,6 +259,10 @@ class ProviderCredentialModel(Base):
     quota: Mapped[dict[str, Any] | None] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
+    # ``{"status": "rejected", "error", "at", "alerted_at"}`` once the provider refused it.
+    health: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
@@ -1587,6 +1591,9 @@ class MissionRunModel(Base):
     )
     started_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     finished_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Why the run failed (the turn's error as a person reads it) and its ``TurnErrorKind``.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class MissionDeliveryModel(Base):

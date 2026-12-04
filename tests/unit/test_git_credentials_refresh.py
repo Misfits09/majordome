@@ -1,8 +1,8 @@
 """Sandbox git setup is per-turn-safe, idempotent and keeps every GitHub credential out.
 
-The sandbox reaches GitHub through the platform's git gateway. At the start of every turn it
-receives a fresh gateway capability as per-command environment (replaced on each injection),
-never as a file, dotfile line or git URL, and never a GitHub token in any credential mode.
+The sandbox reaches GitHub through the platform's git gateway. At the start of every turn its
+gateway file is rewritten with a fresh capability (replaced, never appended), the capability never
+appears in a command line, and the sandbox never receives a GitHub token in any credential mode.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from api.services.git_credentials import GitCredentialBundle, inject_git_credent
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.git_gateway import capability_in, gateway_writes
 
 ORG, USER = "o", "u"
 
@@ -39,9 +40,11 @@ async def _inject(driver: FakeSandboxDriver, bundle: GitCredentialBundle) -> Non
 
 
 def _capability(driver: FakeSandboxDriver) -> str:
-    env = driver.merged_env("sess", None)
-    header = env[f"GIT_CONFIG_VALUE_{int(env['GIT_CONFIG_COUNT']) - 1}"]
-    return header.split(": ", 1)[1]
+    return capability_in(gateway_writes(driver, "sess")[-1])
+
+
+def _setup_scripts(driver: FakeSandboxDriver) -> list[str]:
+    return [c for _, c in driver.exec_calls if "user.name" in c]
 
 
 @pytest.mark.asyncio
@@ -56,10 +59,11 @@ async def test_reinjection_replaces_the_capability_instead_of_accumulating(
     await _inject(driver, _bundle("ghs_second"))
 
     assert _capability(driver) != first, "a fresh capability every turn"
-    # Three GitHub rewrites, three GitLab ones and the capability header: replaced, not added.
-    assert len([k for k in driver.merged_env("sess", None) if k.startswith("GIT_CONFIG_KEY")]) == 7
-    # The setup script is identical both times: nothing credential-dependent was written.
-    assert driver.exec_calls[0][1] == driver.exec_calls[1][1]
+    # The whole file is replaced: one capability header, never one per turn.
+    assert gateway_writes(driver, "sess")[-1].count("X-Rocket-Git-Capability") == 1
+    # The setup script is identical both times: nothing credential-dependent is in it.
+    first_setup, second_setup = _setup_scripts(driver)
+    assert first_setup == second_setup
 
 
 @pytest.mark.asyncio
@@ -67,11 +71,11 @@ async def test_no_credential_is_ever_written_into_the_sandbox() -> None:
     driver = _driver()
     await _inject(driver, _bundle("ghs_token"))
 
-    script = driver.exec_calls[-1][1]
+    commands = "".join(c for _, c in driver.exec_calls)
     env = driver.merged_env("sess", None)
-    assert "ghs_token" not in script and "ghs_token" not in str(env)
-    assert _capability(driver) not in script, "the capability is environment, never a file"
-    assert ">> " not in script and "> /root/.git-credentials" not in script
+    assert "ghs_token" not in commands + str(env) + gateway_writes(driver, "sess")[-1]
+    assert _capability(driver) not in commands + str(env), "only in the gateway file"
+    assert ">> " not in commands and "> /root/.git-credentials" not in commands
 
 
 @pytest.mark.asyncio
@@ -79,7 +83,7 @@ async def test_legacy_credentials_are_cleared() -> None:
     driver = _driver()
     await _inject(driver, _bundle(None))
 
-    script = driver.exec_calls[-1][1]
+    (script,) = _setup_scripts(driver)
     assert "--unset-all credential.helper" in script
     # Secrets earlier versions persisted on long-lived volumes are removed.
     assert "sed -i '/^export GITHUB_TOKEN=/d;/^export GH_TOKEN=/d'" in script

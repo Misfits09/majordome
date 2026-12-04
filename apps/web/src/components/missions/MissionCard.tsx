@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
 import { OwnerBadge } from "../settings/Owner";
+import { SETTINGS_FOR } from "../TurnErrorCard";
 import { deliveryLabel, scheduleLabel, sourceLabel, triggerLabel, type Mission, type MissionRun } from "../../lib/missions";
 
 const formatTime = (epoch: number | null) => (epoch ? new Date(epoch * 1000).toLocaleString() : "—");
@@ -18,6 +19,7 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   completed: "success",
   delivered: "success",
   failed: "danger",
+  postponed: "warning",
   delivery_failed: "warning",
 };
 
@@ -27,6 +29,22 @@ function triggerSummary(mission: Mission): string {
     .map((t) => triggerLabel(t, (s) => scheduleLabel(s.schedule)))
     .join(" · ");
 }
+
+/** Why a run failed, with the setting that fixes it when there is one. */
+const RunError: React.FC<{ error: string; kind: string | null; postponed: boolean }> = ({ error, kind, postponed }) => {
+  const fix = kind ? SETTINGS_FOR[kind] : undefined;
+  const tone = postponed ? "text-amber-800 dark:text-amber-300" : "text-red-700 dark:text-red-400";
+  return (
+    <p className={`w-full ${tone}`} data-testid="mission-run-error">
+      <span className="line-clamp-2" title={error}>{error}</span>
+      {fix && (
+        <Link href={fix.href} className="ml-1 text-brand underline-offset-2 hover:underline">
+          {fix.label}
+        </Link>
+      )}
+    </p>
+  );
+};
 
 /** The latest runs of a mission: how each went, how each delivery went, and its session. */
 const RunsList: React.FC<{ missionId: string; refresh: number }> = ({ missionId, refresh }) => {
@@ -71,6 +89,7 @@ const RunsList: React.FC<{ missionId: string; refresh: number }> = ({ missionId,
               Open the session
             </Link>
           )}
+          {run.error && <RunError error={run.error} kind={run.error_kind ?? null} postponed={run.status === "postponed"} />}
         </li>
       ))}
     </ul>

@@ -17,6 +17,7 @@ import contextlib
 import logging
 import os
 import socket
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -87,6 +88,11 @@ class HarnessOverview(BaseModel):
     terms_text: str
 
 
+class SubscriptionRefusal(BaseModel):
+    error: str = Field(description="What the provider answered")
+    at: int = Field(description="When it first refused the token (Unix seconds)")
+
+
 class SubscriptionView(BaseModel):
     id: str
     provider: str
@@ -95,6 +101,11 @@ class SubscriptionView(BaseModel):
     created_at: int
     terms_accepted: bool = Field(description="Whether the current notice is accepted")
     quota: dict[str, Any] | None = Field(default=None, description="What the plan had left")
+    refused: SubscriptionRefusal | None = Field(
+        default=None,
+        description="Set once the provider refused the token on a turn: runs it pays for fail "
+        "until a new token is connected",
+    )
 
 
 class ConnectSubscriptionRequest(BaseModel):
@@ -170,7 +181,14 @@ def _subscription_view(item: StoredCredential) -> SubscriptionView:
         created_at=item.created_at,
         terms_accepted=terms_accepted(item),
         quota=dict(item.quota) if item.quota else None,
+        refused=_refusal(item.health),
     )
+
+
+def _refusal(health: Mapping[str, Any] | None) -> SubscriptionRefusal | None:
+    if not health or health.get("status") != "rejected":
+        return None
+    return SubscriptionRefusal(error=str(health.get("error") or ""), at=int(health.get("at") or 0))
 
 
 def _db(request: Request | WebSocket) -> Any:

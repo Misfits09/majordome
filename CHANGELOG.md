@@ -24,6 +24,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.13.1] - 2026-12-04
+
+### Added
+- `orchestrator`: Claude Code and Codex agents in a sandbox get `clone_repository` and `set_active_repository` (the repository's setup, and the repository `git_push` publishes), durable waits (`wait_for`, `process_wait`, `github_watch`/`github_unwatch`; a registered wait ends the turn *waiting* as in Rocket's loop), `request_approval` and change proposals. A cloned repository's instructions reach the program in the tool's result.
+- `api`: a failed mission run records why (`error`, `error_kind` on `GET /v1/missions/{id}/runs`, migration `076`), and the mission's owner hears of it in a Slack direct message once per cause. A run a harness usage limit kept from starting is `postponed` and starts again from the same event when the limit resets (at most three times).
+- `api`: a subscription the provider refused is marked on `GET /v1/harness/subscriptions` (`refused`) until a turn on it works again; *subscription, then API key* agents use the key meanwhile.
+- `web`: the mission run list shows why a run failed or was postponed, with the setting that fixes it; Settings → Subscriptions & runners shows a refused token.
+
+### Changed
+- `api`: missions on Claude Code or Codex agents run only in the sandbox: an agent on the requester's runner, a Codex subscription and a subscription on a team's or the organization's mission are refused when the mission is saved, and *runner, else sandbox* agents use the sandbox for mission runs.
+- `api`: the repository hint of templates, missions and webhooks says "Clone it first" without naming a tool, since the loop that runs the turn (Rocket's, or a harness in a sandbox or on a runner) clones its own way.
+
+### Fixed
+- `harness`, `git`: **`git clone` works in Claude Code and Codex sessions.** Their shells dropped the `GIT_CONFIG_*` variables that pointed git at the platform's read-only gateway ("could not read Username"). Sandboxes now find the gateway in a file of their home, `~/.rocket/git-gateway.conf`, that the platform writes at each turn and renews before its hour is out. The native agent and the cockpit terminal use the same file, and a terminal opened hours after the last turn now gets a valid one. Pushing still goes only through `git_push`. A repository's own setup script still runs without access to the gateway.
+- `api`: a scheduled run on a Claude subscription its provider refused failed in seconds with no error on the run, no notice and the subscription still shown as fine.
+- `orchestrator`: harness sessions in a sandbox get `clone_repository` and `set_active_repository`. Their preamble points to them, and a mission's repository hint no longer names a tool the harness does not have.
+
+### Security
+
 ## [0.13.0] - 2026-12-03
 
 ### Changed

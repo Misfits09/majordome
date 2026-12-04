@@ -141,6 +141,23 @@ test.describe("External harnesses", () => {
     }
   });
 
+  test("a token the provider refused is marked until a new one is connected", async ({ page, request }) => {
+    await harnessSettings(request, { allow_subscriptions: true });
+    const at = Math.floor(Date.now() / 1000) - 3600;
+    await page.route("**/v1/harness/subscriptions", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: [{ id: "c1", provider: "anthropic", label: "Claude subscription", fingerprint: "sk-ant-…6789", created_at: at - 600, terms_accepted: true, quota: null, refused: { error: "Failed to authenticate. API Error: 401 Invalid bearer token", at } }],
+          })
+        : route.fallback(),
+    );
+
+    await page.goto("/settings/user/harness");
+    const refused = page.getByTestId("subscription-refused");
+    await expect(refused).toContainText("401 Invalid bearer token");
+    await expect(refused).toContainText("fail until you connect a new token");
+  });
+
   test("harness agents and their sessions carry the harness's mark, explained on hover", async ({ page, request }) => {
     const agentName = `Marked ${Date.now()}`;
     const created = await request.post(`${API}/v1/agents`, {

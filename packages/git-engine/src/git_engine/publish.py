@@ -149,17 +149,15 @@ class _Sandbox:
         quoted = shlex.quote(branch)
         command = f"git fetch --quiet origin +refs/heads/{quoted}:refs/remotes/origin/{quoted}"
         result = await self.run(command)
+        # The platform renews the sandbox's gateway capability well before its hour ends and the
+        # gateway still serves a spent one during a turn, so a refusal is not a passing expiry.
         if result.exit_code != 0 and _is_credential_failure(result.stderr + result.stdout):
-            # The sandbox renews its gateway credential before each command, so one more try
-            # is enough for a capability that expired a moment ago.
-            result = await self.run(command)
-            if result.exit_code != 0 and _is_credential_failure(result.stderr + result.stdout):
-                raise PublishError(
-                    "The sandbox's git credential for the platform was refused "
-                    f"({(result.stderr or result.stdout).strip()[:200]}). This is not a "
-                    "problem with the repository or the branch: report it to the person instead "
-                    "of working around it."
-                )
+            raise PublishError(
+                "The sandbox's git credential for the platform was refused "
+                f"({(result.stderr or result.stdout).strip()[:200]}). This is not a "
+                "problem with the repository or the branch: report it to the person instead "
+                "of working around it."
+            )
         if result.exit_code == 0:
             return True
         if required:

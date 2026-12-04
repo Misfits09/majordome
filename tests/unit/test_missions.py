@@ -761,3 +761,157 @@ def test_a_star_in_the_outbound_channels_lets_a_mission_report_to_any_channel(
 
     assert refused.status_code == 422 and "outbound channels" in refused.text
     assert accepted.status_code == 200, accepted.text
+
+
+class _AlertBot:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, str]] = []
+
+    async def post_member_alert(self, *, slack_user_id: str, text: str, session_id: str) -> bool:
+        self.sent.append({"to": slack_user_id, "text": text, "session": session_id})
+        return True
+
+
+async def _failing_run(
+    app: Any,
+    mission: Mission,
+    run_id: str,
+    error: str,
+    kind: str,
+    started_at: int,
+    item: dict[str, Any] | None = None,
+    resets_at: int | None = None,
+) -> None:
+    from api.turns.failure import FAILED_ANSWER_PREFIX, LAST_TURN_ERROR_KEY
+
+    record = app.state.session_store.record
+    record.conversation_history.append(
+        ChatMessage(role="assistant", content=f"{FAILED_ANSWER_PREFIX} {error}")
+    )
+    record.metadata[LAST_TURN_ERROR_KEY] = {
+        "kind": kind, "error": error, "at": started_at,
+        **({"resets_at": resets_at} if resets_at else {}),
+    }  # fmt: skip
+    await RunStore(None).create(
+        MissionRun(id=run_id, org_id="org1", mission_id=mission.id, session_id="s1",
+                   source="schedule", started_at=started_at),
+        item or {},
+    )  # fmt: skip
+
+
+async def test_failed_runs_keep_why_and_their_owner_hears_once_per_cause(monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    from api.services import mission_alerts
+    from api.services.harness.credentials import SUBSCRIPTION_KIND
+    from api.services.model_credentials import NewCredential, shared_credential_store
+
+    bot = _AlertBot()
+
+    async def linked(_db: Any, _org: str, member: str) -> str | None:
+        return f"U-{member}"
+
+    monkeypatch.setattr(mission_alerts, "linked_slack_user", linked)
+    record = SessionRecord(session_id="s1", tenant_org_id="org1", tenant_user_id="u1", title="t")
+    app = _run_app(record)
+    app.state.slack_bot_manager = SimpleNamespace(for_org=lambda _org: [bot])
+    store = shared_credential_store(None)
+    token = await store.create(
+        "org1",
+        NewCredential(
+            owner_kind="member", owner_user_id="u1", provider="anthropic",
+            api_key="sk-ant-oat01-revoked", label="Claude", kind=SUBSCRIPTION_KIND,
+            default_for_provider=False,
+        ),
+    )  # fmt: skip
+    await store.set_harness_fields(
+        "org1",
+        token.id,
+        health={"status": "rejected", "error": "401 Invalid bearer token", "at": 1},
+    )
+    triage = await app.state.mission_store.create(_mission(name="Triage"), {})
+    digest = await app.state.mission_store.create(_mission(name="Digest"), {})
+    refused = "Failed to authenticate. API Error: 401 Invalid bearer token"
+
+    # Five scheduled runs on one revoked token are one alert, naming the token.
+    for index, mission in enumerate((triage, digest)):
+        await _failing_run(app, mission, f"run_auth_{index}", refused, "harness_auth", 10 + index)
+        assert await complete_run(app, "org1", f"run_auth_{index}") == "failed"
+    run = (await RunStore(None).get("org1", "run_auth_0"))[0]  # type: ignore[index]
+    assert (
+        run.status == "failed" and run.error_kind == "harness_auth" and "401" in (run.error or "")
+    )
+    assert len(bot.sent) == 1 and bot.sent[0]["to"] == "U-u1"
+    assert (
+        "Subscriptions & runners" in bot.sent[0]["text"]
+        and token.fingerprint in bot.sent[0]["text"]
+    )
+
+    # Another cause alerts on the first failure of a streak only.
+    await store.set_harness_fields("org1", token.id, clear_health=True)
+    for index in range(2):
+        await _failing_run(
+            app, triage, f"run_crash_{index}", "The workspace failed.", "sandbox", 20 + index
+        )
+        await complete_run(app, "org1", f"run_crash_{index}")
+    assert len(bot.sent) == 1  # the triage mission had already failed (the token)
+    # A run that works ends the streak: the next failure alerts again.
+    record.conversation_history.append(ChatMessage(role="assistant", content="All good."))
+    record.metadata["mission_run_id"] = "run_ok"
+    await RunStore(None).create(
+        MissionRun(id="run_ok", org_id="org1", mission_id=triage.id, session_id="s1",
+                   source="schedule", started_at=40),
+        {},
+    )  # fmt: skip
+    assert await complete_run(app, "org1", "run_ok") != "failed"
+    await _failing_run(app, triage, "run_crash_after", "The workspace failed.", "sandbox", 50)
+    await complete_run(app, "org1", "run_crash_after")
+    assert len(bot.sent) == 2 and "Triage" in bot.sent[1]["text"]
+
+
+async def test_a_run_a_harness_limit_kept_from_starting_is_tried_again_at_the_reset(
+    monkeypatch: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from api.services import mission_alerts
+    from api.services.mission_delayed import MAX_LIMIT_RETRIES, DelayedRunStore, event_json
+
+    bot = _AlertBot()
+
+    async def linked(_db: Any, _org: str, member: str) -> str | None:
+        return f"U-{member}"
+
+    monkeypatch.setattr(mission_alerts, "linked_slack_user", linked)
+    DelayedRunStore._MEMORY.clear()
+    record = SessionRecord(session_id="s1", tenant_org_id="org1", tenant_user_id="u1", title="t")
+    app = _run_app(record)
+    app.state.slack_bot_manager = SimpleNamespace(for_org=lambda _org: [bot])
+    mission = await app.state.mission_store.create(_mission(name="Triage"), {})
+    event = TriggerEvent(source="schedule", title="Monday", body="Look at the queue")
+    resets_at = int(time.time()) + 3600
+    limit = "Your subscription's usage limit is reached."
+
+    await _failing_run(
+        app, mission, "run_limited", limit, "harness_limit", 10,
+        item={"event": event_json(event), "owner": "u1"}, resets_at=resets_at,
+    )  # fmt: skip
+    assert await complete_run(app, "org1", "run_limited") == "postponed"
+
+    run = (await RunStore(None).get("org1", "run_limited"))[0]  # type: ignore[index]
+    assert run.error_kind == "harness_limit" and "starts again" in (run.error or "")
+    (waiting,) = await DelayedRunStore(None).of_mission("org1", mission.id)
+    # The same event, as received, once the plan's window has reset.
+    assert waiting.due_at == resets_at and waiting.event.body == "Look at the queue"
+    assert waiting.event.attempt == 1 and waiting.fallback_owner == "u1"
+    assert bot.sent == []  # nothing is wrong: the run waits for the limit
+
+    spent = replace(event, attempt=MAX_LIMIT_RETRIES)
+    await _failing_run(
+        app, mission, "run_spent", limit, "harness_limit", 20,
+        item={"event": event_json(spent), "owner": "u1"},
+    )  # fmt: skip
+    assert await complete_run(app, "org1", "run_spent") == "failed"
+    assert len(await DelayedRunStore(None).of_mission("org1", mission.id)) == 1
+    assert len(bot.sent) == 1 and "usage limit" in bot.sent[0]["text"]
+    DelayedRunStore._MEMORY.clear()

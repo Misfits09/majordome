@@ -264,6 +264,18 @@ def note_thread_seen(record: Any, marker: dict[str, Any]) -> None:
         metadata[THREADS_KEY] = threads
 
 
+def credential_health_callback(ctx: TurnContext) -> Callable[[str, str | None], Awaitable[None]]:
+    """Keep whether the provider refused the credential that paid (its owner and missions see
+    it), and forget the refusal once a turn on it works."""
+
+    async def record(credential_id: str, refusal: str | None) -> None:
+        await HarnessCredentials(
+            ctx.req.db_mgr, shared_credential_store(ctx.req.db_mgr)
+        ).record_health(ctx.session.tenant_org_id, credential_id, refusal)
+
+    return record
+
+
 def quota_callback(ctx: TurnContext) -> Callable[[str | None, Any], Awaitable[None]]:
     """Keep the plan usage a CLI reported: on the subscription that paid, or, when the CLI
     signed in by itself, on the member's runner that ran it."""

@@ -20,7 +20,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import jsonschema
@@ -37,6 +37,8 @@ from api.db.session import current_tenant_org_id
 from api.services.git_credentials import app_may_act_on
 from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
+from api.services.mission_alerts import RunFailure, alert_owner, failure_of
+from api.services.mission_delayed import postpone_run
 from api.services.mission_records import (
     MISSION_TOOLSET,
     OUTPUT_KEY,
@@ -174,10 +176,7 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         record = await app.state.session_store.get_session(run.session_id)
         answer = _answer_of(record)
         if mission is None or not answer or answer.startswith(FAILED_ANSWER_PREFIX):
-            await runs.finish(org_id, run_id, "failed", [])
-            if mission is not None:
-                await missions.mark_run(org_id, mission.id, run.session_id, "failed")
-            return "failed"
+            return await _settle_failure(app, mission, run, item, failure_of(record, run, answer))
         metadata = record.metadata if record and isinstance(record.metadata, dict) else {}
         kept = metadata.get(OUTPUT_KEY)
         output = (
@@ -191,6 +190,36 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         return "failed"
     finally:
         current_tenant_org_id.reset(token)
+
+
+async def _settle_failure(
+    app: FastAPI,
+    mission: Mission | None,
+    run: MissionRun,
+    item: dict[str, Any],
+    failure: RunFailure,
+) -> str:
+    """Record why the run failed; a run a harness limit kept from starting is tried again once
+    the limit allows (no alert: nothing is wrong), any other failure is told to the owner."""
+    error = failure.error
+    retry_at = None
+    if mission is not None and failure.kind == "harness_limit":
+        retry_at = await postpone_run(
+            getattr(app.state, "db_manager", None), mission, item, failure.resets_at
+        )
+        if retry_at is not None:
+            when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(retry_at))
+            error = f"{error} The run starts again at {when}."
+    status = "failed" if retry_at is None else "postponed"
+    runs = RunStore(getattr(app.state, "db_manager", None))
+    await runs.finish(run.org_id, run.id, status, [], error=error, error_kind=failure.kind)
+    if mission is None:
+        return status
+    await mission_store(app).mark_run(run.org_id, mission.id, run.session_id, status)
+    if retry_at is None:
+        failed = replace(run, status="failed", error=error, error_kind=failure.kind)
+        await alert_owner(app, mission, failed, error, failure.kind)
+    return status
 
 
 @dataclass(frozen=True)

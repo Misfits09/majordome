@@ -40,6 +40,9 @@ class TurnEnd:
     error_kind: str | None = None
     interrupted: bool = False
     resets_at: int | None = None
+    # A platform tool registered a durable wait (``wait_for``): the turn ends ``waiting`` and a
+    # later turn wakes the thread with the result.
+    waiting: bool = False
 
 
 class HarnessSink(Protocol):

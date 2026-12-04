@@ -31,31 +31,44 @@ def gateway_endpoint() -> str:
     return f"{parsed.hostname}:{port}"
 
 
-def sandbox_git_environment(capability: str, api_url: str, gitlab_url: str = "") -> dict[str, str]:
-    """The environment that points a sandbox's git at the gateway for every GitHub URL.
+# Where a sandbox's git finds the gateway: a file of the sandbox user's home, outside the
+# workspace, included from the global git configuration. A file and not ``GIT_CONFIG_*``
+# variables because coding CLIs strip those from the commands they run (Claude Code's subprocess
+# scrub, Codex's ``shell_environment_policy``), and a CLI that runs for hours keeps the
+# environment it started with; every git process reads the file afresh.
+GATEWAY_CONFIG_DIR = "$HOME/.rocket"
+GATEWAY_CONFIG_PATH = f"{GATEWAY_CONFIG_DIR}/git-gateway.conf"
 
-    ``GIT_CONFIG_COUNT``/``GIT_CONFIG_KEY_n``/``GIT_CONFIG_VALUE_n`` (git 2.31+) add configuration
-    for the command they are set on, so no secret is written to a file the agent could keep.
-    """
+
+def _gateway_entries(capability: str, api_url: str, gitlab_url: str) -> list[tuple[str, str, str]]:
     base = f"{gateway_url()}{ROUTE_PREFIX}/"
     host = urlparse(github_web_url(api_url)).hostname or "github.com"
     gitlab_base = f"{base}gitlab/"
     gitlab_host = urlparse(gitlab_url).hostname if gitlab_url else None
     entries = [
-        (f"url.{base}.insteadOf", f"https://{host}/"),
-        (f"url.{base}.insteadOf", f"git@{host}:"),
-        (f"url.{base}.insteadOf", f"ssh://git@{host}/"),
-        (f"http.{base}.extraHeader", f"{CAPABILITY_HEADER}: {capability}"),
+        (f'url "{base}"', "insteadOf", f"https://{host}/"),
+        (f'url "{base}"', "insteadOf", f"git@{host}:"),
+        (f'url "{base}"', "insteadOf", f"ssh://git@{host}/"),
     ]
     if gitlab_host:
         # GitLab repositories (gitlab.com or the deployment's own) through the same gateway.
-        entries[3:3] = [
-            (f"url.{gitlab_base}.insteadOf", f"https://{gitlab_host}/"),
-            (f"url.{gitlab_base}.insteadOf", f"git@{gitlab_host}:"),
-            (f"url.{gitlab_base}.insteadOf", f"ssh://git@{gitlab_host}/"),
+        entries += [
+            (f'url "{gitlab_base}"', "insteadOf", f"https://{gitlab_host}/"),
+            (f'url "{gitlab_base}"', "insteadOf", f"git@{gitlab_host}:"),
+            (f'url "{gitlab_base}"', "insteadOf", f"ssh://git@{gitlab_host}/"),
         ]
-    environment = {"GIT_CONFIG_COUNT": str(len(entries)), "GIT_TERMINAL_PROMPT": "0"}
-    for index, (key, value) in enumerate(entries):
-        environment[f"GIT_CONFIG_KEY_{index}"] = key
-        environment[f"GIT_CONFIG_VALUE_{index}"] = value
-    return environment
+    entries.append((f'http "{base}"', "extraHeader", f"{CAPABILITY_HEADER}: {capability}"))
+    return entries
+
+
+def sandbox_git_config(capability: str, api_url: str, gitlab_url: str = "") -> str:
+    """The git configuration (file syntax) that sends every GitHub and GitLab URL through the
+    gateway with the session's capability."""
+    lines: list[str] = []
+    section = ""
+    for name, key, value in _gateway_entries(capability, api_url, gitlab_url):
+        if name != section:
+            lines.append(f"[{name}]")
+            section = name
+        lines.append(f'\t{key} = "{value}"')
+    return "\n".join(lines) + "\n"

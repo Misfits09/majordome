@@ -311,6 +311,25 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             return False
         return True
 
+    async def post_member_alert(self, *, slack_user_id: str, text: str, session_id: str) -> bool:
+        """Tell one linked member, in a direct message, about something that needs them (a
+        mission that fails); False if it could not be posted. A member's own direct message
+        is not an outbound channel the organization's allowlist governs."""
+        if not self._slack_api_ready or not slack_user_id:
+            return False
+        policy = await self._load_org_policy(self.bot.org_id if self.bot is not None else "")
+        blocks: list[dict[str, Any]] = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
+        ]
+        if context := open_in_rocket_context(self._session_link(policy, session_id)):
+            blocks.append(context)
+        try:
+            await self.app.client.chat_postMessage(channel=slack_user_id, text=text, blocks=blocks)
+        except Exception as err:
+            logger.warning("Member alert to %s failed: %s", slack_user_id, err)
+            return False
+        return True
+
     # -- App Home ----------------------------------------------------------------------------
 
     async def publish_home(self, user_id: str, team_id: str | None) -> None:

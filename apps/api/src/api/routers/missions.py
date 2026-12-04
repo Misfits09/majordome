@@ -29,6 +29,7 @@ from api.auth.access import _get_request_identity
 from api.auth.roles import can_write
 from api.db.session import current_tenant_org_id
 from api.services.agent_access import AgentAccessDenied, may_use, mission_principal
+from api.services.harness.admission import mission_harness_problem
 from api.services.mission_delays import delayed_run_store, start_or_delay
 from api.services.mission_delivery import mission_store
 from api.services.mission_records import RunStore
@@ -64,6 +65,7 @@ from specifications.interfaces.automation import (
     TriggerEvent,
     TriggerFilter,
 )
+from specifications.interfaces.harness import HarnessSpec
 from specifications.interfaces.ownership import Viewer
 
 router = APIRouter(prefix="/v1", tags=["Missions"])
@@ -202,6 +204,10 @@ class RunView(BaseModel):
     deliveries: list[dict[str, str]]
     started_at: int
     finished_at: int | None
+    error: str | None = Field(default=None, description="Why a failed run failed")
+    error_kind: str | None = Field(
+        default=None, description="What kind of failure (a turn error kind: harness_auth, ...)"
+    )
 
 
 class PresetView(BaseModel):
@@ -357,6 +363,9 @@ async def _check_agent(
             status_code=422,
             detail=f'The mission\'s runs may not use "{agent.name}": grant it to its scope first.',
         )
+    spec = HarnessSpec.from_mapping(agent.harness.model_dump()) if agent.harness else None
+    if spec is not None and (problem := mission_harness_problem(spec, mission.scope)):
+        raise HTTPException(status_code=422, detail=problem)
 
 
 def _new_secrets(mission: Mission, kept: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -597,7 +606,7 @@ async def list_runs(mission_id: str, request: Request) -> list[RunView]:
         RunView(
             id=r.id, session_id=r.session_id, source=r.source, title=r.title, status=r.status,
             deliveries=[dict(d) for d in r.deliveries], started_at=r.started_at,
-            finished_at=r.finished_at,
+            finished_at=r.finished_at, error=r.error, error_kind=r.error_kind,
         )
         for r in runs
     ]  # fmt: skip

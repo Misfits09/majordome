@@ -29,7 +29,12 @@ from api.services.github_watches import (
     watch_callbacks,
 )
 from api.services.github_write_access import github_write_access
-from api.services.harness.launch import launch_callback, quota_callback, thread_callback
+from api.services.harness.launch import (
+    credential_health_callback,
+    launch_callback,
+    quota_callback,
+    thread_callback,
+)
 from api.services.knowledge import search_knowledge
 from api.services.mcp_runtime import McpToolProvider
 from api.services.memory import MemoryService, configured_embedding_model
@@ -994,6 +999,7 @@ def _harness_callbacks(ctx: TurnContext) -> dict[str, Any]:
         "harness_launch": launch_callback(ctx),
         "harness_thread": thread_callback(ctx),
         "harness_quota": quota_callback(ctx),
+        "harness_credential_health": credential_health_callback(ctx),
     }
 
 

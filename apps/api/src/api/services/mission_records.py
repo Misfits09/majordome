@@ -24,6 +24,8 @@ GITHUB_WRITE_KEY = "mission_github_write"
 PULL_REQUESTS_KEY = "mission_pull_requests"
 # The toolset that carries the ``deliver`` tool into a run that has something to deliver.
 MISSION_TOOLSET = "mission"
+# A failed run keeps the head of its turn's error: enough to act on, never a whole stack.
+MAX_RUN_ERROR_CHARS = 2000
 
 
 def forge_writes_of(metadata: Any) -> bool:
@@ -76,6 +78,8 @@ def _run(row: MissionRunModel) -> MissionRun:
         deliveries=tuple(row.deliveries or ()),
         started_at=row.started_at,
         finished_at=row.finished_at,
+        error=row.error,
+        error_kind=row.error_kind,
     )
 
 
@@ -132,12 +136,21 @@ class RunStore:
             return [_run(row) for row in rows.scalars()]
 
     async def finish(
-        self, org_id: str, run_id: str, status: str, deliveries: list[dict[str, str]]
+        self,
+        org_id: str,
+        run_id: str,
+        status: str,
+        deliveries: list[dict[str, str]],
+        *,
+        error: str | None = None,
+        error_kind: str | None = None,
     ) -> None:
         fields: dict[str, Any] = {
             "status": status,
             "deliveries": deliveries,
             "finished_at": int(time.time()),
+            "error": error[:MAX_RUN_ERROR_CHARS] if error else None,
+            "error_kind": error_kind,
         }
         if self._db is None:
             held = self._MEMORY.get(run_id)
