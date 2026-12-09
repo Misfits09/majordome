@@ -58,7 +58,9 @@ You can still turn a synchronised skill off, move it to another owner (except a 
 
 ## Files a skill brings
 
-When the agent loads a synchronised skill, the other files of its folder are written under `/workspace/.rocket/skills/<name>/` in the session's sandbox (executables stay executable), and the instructions end with a note naming that folder: paths the instructions give relative to their folder (`scripts/run.sh`) resolve there. A file that is not UTF-8 text or is larger than 1 MB is not carried; the skill's source says which. An agent without a sandbox gets the instructions and the note, without the files.
+When the agent loads a synchronised skill, the other files of its folder are written under `/workspace/.rocket/skills/<name>/` in the session's sandbox (executables stay executable), and the instructions end with a note naming that folder: paths the instructions give relative to their folder (`scripts/run.sh`) resolve there. A file that is not UTF-8 text or is larger than 1 MB is not carried; the skill's source says which. An agent without a sandbox gets the instructions and the note, without the files. Loading the skill again wipes that folder first, so a file the skill no longer carries cannot linger: keep nothing of your own there.
+
+A writer needs no repository for a file or two: **Settings → Skills** attaches the same kind of file to a skill you write. See [Supporting files](/use/extend#supporting-files).
 
 ## Disconnecting
 

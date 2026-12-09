@@ -17,7 +17,7 @@ from git_engine.config import github_web_url
 from api.services.external_sources import external_source_store
 from api.services.git_gateway_env import github_api_url_of
 from api.services.skill_store import SkillContent
-from specifications.interfaces.external_sources import ExternalSource, SourceLink
+from specifications.interfaces.external_sources import ExternalSource, LinkedFile, SourceLink
 from specifications.interfaces.ownership import Owner
 
 SKILL_KIND = "skill"
@@ -95,14 +95,21 @@ async def edit_refusal(
     current: SkillContent,
     requested: SkillContent,
     destination: Owner,
+    requested_files: list[LinkedFile] | None = None,
 ) -> str | None:
     """Why saving ``requested`` (for ``destination``) over a skill linked to a source is
-    refused, or None when the skill has no source or only its owner or activation changes."""
+    refused, or None when the skill has no source or only its owner or activation changes.
+
+    ``requested_files`` are the files the save would give the skill; ``None`` when it does not
+    touch them. A skill of a source takes them from the repository like its instructions.
+    """
     found = await link_and_source(state, org_id, skill_id)
     if found is None:
         return None
-    _, source = found
-    if requested != current:
+    link, source = found
+    if requested != current or (
+        requested_files is not None and _file_set(requested_files) != _file_set(link.files)
+    ):
         return (
             f"This skill comes from {source.repository} ({source.name}): its content changes "
             "through the repository. Propose the change instead; it opens a pull request."
@@ -115,6 +122,11 @@ async def edit_refusal(
             "stays their personal skill."
         )
     return None
+
+
+def _file_set(files: list[LinkedFile]) -> dict[str, tuple[str, bool]]:
+    """The files as a save means them: path, text and executable flag, whatever their order."""
+    return {file.path: (file.content, file.executable) for file in files}
 
 
 async def forget_source_of(state: Any, org_id: str, skill_id: str) -> None:

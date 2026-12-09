@@ -37,3 +37,38 @@ test("an administrator edits the built-in agent in place and resets it", async (
     await page.request.delete("/v1/agents/persona-general");
   }
 });
+
+/**
+ * The list starts from the shipped agents until the server's arrives: an agent opened then would
+ * be edited from the shipped text, and saving it would overwrite the organization's version.
+ */
+test("no agent opens before the server's list arrives, and a failed load offers to retry", async ({ page }) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let fail = false;
+  await page.route(/\/v1\/agents$/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (fail) return route.fulfill({ status: 503, body: "down" });
+    await held;
+    const response = await route.fetch();
+    const agents = (await response.json()) as { id: string; description: string }[];
+    const customized = agents.map((a) => (a.id === "persona-general" ? { ...a, description: "The organization's own text" } : a));
+    await route.fulfill({ response, json: customized });
+  });
+
+  await page.goto("/settings/agents");
+  await expect(page.getByTestId("agent-loading")).toBeVisible();
+  await expect(page.getByTestId("agent-item-persona-general")).toHaveCount(0);
+  release();
+  await page.getByTestId("agent-item-persona-general").click();
+  await expect(page.getByLabel("Description")).toHaveValue("The organization's own text");
+
+  fail = true;
+  await page.reload();
+  await expect(page.getByTestId("agent-load-failed")).toBeVisible();
+  await expect(page.getByTestId("agent-item-persona-general")).toHaveCount(0);
+  fail = false;
+  await page.getByTestId("agent-load-failed").getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByTestId("agent-item-persona-general")).toBeVisible();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

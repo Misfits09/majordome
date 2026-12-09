@@ -112,7 +112,7 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({ owner, owners, con
   const form = useMcpServerForm({ owner, owners, confirmMove, isAdmin, runner, editing, onSaved });
   const CurrentStep = STEP_COMPONENTS[form.step];
   return (
-    <Modal title={titleOf(owner, editing)} onClose={onCancel} testId="mcp-server-modal">
+    <Modal title={titleOf(form.owner, editing)} onClose={onCancel} testId="mcp-server-modal">
       {form.step !== "preset" && (
         <OwnerSelect testId="mcp-owner" value={form.owner} options={form.owners} onChange={form.setOwner} />
       )}

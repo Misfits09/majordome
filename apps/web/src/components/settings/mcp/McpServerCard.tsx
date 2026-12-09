@@ -4,9 +4,7 @@ import React from "react";
 import { OwnerBadge } from "../Owner";
 import { Badge, type BadgeTone } from "../../ui/Badge";
 import {
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
+    ExternalLink,
   Globe,
   Pencil,
   Radio,
@@ -22,7 +20,7 @@ import { Disclosure } from "../../ui/Disclosure";
 import { triggerOf } from "../../../lib/mcp-guidance";
 import { McpRunnerStatus, McpServerConfig } from "../../../types/mission";
 
-function TransportIcon({ transport: t }: { transport: string }) {
+export function TransportIcon({ transport: t }: { transport: string }) {
   switch (t) {
     case "stdio":
       return <Terminal className="w-3.5 h-3.5 text-amber-400" />;
@@ -38,7 +36,7 @@ function TransportIcon({ transport: t }: { transport: string }) {
   }
 }
 
-const STATUS_TONE: Record<McpServerConfig["status"], BadgeTone> = {
+export const STATUS_TONE: Record<McpServerConfig["status"], BadgeTone> = {
   connected: "success",
   needs_sign_in: "warning",
   error: "danger",
@@ -46,12 +44,15 @@ const STATUS_TONE: Record<McpServerConfig["status"], BadgeTone> = {
   offline: "neutral",
 };
 
+/** The words a server's status is shown with. */
+export function statusLabel(status: McpServerConfig["status"]): string {
+  return status === "needs_sign_in" ? "sign-in required" : status;
+}
+
 interface McpServerCardProps {
   server: McpServerConfig;
   canManage: boolean;
-  expanded: boolean;
   probing: boolean;
-  onToggle: () => void;
   onProbe: (id: string) => void;
   onDelete: (id: string, name: string) => void;
   /** Open the edit form. */
@@ -63,13 +64,12 @@ interface McpServerCardProps {
   onMemberEnvChanged: () => void;
 }
 
-/** One connected MCP server: its status, tools and the actions its owner may take. */
+/** One connected MCP server, in the right pane of Settings → MCP servers: its status, tools and
+ *  the actions its owner may take. */
 export const McpServerCard: React.FC<McpServerCardProps> = ({
   server,
   canManage,
-  expanded: isExpanded,
   probing,
-  onToggle,
   onProbe,
   onDelete,
   onEdit,
@@ -83,13 +83,10 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
     <div
       data-testid="mcp-server-card"
       data-server-name={server.name}
-      className="rounded-lg border border-border bg-surface-card hover:border-brand/30 transition-all overflow-hidden"
+      className="space-y-3"
     >
-      <div className="p-3.5 flex items-center justify-between gap-3">
-        <div
-          className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
-          onClick={() => onToggle()}
-        >
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
+        <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="p-2 rounded-lg bg-surface-elevated border border-border shrink-0">
             <TransportIcon transport={server.transport} />
           </div>
@@ -106,7 +103,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                     server.status === "connected" ? "bg-emerald-400" : "bg-neutral-400"
                   }`}
                 />
-                {server.status === "needs_sign_in" ? "sign-in required" : server.status}
+                {statusLabel(server.status)}
               </Badge>
             </div>
             <p className="text-[11px] text-muted-foreground truncate mt-0.5">
@@ -172,20 +169,10 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onToggle()}
-            aria-label={isExpanded ? "Collapse server details" : "Expand server details"}
-            aria-expanded={isExpanded}
-            className="p-1 rounded-lg hover:bg-surface-elevated text-neutral-400 cursor-pointer"
-          >
-            {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-          </button>
         </div>
       </div>
 
-      {isExpanded && (
-        <div className="px-4 py-3 border-t border-border bg-surface/40 space-y-3">
+      <div className="space-y-3">
           {server.transport === "stdio" && (
             <div data-testid="command-details" className="space-y-1.5 text-xs text-neutral-600 dark:text-neutral-300">
               <p>
@@ -258,8 +245,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 };

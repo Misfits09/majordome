@@ -1,5 +1,6 @@
-"""A skill from a repository brings its files: loading it puts them in the sandbox, its
-instructions say where, and an unchanged skill is not reported as edited at the next turn."""
+"""The files a skill carries: from its repository or attached where it was written. Loading the
+skill puts them in the sandbox, its instructions say where, a change to one of them marks the skill
+as edited, and an unchanged skill is not reported as edited at the next turn."""
 
 from __future__ import annotations
 
@@ -7,9 +8,23 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from agent_core.standing import MAX_SKILL_CHARS
 from api.services.compaction import InMemoryCompactionStore
 from api.services.external_sources import external_source_store
-from api.services.skill_files import MAX_LISTED_FILES, files_note, put_in_sandbox
+from api.services.skill_files import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_LISTED_FILES,
+    SkillFileError,
+    delete_files_of,
+    files_note,
+    files_of,
+    put_in_sandbox,
+    save_files,
+    validate_files,
+)
+from api.services.skills_lookup import _memory_skill_files, _memory_skills
 from api.services.source_sync import import_entries, synchronise
 from api.services.transcript import InMemoryTranscriptStore
 from api.store import InMemorySessionStore
@@ -111,3 +126,178 @@ async def test_a_path_leaving_the_skill_folder_is_not_written() -> None:
     written = driver.file_snapshot("s1")
     assert not any("etc/profile" in path for path in written)
     assert any(path.endswith(".rocket/skills/evil/ok.md") for path in written)
+
+
+# -- a skill written in the cockpit ------------------------------------------------------------
+
+COCKPIT_BODY = "# Refunds\n\nRead references/refund-policy.md before answering."
+COCKPIT_FOLDER = "/workspace/.rocket/skills/refunds"
+COCKPIT_FILES = [LinkedFile("references/refund-policy.md", "Refunds within 30 days.")]
+
+
+@pytest.fixture
+def cockpit() -> Any:
+    """An organization skill written here, carrying one reference file."""
+    org = f"cockpit_{uuid.uuid4().hex[:8]}"
+    _memory_skills[org] = {
+        "skill-refunds": {
+            "name": "refunds",
+            "scope": "org",
+            "is_active": True,
+            "runtime": "text",
+            "code": "",
+            "body": COCKPIT_BODY,
+        }
+    }
+    _memory_skill_files[org] = {"skill-refunds": list(COCKPIT_FILES)}
+    yield org
+    _memory_skills.pop(org, None)
+    _memory_skill_files.pop(org, None)
+
+
+def test_a_path_leaving_the_folder_the_root_document_and_a_duplicate_are_refused() -> None:
+    for files, message in (
+        ([LinkedFile("../secrets.md", "x")], "leaves the skill's folder"),
+        ([LinkedFile("/etc/passwd", "x")], "leaves the skill's folder"),
+        ([LinkedFile("   ", "x")], "needs a path"),
+        ([LinkedFile("SKILL.md", "x")], "holds the skill's instructions"),
+        ([LinkedFile("notes.md", "a"), LinkedFile("./notes.md", "b")], "is twice"),
+        ([LinkedFile("bad\x01name.md", "x")], "control characters"),
+    ):
+        with pytest.raises(SkillFileError, match=message):
+            validate_files(files)
+
+
+def test_a_path_in_a_subfolder_is_kept_relative() -> None:
+    kept = validate_files([LinkedFile("./scripts/run.sh", "#!/bin/sh\necho hi")])
+
+    assert kept == [LinkedFile("scripts/run.sh", "#!/bin/sh\necho hi")]
+
+
+def test_the_size_the_count_and_the_total_are_refused() -> None:
+    with pytest.raises(SkillFileError, match="a file carries at most"):
+        validate_files([LinkedFile("big.md", "x" * (MAX_FILE_BYTES + 1))])
+    with pytest.raises(SkillFileError, match=f"at most {MAX_FILES} files"):
+        validate_files([LinkedFile(f"refs/{i}.md", "x") for i in range(MAX_FILES + 1)])
+    heavy = "x" * 200_000
+    with pytest.raises(SkillFileError, match="at most 5,000,000 bytes"):
+        validate_files([LinkedFile(f"refs/{i}.md", heavy) for i in range(26)])
+
+
+def test_content_that_is_not_text_is_refused() -> None:
+    with pytest.raises(SkillFileError, match="only UTF-8 text files are accepted"):
+        validate_files([LinkedFile("archive.bin", "\udcff")])
+    with pytest.raises(SkillFileError, match="only UTF-8 text files are accepted"):
+        validate_files([LinkedFile("archive.bin", "PK\x03\x04\x00")])
+
+
+def test_the_note_changes_with_the_text_the_path_or_the_flag_of_a_file() -> None:
+    original = files_note("refunds", [LinkedFile("a.md", "first")])
+
+    assert files_note("refunds", [LinkedFile("a.md", "first")]) == original
+    assert files_note("refunds", [LinkedFile("a.md", "second")]) != original
+    assert files_note("refunds", [LinkedFile("b.md", "first")]) != original
+    assert files_note("refunds", [LinkedFile("a.md", "first", executable=True)]) != original
+    assert "(files " in original
+
+
+async def test_saving_files_replaces_the_set_and_deleting_the_skill_removes_them() -> None:
+    org = f"cockpit_{uuid.uuid4().hex[:8]}"
+
+    await save_files(
+        None, org, "skill-1", validate_files([LinkedFile("a.md", "1"), LinkedFile("b.md", "2")])
+    )
+    assert await files_of(None, org, "skill-1") == [
+        LinkedFile("a.md", "1"),
+        LinkedFile("b.md", "2"),
+    ]
+
+    await save_files(None, org, "skill-1", validate_files([LinkedFile("a.md", "1")]))
+    assert await files_of(None, org, "skill-1") == [LinkedFile("a.md", "1")]
+
+    await delete_files_of(None, org, "skill-1")
+    assert await files_of(None, org, "skill-1") == []
+    _memory_skill_files.pop(org, None)
+
+
+async def test_a_reload_leaves_no_file_the_skill_no_longer_carries(cockpit: str) -> None:
+    driver = FakeSandboxDriver()
+
+    await put_in_sandbox(driver, "s1", "refunds", COCKPIT_FILES)
+    await put_in_sandbox(driver, "s1", "refunds", [LinkedFile("other.md", "kept")])
+
+    written = driver.file_snapshot("s1")
+    assert any(path.endswith(".rocket/skills/refunds/other.md") for path in written)
+    assert not any(path.endswith("refund-policy.md") for path in written)
+
+
+async def test_loading_a_skill_written_here_puts_its_files_in_the_sandbox(cockpit: str) -> None:
+    driver = FakeSandboxDriver()
+
+    outcome = await run_turn(
+        cockpit,
+        driver=driver,
+        script=[("execute_skill", {"skill_name": "refunds", "arguments": {}})],
+    )
+
+    written = driver.file_snapshot(f"session_{cockpit}")
+    assert written[".rocket/skills/refunds/references/refund-policy.md"] == (
+        "Refunds within 30 days."
+    )
+    results = [r for request in outcome.model.requests for r in _tool_results(request)]
+    result = next(r for r in results if "Read references/refund-policy.md" in r)
+    assert f"`{COCKPIT_FOLDER}/`" in result
+    assert "references/refund-policy.md" in result
+
+
+async def test_a_skill_written_here_with_unchanged_files_stays_in_effect(cockpit: str) -> None:
+    shared: dict[str, Any] = {
+        "store": InMemorySessionStore(),
+        "transcript_store": InMemoryTranscriptStore(),
+        "compaction_store": InMemoryCompactionStore(),
+    }
+    await run_turn(
+        cockpit, script=[("execute_skill", {"skill_name": "refunds", "arguments": {}})], **shared
+    )
+
+    again = await run_turn(cockpit, prompt="Carry on.", **shared)
+
+    note = "\n".join(m.content or "" for m in again.model.requests[0].messages)
+    assert "changed since" not in note and "out of date" not in note
+
+
+async def test_a_skill_named_like_a_path_cannot_wipe_the_workspace(cockpit: str) -> None:
+    # A title is free text: loading a skill wipes its folder first, and that folder must stay
+    # under the skills root whatever the title says.
+    _memory_skills[cockpit]["skill-refunds"]["name"] = "../../repo"
+    driver = FakeSandboxDriver()
+    await driver.write_file(f"session_{cockpit}", "/workspace/repo/keep.txt", "the person's work")
+
+    outcome = await run_turn(
+        cockpit,
+        driver=driver,
+        script=[("execute_skill", {"skill_name": "../../repo", "arguments": {}})],
+    )
+
+    written = driver.file_snapshot(f"session_{cockpit}")
+    assert written["repo/keep.txt"] == "the person's work"
+    assert written[".rocket/skills/repo/references/refund-policy.md"] == "Refunds within 30 days."
+    results = [r for request in outcome.model.requests for r in _tool_results(request)]
+    assert any("`/workspace/.rocket/skills/repo/`" in r for r in results)
+
+
+async def test_a_long_skill_says_where_its_files_are_and_how_to_read_the_rest(
+    cockpit: str,
+) -> None:
+    _memory_skills[cockpit]["skill-refunds"]["body"] = COCKPIT_BODY + "\n" + "x" * MAX_SKILL_CHARS
+
+    outcome = await run_turn(
+        cockpit,
+        driver=FakeSandboxDriver(),
+        script=[("execute_skill", {"skill_name": "refunds", "arguments": {}})],
+    )
+
+    results = [r for request in outcome.model.requests for r in _tool_results(request)]
+    block = next(r for r in results if r.startswith('<skill name="refunds">'))
+    assert f"`{COCKPIT_FOLDER}/`" in block, "the note survives the cut"
+    assert 'Call `execute_skill` for "refunds" again to read the rest.' in block

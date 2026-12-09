@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNew } from "./support/resources";
 
 /**
  * The form must send credentials in the shape the API reads; it used to send a flat payload the
@@ -24,7 +25,8 @@ test("the MCP form saves credentials and per-member OAuth mode", async ({ page }
   });
 
   await page.goto("/settings/mcp");
-  await page.getByRole("button", { name: /Add org server/i }).click();
+  await openNew(page, "mcp");
+  await expect(page.getByTestId("mcp-server-modal").getByRole("heading", { name: "Register an organization MCP server" })).toBeVisible();
   await page.getByTestId("mcp-next").click();
   await page.getByPlaceholder("e.g. Stripe Billing MCP").fill("E2E Linear");
   await page.getByPlaceholder("https://api.internal.service/mcp").fill("https://mcp.example/mcp");
@@ -71,8 +73,9 @@ test("a server that signs people in needs only its URL", async ({ page }) => {
   });
 
   await page.goto("/settings/mcp");
-  await page.getByRole("button", { name: /^Add server/i }).click();
+  await openNew(page, "mcp");
   await page.getByTestId("mcp-next").click();
+  await page.getByTestId("mcp-owner").selectOption("me");
   await page.getByPlaceholder("e.g. Stripe Billing MCP").fill("Knowledge base");
   const url = page.getByPlaceholder("https://api.internal.service/mcp");
   await url.fill("https://kb.example/mcp");

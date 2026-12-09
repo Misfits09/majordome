@@ -52,16 +52,61 @@ def skills_at_turn_start(skills: SkillsInEffect) -> dict[str, str]:
     return dict(reversed(list(chosen.items())))
 
 
-def _block(name: str, body: str) -> str:
+def _parts(body: str) -> tuple[str, str]:
+    """``(kept, dropped)``: what a skill's block carries, and what it leaves out.
+
+    Both halves are cut from the same text, so they are exactly complementary: every character of
+    the skill is in one of them, and loading it again hands over precisely what the block lacked.
+    """
+    text = body.strip()
+    return text[:MAX_SKILL_CHARS], text[MAX_SKILL_CHARS:]
+
+
+def _escape(text: str) -> str:
     # A skill is the organization's text, but it may quote other material: it cannot close its
     # block early and pose as instructions of its own.
-    safe = _CLOSING_TAG.sub("<\\/skill", body)
-    if len(safe) > MAX_SKILL_CHARS:
-        safe = (
-            safe[:MAX_SKILL_CHARS].rstrip()
-            + f"\n[... cut: {len(body) - MAX_SKILL_CHARS:,} more characters]"
+    return _CLOSING_TAG.sub("<\\/skill", text)
+
+
+def _block(name: str, body: str) -> str:
+    kept, dropped = _parts(body)
+    text = _escape(kept)
+    if dropped:
+        # The marker names the way to the rest: without it the agent never asks for the part
+        # ``skill_remainder`` returns.
+        text = text.rstrip() + (
+            f"\n[... cut: {len(dropped):,} more characters. Call `execute_skill` for "
+            f'"{name}" again to read the rest.]'
         )
-    return f'<skill name="{name}">\n{safe}\n</skill>'
+    return f'<skill name="{name}">\n{text}\n</skill>'
+
+
+def skill_remainder(name: str, body: str) -> str | None:
+    """What a cut block left out, or ``None`` when the block carried the whole skill.
+
+    ``execute_skill`` returns this when the agent asks again for a skill whose block was cut:
+    loading it again is the only way to the rest, and a receipt would claim the conversation
+    already carries instructions it does not. It is not a ``<skill>`` block, so it neither
+    replaces the block in the conversation nor counts as the skill's instructions for a
+    compaction.
+    """
+    kept, dropped = _parts(body)
+    if not dropped:
+        return None
+    shown = _escape(dropped[:MAX_SKILL_CHARS]).rstrip()
+    more = len(dropped) - len(dropped[:MAX_SKILL_CHARS])
+    note = (
+        f"\n[... cut: {more:,} more characters: a skill is delivered {2 * MAX_SKILL_CHARS:,} "
+        "characters at most, so split it]"
+        if more
+        else ""
+    )
+    return (
+        f'[skill "{name}": the rest of the instructions; the earlier block in this conversation '
+        f"was cut at {MAX_SKILL_CHARS:,} of {len(kept) + len(dropped):,} characters]\n"
+        f"{shown}{note}\n"
+        f"{_SKILL_FOLLOW}"
+    )
 
 
 def render_skills(skills: Mapping[str, str], *, added: bool = False) -> str:

@@ -123,7 +123,13 @@ class ExternalSource:
 
 @dataclass(frozen=True)
 class LinkedFile:
-    """A file an imported object carries from its entry, relative to the entry's folder."""
+    """A file a skill carries next to its instructions, relative to the skill's folder.
+
+    Two origins give one shape: the folder of an entry the skill was imported from (its
+    ``scripts/``, ``references/``, ``assets/``), and the files a person attached where the skill
+    was written. Both end up in the same place when the agent loads the skill
+    (``services/skill_files.py``), so the writer, the note and the harness read one list.
+    """
 
     path: str
     content: str

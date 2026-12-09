@@ -14,6 +14,7 @@ from api.services.ownership import visible, visible_clause
 from api.services.settings import effective_settings
 from api.services.starter_content import starter_skill
 from api.services.teams import turn_viewer
+from specifications.interfaces.external_sources import LinkedFile
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 # Without a database (development only) skills live in process memory, keyed by organization so
 # one tenant can never list or delete another's.
 _memory_skills: dict[str, dict[str, dict[str, Any]]] = {}
+# The files each of those skills carries, keyed the same way (the database holds them in
+# ``custom_skill_files``).
+_memory_skill_files: dict[str, dict[str, list[LinkedFile]]] = {}
 
 
 @dataclass(frozen=True)

@@ -51,6 +51,34 @@ def _cut_notice(sent: str, kept: str) -> str:
     )
 
 
+async def _file_content(
+    registry: ToolRegistry, path: str, tool: str
+) -> tuple[str | None, str | None]:
+    """``(text, problem)``: a workspace file's content, for an artifact sent from a file.
+
+    The file is read in the sandbox, so a long deliverable (a generated report, a diff, a diagram)
+    reaches the artifact store without travelling through the conversation as a tool argument.
+    """
+    target = registry._sandbox_target(tool)
+    if target is None:
+        return (
+            None,
+            "Error: reading a file for an artifact needs a sandbox; send the text as `content` instead",
+        )
+    driver, session_id = target
+    resolved = registry.workspace_file(path)
+    try:
+        await registry._ensure_sandbox(session_id)
+        text = await driver.read_file(session_id=session_id, path=resolved)
+    except FileNotFoundError:
+        return None, registry.explain_missing(path, f"Error: File not found at path '{resolved}'")
+    except Exception as err:
+        return None, f"Error reading file '{resolved}': {err}"
+    if not text.strip():
+        return None, f"Error: '{resolved}' is empty"
+    return text, None
+
+
 def apply_edits(text: str, edits: list[ArtifactEdit]) -> str:
     """``text`` with every edit applied in order; a miss or an ambiguous match raises."""
     for number, edit in enumerate(edits, start=1):
@@ -102,7 +130,7 @@ async def _new_text(
 ) -> str:
     """The text an update saves: the content given, or the current text with the edits applied."""
     if (content is None) == (edits is None):
-        raise ValueError("send either `content` or `edits`, not both and not neither.")
+        raise ValueError("send `content`, `content_path` or `edits`: exactly one of them.")
     if content is not None:
         return content
     get_cb = registry._turn_callback("get_artifact")
@@ -176,8 +204,10 @@ def _register_artifact_tools(registry: ToolRegistry) -> None:
             "Create a durable session artifact (specifications, architecture documents, migration "
             "plans, diff reports, diagrams, or JSON deliverables). Artifacts are stored with the "
             "session, readable by the user in the Cockpit Artifacts drawer independently of "
-            "sandbox pod lifecycles, and every version is kept. The content you write travels in "
-            "this call, so it stays in your context like any other tool argument."
+            "sandbox pod lifecycles, and every version is kept. Send the content either as "
+            "`content`, which travels in this call and stays in your context like any other tool "
+            "argument, or as `content_path`, a workspace file the platform reads for you: use the "
+            "path for anything long (a generated report, a diff, a diagram)."
         )
     )
     async def create_artifact(
@@ -191,8 +221,12 @@ def _register_artifact_tools(registry: ToolRegistry) -> None:
             ),
         ],
         content: Annotated[
-            str, Field(description="The complete text/code content of the artifact.")
-        ],
+            str | None,
+            Field(
+                description="The complete text/code content of the artifact. Omit it when you "
+                "pass `content_path`."
+            ),
+        ] = None,
         artifact_type: Annotated[
             Literal["markdown", "diff", "diagram", "html", "json"],
             Field(
@@ -200,14 +234,31 @@ def _register_artifact_tools(registry: ToolRegistry) -> None:
                 "(Mermaid source), html (shown in a sandboxed frame) or json."
             ),
         ] = "markdown",
+        content_path: Annotated[
+            str | None,
+            Field(
+                description="File to take the content from, instead of `content`: a file you "
+                "already wrote in the workspace. Relative paths are inside the active repository; "
+                "absolute ones as given."
+            ),
+        ] = None,
     ) -> str:
+        if content is not None and content_path:
+            return "Error: send `content` or `content_path`, not both."
+        if content_path:
+            content, problem = await _file_content(registry, content_path, "create_artifact")
+            if problem:
+                return problem
+        if content is None:
+            return "Error: send `content` (the text) or `content_path` (a file to read it from)."
         return await _create(registry, title, filename, content, artifact_type)
 
     @registry._tool(
         description=(
             "Update an existing session artifact, saving a new version. Send either the whole "
-            "new `content`, or `edits`: exact replacements applied to the current text (cheaper "
-            "for a small change to a long document)."
+            "new `content`, `content_path` (a workspace file to take it from), or `edits`: exact "
+            "replacements applied to the current text (cheaper for a small change to a long "
+            "document)."
         )
     )
     async def update_artifact(
@@ -219,7 +270,17 @@ def _register_artifact_tools(registry: ToolRegistry) -> None:
             list[ArtifactEdit] | None,
             Field(description="Exact replacements to make instead of sending the whole text."),
         ] = None,
+        content_path: Annotated[
+            str | None,
+            Field(description="File to take the new content from, instead of `content`."),
+        ] = None,
     ) -> str:
+        if content_path:
+            if content is not None or edits:
+                return "Error: send `content_path` on its own, without `content` or `edits`."
+            content, problem = await _file_content(registry, content_path, "update_artifact")
+            if problem:
+                return problem
         return await _update(registry, artifact_id, content, edits)
 
     @registry._tool(

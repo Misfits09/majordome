@@ -3,25 +3,23 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { HarnessTag } from "../HarnessIcon";
 import { tabKeyHandler } from "../../lib/tab-keys";
-import { Bot, Plus, Users } from "lucide-react";
+import { Bot, Users } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "../../lib/store";
 import { hasCapability, useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter } from "../../lib/useOwnerFilter";
 import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
+import { ResourceBrowser } from "../settings/resources/ResourceBrowser";
 import {
   canManageOwner,
   creatableOwners,
   defaultOwner,
-  groupByOwner,
-  matchesOwner,
   ownerFields,
   ownerKey,
 } from "../../lib/ownership";
 import type { AgentPersonaConfig, SubagentConfig } from "../../types/mission";
-import { OwnerBadge, useMoveConfirmation } from "../settings/Owner";
+import { useMoveConfirmation } from "../settings/Owner";
 import { AgentEditor } from "./AgentEditor";
 import { blankDraft, fromAgent, fromSubagent, toAgent, toSubagent, type AgentDraft, type AgentKind } from "./draft";
 import { useAgentRegistries } from "./useAgentRegistries";
@@ -40,9 +38,10 @@ export const AgentsManager: React.FC = () => {
   const [confirmMove, moveDialog] = useMoveConfirmation();
   const registries = useAgentRegistries(access.isAdmin);
   const showRoles = access.isAdmin && (owner === "all" || owner === "org");
-  const { agents, setAgents, fetchAgents, draft, open } = useMissionStore(
+  const { agents, agentsLoaded, setAgents, fetchAgents, draft, open } = useMissionStore(
     useShallow((s) => ({
       agents: s.availableAgents,
+      agentsLoaded: s.agentsLoaded,
       setAgents: s.setAvailableAgents,
       fetchAgents: s.fetchAgents,
       draft: s.agentDraft,
@@ -51,6 +50,11 @@ export const AgentsManager: React.FC = () => {
   );
   const [kind, setKind] = useState<AgentKind>("agent");
   const [roles, setRoles] = useState<SubagentConfig[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadAgents = useCallback(async () => {
+    setLoadFailed(false);
+    setLoadFailed(!(await fetchAgents()));
+  }, [fetchAgents]);
 
   const loadRoles = useCallback(async () => {
     const res = await fetch("/v1/subagents");
@@ -58,9 +62,9 @@ export const AgentsManager: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void fetchAgents();
+    void loadAgents();
     return () => open(null);
-  }, [fetchAgents, open]);
+  }, [loadAgents, open]);
 
   useEffect(() => {
     if (showRoles) void loadRoles();
@@ -69,9 +73,7 @@ export const AgentsManager: React.FC = () => {
 
   const creatable = creatableOwners(access, teams, hasCapability(access, "create_personal_agents"));
   const startOwner = defaultOwner(owner, creatable);
-  const listed: AgentDraft[] =
-    kind === "subagent" ? roles.map(fromSubagent) : agents.map(fromAgent).filter((a) => matchesOwner(a, owner));
-  const groups = kind === "subagent" ? [{ key: "org", label: "Subagent roles", items: listed }] : groupByOwner(listed, teams);
+  const listed: AgentDraft[] = kind === "subagent" ? roles.map(fromSubagent) : agents.map(fromAgent);
 
   const canEdit = (d: AgentDraft) =>
     access.canWrite && (d.kind === "subagent" ? access.isAdmin : d.built_in ? access.isAdmin : canManageOwner(access, teams, ownerKey(d)));
@@ -131,101 +133,77 @@ export const AgentsManager: React.FC = () => {
     open(blankDraft(kind, target.scope, target.team_id));
   };
 
-  return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
-      <div className="space-y-3">
-        {showRoles && (
-          <div role="tablist" aria-label="What to list" className="flex gap-1">
-            {(["agent", "subagent"] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                id={`agents-tab-${k}`}
-                aria-selected={kind === k}
-                aria-controls="agents-tabpanel"
-                tabIndex={kind === k ? 0 : -1}
-                data-testid={`agents-tab-${k}`}
-                onClick={() => {
-                  setKind(k);
-                  open(null);
-                }}
-                onKeyDown={tabKeyHandler<"agent" | "subagent">(["agent", "subagent"], kind, (next) => {
-                  setKind(next);
-                  open(null);
-                }, (next) => `agents-tab-${next}`)}
-                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs ${kind === k ? "bg-surface-elevated font-semibold text-foreground" : "text-neutral-500"}`}
-              >
-                {k === "agent" ? <Bot className="h-3.5 w-3.5" aria-hidden="true" /> : <Users className="h-3.5 w-3.5" aria-hidden="true" />}
-                {k === "agent" ? "Agents" : "Subagent roles"}
-              </button>
-            ))}
-          </div>
-        )}
-        <Button
-          variant="dashed"
-          size="sm"
-          fullWidth
-          onClick={create}
-          disabled={kind === "subagent" ? !access.isAdmin : !startOwner}
-          data-testid="agent-new"
+  const tabs = showRoles ? (
+    <div role="tablist" aria-label="What to list" className="flex gap-1">
+      {(["agent", "subagent"] as const).map((k) => (
+        <button
+          key={k}
+          type="button"
+          role="tab"
+          id={`agents-tab-${k}`}
+          aria-selected={kind === k}
+          tabIndex={kind === k ? 0 : -1}
+          data-testid={`agents-tab-${k}`}
+          onClick={() => {
+            setKind(k);
+            open(null);
+          }}
+          onKeyDown={tabKeyHandler<"agent" | "subagent">(["agent", "subagent"], kind, (next) => {
+            setKind(next);
+            open(null);
+          }, (next) => `agents-tab-${next}`)}
+          className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs ${kind === k ? "bg-surface-elevated font-semibold text-foreground" : "text-neutral-500"}`}
         >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" /> {kind === "subagent" ? "New role" : "New agent"}
-        </Button>
-        <div
-          id="agents-tabpanel"
-          role={showRoles ? "tabpanel" : undefined}
-          aria-labelledby={showRoles ? `agents-tab-${kind}` : undefined}
-        >
-        <ul className="space-y-3" aria-label={kind === "subagent" ? "Subagent roles" : "Agents"}>
-          {listed.length === 0 && <li className="text-xs text-neutral-500">None yet.</li>}
-          {groups.map((group) => (
-            <li key={group.key} data-testid={`agent-group-${group.key}`}>
-              {kind === "agent" && (
-                <p id={`agent-group-${group.key}`} className="mb-1 px-0.5 text-[12px] font-semibold text-neutral-600 dark:text-neutral-300">
-                  {group.label}
-                </p>
-              )}
-              <ul className="space-y-1.5" aria-labelledby={kind === "agent" ? `agent-group-${group.key}` : undefined}>
-          {group.items.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                data-testid={`agent-item-${item.id}`}
-                aria-current={draft?.id === item.id ? "true" : undefined}
-                onClick={() => open(item)}
-                className={`w-full rounded-lg border p-2.5 text-left text-xs transition-colors ${draft?.id === item.id ? "border-brand bg-brand/5" : "border-border/70 hover:bg-surface-elevated"} ${item.enabled ? "" : "opacity-60"}`}
-              >
-                <span className="flex items-center justify-between gap-1">
-                  <span className={`truncate font-semibold text-foreground ${item.enabled ? "" : "line-through"}`}>{item.name}</span>
-                  <span className="flex shrink-0 items-center gap-1">
-                    {"harness" in item && item.harness && <HarnessTag spec={item.harness} className="text-[10px] text-neutral-500" />}
-                    {item.built_in && <Badge tone="neutral" shape="tag">Built-in</Badge>}
-                    {item.kind === "agent" && <OwnerBadge owned={item} />}
-                  </span>
-                </span>
-                <span className="mt-0.5 block truncate text-[11px] text-neutral-500">{item.description || item.role_title}</span>
-              </button>
-            </li>
-          ))}
-              </ul>
-            </li>
-          ))}
-        </ul>
-        </div>
-      </div>
-      <div className="min-w-0 rounded-xl border border-surface-border bg-surface-card p-4">
-        <AgentEditor
-          canEdit={draft ? canEdit(draft) : false}
-          isAdmin={access.isAdmin}
-          stored={!!draft && listed.some((item) => item.id === draft.id)}
-          registries={registries}
-          onSave={save}
-          onDuplicate={duplicate}
-          onReset={reset}
-        />
-      </div>
-      {moveDialog}
+          {k === "agent" ? <Bot className="h-3.5 w-3.5" aria-hidden="true" /> : <Users className="h-3.5 w-3.5" aria-hidden="true" />}
+          {k === "agent" ? "Agents" : "Subagent roles"}
+        </button>
+      ))}
     </div>
+  ) : undefined;
+
+  return (
+    <>
+      <ResourceBrowser<AgentDraft>
+        noun={kind === "subagent" ? { one: "role", many: "subagent roles" } : { one: "agent", many: "agents" }}
+        items={listed}
+        idOf={(item) => item.id}
+        rowOf={(item) => ({
+          title: item.name,
+          subtitle: item.description || item.role_title,
+          enabled: item.enabled,
+          badges: (
+            <>
+              {"harness" in item && item.harness && <HarnessTag spec={item.harness} className="text-[10px] text-neutral-500" />}
+              {item.built_in && <Badge tone="neutral" shape="tag">Built-in</Badge>}
+            </>
+          ),
+        })}
+        searchTextOf={(item) => item.role_title ?? ""}
+        selectedId={draft?.id ?? null}
+        onSelect={(item) => open(item)}
+        testIdPrefix="agent"
+        status={kind === "subagent" || agentsLoaded ? undefined : loadFailed ? "failed" : "loading"}
+        onRetry={() => void loadAgents()}
+        grouped={kind === "agent"}
+        toolbar={tabs}
+        create={{
+          label: kind === "subagent" ? "New role" : "New agent",
+          onClick: create,
+          disabled: kind === "subagent" ? !access.isAdmin : !startOwner,
+        }}
+        detail={
+          <AgentEditor
+            canEdit={draft ? canEdit(draft) : false}
+            isAdmin={access.isAdmin}
+            stored={!!draft && listed.some((item) => item.id === draft.id)}
+            registries={registries}
+            onSave={save}
+            onDuplicate={duplicate}
+            onReset={reset}
+          />
+        }
+      />
+      {moveDialog}
+    </>
   );
 };

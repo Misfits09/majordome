@@ -677,6 +677,26 @@ class CustomSkillModel(Base):
     )
 
 
+class CustomSkillFileModel(Base):
+    """A file a skill written here carries, relative to the skill's folder. Protected by forced
+    RLS; the skill is the parent, so deleting it deletes its files."""
+
+    __tablename__ = "custom_skill_files"
+
+    skill_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("custom_skills.id", ondelete="CASCADE"), primary_key=True
+    )
+    path: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    executable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
 class McpServerEntityModel(Base):
     """Registered external and built-in Model Context Protocol servers."""
 

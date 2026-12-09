@@ -726,6 +726,43 @@ class KnowledgeQueryResponse(BaseModel):
     query: str
 
 
+class SkillFileRequest(BaseModel):
+    """One file a skill carries: its text, and where it sits relative to the skill's folder."""
+
+    path: str = Field(..., description="Path relative to the skill's folder, e.g. scripts/run.sh")
+    content: str = Field(default="", description="UTF-8 text of the file")
+    executable: bool = Field(
+        default=False, description="Whether the agent finds the file executable in its sandbox"
+    )
+
+
+class SkillFileResponse(BaseModel):
+    """A file a skill carries, with its text (only the editor reads it)."""
+
+    path: str
+    content: str = ""
+    executable: bool = False
+
+
+class SkippedSkillFileResponse(BaseModel):
+    """An entry of an uploaded skill that the skill does not carry."""
+
+    path: str
+    reason: str = Field(..., description="Why it was left out, e.g. 'not UTF-8 text'")
+
+
+class SkillDraftResponse(BaseModel):
+    """A skill read from an upload, for the editor to show before it is saved."""
+
+    name: str
+    description: str = ""
+    body: str
+    files: list[SkillFileResponse] = Field(default_factory=list)
+    skipped: list[SkippedSkillFileResponse] = Field(
+        default_factory=list, description="Entries of the upload the skill does not carry"
+    )
+
+
 class CustomSkillCreateRequest(BaseModel):
     id: str | None = Field(default=None, description="Existing skill ID when updating")
     name: str | None = Field(
@@ -739,6 +776,13 @@ class CustomSkillCreateRequest(BaseModel):
     scope: str = Field(default="org", description="Owner: 'org', 'team' or 'user'")
     team_id: str | None = Field(default=None, description="Owning team for team objects")
     is_active: bool = Field(default=True, description="Whether skill is active")
+    files: list[SkillFileRequest] | None = Field(
+        default=None,
+        description=(
+            "The files the skill carries: absent or null keeps the current ones, [] removes "
+            "them, a list replaces them."
+        ),
+    )
 
     @model_validator(mode="after")
     def _needs_a_name_or_title(self) -> "CustomSkillCreateRequest":
@@ -786,6 +830,9 @@ class CustomSkillResponse(BaseModel):
     updated_at: int
     source: SkillSourceResponse | None = Field(
         default=None, description="The external source it is synchronised with, if any"
+    )
+    files: list[str] = Field(
+        default_factory=list, description="Paths of the files carried with the skill"
     )
 
 

@@ -1035,6 +1035,21 @@
         "title": "AuthProvidersResponse",
         "type": "object"
       },
+      "Body_parse_skill_upload_route_v1_skills_parse_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "description": "A SKILL.md, or a skill's folder as .zip/.skill",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_parse_skill_upload_route_v1_skills_parse_post",
+        "type": "object"
+      },
       "Body_upload_session_attachment_v1_sessions__session_id__attachments_post": {
         "properties": {
           "file": {
@@ -2550,6 +2565,21 @@
             "title": "Description",
             "type": "string"
           },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SkillFileRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The files the skill carries: absent or null keeps the current ones, [] removes them, a list replaces them.",
+            "title": "Files"
+          },
           "id": {
             "anyOf": [
               {
@@ -2672,6 +2702,14 @@
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "files": {
+            "description": "Paths of the files carried with the skill",
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
           },
           "id": {
             "title": "Id",
@@ -8925,6 +8963,96 @@
         "title": "SkillChangeResponse",
         "type": "object"
       },
+      "SkillDraftResponse": {
+        "description": "A skill read from an upload, for the editor to show before it is saved.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillFileResponse"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Entries of the upload the skill does not carry",
+            "items": {
+              "$ref": "#/components/schemas/SkippedSkillFileResponse"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "body"
+        ],
+        "title": "SkillDraftResponse",
+        "type": "object"
+      },
+      "SkillFileRequest": {
+        "description": "One file a skill carries: its text, and where it sits relative to the skill's folder.",
+        "properties": {
+          "content": {
+            "default": "",
+            "description": "UTF-8 text of the file",
+            "title": "Content",
+            "type": "string"
+          },
+          "executable": {
+            "default": false,
+            "description": "Whether the agent finds the file executable in its sandbox",
+            "title": "Executable",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Path relative to the skill's folder, e.g. scripts/run.sh",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "SkillFileRequest",
+        "type": "object"
+      },
+      "SkillFileResponse": {
+        "description": "A file a skill carries, with its text (only the editor reads it).",
+        "properties": {
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "executable": {
+            "default": false,
+            "title": "Executable",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "SkillFileResponse",
+        "type": "object"
+      },
       "SkillSourceResponse": {
         "description": "Where a skill imported from an external source comes from, and how it stands.",
         "properties": {
@@ -9002,6 +9130,26 @@
           "url"
         ],
         "title": "SkillSourceResponse",
+        "type": "object"
+      },
+      "SkippedSkillFileResponse": {
+        "description": "An entry of an uploaded skill that the skill does not carry.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it was left out, e.g. 'not UTF-8 text'",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "title": "SkippedSkillFileResponse",
         "type": "object"
       },
       "SlackBotCreateRequest": {
@@ -12532,7 +12680,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Rocket Chat Control Plane",
-    "version": "0.13.1"
+    "version": "0.14.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22580,6 +22728,48 @@
         ]
       }
     },
+    "/v1/skills/parse": {
+      "post": {
+        "description": "Read an uploaded skill (its ``SKILL.md`` alone, or its folder zipped as Claude and Codex\npackage one) into a draft for the editor. Nothing is saved; text files up to the skill\nbounds are carried, the other entries are listed with the reason they were left out.",
+        "operationId": "parse_skill_upload_route_v1_skills_parse_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_parse_skill_upload_route_v1_skills_parse_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillDraftResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Parse Skill Upload Route",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
     "/v1/skills/starter": {
       "get": {
         "description": "The shipped instruction skills and whether the organization offers each\n(``general.starter_skills``; administrators switch them on and off).",
@@ -22701,6 +22891,53 @@
           }
         },
         "summary": "Propose Skill Change Request",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/skills/{skill_id}/files": {
+      "get": {
+        "description": "The files a skill carries, contents included. Only the editor asks for them: the list of\nskills names their paths, never their text.",
+        "operationId": "list_skill_files_v1_skills__skill_id__files_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true,
+            "schema": {
+              "title": "Skill Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SkillFileResponse"
+                  },
+                  "title": "Response List Skill Files V1 Skills  Skill Id  Files Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Skill Files",
         "tags": [
           "Sessions & Telemetry"
         ]

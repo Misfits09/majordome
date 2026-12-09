@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { openRow } from "./support/resources";
 
 interface StoredServer {
   id: string;
@@ -40,6 +41,7 @@ test.describe("Editing remote MCP servers", () => {
 
     try {
       await page.goto("/settings/mcp");
+      await openRow(page, "mcp", name);
       await page.getByRole("button", { name: `Edit ${name}` }).click();
       const dialog = page.getByTestId("mcp-server-modal");
       await expect(dialog.getByRole("heading", { name: `Edit ${name}` })).toBeVisible();
@@ -83,6 +85,7 @@ test.describe("Editing remote MCP servers", () => {
 
     try {
       await page.goto("/settings/mcp");
+      await openRow(page, "mcp", name);
       await page.getByRole("button", { name: `Edit ${name}` }).click();
       await page.getByTestId("mcp-step-auth").click();
       await expect(page.getByLabel("Client ID")).toHaveValue("client-1");

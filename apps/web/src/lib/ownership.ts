@@ -103,3 +103,31 @@ export function groupByOwner<T extends Owned>(items: T[], teams: Team[]): { key:
     }))
     .filter((group) => group.items.length > 0);
 }
+
+/** One owner's part of a list: what is on, by name, then what is off. */
+export interface ListGroup<T> {
+  key: OwnerKey;
+  label: string;
+  on: T[];
+  off: T[];
+}
+
+/**
+ * The groups a list of owned objects shows (see `groupByOwner`), each in the order a person scans
+ * it: what is switched on by name, then what is switched off, which the list draws smaller at the
+ * end. Every owned list orders its rows here, so none drifts into its own order.
+ */
+export function listGroups<T extends Owned>(
+  items: T[],
+  teams: Team[],
+  nameOf: (item: T) => string,
+  isOn: (item: T) => boolean = () => true,
+): ListGroup<T>[] {
+  const byName = (a: T, b: T) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: "base" });
+  return groupByOwner(items, teams).map((group) => ({
+    key: group.key,
+    label: group.label,
+    on: group.items.filter(isOn).sort(byName),
+    off: group.items.filter((item) => !isOn(item)).sort(byName),
+  }));
+}

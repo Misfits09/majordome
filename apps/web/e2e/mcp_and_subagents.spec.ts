@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { listRow, openNew } from "./support/resources";
 
 test.describe("MCP Servers & Subagents Settings E2E Verification", () => {
   test.describe.configure({ mode: "serial" });
@@ -36,7 +37,8 @@ test.describe("MCP Servers & Subagents Settings E2E Verification", () => {
 
   test("a command server is configured with environment variables", async ({ page }) => {
     await page.goto("/settings/mcp");
-    await page.getByRole("button", { name: /Add org server/i }).click();
+    await openNew(page, "mcp");
+    await expect(page.getByTestId("mcp-server-modal").getByRole("heading", { name: "Register an organization MCP server" })).toBeVisible();
     await page.getByTestId("mcp-preset").selectOption("brave-search");
     await page.getByTestId("mcp-step-auth").click();
 
@@ -111,8 +113,9 @@ test.describe("MCP Servers & Subagents Settings E2E Verification", () => {
     await expect(submitBtn).toBeVisible();
     await submitBtn.click();
 
-    // Verify new server appears in list
-    await expect(mainContent.getByText("E2E Sentry Server", { exact: true })).toBeVisible();
+    // The new server is listed, and open in the details pane.
+    await expect(listRow(page, "mcp", "E2E Sentry Server")).toHaveAttribute("aria-current", "true");
+    await expect(page.getByTestId("mcp-server-card").getByText("E2E Sentry Server", { exact: true })).toBeVisible();
     await expect(mainContent.getByText("http").first()).toBeVisible();
 
     // Verify cleartext secret is NEVER shown in DOM

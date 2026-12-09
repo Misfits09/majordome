@@ -128,7 +128,10 @@ export interface AgentsSlice {
   selectDirectModel: (modelId: string) => void;
   setPermissionMode: (mode: PermissionMode) => void;
   setSelectedSandboxId: (id: string) => void;
-  fetchAgents: () => Promise<void>;
+  /** True when the server's list arrived; false keeps the placeholders, which settings must not edit. */
+  fetchAgents: () => Promise<boolean>;
+  /** The server's list arrived: until then `availableAgents` holds the shipped placeholders. */
+  agentsLoaded: boolean;
   /** The agent new sessions start with (`GET /v1/me/default-agent`); "" when none applies. */
   defaultAgentId: string;
   /** The full catalogue arrived (the placeholder list is shown until then). */

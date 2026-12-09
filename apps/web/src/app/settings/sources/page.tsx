@@ -10,6 +10,7 @@ import { Field, Input, Select } from "../../../components/ui/Field";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 import { OwnerBadge, OwnerSelect } from "../../../components/settings/Owner";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
+import { OwnerScopeNotice } from "../../../components/settings/resources/OwnerScopeNotice";
 import { listSources, sendJson, shortCommit, type ExternalSource } from "../../../lib/external-sources";
 import { ownerFields, type OwnerKey } from "../../../lib/ownership";
 
@@ -204,6 +205,7 @@ export default function SourcesPage() {
       }
     >
       {confirmDialog}
+      <OwnerScopeNotice noun="sources" />
       {banner && (
         <p className="rounded-lg border border-border bg-surface-elevated p-3 text-xs text-foreground" role="status" data-testid="source-banner">
           {banner}

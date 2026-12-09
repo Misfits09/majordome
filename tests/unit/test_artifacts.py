@@ -85,3 +85,67 @@ async def test_artifact_tools_registered_and_callable() -> None:
     assert "created successfully" in res
     assert len(created) == 1
     assert created[0].title == "Design Doc"
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_is_created_from_a_workspace_file() -> None:
+    driver = FakeSandboxDriver()
+    await driver.write_file(
+        "sess_tools", "/workspace/cost-report/report.html", "<html>61 KB</html>"
+    )
+    registry = ToolRegistry(driver=driver, session_id="sess_tools")
+    created: list[SessionArtifact] = []
+
+    async def _mock_create(art: SessionArtifact) -> SessionArtifact:
+        created.append(art)
+        return art
+
+    registry._on_create_artifact_callback = _mock_create
+
+    res = await registry.call_tool(
+        "create_artifact",
+        {
+            "title": "Cost report",
+            "filename": "report.html",
+            "artifact_type": "html",
+            "content_path": "/workspace/cost-report/report.html",
+        },
+    )
+
+    assert "created successfully" in res
+    assert [art.content for art in created] == ["<html>61 KB</html>"], "read, not sent"
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_from_a_missing_file_says_it_was_not_found() -> None:
+    class _MissingFile(FakeSandboxDriver):
+        """Raises what the real drivers raise for a path that is not there."""
+
+        async def read_file(self, session_id: str, path: str, **kwargs: object) -> str:
+            raise FileNotFoundError(path)
+
+    registry = ToolRegistry(driver=_MissingFile(), session_id="sess_tools")
+
+    res = await registry.call_tool(
+        "create_artifact",
+        {
+            "title": "Missing",
+            "filename": "missing.md",
+            "artifact_type": "markdown",
+            "content_path": "/workspace/nope.md",
+        },
+    )
+
+    assert "Error: File not found at path '/workspace/nope.md'" in res
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_without_content_or_file_says_what_to_send() -> None:
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="sess_tools")
+
+    res = await registry.call_tool(
+        "create_artifact",
+        {"title": "Empty", "filename": "empty.md", "artifact_type": "markdown"},
+    )
+
+    assert "send `content` (the text) or `content_path`" in res

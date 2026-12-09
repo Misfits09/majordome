@@ -35,6 +35,12 @@ async function asSlackSession(page: Page, sessionId: string, history?: unknown[]
   });
 }
 
+// The sidebar refreshes the session list on its own: a refresh still in this spec's handler when a
+// test ends would fail the next test, so the handlers are removed with in-flight requests ignored.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 async function newSession(request: import("@playwright/test").APIRequestContext, title: string): Promise<string> {
   const created = await request.post(`${API_URL}/v1/sessions`, { data: { title } });
   return (await created.json()).session_id as string;

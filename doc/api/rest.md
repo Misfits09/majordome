@@ -3120,6 +3120,7 @@ organization (moving it needs the right to manage it on both sides).
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team objects |
 | is_active | boolean | no | Whether skill is active |
+| files | list of SkillFileRequest | no | The files the skill carries: absent or null keeps the current ones, [] removes them, a list replaces them. |
 
 **Responses:** `200`
 
@@ -3134,6 +3135,14 @@ Create or update a prompt skill from a ``SKILL.md`` document (front matter + bod
 | markdown | string | yes | Contents of a SKILL.md file |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team objects |
+
+**Responses:** `200`
+
+### `POST /v1/skills/parse`
+
+Read an uploaded skill (its ``SKILL.md`` alone, or its folder zipped as Claude and Codex
+package one) into a draft for the editor. Nothing is saved; text files up to the skill
+bounds are carried, the other entries are listed with the reason they were left out.
 
 **Responses:** `200`
 
@@ -3176,6 +3185,19 @@ is merged and the source is synchronised.
 | body | string | yes | New instructions |
 | title | string | no | New name; unchanged when omitted |
 | summary | string | no | One line for the pull request's title |
+
+**Responses:** `200`
+
+### `GET /v1/skills/{skill_id}/files`
+
+The files a skill carries, contents included. Only the editor asks for them: the list of
+skills names their paths, never their text.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| skill_id | path | yes | string |
 
 **Responses:** `200`
 

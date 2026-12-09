@@ -1,6 +1,5 @@
 "use client";
 
-import { Button } from "../../../components/ui/Button";
 import { useConfirm } from "../../../components/ui/ConfirmDialog";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
@@ -9,7 +8,6 @@ import React, { useState, useEffect, useCallback } from "react";
 import { KnowledgeBaseConfig } from "../../../types/mission";
 import {
   Database,
-  Plus,
   Search,
   UploadCloud,
   CheckCircle2,
@@ -17,12 +15,8 @@ import {
   Trash2,
   Pencil,
 } from "lucide-react";
-import {
-  UserScopeSection,
-  ScopeDivider,
-  OrgScopeSection,
-  TeamScopeSection,
-} from "../../../components/settings/ScopedSettingsSection";
+import { ResourceBrowser } from "../../../components/settings/resources/ResourceBrowser";
+import { Badge } from "../../../components/ui/Badge";
 import { KnowledgeIngestDialog } from "../../../components/settings/KnowledgeIngestDialog";
 import { OwnerBadge, OwnerSelect, useMoveConfirmation } from "../../../components/settings/Owner";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
@@ -82,7 +76,6 @@ export default function KnowledgeSettingsPage() {
 
   const sections = useOwnedSections(knowledgeBases);
   const { access, teams } = sections;
-  const isAdmin = access.isAdmin;
   const createLabel = createOwner === "org" ? "Organization" : createOwner === "me" ? "Personal" : `Team ${ownerLabel(createOwner, teams)}`;
 
   const handleOpenCreateModal = (owner: OwnerKey) => {
@@ -213,63 +206,10 @@ export default function KnowledgeSettingsPage() {
 
   const currentKb = knowledgeBases.find((k) => k.id === selectedKbId);
 
-  const renderKbCard = (kb: KnowledgeBaseConfig, canManage: boolean) => {
-    const isSelected = selectedKbId === kb.id;
-    return (
-      <div
-        key={kb.id}
-        onClick={() => setSelectedKbId(kb.id)}
-        className={`p-3 rounded-lg border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-          isSelected
-            ? "border-cyan bg-cyan/10 shadow-sm shadow-cyan/5"
-            : "border-border bg-surface-card hover:border-brand/30"
-        }`}
-      >
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-foreground truncate">
-              {kb.name}
-            </span>
-            <span className="px-1.5 py-0.2 rounded-lg text-[10px] bg-surface border border-border text-neutral-400">
-              {kb.documents_count ?? 0} docs
-            </span>
-            <OwnerBadge owned={kb} />
-          </div>
-          {kb.description && (
-            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-              {kb.description}
-            </p>
-          )}
-        </div>
-
-        {canManage && (
-          <span className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={(e) => handleOpenEditModal(kb, e)}
-            data-testid={`kb-edit-${kb.id}`}
-            aria-label={`Edit ${kb.name}`}
-            className="p-1 rounded-lg hover:bg-surface-elevated text-neutral-500 hover:text-brand transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => handleDeleteKb(kb.id, kb.name, e)}
-            className="p-1 rounded-lg hover:bg-rose-950/40 text-neutral-500 hover:text-rose-400 transition-colors shrink-0"
-            title="Delete collection"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-          </span>
-        )}
-      </div>
-    );
-  };
-
   return (
     <SettingsPage
       section="Build"
+      wide
       title="Knowledge bases"
       icon={<Database className="h-5 w-5" aria-hidden="true" />}
       description="Personal and organization vector collections, document ingestion, and hybrid dense-sparse retrieval."
@@ -290,83 +230,34 @@ export default function KnowledgeSettingsPage() {
         </div>
       )}
 
-      {/* Main Grid: Collections Left, Details/Search Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Two-Tier Knowledge Collections */}
-        <div className="space-y-6">
-          {sections.mine && (
-            <UserScopeSection
-              title="Personal Collections"
-              description="Private vector documents accessible to your sessions."
-              action={
-                <Button size="sm" variant="secondary" onClick={() => handleOpenCreateModal("me")}>
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  New collection
-                </Button>
-              }
-            >
-              {sections.mine.length > 0 ? (
-                <div className="space-y-2">{sections.mine.map((kb) => renderKbCard(kb, true))}</div>
-              ) : (
-                <div className="p-4 rounded-lg border border-dashed border-border text-center text-xs text-muted-foreground">
-                  No personal collections yet.
-                </div>
-              )}
-            </UserScopeSection>
-          )}
-
-          {sections.teamSections.map((section) => (
-            <React.Fragment key={section.key}>
-              <ScopeDivider label={`Team ${section.team.name}`} />
-              <TeamScopeSection
-                title={`Team · ${section.team.name}`}
-                description="Collections the team's members search; its administrators manage them."
-                canManage={section.canManage}
-                action={
-                  <Button size="sm" variant="secondary" onClick={() => handleOpenCreateModal(section.key)}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    New team collection
-                  </Button>
-                }
-              >
-                {section.items.length > 0 ? (
-                  <div className="space-y-2">{section.items.map((kb) => renderKbCard(kb, section.canManage))}</div>
-                ) : (
-                  <p className="text-xs text-muted-foreground">The team has no collection yet.</p>
-                )}
-              </TeamScopeSection>
-            </React.Fragment>
-          ))}
-
-          {sections.org && (
-            <>
-              {(sections.mine || sections.teamSections.length > 0) && <ScopeDivider label="Organization Scope" />}
-              <OrgScopeSection
-                title="Organization Collections"
-                description="Shared knowledge collections available across the entire workspace."
-                action={
-                  <Button size="sm" variant="secondary" onClick={() => handleOpenCreateModal("org")}>
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    New org collection
-                  </Button>
-                }
-              >
-                {sections.org.length > 0 ? (
-                  <div className="space-y-2">{sections.org.map((kb) => renderKbCard(kb, isAdmin))}</div>
-                ) : (
-                  <div className="p-4 rounded-lg border border-dashed border-border text-center text-xs text-muted-foreground">
-                    No organization collections registered.
-                  </div>
-                )}
-              </OrgScopeSection>
-            </>
-          )}
-        </div>
-
-        {/* Right Column: Collection Inspector & Query Engine */}
-        <div className="lg:col-span-2 space-y-4">
+      <ResourceBrowser<KnowledgeBaseConfig>
+        noun={{ one: "knowledge base", many: "knowledge bases" }}
+        items={knowledgeBases}
+        idOf={(kb) => kb.id}
+        rowOf={(kb) => ({
+          title: kb.name,
+          subtitle: kb.description,
+          badges: (
+            <Badge tone="neutral" shape="tag" title={`${kb.documents_count ?? 0} documents`}>
+              {kb.documents_count ?? 0} docs
+            </Badge>
+          ),
+        })}
+        selectedId={selectedKbId || null}
+        onSelect={(kb) => {
+          setSelectedKbId(kb.id);
+          setSearchResults([]);
+        }}
+        testIdPrefix="kb"
+        create={{
+          label: "New collection",
+          onClick: () => handleOpenCreateModal(sections.startOwner ?? "me"),
+          disabled: sections.creatable.length === 0,
+        }}
+        detail={
+          <div className="space-y-4">
           {currentKb ? (
-            <div className="p-5 rounded-lg border border-border bg-surface-card space-y-4">
+            <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-border/60 pb-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -382,6 +273,24 @@ export default function KnowledgeSettingsPage() {
 
                 {/* Adding documents changes the collection: those who manage its owner do it. */}
                 {canManageOwner(access, teams, ownerKey(currentKb)) && (
+                <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => handleOpenEditModal(currentKb, e)}
+                  data-testid={`kb-edit-${currentKb.id}`}
+                  aria-label={`Edit ${currentKb.name}`}
+                  className="p-1.5 rounded-lg hover:bg-surface-elevated text-neutral-500 hover:text-brand transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteKb(currentKb.id, currentKb.name, e)}
+                  aria-label={`Delete ${currentKb.name}`}
+                  className="p-1.5 rounded-lg hover:bg-rose-950/40 text-neutral-500 hover:text-rose-400 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowIngestModal(true)}
@@ -390,6 +299,7 @@ export default function KnowledgeSettingsPage() {
                   <UploadCloud className="w-3.5 h-3.5" />
                   <span>Ingest document</span>
                 </button>
+                </span>
                 )}
               </div>
 
@@ -450,8 +360,9 @@ export default function KnowledgeSettingsPage() {
               Select or create a knowledge collection to view details and ingest documents.
             </div>
           )}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       {/* Modal: Create Collection */}
       {showCreateModal && (

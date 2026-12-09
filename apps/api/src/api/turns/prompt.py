@@ -287,7 +287,8 @@ def working_style_guidance(tools: PromptTools) -> str:
             "- Publish architecture designs, migration plans, investigation reports and diffs "
             "meant for review with `create_artifact`. Artifacts are kept with the session, appear "
             "in the cockpit's Artifacts drawer and in Slack, and keep long text out of your "
-            "context (the content you write is still part of this request)."
+            "context (a file you already wrote goes in with `content_path`; text you write "
+            "inline is still part of this request)."
         )
     if tools.can("execute_skill"):
         lines.append(

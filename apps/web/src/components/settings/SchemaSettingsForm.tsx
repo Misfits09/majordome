@@ -588,8 +588,12 @@ export function SchemaSettingsForm({
         )}
       </div>
 
-      {!canEdit && (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-800/40 bg-amber-950/30 p-3 text-xs text-amber-300">
+      {/* Until access is known everyone looks read-only: an administrator would see the notice flash. */}
+      {accessLoaded && !canEdit && (
+        <div
+          data-testid="settings-read-only"
+          className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
+        >
           <Lock className="h-4 w-4 shrink-0" />
           <span>
             {mode === "team"

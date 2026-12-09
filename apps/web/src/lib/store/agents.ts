@@ -11,6 +11,7 @@ import type { MissionStore, AgentsSlice } from "./types";
 export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> = (set, get) => ({
   activeAgent: DEFAULT_AGENTS[0],
   availableAgents: DEFAULT_AGENTS,
+  agentsLoaded: false,
   inferenceMode: "agent",
   selectedModel: "openrouter/deepseek/deepseek-v4.1-flash",
   permissionMode: "",
@@ -33,7 +34,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
       selectedModel: activeAgent.model || get().selectedModel,
     });
   },
-  setAvailableAgents: (availableAgents) => set({ availableAgents }),
+  setAvailableAgents: (availableAgents) => set({ availableAgents, agentsLoaded: true }),
   agentDraft: null,
   agentDraftSaved: null,
   openAgentDraft: (draft) => set({ agentDraft: draft, agentDraftSaved: draft }),
@@ -134,7 +135,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
-          set({ availableAgents: data });
+          set({ availableAgents: data, agentsLoaded: true });
           // The open session's agent wins: it may have been restored before the list arrived,
           // when only the defaults were known. A new session opened before the member's default
           // was known takes it now; one whose agent was already picked keeps that choice.
@@ -161,6 +162,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
     } catch {
       // Maintain defaults
     }
+    return get().agentsLoaded;
   },
   fetchModels: async () => {
     try {

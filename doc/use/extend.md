@@ -9,7 +9,7 @@ Everything here lives under **Settings → Build**. Each item has an **owner**: 
 
 ## Skills
 
-A skill is a named instruction you invoke with a slash: type `/review src/` and the composer offers your skills; the agent receives the skill's text with your arguments filled in (`$ARGUMENTS`). A skill can also be a short Python function the agent runs in its sandbox. You can import a `SKILL.md` file, or [connect a repository of skills](/use/skill-sources) and import from it: those skills then follow the repository, and a change to one becomes a pull request.
+A skill is a named instruction you invoke with a slash: type `/review src/` and the composer offers your skills; the agent receives the skill's text with your arguments filled in (`$ARGUMENTS`). A skill can also be a short Python function the agent runs in its sandbox. You can upload a `SKILL.md`, or a skill's whole folder as a `.zip` or `.skill` archive (the format Claude and Codex share), or [connect a repository of skills](/use/skill-sources) and import from it: those skills then follow the repository, and a change to one becomes a pull request.
 
 The agent sees the name and summary of every skill it may use and loads one with `execute_skill` when a task matches, so write a clear `description` that says when the skill applies. An instruction skill, once loaded, stays in effect for the whole session: its instructions arrive in the conversation at the moment the agent loads it, and stay there on every later turn. They are never trimmed when a long session prunes older tool results or saved to a file like a long tool output, and a compaction of the history carries them over whole, so they are not lost; loading the skill again does not repeat it. A skill gives the agent at most its first 20,000 characters: split a longer one into skills that each fit. Edit a skill and the next turn tells the agent it changed, so it loads the new text before relying on it. A code skill still returns its output as a result. A persona that lists skills only sees those.
 
@@ -17,6 +17,20 @@ The agent sees the name and summary of every skill it may use and loads one with
 **Skills a repository brings.** When the agent clones a repository that has skills in `.rocket/skills/<name>/SKILL.md` (or `.claude/skills/<name>/SKILL.md`, the same format), it is told their names and one-line descriptions (the `description` of the file's front matter, else its first line; 20 skills at most) and reads one with `execute_skill` when its task comes up, from the repository as it is at that moment. Your organization can turn this off (`general.repository_skills`).
 
 Six **starter skills** come with the platform (`/review-diff`, `/write-tests`, `/fix-ci-failure`, `/write-pr-description`, `/investigate-bug`, `/upgrade-dependency`) unless your organization turned them off; a skill of your own with the same name replaces one.
+
+### Supporting files
+
+**Settings → Skills** lists the skills you may use beside an editor: yours, each of your teams' and the organization's, grouped by owner, each with its description, its source and how many files it carries. **Search** matches names and descriptions; a switched-off skill sits at the end of its group, smaller. When the **Showing** filter narrows the list to one owner, a notice says how many skills it hides, and **Show everything** brings them back. The starter skills are folded away under *Starter skills shipped with the platform*. Agents, MCP servers and knowledge bases are listed the same way on their pages.
+
+**New skill** opens the editor in *Write or upload*: write the instructions, or upload a `SKILL.md`, `.zip` or `.skill` and the form fills in for you to review; nothing is saved until you press **Save skill**. An archive holds one skill: the outermost `SKILL.md` and the files beside and below it (`scripts/`, `references/`, `assets/`). The editor lists what it left out and why: a file outside the skill's folder, one that is not UTF-8 text (an image, say), one over 1 MB; an archive with several skills at the same depth is refused, and so is one that expands past twice what a skill may hold.
+
+A skill you write carries files next to its instructions: a script it runs, a reference it reads. **Add file** takes a path and its text; **Upload text files** reads files from your computer (each name becomes its path, and a file starting with `#!` is marked executable). Tick **executable** for a script the agent runs. One save writes the instructions and the files together; two people saving at once never mix their files.
+
+When the agent loads the skill, the platform writes the files under `/workspace/.rocket/skills/<name>/` in the session's sandbox, keeps an executable file executable, and opens the instructions with a note naming that folder, so the note survives even when a long skill is cut at 20,000 characters: the paths the instructions give (`scripts/run.sh`) resolve there. The folder is the skill's name with anything but letters, digits, `-` and `_` replaced by `-`. Loading the skill again wipes that folder before writing, so the folder always matches the skill; keep nothing of your own in it. An agent without a sandbox gets the instructions and the note, without the files.
+
+**Limits.** A file holds at most 1 MB of UTF-8 text, a skill at most 50 files and 5 MB in all. A path is relative to the skill's folder: it cannot start with `/`, leave the folder (`../`), or be `SKILL.md`, which holds the instructions. A change to any file marks the skill edited, as a change to its instructions does, so the agent loads it again.
+
+**A skill from a repository** shows its files read-only: they come from the repository, and a change goes through a pull request. A binary file needs a repository too ([skill sources](/use/skill-sources)): the cockpit carries text only.
 
 ## MCP servers
 

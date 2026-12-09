@@ -35,23 +35,35 @@ test("a member finds Slack under Resources, links their account, and sees no bot
   await expect(page.getByTestId("slack-workspace-binding")).toHaveCount(0);
 });
 
-/** The organization section header keeps its badge on one line and never overlaps its action. */
-test("/settings/knowledge: the organization header fits its badge and action", async ({ page }) => {
+/** In a narrow window the list and the editor stack: neither overlaps the other or leaves the page. */
+test("/settings/knowledge: the list and the editor fit a narrow window", async ({ page }) => {
   // Narrow enough that the navigation leaves the content column little room.
   await page.setViewportSize({ width: 820, height: 800 });
   await page.goto("/settings/knowledge");
 
-  const badge = page.getByText("Admin only · whole organization").first();
-  const button = page.getByRole("button", { name: "New org collection" });
-  await expect(badge).toBeVisible();
-  await expect(button).toBeVisible();
+  const list = page.getByTestId("kb-list");
+  const detail = page.getByTestId("kb-detail");
+  await expect(page.getByTestId("kb-new")).toBeVisible();
+  await expect(detail).toBeVisible();
 
-  const [badgeBox, buttonBox] = [await badge.boundingBox(), await button.boundingBox()];
-  expect(badgeBox!.height).toBeLessThan(30);
-  const overlaps =
-    badgeBox!.x < buttonBox!.x + buttonBox!.width &&
-    buttonBox!.x < badgeBox!.x + badgeBox!.width &&
-    badgeBox!.y < buttonBox!.y + buttonBox!.height &&
-    buttonBox!.y < badgeBox!.y + badgeBox!.height;
-  expect(overlaps).toBe(false);
+  const [listBox, detailBox] = [await list.boundingBox(), await detail.boundingBox()];
+  expect(detailBox!.y).toBeGreaterThanOrEqual(listBox!.y + listBox!.height);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+/** An administrator never sees "Read-only" flash while their access is still loading. */
+test("/settings/org: an administrator is not told the settings are read-only while access loads", async ({ page }) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/v1/me/access", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto("/settings/org");
+  await expect(page.getByTestId("settings-form-general")).toBeVisible();
+  await expect(page.getByTestId("settings-read-only")).toHaveCount(0);
+  release();
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByTestId("settings-read-only")).toHaveCount(0);
 });

@@ -2,13 +2,14 @@ import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { asMember } from "./support/access";
 import { API_URL } from "./support/env";
+import { openNew, openRow } from "./support/resources";
 
 const ENV_SERVER = path.resolve(__dirname, "../../../tests/support/env_mcp_server.py");
 
 async function openOrgForm(page: Page): Promise<void> {
   await page.goto("/settings/mcp");
-  await page.getByRole("button", { name: /Add org server/i }).click();
-  await expect(page.getByTestId("mcp-server-modal")).toBeVisible();
+  await openNew(page, "mcp");
+  await expect(page.getByTestId("mcp-server-modal").getByRole("heading", { name: "Register an organization MCP server" })).toBeVisible();
   await page.getByTestId("mcp-step-connection").click();
   await page.getByLabel("Transport", { exact: true }).selectOption("stdio");
 }
@@ -49,9 +50,9 @@ test.describe("Command (stdio) MCP servers on the MCP runner", () => {
     await page.getByRole("button", { name: /Probe & connect server/i }).click();
 
     // The runner really started the command and listed its tool.
-    const card = page.locator("div.rounded-lg", { hasText: name }).first();
+    // The new server opens in the details pane.
+    const card = page.getByTestId("mcp-server-card").filter({ hasText: name });
     await expect(card).toBeVisible({ timeout: 30000 });
-    await card.getByRole("button", { name: /Expand server details/ }).click();
     await expect(card.getByText("whoami")).toBeVisible({ timeout: 15000 });
     await expect(card.getByTestId("command-details")).toContainText("Members can set their own API_KEY");
 
@@ -82,7 +83,7 @@ test.describe("Command (stdio) MCP servers on the MCP runner", () => {
     await page.getByTestId("mcp-test-connection").click();
     await expect(page.getByText("Connection Verified")).toBeVisible({ timeout: 30000 });
     await page.getByRole("button", { name: /Probe & connect server/i }).click();
-    await expect(page.locator("div.rounded-lg", { hasText: name }).first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByTestId("mcp-server-card").filter({ hasText: name })).toBeVisible({ timeout: 30000 });
     await removeServer(page, name);
   });
 
@@ -105,7 +106,7 @@ test.describe("Command (stdio) MCP servers on the MCP runner", () => {
       }),
     );
     await page.goto("/settings/mcp");
-    await page.getByRole("button", { name: /Add org server/i }).click();
+    await openNew(page, "mcp");
 
     await page.getByTestId("mcp-preset").focus();
     await expect(page.locator("optgroup[label*='Commands'] option").first()).toBeDisabled();
@@ -117,12 +118,10 @@ test.describe("Command (stdio) MCP servers on the MCP runner", () => {
     const team = await (await page.request.post(`${API_URL}/v1/teams`, { data: { name: `E2E Commands ${Date.now()}` } })).json();
     await page.goto("/settings/mcp");
 
-    for (const open of [
-      () => page.getByRole("button", { name: /^Add server$/ }).click(),
-      () => page.getByTestId(`new-team-mcp-${team.id}`).click(),
-    ]) {
-      await open();
+    for (const owner of ["me", `team:${team.id}`]) {
+      await openNew(page, "mcp");
       await page.getByTestId("mcp-step-connection").click();
+      await page.getByTestId("mcp-owner").selectOption(owner);
       await expect(page.locator("option[value=stdio]")).toBeEnabled();
       await expect(page.getByText(/organization servers: use Add org MCP/)).toHaveCount(0);
       await page.getByTestId("mcp-server-modal").getByRole("button", { name: /^cancel$/i }).click();
@@ -162,6 +161,7 @@ test.describe("Command (stdio) MCP servers on the MCP runner", () => {
 
     try {
       await page.goto("/settings/mcp");
+      await openRow(page, "mcp", name);
       await page.getByRole("button", { name: `Edit ${name}` }).click();
       const dialog = page.getByTestId("mcp-server-modal");
       await expect(dialog.getByRole("heading", { name: `Edit ${name}` })).toBeVisible();

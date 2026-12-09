@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { listRow, openNew, openRow } from "./support/resources";
 
 const SOURCE = {
   id: "src_e2e",
@@ -128,8 +129,9 @@ test.describe("External sources", () => {
       return { imported: [{ id: "a", name: "bq-envs" }, { id: "b", name: "pr-ci" }], conflicts: [] };
     });
     await page.goto("/settings/skills");
-    await page.getByRole("button", { name: /new (personal )?skill/i }).first().click();
+    await openNew(page, "skill");
     await page.getByTestId("skill-mode-source").click();
+    await page.getByTestId("skill-owner").selectOption("me");
     await page.getByTestId("source-import-select").selectOption("src_e2e");
 
     // With several plugins every group starts closed; ticking one still takes all its skills.
@@ -166,13 +168,15 @@ test.describe("External sources", () => {
     });
     await page.goto("/settings/skills");
 
-    const badges = page.getByTestId("skill-source-badge");
-    await expect(badges.first()).toContainText("Agent skills · backend");
+    await expect(listRow(page, "skill", "signoz").getByTestId("skill-source-badge")).toContainText("Agent skills · backend");
+    // The skill that left its repository is switched off: listed last, and its editor says why.
+    await expect(listRow(page, "skill", "old-skill")).toHaveAttribute("data-enabled", "false");
+    await openRow(page, "skill", "old-skill");
     await expect(page.getByTestId("skill-source-notice")).toContainText("no longer in acme/agent-skills");
 
-    await page.getByRole("button", { name: "Propose a change to signoz" }).click();
+    await openRow(page, "skill", "signoz");
     const form = page.getByTestId("skill-form");
-    await expect(form).toContainText("PROPOSE A CHANGE");
+    await expect(form.getByTestId("skill-editor-title")).toHaveText("Propose a change");
     await expect(form.getByTestId("skill-source-edit-note")).toContainText("pull request");
     await form.getByLabel("Skill Instructions / Prompt Body *").fill("New steps.");
     const save = form.getByTestId("skill-save");
@@ -192,7 +196,7 @@ test.describe("External sources", () => {
   test("without a connected source the editor says where to connect one", async ({ page }) => {
     await page.route("**/v1/external-sources", (route: Route) => route.fulfill({ json: [] }));
     await page.goto("/settings/skills");
-    await page.getByRole("button", { name: /new (personal )?skill/i }).first().click();
+    await openNew(page, "skill");
     await page.getByTestId("skill-mode-source").click();
 
     await expect(page.getByTestId("source-import-empty")).toContainText("Settings → Sources");

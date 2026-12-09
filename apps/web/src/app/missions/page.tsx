@@ -11,11 +11,12 @@ import { PageBody, PageHeader } from "../../components/ui/PageHeader";
 import { MissionCard } from "../../components/missions/MissionCard";
 import { MissionForm } from "../../components/missions/MissionForm";
 import { SecretDialog, type ShownSecrets } from "../../components/missions/SecretDialog";
+import { OwnerScopeNotice } from "../../components/settings/resources/OwnerScopeNotice";
 import { OwnerFilterControl } from "../../components/settings/OwnerFilterControl";
 import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter, useOwnerFilterSync } from "../../lib/useOwnerFilter";
-import { creatableOwners, defaultOwner, groupByOwner, matchesOwner, ownerFields } from "../../lib/ownership";
+import { creatableOwners, defaultOwner, listGroups, matchesOwner, ownerFields } from "../../lib/ownership";
 import { blankMission, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission } from "../../lib/missions";
 
 type Editing = { kind: "new"; initial: MissionBody } | { kind: "edit"; mission: Mission } | null;
@@ -55,9 +56,11 @@ export default function MissionsPage() {
 
   const creatable = creatableOwners(access, teams, true);
   const startOwner = defaultOwner(owner, creatable);
-  const groups = groupByOwner(
+  const groups = listGroups(
     missions.filter((m) => matchesOwner(m, owner)),
     teams,
+    (m) => m.name,
+    (m) => m.enabled !== false,
   );
 
   const openNew = () => {
@@ -158,6 +161,9 @@ export default function MissionsPage() {
       <div className="mb-4 max-w-xs">
         <OwnerFilterControl />
       </div>
+      <div className="mb-4 max-w-xl">
+        <OwnerScopeNotice noun="missions" />
+      </div>
 
       {editing && (
         <Card className="mb-6 p-5">
@@ -204,7 +210,7 @@ export default function MissionsPage() {
               {group.label}
             </h2>
             <ul className="space-y-2">
-              {group.items.map((mission) => (
+              {group.on.map((mission) => (
                 <li key={mission.id}>
                   <MissionCard
                     mission={mission}
@@ -218,6 +224,26 @@ export default function MissionsPage() {
                 </li>
               ))}
             </ul>
+            {group.off.length > 0 && (
+              <>
+                <p className="pt-1 text-[10px] uppercase tracking-wide text-neutral-500">Off · {group.off.length}</p>
+                <ul className="space-y-1.5 opacity-80" aria-label={`${group.label} missions switched off`}>
+                  {group.off.map((mission) => (
+                <li key={mission.id}>
+                      <MissionCard
+                        mission={mission}
+                        runsVersion={runsVersion}
+                        onToggle={(m) => void toggle(m)}
+                        onRun={run}
+                        onEdit={(m) => setEditing({ kind: "edit", mission: m })}
+                        onDelete={(m) => void remove(m)}
+                        onRotate={(m) => void rotate(m)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </section>
         ))}
       </div>

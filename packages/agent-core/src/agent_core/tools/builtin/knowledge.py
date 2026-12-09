@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import Field
 
 from agent_core.context import current_execution_ctx
-from agent_core.standing import skill_result
+from agent_core.standing import skill_remainder, skill_result
 from agent_core.tools import memory_tools
 from specifications.interfaces.agent import SkillInstructions
 
@@ -108,6 +108,8 @@ def register(registry: "ToolRegistry") -> None:
             return f"Skill '{result.name}' has no content."
         ctx = current_execution_ctx.get()
         if ctx is not None and ctx.skill_texts.get(result.name) == result.body.strip():
+            if (rest := skill_remainder(result.name, result.body)) is not None:
+                return rest
             return (
                 f"The instructions of skill '{result.name}' are already in this conversation, "
                 "unchanged; follow them."

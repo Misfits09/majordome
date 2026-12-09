@@ -611,6 +611,8 @@ export interface CustomSkillConfig {
   is_active?: boolean;
   created_at?: string;
   updated_at?: string;
+  /** Paths of the files the skill carries; their text comes from `GET /v1/skills/{id}/files`. */
+  files?: string[];
   source?: SkillSource | null;
 }
 

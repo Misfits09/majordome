@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { openRow } from "./support/resources";
 
 const GUIDANCE = "## Use for billing questions\n\nAlways **confirm the currency** first.\n\n- Check the customer\n- Never refund without approval";
 
@@ -32,12 +33,10 @@ test.describe("MCP server guidance", () => {
     await register(page, name, `## ${trigger}\n\nAlways **confirm the currency** first.\n\n- Check the customer\n- Never refund without approval`);
     try {
       await page.goto("/settings/mcp");
-      // Every server starts closed.
+      // Nothing is open until a server is chosen in the list.
+      await expect(page.getByTestId("mcp-server-card")).toHaveCount(0);
+      await openRow(page, "mcp", name);
       const card = page.locator(`[data-testid="mcp-server-card"][data-server-name="${name}"]`);
-      await expect(card).toBeVisible();
-      await expect(page.locator('[data-testid="mcp-server-card"] [aria-expanded="true"]')).toHaveCount(0);
-      await card.getByRole("button", { name: "Expand server details" }).click();
-      await expect(card.getByRole("button", { name: "Collapse server details" })).toBeVisible();
       await expect(card.getByTestId("mcp-guidance-trigger")).toHaveText(trigger);
 
       await card.getByTestId("mcp-guidance-card-toggle").click();
@@ -55,6 +54,7 @@ test.describe("MCP server guidance", () => {
     await register(page, name, "");
     try {
       await page.goto("/settings/mcp");
+      await openRow(page, "mcp", name);
       await page.getByRole("button", { name: `Edit ${name}` }).click();
       await page.getByTestId("mcp-step-tools").click();
       await page.getByTestId("mcp-guidance-toggle").click();
@@ -86,6 +86,7 @@ test.describe("MCP server guidance", () => {
     await register(page, name, "");
     try {
       await page.goto("/settings/mcp");
+      await openRow(page, "mcp", name);
       await page.getByRole("button", { name: `Edit ${name}` }).click();
       await page.getByTestId("mcp-step-tools").click();
       await page.getByTestId("mcp-guidance-toggle").click();

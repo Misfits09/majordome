@@ -34,6 +34,17 @@ for (const scheme of ["light", "dark"] as const) {
       });
     }
 
+    test("a member's read-only organization settings have no serious or critical violations", async ({ page }) => {
+      await page.route("**/v1/me/access", (route) =>
+        route.fulfill({ json: { org_id: "default_org", org_name: "Default organization", role: "member", roles: ["member"], capabilities: [] } }),
+      );
+      await page.goto("/settings/org");
+      await expect(page.getByTestId("settings-read-only").first()).toBeVisible();
+      const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+      const blocking = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+      expect(blocking.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    });
+
     test("the agent tool picker, with a group open, has no serious or critical violations", async ({ page }) => {
       await page.goto("/settings/agents");
       await page.getByTestId("agent-new").click();

@@ -17,7 +17,9 @@ import asyncio
 import base64
 import fnmatch
 import os
+import posixpath
 import re
+import shlex
 import tempfile
 import time
 import uuid
@@ -423,6 +425,7 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         for handler in (
             _handle_echo,
             _handle_cat,
+            _handle_rm,
             _handle_stat_size,
             _handle_dd_chunk,
             _handle_find,
@@ -461,6 +464,20 @@ def _handle_echo(command: str, files: dict[str, str]) -> ExecResult | None:
         return ExecResult(0, "", "", 0)
     text = argument.strip().strip("'\"")
     return ExecResult(0, f"{text}\n", "", 0)
+
+
+def _handle_rm(command: str, files: dict[str, str]) -> ExecResult | None:
+    """Support ``rm -rf <path>``: a file or a whole folder leaves the workspace."""
+    if not command.startswith("rm "):
+        return None
+    for argument in shlex.split(command)[1:]:
+        if argument.startswith("-"):
+            continue
+        # Resolve ``..`` as the shell does: a path that climbs out of a folder deletes there.
+        target = _normalise(posixpath.normpath(argument))
+        for key in [k for k in files if k == target or k.startswith(f"{target}/")]:
+            del files[key]
+    return ExecResult(0, "", "", 0)
 
 
 def _handle_cat(command: str, files: dict[str, str]) -> ExecResult | None:

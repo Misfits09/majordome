@@ -1,5 +1,6 @@
-"""external_sources and external_source_links under PostgreSQL row-level security: another
-organization sees, changes and deletes nothing, and a periodic claim takes each source once."""
+"""external_sources, external_source_links and custom_skill_files under PostgreSQL row-level
+security: another organization sees, changes and deletes nothing, and a periodic claim takes each
+source once."""
 
 from __future__ import annotations
 
@@ -8,9 +9,21 @@ import time
 import uuid
 
 import pytest
-from api.db.models import ExternalSourceLinkModel, ExternalSourceModel, OrganizationModel
+from api.db.models import (
+    CustomSkillFileModel,
+    CustomSkillModel,
+    ExternalSourceLinkModel,
+    ExternalSourceModel,
+    OrganizationModel,
+)
 from api.db.session import DatabaseSessionManager
 from api.services.external_sources import PostgresExternalSourceStore
+from api.services.skill_files import (
+    delete_files_of,
+    files_of_skill,
+    save_files,
+    validate_files,
+)
 from sqlalchemy import select
 
 from specifications.interfaces.external_sources import (
@@ -105,3 +118,43 @@ async def test_a_due_source_is_claimed_once() -> None:
     assert source.id in {s.id for s in first}
     assert source.id not in {s.id for s in second}
     await admin.close()
+
+
+async def _skill(db: DatabaseSessionManager, org: str, skill_id: str) -> None:
+    now = int(time.time())
+    async with db.session(tenant_org_id=org) as s:
+        s.add(
+            CustomSkillModel(
+                id=skill_id,
+                org_id=org,
+                name=skill_id,
+                description="",
+                body="# Steps",
+                runtime="text",
+                is_active=True,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_files_of_a_skill_are_isolated() -> None:
+    assert TEST_DATABASE_URL is not None
+    db = DatabaseSessionManager(TEST_DATABASE_URL)
+    org_a, org_b = await _org(db), await _org(db)
+    await _skill(db, org_a, "skill-a")
+    await _skill(db, org_b, "skill-b")
+    await save_files(db, org_a, "skill-a", validate_files([LinkedFile("references/a.md", "mine")]))
+
+    assert await files_of_skill(db, org_b, "skill-a") == []
+    async with db.session(tenant_org_id=org_b) as s:
+        # RLS, not a WHERE clause: an unfiltered read as B still sees none of A's rows.
+        assert (await s.execute(select(CustomSkillFileModel))).scalars().all() == []
+
+    await save_files(
+        db, org_b, "skill-b", validate_files([LinkedFile("references/a.md", "theirs")])
+    )
+    await delete_files_of(db, org_a, "skill-b")
+    assert await files_of_skill(db, org_a, "skill-a") == [LinkedFile("references/a.md", "mine")]
+    assert await files_of_skill(db, org_b, "skill-b") == [LinkedFile("references/a.md", "theirs")]

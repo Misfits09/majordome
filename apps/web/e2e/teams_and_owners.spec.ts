@@ -60,12 +60,13 @@ test.describe("settings reorganized by owner", () => {
     // A page opened without the parameter gets the remembered choice.
     await page.goto("/settings/skills");
     await expect(page).toHaveURL(/\/settings\/skills\?owner=org/);
-    await expect(page.getByRole("heading", { name: "Personal Skills" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Organization Skills" })).toBeVisible();
+    // The list says it is narrowed, so nothing looks lost.
+    await expect(page.getByTestId("owner-scope-notice")).toContainText("Showing only the organization's skills");
+    await expect(page.getByTestId("skill-group-me")).toHaveCount(0);
 
     await page.getByTestId("owner-filter-select").selectOption("all");
     await expect(page).toHaveURL(/\/settings\/skills$/);
-    await expect(page.getByRole("heading", { name: "Personal Skills" })).toBeVisible();
+    await expect(page.getByTestId("owner-scope-notice")).toHaveCount(0);
   });
 
   test("a member of an organization without teams sees no owner filter", async ({ page }) => {
@@ -124,7 +125,7 @@ test.describe("settings reorganized by owner", () => {
 
     const teamGroup = page.getByTestId(`agent-group-team:${team.id}`);
     await expect(teamGroup.getByText(name)).toBeVisible();
-    await expect(teamGroup.getByTestId("owner-badge").first()).toHaveText(team.name);
+    await expect(teamGroup).toContainText(team.name);
 
     await page.getByTestId("agent-owner").selectOption("org");
     await page.getByTestId("agent-save").click();
@@ -147,12 +148,14 @@ test.describe("settings reorganized by owner", () => {
   test("a team that still owns an object is not deleted, and says why", async ({ page }) => {
     const team = await createTeam(page, "Busy team");
     await page.goto(`/settings/skills?owner=team:${team.id}`);
-    await page.getByTestId(`new-team-skill-${team.id}`).click();
-    await page.getByLabel("Skill Title *").fill(`Team skill ${Date.now().toString(36)}`);
+    await page.getByTestId("skill-new").click();
+    const skillName = `Team skill ${Date.now().toString(36)}`;
+    await page.getByLabel("Skill Title *").fill(skillName);
     await page.getByLabel("Skill Instructions / Prompt Body *").fill("Prefer small pull requests.");
     await expect(page.getByTestId("skill-owner")).toHaveValue(`team:${team.id}`);
     await page.getByRole("button", { name: "Save skill" }).click();
-    await expect(page.getByTestId("team-scope-section").getByTestId("owner-badge").first()).toHaveText(team.name);
+    await expect(page.getByTestId(`skill-group-team:${team.id}`).getByText(skillName)).toBeVisible();
+    await expect(page.getByTestId("skill-form").getByTestId("owner-badge")).toHaveText(team.name);
 
     await page.goto("/settings/members");
     await page.getByTestId("members-tab-teams").click();
@@ -170,7 +173,7 @@ test.describe("moving and binding under a team", () => {
     await page.goto("/settings/knowledge");
     await page.getByRole("button", { name: "New collection", exact: true }).click();
     const name = `Runbooks ${Date.now().toString(36)}`;
-    await expect(page.getByTestId("knowledge-owner")).toHaveValue("me");
+    await page.getByTestId("knowledge-owner").selectOption("me");
     await page.getByLabel("Collection Name *").fill(name);
     const created = page.waitForResponse((res) => res.url().endsWith("/v1/knowledge/bases") && res.request().method() === "POST");
     await page.getByTestId("kb-submit").click();
@@ -187,9 +190,8 @@ test.describe("moving and binding under a team", () => {
     const body = (await (await moved).json()) as { scope: string; team_id: string };
     expect(body).toMatchObject({ scope: "team", team_id: team.id });
 
-    const section = page.getByTestId("team-scope-section").filter({ hasText: team.name });
-    await expect(section.getByText(name)).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Personal Collections" }).locator("xpath=ancestor::section").getByText(name)).toHaveCount(0);
+    await expect(page.getByTestId(`kb-group-team:${team.id}`).getByText(name)).toBeVisible();
+    await expect(page.getByTestId("kb-group-me").getByText(name)).toHaveCount(0);
   });
 
   test("a team administrator binds a key shared with the team's agent, never an organization key", async ({ page }) => {

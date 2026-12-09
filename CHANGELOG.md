@@ -24,6 +24,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.14.0] - 2026-12-09
+
+### Added
+- `orchestrator`: `create_artifact` and `update_artifact` take `content_path` and read the text from a workspace file, so a generated report, diff or diagram reaches an artifact without travelling through the conversation as a tool argument; `content` is optional on create and exactly one of the two is required.
+- `api`: a skill written in the cockpit carries supporting files (`custom_skill_files`, migration `077`): `POST /v1/skills` takes the whole set (`files` absent keeps it, `[]` clears it), `GET /v1/skills/{id}/files` returns their text, `GET /v1/skills` their paths; at most 1 MB per file, 50 files and 5 MB per skill of UTF-8 text, a path relative to the skill's folder; a synchronised skill refuses a file change with 409 [#SVC-22463].
+- `api`: `POST /v1/skills/parse` reads an uploaded `SKILL.md`, or a skill's folder as `.zip` or `.skill` (the Claude and Codex format), into a draft with its files and the entries it skipped and why; nothing is saved.
+- `web`: Skills, agents, MCP servers and knowledge bases share one list-and-editor layout: grouped by owner, searchable, each row with what tells it apart (description, source, files, status, tools), switched-off items last and smaller. A list the **Showing** filter narrows says so, with how many it hides and **Show everything**; missions and sources say so too.
+- `web`: the skill editor fills itself from an uploaded `SKILL.md`, `.zip` or `.skill` for review before saving; starter skills are folded away by default.
+- `web`: **Settings → Skills** gains a **Supporting files** panel for a skill written there: one row per file (path, text, executable), **Add file**, **Upload a text file**, and a read-only list for a skill of a source; the card shows how many files it carries [#SVC-22463].
+
+### Changed
+
+### Fixed
+- `web`: an administrator no longer sees "Read-only" flash on the organization's settings while their access loads, and the read-only notice members see is readable in the light theme.
+- `web`: **Settings → Agents** listed the shipped agents until the organization's arrived, so an agent opened in that moment was edited from the shipped text and saving overwrote the organization's version; the list now waits for the server, and says so if it cannot be read, with **Retry**.
+- `api`: a skill named like a path (`../repo`) wrote and wiped its files outside `/workspace/.rocket/skills/`; the folder is now the name reduced to letters, digits, `-` and `_`, for the Rocket loop and for Claude Code and Codex alike.
+- `api`: saving a skill writes its instructions and its files in one transaction under a row lock: a failure midway no longer leaves new instructions with old files, and two saves at once no longer mix their files. A skill that follows a source no longer keeps a stale copy of its files.
+- `orchestrator`: the note naming a skill's files opens its instructions instead of closing them, so a skill cut at 20 000 characters still says where its files are, and the cut tells the agent to call `execute_skill` again for the rest.
+- `web`: a skill whose files failed to load no longer erases them on save; the editor says so and offers to retry.
+- `orchestrator`: loading a skill longer than 20 000 characters again returns the part its block dropped instead of "already in this conversation, unchanged" (the instructions were otherwise unreachable for the session), and that remainder is never offloaded; the block and the remainder now split the skill without losing or repeating a character, even when it contains `</skill`.
+
+### Security
+
 ## [0.13.1] - 2026-12-04
 
 ### Added

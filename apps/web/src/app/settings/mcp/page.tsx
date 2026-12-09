@@ -1,25 +1,20 @@
 "use client";
 
-import { Button } from "../../../components/ui/Button";
 import { useConfirm } from "../../../components/ui/ConfirmDialog";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
 import React, { useState, useEffect, useCallback } from "react";
 import { McpRunnerStatus, McpServerConfig } from "../../../types/mission";
-import { Server, Plus, Shield, CheckCircle2, AlertCircle } from "lucide-react";
-import { McpServerCard } from "../../../components/settings/mcp/McpServerCard";
+import { Server, CheckCircle2, AlertCircle } from "lucide-react";
+import { McpServerCard, STATUS_TONE, TransportIcon, statusLabel } from "../../../components/settings/mcp/McpServerCard";
 import { McpServerForm } from "../../../components/settings/mcp/McpServerForm";
 import { SchemaSettingsForm } from "../../../components/settings/SchemaSettingsForm";
-import {
-  UserScopeSection,
-  ScopeDivider,
-  OrgScopeSection,
-  TeamScopeSection,
-} from "../../../components/settings/ScopedSettingsSection";
+import { ResourceBrowser } from "../../../components/settings/resources/ResourceBrowser";
+import { Badge } from "../../../components/ui/Badge";
 import { useMoveConfirmation } from "../../../components/settings/Owner";
 import { hasCapability } from "../../../lib/access";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
-import { ownerKey, type OwnerKey } from "../../../lib/ownership";
+import { canManageOwner, ownerKey, type OwnerKey } from "../../../lib/ownership";
 
 const SIGN_IN_MESSAGE = "rocket-mcp-sign-in";
 
@@ -30,7 +25,7 @@ export default function McpSettingsPage() {
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const [runner, setRunner] = useState<McpRunnerStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
-  const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   // The registration form is mounted fresh each time it opens, so it needs no reset.
   const [showAddForm, setShowAddForm] = useState(false);
@@ -110,8 +105,8 @@ export default function McpSettingsPage() {
   // Registering a personal server needs the capability; a team's or the organization's needs managing it.
   const owners = sections.creatable.filter((key) => key !== "me" || hasCapability(access, "register_mcp") || isAdmin);
 
-  const handleOpenAddForm = (owner: OwnerKey) => {
-    setFormOwner(owner);
+  const handleOpenAddForm = () => {
+    setFormOwner(sections.startOwner && owners.includes(sections.startOwner) ? sections.startOwner : (owners[0] ?? "me"));
     setShowAddForm(true);
   };
 
@@ -129,6 +124,7 @@ export default function McpSettingsPage() {
     );
     setShowAddForm(false);
     setEditingServer(null);
+    setSelectedId(server.id);
     showSuccess(message);
     handleProbe(server.id);
   };
@@ -171,6 +167,7 @@ export default function McpSettingsPage() {
       const res = await fetch(`/v1/mcp/servers/${id}`, { method: "DELETE" });
       if (res.ok) {
         setServers((prev) => prev.filter((s) => s.id !== id));
+        setSelectedId(null);
         setSuccessBanner(`Removed server '${name}'`);
         setTimeout(() => setSuccessBanner(null), 3000);
       } else {
@@ -187,14 +184,13 @@ export default function McpSettingsPage() {
     window.open(`/v1/mcp/servers/${id}/oauth/authorize`, "_blank");
   };
 
-  const renderCard = (server: McpServerConfig, canManage: boolean) => (
+  const selected = servers.find((s) => s.id === selectedId) ?? null;
+  const detail = selected ? (
     <McpServerCard
-      key={server.id}
-      server={server}
-      canManage={canManage}
-      expanded={expandedServerId === server.id}
-      probing={probingId === server.id}
-      onToggle={() => setExpandedServerId(expandedServerId === server.id ? null : server.id)}
+      key={selected.id}
+      server={selected}
+      canManage={canManageOwner(access, sections.teams, ownerKey(selected))}
+      probing={probingId === selected.id}
       onProbe={handleProbe}
       onDelete={handleDeleteServer}
       onEdit={(target) => setEditingServer(target)}
@@ -202,11 +198,17 @@ export default function McpSettingsPage() {
       runner={runner}
       onMemberEnvChanged={fetchServers}
     />
+  ) : (
+    <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground" data-testid="mcp-detail-empty">
+      <Server className="h-6 w-6 text-neutral-500" aria-hidden="true" />
+      <p>Choose a server to see its status, tools and guidance, sign in to it or probe it again.</p>
+    </div>
   );
 
   return (
     <SettingsPage
       section="Build"
+      wide
       title="MCP servers"
       icon={<Server className="h-5 w-5" aria-hidden="true" />}
       description="Connect tool providers over HTTP, SSE or as a command. Secrets are encrypted and never shown again."
@@ -253,75 +255,32 @@ export default function McpSettingsPage() {
       )}
 
 
-      {sections.mine && (
-        <UserScopeSection
-          title="Personal MCP Servers"
-          description="Connect your private tool providers and API credentials. These tools are available to your sessions and custom agents."
-          action={
-            <Button size="sm" variant="secondary" onClick={() => handleOpenAddForm("me")}>
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Add server
-            </Button>
-          }
-        >
-          {sections.mine.length > 0 ? (
-            <div className="space-y-2.5">{sections.mine.map((s) => renderCard(s, true))}</div>
-          ) : (
-            <div className="p-6 rounded-lg border border-dashed border-border text-center space-y-2">
-              <Server className="w-6 h-6 mx-auto text-neutral-500" />
-              <p className="text-xs text-muted-foreground">You haven&apos;t added any personal MCP servers yet.</p>
-            </div>
-          )}
-        </UserScopeSection>
-      )}
-
-      {sections.teamSections.map((section) => (
-        <React.Fragment key={section.key}>
-          <ScopeDivider label={`Team ${section.team.name}`} />
-          <TeamScopeSection
-            title={`Team · ${section.team.name}`}
-            description="Tool providers the team's members use; its administrators manage them."
-            canManage={section.canManage}
-            action={
-              <Button size="sm" variant="secondary" data-testid={`new-team-mcp-${section.team.id}`} onClick={() => handleOpenAddForm(section.key)}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add team server
-              </Button>
-            }
-          >
-            {section.items.length > 0 ? (
-              <div className="space-y-2.5">{section.items.map((s) => renderCard(s, section.canManage))}</div>
-            ) : (
-              <p className="text-xs text-muted-foreground">The team has no MCP server yet.</p>
-            )}
-          </TeamScopeSection>
-        </React.Fragment>
-      ))}
-
-      {sections.org && (
-        <>
-          {(sections.mine || sections.teamSections.length > 0) && <ScopeDivider label="Organization Scope" />}
-          <OrgScopeSection
-            title="Organization MCP Servers"
-            description="Shared tool providers accessible to all organization members and default fleet agents."
-            action={
-              <Button size="sm" variant="secondary" onClick={() => handleOpenAddForm("org")}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add org server
-              </Button>
-            }
-          >
-            {sections.org.length > 0 ? (
-              <div className="space-y-2.5">{sections.org.map((s) => renderCard(s, isAdmin))}</div>
-            ) : (
-              <div className="p-6 rounded-lg border border-dashed border-border text-center space-y-2">
-                <Shield className="w-6 h-6 mx-auto text-neutral-500" />
-                <p className="text-xs text-muted-foreground">No organization-wide MCP servers registered.</p>
-              </div>
-            )}
-          </OrgScopeSection>
-        </>
-      )}
+      <ResourceBrowser<McpServerConfig>
+        noun={{ one: "MCP server", many: "MCP servers" }}
+        items={servers}
+        idOf={(server) => server.id}
+        rowOf={(server) => ({
+          title: server.name,
+          subtitle: server.description || server.endpoint_or_command,
+          icon: <TransportIcon transport={server.transport} />,
+          badges: (
+            <>
+              <Badge tone={STATUS_TONE[server.status] ?? "neutral"} shape="pill" data-testid="mcp-row-status">
+                {statusLabel(server.status)}
+              </Badge>
+              <Badge tone="neutral" shape="tag" title={`${server.tools_count ?? 0} tools`}>
+                {server.tools_count ?? 0}
+              </Badge>
+            </>
+          ),
+        })}
+        searchTextOf={(server) => [server.endpoint_or_command, server.transport, ...(server.tools ?? []).map((t) => t.name)].join(" ")}
+        selectedId={selectedId}
+        onSelect={(server) => setSelectedId(server.id)}
+        testIdPrefix="mcp"
+        create={{ label: "Add server", onClick: handleOpenAddForm, disabled: owners.length === 0 }}
+        detail={detail}
+      />
 
       {isAdmin && (
         <SchemaSettingsForm

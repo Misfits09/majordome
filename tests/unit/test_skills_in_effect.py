@@ -16,6 +16,7 @@ from agent_core.standing import (
     MAX_SKILL_CHARS,
     SKILL_BUDGET_CHARS,
     render_skills,
+    skill_remainder,
     skills_at_turn_start,
 )
 from api.services import skills_lookup
@@ -30,6 +31,8 @@ from tests.turn_harness import run_turn
 
 BODY = "# Backend services\n\nRun `vendir sync -l` before any build. Then `make base`."
 ORG = "org_skills"
+# The dispatcher's offload threshold: a result longer than this would be cut to head and tail.
+OFFLOAD_LIMIT = 6_000
 
 
 def _digest(text: str) -> str:
@@ -65,8 +68,25 @@ def test_a_skill_cannot_close_its_own_block_and_a_huge_one_is_cut() -> None:
     huge = render_skills({"big": "y" * (MAX_SKILL_CHARS + 500)})
 
     assert hostile.count("</skill>") == 1 and hostile.rstrip().endswith("</skill>")
-    assert "[... cut: 500 more characters]" in huge
+    assert "[... cut: 500 more characters. Call `execute_skill`" in huge, "says how to get the rest"
     assert render_skills({}) == ""
+
+
+def test_a_cut_skill_drops_no_character_even_with_closing_tags() -> None:
+    # Escaping happens after the cut, so an escaped body cannot make the two halves overlap or
+    # leave a gap: the block and the remainder are the skill, once.
+    body = ("</skill>\n" + "z" * 40) * 500
+    rendered = render_skills({"s": body})
+    head = rendered.split('<skill name="s">\n', 1)[1].rsplit("\n[... cut:", 1)[0]
+    rest = skill_remainder("s", body)
+
+    assert rest is not None
+    tail = rest.split("]\n", 1)[1].rsplit("\nFollow these instructions", 1)[0]
+    assert (head + tail).replace("<\\/skill", "</skill") == body.strip()
+
+
+def test_a_skill_that_fits_has_no_remainder() -> None:
+    assert skill_remainder("s", "short instructions") is None
 
 
 # -- through a turn ---------------------------------------------------------------------------
@@ -118,6 +138,36 @@ async def test_loading_a_skill_returns_its_block_once_and_not_again() -> None:
     assert "already in this conversation" in results[1]
     assert "vendir" not in after_again.messages[-1].content or "", "not in the turn's note"
     assert outcome.session.metadata[SKILLS_READ_KEY] == {"backend-services": _digest(BODY)}
+
+
+async def test_a_skill_over_the_block_limit_gives_the_rest_when_asked_again() -> None:
+    tail = "Then `make report` and send it."
+    # Longer than the offload threshold, so a remainder that were offloaded would lose its middle.
+    filler = "y" * OFFLOAD_LIMIT
+    skills_lookup._memory_skills[ORG]["skill-huge"] = {
+        "name": "huge",
+        "scope": "org",
+        "is_active": True,
+        "runtime": "text",
+        "code": "",
+        "body": "x" * MAX_SKILL_CHARS + filler + tail,
+    }
+
+    outcome = await run_turn(
+        ORG,
+        script=[
+            ("execute_skill", {"skill_name": "huge", "arguments": {}}),
+            ("execute_skill", {"skill_name": "huge", "arguments": {}}),
+        ],
+    )
+
+    results = _tool_results(_with_tools(outcome)[-1])
+    assert results[0].startswith('<skill name="huge">') and "[... cut:" in results[0]
+    assert "already in this conversation" not in results[1], "the block did not carry it all"
+    assert results[1].startswith('[skill "huge": the rest of the instructions'), "not a block"
+    assert filler in results[1], "all of it, not a head and a tail"
+    assert "Full output saved to" not in results[1], "instructions are never offloaded"
+    assert tail in results[1], "the part the block dropped"
 
 
 async def test_the_next_turn_has_the_skill_once_from_the_history_not_the_note() -> None:

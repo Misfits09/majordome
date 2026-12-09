@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import posixpath
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +14,7 @@ from api.services.harness.credentials import HarnessCredentials
 from api.services.harness.runners import online_runner, record_runner_quota
 from api.services.model_credentials import shared_credential_store
 from api.services.settings import effective_settings
-from api.services.skill_files import files_of
+from api.services.skill_files import files_of, folder_name
 from api.services.skills_lookup import _find_visible_skill, list_visible_skills
 from specifications.interfaces.agent import SystemPrompt
 from specifications.interfaces.harness import (
@@ -45,7 +44,6 @@ _CLI_COUNTERPARTS: dict[str, tuple[str, ...]] = {
     "web_search": ("WebSearch",),
     "delegate_subagent": ("Task",),
 }
-_SLUG = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
 def thread_key(spec: HarnessSpec) -> str:
@@ -114,7 +112,7 @@ async def skill_files(ctx: TurnContext) -> tuple[HarnessFile, ...]:
         )
         if skill is None or (skill.runtime == "python" and skill.code) or not skill.body.strip():
             continue
-        folder = f"skills/{_SLUG.sub('-', name).strip('-') or 'skill'}"
+        folder = f"skills/{folder_name(name)}"
         summary = " ".join((description or name).split())[:900]
         front = f"---\nname: {json.dumps(name)}\ndescription: {json.dumps(summary)}\n---\n\n"
         files.append(HarnessFile(f"{folder}/SKILL.md", front + skill.body.strip() + "\n"))
