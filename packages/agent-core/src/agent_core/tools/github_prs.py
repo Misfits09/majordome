@@ -10,7 +10,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.github_client import GithubError, acted_as, graphql, paginate, request
+from agent_core.tools.github_client import (
+    GithubError,
+    acted_as,
+    graphql,
+    page_footer,
+    paginate,
+    request,
+)
 from specifications.interfaces.agent import GithubAccess
 
 PR_READ_ACTIONS = frozenset({"list", "view", "files", "diff", "checks", "review_threads"})
@@ -33,6 +40,7 @@ PR_WRITE_ACTIONS = frozenset(
 BODY_TEXT_ACTIONS = frozenset({"comment", "review", "reply_to_thread"})
 ISSUE_WRITE_ACTIONS = frozenset({"create", "comment", "edit", "close", "reopen"})
 DIFF_FILES_PER_PAGE = 10
+PULLS_PER_PAGE = 20
 REVIEW_EVENTS = {"comment": "COMMENT", "request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}
 
 REVIEW_THREADS_QUERY = """
@@ -90,13 +98,17 @@ async def view(access: GithubAccess, slug: str, number: int) -> str:
     return "\n".join(lines)
 
 
-async def list_pulls(access: GithubAccess, slug: str, state: str) -> str:
+async def list_pulls(access: GithubAccess, slug: str, state: str, page: int = 1) -> str:
     pulls = await request(
-        access, "GET", f"/repos/{slug}/pulls", params={"state": state, "per_page": 20}
+        access,
+        "GET",
+        f"/repos/{slug}/pulls",
+        params={"state": state, "per_page": PULLS_PER_PAGE, "page": page},
     )
     if not pulls:
-        return f"No {state} pull requests in {slug}."
-    return "\n".join(_pr_line(p) for p in pulls)
+        return f"No {state} pull requests in {slug}" + (f" on page {page}." if page > 1 else ".")
+    footer = page_footer("pull requests", page, PULLS_PER_PAGE, len(pulls), None)
+    return "\n".join(_pr_line(p) for p in pulls) + "\n" + footer
 
 
 async def files(access: GithubAccess, slug: str, number: int) -> str:
@@ -118,11 +130,8 @@ async def diff(access: GithubAccess, slug: str, number: int, page: int) -> str:
         f"--- {f.get('filename')}\n{f.get('patch') or '(binary or too large to show)'}"
         for f in window
     ]
-    pages = (len(changed) + DIFF_FILES_PER_PAGE - 1) // DIFF_FILES_PER_PAGE
-    footer = (
-        f"\n[files {start + 1}-{start + len(window)} of {len(changed)}; page {page} of {pages}]"
-    )
-    return clamp_output("\n".join(parts) + footer)
+    footer = page_footer("files", page, DIFF_FILES_PER_PAGE, len(window), len(changed))
+    return clamp_output("\n".join(parts) + "\n" + footer)
 
 
 async def checks(access: GithubAccess, slug: str, number: int) -> str:

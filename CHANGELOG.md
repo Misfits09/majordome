@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.14.1] - 2026-12-09
+
+### Added
+
+### Changed
+
+### Fixed
+- `orchestrator`: results of `github_search` past the first 20, and pull requests past the first 20 of `github_pull_request` `list`, could not be reached; both take a `page`, and each page ends with where it sits and how to read the next one (`[matches 21-40 of 104; page 2 of 6; page=3 for more]`).
+
+### Security
+
 ## [0.14.0] - 2026-12-09
 
 ### Added

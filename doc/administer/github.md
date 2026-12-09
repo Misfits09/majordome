@@ -203,12 +203,12 @@ The sandbox has no GitHub credential, so the `gh` CLI cannot work there: the san
 | `gh repo list`, `gh repo view`, `gh api …/contents` | `github_find_repositories`, `github_read_file` |
 | `gh issue view/list/create/comment/edit/close` | `github_issues` (reads an issue or lists them with no `action`; `create`, `comment`, `edit`, `close`, `reopen`) |
 | `gh pr create` | `git_open_pr` (publishes the branch first) |
-| `gh pr view/diff/checks/list` | `github_pull_request` (`view`, `files`, `diff` paged by file, `checks`, `list`) |
+| `gh pr view/diff/checks/list` | `github_pull_request` (`view`, `files`, `diff` paged by file, `checks`, `list` paged by 20) |
 | reading and answering review comments | `github_pull_request` (`review_threads`, `reply_to_thread`, `resolve_thread`) |
 | `gh pr edit/ready/review/comment/close/reopen/merge` | `github_pull_request` (`edit`, `ready`, `draft`, `request_reviewers`, `review`, `comment`, `close`, `reopen`, `merge`) |
 | `gh run list/view/view --log-failed/rerun/cancel`, `gh workflow run` | `github_actions` (`runs`, `run_view`, `job_logs`, `rerun_failed`, `cancel`, `dispatch_workflow`) |
 | `gh release list/view/create/edit` | `github_releases` |
-| `gh search code/issues/prs/commits` | `github_search` |
+| `gh search code/issues/prs/commits` | `github_search` (20 results a page, up to the 1,000 GitHub serves) |
 | `gh api` | `github_api` (REST or GraphQL) |
 
 **Credentials.** Reads use the session's read credential: the organization's GitHub App installation (read-only) or the member's linked account, else public data only. Changes use a write credential the platform resolves for the one repository, on the platform. With `publish_as: member` and a linked account, that is the member's account. Otherwise it is the organization's App installation for that repository (only for repositories `app_token_target_repositories` allows), falling back to the member's account. Each result says who acted ("as @octocat" or "as the organization's GitHub App"). For changes through the App, give it **Issues**, **Pull requests** and **Contents** *Read & write* (Contents for releases), and **Actions** *Read & write* to re-run, cancel or start workflows. Without a credential that may make the change, the tool says so and the agent reports what it could not do. Tokens never appear in tool arguments, results or events.

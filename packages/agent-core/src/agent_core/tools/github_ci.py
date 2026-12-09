@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.github_client import GithubError, acted_as, request
+from agent_core.tools.github_client import GithubError, acted_as, page_footer, request
 from specifications.interfaces.agent import GithubAccess
 
 ACTIONS_READ = frozenset({"runs", "run_view", "job_logs"})
@@ -159,17 +159,31 @@ async def write_release(
 
 
 SEARCH_KINDS = {"code": "/search/code", "issues": "/search/issues", "commits": "/search/commits"}
+SEARCH_PER_PAGE = 20
+# GitHub serves the first 1,000 results of a search and refuses pages past them.
+SEARCH_MAX_RESULTS = 1000
 
 
-async def search(access: GithubAccess, kind: str, query: str, repository: str | None) -> str:
+async def search(
+    access: GithubAccess, kind: str, query: str, repository: str | None, page: int = 1
+) -> str:
     path = SEARCH_KINDS.get(kind)
     if path is None:
         raise GithubError("kind is one of: code, issues, commits.")
+    if (page - 1) * SEARCH_PER_PAGE >= SEARCH_MAX_RESULTS:
+        raise GithubError(
+            f"GitHub serves only the first {SEARCH_MAX_RESULTS} results of a search: "
+            "narrow the query instead."
+        )
     q = f"{query} repo:{repository}" if repository else query
-    data = await request(access, "GET", path, params={"q": q, "per_page": 20})
+    data = await request(
+        access, "GET", path, params={"q": q, "per_page": SEARCH_PER_PAGE, "page": page}
+    )
     items = data.get("items", [])
+    total = int(data.get("total_count", len(items)))
     if not items:
-        return f"No {kind} matched '{q}'."
+        past = f" on page {page} ({total} matches in all)" if page > 1 and total else ""
+        return f"No {kind} matched '{q}'{past}."
     if kind == "code":
         lines = [f"{i['repository']['full_name']}:{i.get('path')}" for i in items]
     elif kind == "commits":
@@ -180,6 +194,12 @@ async def search(access: GithubAccess, kind: str, query: str, repository: str | 
         ]
     else:
         lines = [f"{i.get('html_url')} [{i.get('state')}] {i.get('title')}" for i in items]
-    return f"{data.get('total_count', len(items))} matches (first {len(lines)}):\n" + "\n".join(
-        lines
+    footer = page_footer(
+        "matches", page, SEARCH_PER_PAGE, len(lines), min(total, SEARCH_MAX_RESULTS)
     )
+    capped = (
+        f" ({total} in all; narrow the query to reach the rest)"
+        if total > SEARCH_MAX_RESULTS
+        else ""
+    )
+    return "\n".join(lines) + "\n" + footer + capped

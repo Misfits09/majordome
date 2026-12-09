@@ -904,7 +904,8 @@
           "type": "integer"
         },
         "page": {
-          "description": "Page of files for diff (10 files a page).",
+          "description": "Page: diff (10 files a page), list (20 pull requests).",
+          "minimum": 1,
           "type": "integer"
         },
         "repository": {
@@ -1062,6 +1063,11 @@
             "commits"
           ],
           "type": "string"
+        },
+        "page": {
+          "description": "Page of results (20 a page).",
+          "minimum": 1,
+          "type": "integer"
         },
         "query": {
           "description": "Search text, GitHub syntax.",

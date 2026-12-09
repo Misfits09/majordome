@@ -109,7 +109,9 @@ def _register_pulls(registry: ToolRegistry) -> None:
             str | None, Field(description="merge, squash (default) or rebase.")
         ] = None,
         state: Annotated[str, Field(description="open, closed or all (list).")] = "open",
-        page: Annotated[int, Field(description="Page of files for diff (10 files a page).")] = 1,
+        page: Annotated[
+            int, Field(description="Page: diff (10 files a page), list (20 pull requests).", ge=1)
+        ] = 1,
     ) -> str:
         fields = {
             "title": title, "body": body, "base": base, "reviewers": reviewers, "event": event,
@@ -137,7 +139,7 @@ async def _pull(
     for act in actions:
         if act == "list":
             results.append(
-                await github_prs.list_pulls(await registry._github_access(slug), slug, state)
+                await github_prs.list_pulls(await registry._github_access(slug), slug, state, page)
             )
             continue
         if number is None:
@@ -229,11 +231,11 @@ def _register_ci(registry: ToolRegistry) -> None:
             Literal["code", "issues", "commits"], Field(description="What to search (code).")
         ] = "code",
         repository: Annotated[str | None, Field(description="owner/name to search within.")] = None,
+        page: Annotated[int, Field(description="Page of results (20 a page).", ge=1)] = 1,
     ) -> str:
         repo_slug = parse_repository(repository).slug if repository else None
-        return await _guarded(
-            github_ci.search(await registry._github_access(repo_slug), kind, query, repository)
-        )
+        access = await registry._github_access(repo_slug)
+        return await _guarded(github_ci.search(access, kind, query, repository, page))
 
 
 async def _ci(

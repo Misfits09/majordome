@@ -98,6 +98,17 @@ async def paginate(
     return items
 
 
+def page_footer(noun: str, page: int, per_page: int, shown: int, total: int | None) -> str:
+    """Where a page sits, and how to read the next one when there is more."""
+    first = (page - 1) * per_page + 1
+    if total is None:
+        more = f"; page={page + 1} for more" if shown == per_page else ""
+        return f"[{noun} {first}-{first + shown - 1}; page {page}{more}]"
+    pages = max(1, -(-total // per_page))
+    more = f"; page={page + 1} for more" if page < pages else ""
+    return f"[{noun} {first}-{first + shown - 1} of {total}; page {page} of {pages}{more}]"
+
+
 def graphql_url(api_url: str) -> str:
     base = api_url.rstrip("/")
     return base[: -len("/v3")] + "/graphql" if base.endswith("/api/v3") else f"{base}/graphql"

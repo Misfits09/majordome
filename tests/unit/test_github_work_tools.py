@@ -108,6 +108,24 @@ class FakeGitHub:
             return httpx.Response(201, json={"html_url": "https://github.com/acme/app/pull/7#c1"})
         if path.endswith("/merge"):
             return httpx.Response(200, json={"sha": "deadbeef0000ffff"})
+        if path == "/search/code":
+            # 104 matches, served 20 a page as GitHub does.
+            page, per_page = int(params.get("page", "1")), int(params["per_page"])
+            first = (page - 1) * per_page
+            items = [
+                {"repository": {"full_name": "acme/app"}, "path": f"src/rfid_{n}.go"}
+                for n in range(first, min(first + per_page, 104))
+            ]
+            return httpx.Response(200, json={"total_count": 104, "items": items})
+        if path == "/repos/acme/app/pulls" and method == "GET":
+            page = int(params.get("page", "1"))
+            count = 20 if page == 1 else 3
+            pulls = [
+                {"number": (page - 1) * 20 + n, "title": f"PR {(page - 1) * 20 + n}", "state": "open",
+                 "head": {"ref": "f"}, "base": {"ref": "main"}, "user": {"login": "a"}}
+                for n in range(count)
+            ]  # fmt: skip
+            return httpx.Response(200, json=pulls)
         if path == "/repos/acme/app/labels" and params.get("page") not in (None, "1"):
             return httpx.Response(200, json=[{"name": f"l{params['page']}"}] * 100)
         if path == "/repos/acme/app/labels":
@@ -224,6 +242,45 @@ async def test_the_diff_is_read_ten_files_at_a_time(
 
     assert "--- f10.py" in second and "--- f9.py" not in second
     assert "[files 11-12 of 12; page 2 of 2]" in second
+
+
+async def test_search_results_past_the_first_page_can_be_read(
+    registry: ToolRegistry, github: FakeGitHub
+) -> None:
+    first = await registry.call_tool("github_search", {"query": "rfid", "repository": "acme/app"})
+    second = await registry.call_tool(
+        "github_search", {"query": "rfid", "repository": "acme/app", "page": 2}
+    )
+    last = await registry.call_tool(
+        "github_search", {"query": "rfid", "repository": "acme/app", "page": 6}
+    )
+
+    assert "[matches 1-20 of 104; page 1 of 6; page=2 for more]" in first
+    assert "src/rfid_20.go" in second and "src/rfid_19.go" not in second
+    assert "src/rfid_103.go" in last and "for more" not in last
+
+
+async def test_a_search_page_past_what_github_serves_is_refused_without_asking_it(
+    registry: ToolRegistry, github: FakeGitHub
+) -> None:
+    refused = await registry.call_tool("github_search", {"query": "rfid", "page": 51})
+
+    assert "first 1000 results" in refused
+    assert not any(path == "/search/code" for _, path, _, _ in github.calls)
+
+
+async def test_pull_requests_past_the_first_twenty_are_listed_on_the_next_page(
+    registry: ToolRegistry, github: FakeGitHub
+) -> None:
+    first = await registry.call_tool(
+        "github_pull_request", {"repository": "acme/app", "actions": ["list"]}
+    )
+    second = await registry.call_tool(
+        "github_pull_request", {"repository": "acme/app", "actions": ["list"], "page": 2}
+    )
+
+    assert "page=2 for more" in first
+    assert "PR 21" in second and "PR 1 " not in second and "for more" not in second
 
 
 async def test_a_jobs_log_is_read_from_its_end(registry: ToolRegistry, github: FakeGitHub) -> None:
