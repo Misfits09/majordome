@@ -25,7 +25,6 @@ async def test_default_max_turns_and_env_override(monkeypatch: pytest.MonkeyPatc
 
     # Default is DEFAULT_MAX_TURNS
     monkeypatch.delenv("AGENT_MAX_TURNS", raising=False)
-    monkeypatch.delenv("ROCKET_MAX_TURNS", raising=False)
     monkeypatch.delenv("MAX_TURNS", raising=False)
     orchestrator = AsyncReActOrchestrator(gateway=gateway, registry=registry)
     assert orchestrator.max_turns == DEFAULT_MAX_TURNS

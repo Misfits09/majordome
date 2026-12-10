@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MANIFEST_PATH = "/workspace/.rocket/workspace.json"
+MANIFEST_PATH = "/workspace/.majordome/workspace.json"
 MAX_LINES_PER_REPO = 20
 
 
@@ -30,7 +30,7 @@ def _register_workspace_status(registry: ToolRegistry) -> None:
     @registry._tool(
         description=(
             "Inspect all repositories in the workspace, detect inter-repo dependencies, "
-            "write/update /workspace/.rocket/workspace.json, and return a structured summary table."
+            "write/update /workspace/.majordome/workspace.json, and return a structured summary table."
         )
     )
     async def workspace_status(
@@ -277,7 +277,7 @@ def _topological_sort(dep_map: dict[str, list[str]]) -> list[str]:
 async def sync_workspace_manifest(
     driver: Any, session_id: str, active_repo: str | None = None
 ) -> None:
-    """Scan repositories and update /workspace/.rocket/workspace.json."""
+    """Scan repositories and update /workspace/.majordome/workspace.json."""
     repos = await list_repositories(driver, session_id)
     if not repos:
         return
@@ -309,7 +309,7 @@ async def sync_workspace_manifest(
 
 async def _save_manifest(driver: Any, session_id: str, manifest: dict[str, Any]) -> None:
     content = json.dumps(manifest, indent=2)
-    mkdir_cmd = "mkdir -p /workspace/.rocket"
+    mkdir_cmd = "mkdir -p /workspace/.majordome"
     await driver.exec_command(session_id, mkdir_cmd, workdir=WORKSPACE, timeout_seconds=15)
     write_cmd = f"cat << 'EOF' > {MANIFEST_PATH}\n{content}\nEOF"
     await driver.exec_command(session_id, write_cmd, workdir=WORKSPACE, timeout_seconds=15)

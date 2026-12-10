@@ -145,7 +145,7 @@ def create_app(settings: RunnerSettings | None = None) -> FastAPI:
         config.work_dir.mkdir(parents=True, exist_ok=True)
         yield
 
-    app = FastAPI(title="Rocket Chat MCP runner", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Majordome MCP runner", lifespan=lifespan, docs_url=None, redoc_url=None)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

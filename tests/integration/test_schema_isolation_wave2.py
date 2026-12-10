@@ -61,7 +61,7 @@ RLS_TABLES: tuple[str, ...] = ("sessions", *NEW_WAVE2_TABLES)
 def _application_url() -> str:
     """Return a non-superuser URL for the test database.
 
-    The application role (``rocket_app``) is the only one PostgreSQL RLS actually binds:
+    The application role (``majordome_app``) is the only one PostgreSQL RLS actually binds:
     a superuser connection bypasses row security by kernel design. We derive the URL from
     ``TEST_DATABASE_URL`` so the same scratch database is used, but force the app role.
     """
@@ -71,7 +71,7 @@ def _application_url() -> str:
     match = re.match(r"^(?P<scheme>[^:]+://)(?:[^@/]*@)?(?P<rest>.*)$", TEST_DB_URL)
     if not match:
         return TEST_DB_URL
-    return f"{match.group('scheme')}rocket_app:rocket_app@{match.group('rest')}"
+    return f"{match.group('scheme')}majordome_app:majordome_app@{match.group('rest')}"
 
 
 @pytest.fixture
@@ -119,8 +119,8 @@ async def _grant_application_role(admin: Any) -> None:
                 """
                 DO $$
                 BEGIN
-                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rocket_app') THEN
-                        CREATE ROLE rocket_app WITH LOGIN PASSWORD 'rocket_app';
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'majordome_app') THEN
+                        CREATE ROLE majordome_app WITH LOGIN PASSWORD 'majordome_app';
                     END IF;
                 END
                 $$;
@@ -128,10 +128,10 @@ async def _grant_application_role(admin: Any) -> None:
             )
         )
         await session.execute(
-            text("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO rocket_app;")
+            text("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO majordome_app;")
         )
         await session.execute(
-            text("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO rocket_app;")
+            text("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO majordome_app;")
         )
 
 
@@ -170,7 +170,7 @@ async def _seed_tenant(admin: Any, org_id: str, user_id: str, session_id: str) -
             UserModel(
                 id=user_id,
                 org_id=org_id,
-                email=f"{user_id}@rocket.chat",
+                email=f"{user_id}@majordome.fly",
                 name=user_id,
             )
         )

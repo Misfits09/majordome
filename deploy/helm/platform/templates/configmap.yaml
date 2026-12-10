@@ -1,90 +1,90 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-config
+  name: {{ include "majordome.fullname" . }}-config
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 data:
   ENVIRONMENT: {{ .Values.backend.env.ENVIRONMENT | default "production" | quote }}
   DEFAULT_SANDBOX_DRIVER: {{ .Values.backend.env.DEFAULT_SANDBOX_DRIVER | default "k8s" | quote }}
-  ROCKET_DEFAULT_MODEL: {{ .Values.backend.env.ROCKET_DEFAULT_MODEL | quote }}
+  MAJORDOME_DEFAULT_MODEL: {{ .Values.backend.env.MAJORDOME_DEFAULT_MODEL | quote }}
   {{- /* Where the web app lives; Slack threads link to their session there. */}}
   {{- $scheme := "http" }}
   {{- if or (and .Values.ingress (not (empty .Values.ingress.tls))) (hasPrefix "https" (default "" .Values.auth.nextauthUrl)) }}
     {{- $scheme = "https" }}
   {{- end }}
   {{- if .Values.mcpRunner.enabled }}
-  MCP_RUNNER_URL: {{ printf "http://%s-mcp-runner:8100" (include "rocket-chat.fullname" .) | quote }}
+  MCP_RUNNER_URL: {{ printf "http://%s-mcp-runner:8100" (include "majordome.fullname" .) | quote }}
   {{- end }}
-  ROCKET_PUBLIC_URL: {{ .Values.auth.nextauthUrl | default (printf "%s://%s" $scheme .Values.global.domain) | quote }}
-  {{- if .Values.backend.env.ROCKET_FALLBACK_MODELS }}
-  ROCKET_FALLBACK_MODELS: {{ .Values.backend.env.ROCKET_FALLBACK_MODELS | quote }}
+  MAJORDOME_PUBLIC_URL: {{ .Values.auth.nextauthUrl | default (printf "%s://%s" $scheme .Values.global.domain) | quote }}
+  {{- if .Values.backend.env.MAJORDOME_FALLBACK_MODELS }}
+  MAJORDOME_FALLBACK_MODELS: {{ .Values.backend.env.MAJORDOME_FALLBACK_MODELS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_MODEL_MAX_RETRIES }}
-  ROCKET_MODEL_MAX_RETRIES: {{ .Values.backend.env.ROCKET_MODEL_MAX_RETRIES | quote }}
+  {{- if .Values.backend.env.MAJORDOME_MODEL_MAX_RETRIES }}
+  MAJORDOME_MODEL_MAX_RETRIES: {{ .Values.backend.env.MAJORDOME_MODEL_MAX_RETRIES | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_CODE_INDEX_MAX_SESSIONS }}
-  ROCKET_CODE_INDEX_MAX_SESSIONS: {{ .Values.backend.env.ROCKET_CODE_INDEX_MAX_SESSIONS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_CODE_INDEX_MAX_SESSIONS }}
+  MAJORDOME_CODE_INDEX_MAX_SESSIONS: {{ .Values.backend.env.MAJORDOME_CODE_INDEX_MAX_SESSIONS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_CODE_INDEX_MAX_BYTES }}
-  ROCKET_CODE_INDEX_MAX_BYTES: {{ .Values.backend.env.ROCKET_CODE_INDEX_MAX_BYTES | quote }}
+  {{- if .Values.backend.env.MAJORDOME_CODE_INDEX_MAX_BYTES }}
+  MAJORDOME_CODE_INDEX_MAX_BYTES: {{ .Values.backend.env.MAJORDOME_CODE_INDEX_MAX_BYTES | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_CODE_INDEX_TTL_SECONDS }}
-  ROCKET_CODE_INDEX_TTL_SECONDS: {{ .Values.backend.env.ROCKET_CODE_INDEX_TTL_SECONDS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS }}
+  MAJORDOME_CODE_INDEX_TTL_SECONDS: {{ .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_DRAIN_WAIT_SECONDS }}
-  ROCKET_DRAIN_WAIT_SECONDS: {{ .Values.backend.env.ROCKET_DRAIN_WAIT_SECONDS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS }}
+  MAJORDOME_DRAIN_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_GLOBAL_CONCURRENCY_LIMIT }}
-  ROCKET_GLOBAL_CONCURRENCY_LIMIT: {{ .Values.backend.env.ROCKET_GLOBAL_CONCURRENCY_LIMIT | quote }}
+  {{- if .Values.backend.env.MAJORDOME_GLOBAL_CONCURRENCY_LIMIT }}
+  MAJORDOME_GLOBAL_CONCURRENCY_LIMIT: {{ .Values.backend.env.MAJORDOME_GLOBAL_CONCURRENCY_LIMIT | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_SESSION_LOCK_CAPACITY }}
-  ROCKET_SESSION_LOCK_CAPACITY: {{ .Values.backend.env.ROCKET_SESSION_LOCK_CAPACITY | quote }}
+  {{- if .Values.backend.env.MAJORDOME_SESSION_LOCK_CAPACITY }}
+  MAJORDOME_SESSION_LOCK_CAPACITY: {{ .Values.backend.env.MAJORDOME_SESSION_LOCK_CAPACITY | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_DB_PING_TIMEOUT_SECONDS }}
-  ROCKET_DB_PING_TIMEOUT_SECONDS: {{ .Values.backend.env.ROCKET_DB_PING_TIMEOUT_SECONDS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_DB_PING_TIMEOUT_SECONDS }}
+  MAJORDOME_DB_PING_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_DB_PING_TIMEOUT_SECONDS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_TOOL_MAX_CONCURRENCY }}
-  ROCKET_TOOL_MAX_CONCURRENCY: {{ .Values.backend.env.ROCKET_TOOL_MAX_CONCURRENCY | quote }}
+  {{- if .Values.backend.env.MAJORDOME_TOOL_MAX_CONCURRENCY }}
+  MAJORDOME_TOOL_MAX_CONCURRENCY: {{ .Values.backend.env.MAJORDOME_TOOL_MAX_CONCURRENCY | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_TOOL_PROCESS_CONCURRENCY }}
-  ROCKET_TOOL_PROCESS_CONCURRENCY: {{ .Values.backend.env.ROCKET_TOOL_PROCESS_CONCURRENCY | quote }}
+  {{- if .Values.backend.env.MAJORDOME_TOOL_PROCESS_CONCURRENCY }}
+  MAJORDOME_TOOL_PROCESS_CONCURRENCY: {{ .Values.backend.env.MAJORDOME_TOOL_PROCESS_CONCURRENCY | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_TOOL_TIMEOUT_SECONDS }}
-  ROCKET_TOOL_TIMEOUT_SECONDS: {{ .Values.backend.env.ROCKET_TOOL_TIMEOUT_SECONDS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS }}
+  MAJORDOME_TOOL_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS | quote }}
   {{- end }}
   # Migrations run in the init container (or the operator's pipeline), never from replicas.
-  ROCKET_RUN_MIGRATIONS: "false"
+  MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}
   {{- if eq $bus "auto" }}
-  ROCKET_EVENT_BUS: {{ ternary "postgres" "memory" (or .Values.backend.autoscaling.enabled (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
+  MAJORDOME_EVENT_BUS: {{ ternary "postgres" "memory" (or .Values.backend.autoscaling.enabled (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
   {{- else }}
-  ROCKET_EVENT_BUS: {{ $bus | quote }}
+  MAJORDOME_EVENT_BUS: {{ $bus | quote }}
   {{- end }}
   LOG_LEVEL: {{ .Values.backend.logLevel | default "INFO" | quote }}
   LOG_FORMAT: {{ .Values.backend.logFormat | default "console" | quote }}
   {{- if and .Values.observability .Values.observability.otlpEndpoint }}
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.observability.otlpEndpoint | quote }}
-  OTEL_SERVICE_NAME: {{ .Values.observability.serviceName | default "rocket-chat-api" | quote }}
+  OTEL_SERVICE_NAME: {{ .Values.observability.serviceName | default "majordome-api" | quote }}
   {{- end }}
   {{- with .Values.sandbox.defaultImage }}
-  ROCKET_DEFAULT_SANDBOX_IMAGE: {{ . | quote }}
+  MAJORDOME_DEFAULT_SANDBOX_IMAGE: {{ . | quote }}
   {{- end }}
   K8S_SANDBOX_NAMESPACE: {{ .Values.sandbox.namespace | default "agent-sandboxes" | quote }}
   {{- with .Values.harness }}
   {{- with .toolsImage }}
-  ROCKET_HARNESS_TOOLS_IMAGE: {{ . | quote }}
+  MAJORDOME_HARNESS_TOOLS_IMAGE: {{ . | quote }}
   {{- end }}
-  ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES: {{ .subscriptionsInSandboxes | default false | quote }}
-  ROCKET_HARNESS_DISABLED_KINDS: {{ join "," (.disabledKinds | default list) | quote }}
-  ROCKET_HARNESS_IDLE_SECONDS: {{ .idleSeconds | default 600 | quote }}
+  MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES: {{ .subscriptionsInSandboxes | default false | quote }}
+  MAJORDOME_HARNESS_DISABLED_KINDS: {{ join "," (.disabledKinds | default list) | quote }}
+  MAJORDOME_HARNESS_IDLE_SECONDS: {{ .idleSeconds | default 600 | quote }}
   {{- end }}
   # Sandboxes clone and fetch through the API's read-only git gateway (they hold no GitHub
   # credential); restricted sandboxes are given a NetworkPolicy rule for these pods and port.
-  ROCKET_GIT_GATEWAY_URL: {{ printf "http://%s-backend.%s.svc:%v" (include "rocket-chat.fullname" .) .Release.Namespace (.Values.backend.service.port | default 8000) | quote }}
-  ROCKET_PLATFORM_NAMESPACE: {{ .Release.Namespace | quote }}
-  ROCKET_PLATFORM_POD_LABELS: {{ printf "app.kubernetes.io/name=%s-backend,app.kubernetes.io/instance=%s" (include "rocket-chat.name" .) .Release.Name | quote }}
-  ROCKET_PLATFORM_POD_PORT: "8000"
+  MAJORDOME_GIT_GATEWAY_URL: {{ printf "http://%s-backend.%s.svc:%v" (include "majordome.fullname" .) .Release.Namespace (.Values.backend.service.port | default 8000) | quote }}
+  MAJORDOME_PLATFORM_NAMESPACE: {{ .Release.Namespace | quote }}
+  MAJORDOME_PLATFORM_POD_LABELS: {{ printf "app.kubernetes.io/name=%s-backend,app.kubernetes.io/instance=%s" (include "majordome.name" .) .Release.Name | quote }}
+  MAJORDOME_PLATFORM_POD_PORT: "8000"
   K8S_STORAGE_CLASS: {{ .Values.sandbox.storageClass | default "" | quote }}
   {{- with .Values.integrations }}
   GITLAB_URL: {{ .gitlab.url | default "https://gitlab.com" | quote }}
@@ -110,7 +110,7 @@ data:
   {{- end }}
   NEXT_PUBLIC_API_URL: {{ printf "http://%s/api" .Values.global.domain | quote }}
   NEXT_PUBLIC_WS_URL: {{ printf "ws://%s/ws" .Values.global.domain | quote }}
-  BACKEND_URL: {{ printf "http://%s-backend:%d" (include "rocket-chat.fullname" .) (.Values.backend.service.port | default 8000 | int) | quote }}
+  BACKEND_URL: {{ printf "http://%s-backend:%d" (include "majordome.fullname" .) (.Values.backend.service.port | default 8000 | int) | quote }}
   {{- if .Values.backend.slack }}
   SLACK_THREAD_CONTEXT_LIMIT: {{ .Values.backend.slack.threadContextLimit | default 20 | quote }}
   SLACK_THREAD_CONTEXT_MAX_CHARS: {{ .Values.backend.slack.threadContextMaxChars | default 6000 | quote }}
@@ -140,40 +140,40 @@ data:
   {{- end }}
   {{- end }}
   {{- if .Values.search }}
-  ROCKET_SEARCH_PROVIDER: {{ .Values.search.provider | default "duckduckgo" | quote }}
+  MAJORDOME_SEARCH_PROVIDER: {{ .Values.search.provider | default "duckduckgo" | quote }}
   {{- if .Values.search.searxngUrl }}
-  ROCKET_SEARXNG_URL: {{ .Values.search.searxngUrl | quote }}
+  MAJORDOME_SEARXNG_URL: {{ .Values.search.searxngUrl | quote }}
   {{- end }}
   {{- if .Values.search.fetchProxy }}
-  ROCKET_WEB_FETCH_PROXY: {{ .Values.search.fetchProxy | quote }}
+  MAJORDOME_WEB_FETCH_PROXY: {{ .Values.search.fetchProxy | quote }}
   {{- end }}
   {{- end }}
-  {{- if hasKey .Values.backend.env "ROCKET_TURN_AUTO_RESUME_ATTEMPTS" }}
-  ROCKET_TURN_AUTO_RESUME_ATTEMPTS: {{ .Values.backend.env.ROCKET_TURN_AUTO_RESUME_ATTEMPTS | quote }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS" }}
+  MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS: {{ .Values.backend.env.MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_KB_MAX_DOCUMENT_CHARS }}
-  ROCKET_KB_MAX_DOCUMENT_CHARS: {{ .Values.backend.env.ROCKET_KB_MAX_DOCUMENT_CHARS | quote }}
+  {{- if .Values.backend.env.MAJORDOME_KB_MAX_DOCUMENT_CHARS }}
+  MAJORDOME_KB_MAX_DOCUMENT_CHARS: {{ .Values.backend.env.MAJORDOME_KB_MAX_DOCUMENT_CHARS | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT }}
-  ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT: {{ .Values.backend.env.ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT | quote }}
+  {{- if .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT }}
+  MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: {{ .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_ATTACHMENTS_DIR }}
-  ROCKET_ATTACHMENTS_DIR: {{ .Values.backend.env.ROCKET_ATTACHMENTS_DIR | quote }}
+  {{- if .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR }}
+  MAJORDOME_ATTACHMENTS_DIR: {{ .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_ATTACHMENT_MAX_BYTES }}
-  ROCKET_ATTACHMENT_MAX_BYTES: {{ .Values.backend.env.ROCKET_ATTACHMENT_MAX_BYTES | quote }}
+  {{- if .Values.backend.env.MAJORDOME_ATTACHMENT_MAX_BYTES }}
+  MAJORDOME_ATTACHMENT_MAX_BYTES: {{ .Values.backend.env.MAJORDOME_ATTACHMENT_MAX_BYTES | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_ATTACHMENT_INLINE_BYTES }}
-  ROCKET_ATTACHMENT_INLINE_BYTES: {{ .Values.backend.env.ROCKET_ATTACHMENT_INLINE_BYTES | quote }}
+  {{- if .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES }}
+  MAJORDOME_ATTACHMENT_INLINE_BYTES: {{ .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_MEMORY_SUMMARY_MODEL }}
-  ROCKET_MEMORY_SUMMARY_MODEL: {{ .Values.backend.env.ROCKET_MEMORY_SUMMARY_MODEL | quote }}
+  {{- if .Values.backend.env.MAJORDOME_MEMORY_SUMMARY_MODEL }}
+  MAJORDOME_MEMORY_SUMMARY_MODEL: {{ .Values.backend.env.MAJORDOME_MEMORY_SUMMARY_MODEL | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_API_RATE_LIMIT_PER_USER }}
-  ROCKET_API_RATE_LIMIT_PER_USER: {{ .Values.backend.env.ROCKET_API_RATE_LIMIT_PER_USER | quote }}
+  {{- if .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER }}
+  MAJORDOME_API_RATE_LIMIT_PER_USER: {{ .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER | quote }}
   {{- end }}
-  {{- if .Values.backend.env.ROCKET_API_RATE_LIMIT_PER_ORG }}
-  ROCKET_API_RATE_LIMIT_PER_ORG: {{ .Values.backend.env.ROCKET_API_RATE_LIMIT_PER_ORG | quote }}
+  {{- if .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_ORG }}
+  MAJORDOME_API_RATE_LIMIT_PER_ORG: {{ .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_ORG | quote }}
   {{- end }}
   {{- if .Values.auth }}
   {{- if and .Values.auth.local .Values.auth.local.enabled }}

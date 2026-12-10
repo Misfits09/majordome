@@ -13,7 +13,7 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 
 * **When**: one to three triggers, or **Only when run by hand** (a new mission asks for one or the other).
   * a **schedule**: picked in plain words (every weekday, every day or every Monday at a time, every month on the first, second, third or fourth weekday of your choice at a time, or every hour) in a time zone, or, in Advanced, as a five-field cron such as `15 */6 * * *` (at most every five minutes; the monthly choice is written `0 9 * * 1#1`, the first Monday);
-  * a GitHub or GitLab event: an issue that gets a label, a comment that addresses the agent (`@rocketchat`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches;
+  * a GitHub or GitLab event: an issue that gets a label, a comment that addresses the agent (`@majordome`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches;
   * the mission's own **webhook** (see below);
   * and always **Run now**, by hand, with an optional note on what this run is about.
 
@@ -39,17 +39,17 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 
 **Fixing CI and reviews after the pull request.** With *fix failed checks and clear review comments*, the session that opened a pull request wakes when a check fails or a reviewer comments: it fixes what is clear, pushes, replies to the threads it addressed, and asks in the thread when a comment is ambiguous. The number of automatic rounds stays within the session's continuation limits.
 
-**The mission's webhook.** A mission with a *webhook* trigger has its own URL, shown on its card, and a secret shown once when it is made (rotate it from the card). Sign each call like the outbound webhooks below: `X-Rocket-Timestamp: <unix seconds>` and `X-Rocket-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the secret; a call more than five minutes old is refused. The JSON body (up to 64 KB) is what the run is about. When the webhook trigger waits, the call answers `{"status": "scheduled", "starts_at": <unix seconds>}` instead of the started run's session.
+**The mission's webhook.** A mission with a *webhook* trigger has its own URL, shown on its card, and a secret shown once when it is made (rotate it from the card). Sign each call like the outbound webhooks below: `X-Majordome-Timestamp: <unix seconds>` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the secret; a call more than five minutes old is refused. The JSON body (up to 64 KB) is what the run is about. When the webhook trigger waits, the call answers `{"status": "scheduled", "starts_at": <unix seconds>}` instead of the started run's session.
 
 ```bash
 body='{"alert":"p95 latency over 2s","service":"checkout"}'
 ts=$(date +%s)
 sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | cut -d' ' -f2)
-curl -X POST "https://rocket.example.com/v1/webhooks/missions/<org>/<mission>" \
-  -H "X-Rocket-Timestamp: $ts" -H "X-Rocket-Signature: sha256=$sig" -d "$body"
+curl -X POST "https://majordome.example.com/v1/webhooks/missions/<org>/<mission>" \
+  -H "X-Majordome-Timestamp: $ts" -H "X-Majordome-Signature: sha256=$sig" -d "$body"
 ```
 
-A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Rocket-Event: mission.result` and a body with the mission, the run, the item it is about and the result.
+A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Majordome-Event: mission.result` and a body with the mission, the run, the item it is about and the result.
 
 **Supervision and access.** A mission has nobody watching, so a run that needs an approval waits in its session: use a permission mode that fits unattended work. If the agent a mission runs with stops being usable by its runs (access withdrawn), the mission is turned off with the status *blocked: agent access revoked*; pick another agent and turn it back on.
 
@@ -69,7 +69,7 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 ## Outbound webhooks
 
-**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn completes or fails, a pull request is opened, or a spend limit blocks a turn, whatever started it. Each request carries `X-Rocket-Event`, `X-Rocket-Delivery`, `X-Rocket-Timestamp` and `X-Rocket-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
+**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn completes or fails, a pull request is opened, or a spend limit blocks a turn, whatever started it. Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
 
 ## GitLab
 

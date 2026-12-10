@@ -490,7 +490,7 @@ async def _no_match_message(
 
 
 GLOB_LIMIT = 500
-_GLOB_MORE = "__ROCKET_GLOB_TOTAL__"
+_GLOB_MORE = "__MAJORDOME_GLOB_TOTAL__"
 
 
 async def glob_files(
@@ -722,15 +722,15 @@ def _detect_test_command() -> tuple[str, str]:
     """Detect the test runner for the workspace, returning (command, framework_label)."""
     return (
         "if [ -f package.json ] && command -v npm >/dev/null 2>&1; then "
-        "echo '__ROCKET_FRAMEWORK__:npm'; npm test --silent; "
+        "echo '__MAJORDOME_FRAMEWORK__:npm'; npm test --silent; "
         "elif [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then "
-        "echo '__ROCKET_FRAMEWORK__:cargo'; cargo test; "
+        "echo '__MAJORDOME_FRAMEWORK__:cargo'; cargo test; "
         "elif [ -f go.mod ] && command -v go >/dev/null 2>&1; then "
-        "echo '__ROCKET_FRAMEWORK__:go'; go test ./...; "
+        "echo '__MAJORDOME_FRAMEWORK__:go'; go test ./...; "
         "elif [ -f pyproject.toml ] || [ -f pytest.ini ] || [ -f tox.ini ] || [ -d tests ]; then "
-        "echo '__ROCKET_FRAMEWORK__:pytest'; "
+        "echo '__MAJORDOME_FRAMEWORK__:pytest'; "
         "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m pytest -q; fi; "
-        "else echo '__ROCKET_FRAMEWORK__:none'; "
+        "else echo '__MAJORDOME_FRAMEWORK__:none'; "
         "echo 'No supported test framework detected (npm, cargo, go, pytest).'; exit 2; fi",
         "auto",
     )
@@ -740,7 +740,7 @@ def _extract_framework(output: str) -> str:
     """Read the framework marker emitted by the auto-detection script, if present."""
     import re
 
-    match = re.search(r"__ROCKET_FRAMEWORK__:(\w+)", output)
+    match = re.search(r"__MAJORDOME_FRAMEWORK__:(\w+)", output)
     return match.group(1) if match else ""
 
 

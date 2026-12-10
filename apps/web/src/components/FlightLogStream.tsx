@@ -21,8 +21,8 @@ import { TaskChecklist } from "./TaskChecklist";
 import { TurnSummaryCard } from "./TurnSummaryCard";
 import { WaitCard, waitOf } from "./WaitCard";
 import { ApprovalRememberScope, ArtifactItem, FlightLogEntry, TurnBinding } from "../types/mission";
-import { RocketChatIcon } from "./RocketChatLogo";
-import { RocketLoader } from "./RocketLoader";
+import { MajordomeIcon } from "./MajordomeLogo";
+import { MajordomeLoader } from "./MajordomeLoader";
 import { useLoadingQuip } from "../lib/loadingQuips";
 import { QUICK_TURN_MS, TurnProgressLine, useNow } from "./TurnProgressLine";
 import { TurnErrorCard } from "./TurnErrorCard";
@@ -476,7 +476,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="flex items-center gap-2 font-medium text-neutral-700 dark:text-neutral-200">
               <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md border border-brand/25 bg-brand/10 text-brand">
-                <RocketChatIcon className="h-3 w-3" />
+                <MajordomeIcon className="h-3 w-3" />
               </span>
               <AnsweredBy
                 binding={item.entry.answeredBy ?? (item.entry.isPersisted ? null : turnBinding)}
@@ -663,7 +663,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
       {/* Real-time Processing Indicator */}
       {isExecuting && !activeDecision && (
         <div data-testid="processing-indicator" className="flex items-start gap-2.5">
-          <RocketLoader />
+          <MajordomeLoader />
           <div className="min-w-0 font-sans text-xs">
             {showQuip && (
               <div
@@ -730,7 +730,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
 /** Who answered a turn: its own agent and model, never the composer's current selection. */
 function AnsweredBy({ binding }: { binding: TurnBinding | null }) {
-  if (!binding) return <>Rocket Chat</>;
+  if (!binding) return <>Majordome</>;
   return (
     <>
       <span data-testid="answered-by">{binding.agentName || "Raw model"}</span>

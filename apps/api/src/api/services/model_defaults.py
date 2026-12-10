@@ -1,6 +1,6 @@
 """An organization's default models, from the keys it can use (``config_engine.model_defaults``).
 
-The deployment's default (``ROCKET_DEFAULT_MODEL``, else the default for the environment's keys)
+The deployment's default (``MAJORDOME_DEFAULT_MODEL``, else the default for the environment's keys)
 holds unless the organization chose a default provider (``models.default_provider``) or stored
 keys for providers the deployment has none for: then the default comes from the providers the
 organization can actually call, Anthropic first.

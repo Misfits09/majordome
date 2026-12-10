@@ -99,7 +99,7 @@ class _Driver(FakeSandboxDriver):
         )
 
 
-PLAN = SetupPlan(source=SETUP_SCRIPT, command="sh .rocket/setup.sh")
+PLAN = SetupPlan(source=SETUP_SCRIPT, command="sh .majordome/setup.sh")
 
 
 async def test_setup_runs_once_per_workspace_and_without_git_credentials() -> None:
@@ -132,7 +132,7 @@ async def test_a_changed_setup_runs_again() -> None:
     await run_setup(driver, "s1", PLAN)
     await run_setup(driver, "s1", SetupPlan(source=DEVCONTAINER, command="make deps"))
     assert [c for c, _ in driver.calls] == [
-        f"{HIDE}; sh .rocket/setup.sh",
+        f"{HIDE}; sh .majordome/setup.sh",
         f"{HIDE}; make deps",
     ]
 
@@ -165,8 +165,8 @@ async def _after_clone(driver: FakeSandboxDriver) -> tuple[str | None, list[str]
 async def test_setup_runs_in_the_cloned_folder_and_the_agent_is_told() -> None:
     driver = _Driver(seed_files={f"widgets/{SETUP_SCRIPT}": "make deps\n"})
     note, messages = await _after_clone(driver)
-    assert any("Running repository setup (.rocket/setup.sh)" in m for m in messages)
-    assert _setup_calls(driver) == [f"{HIDE}; sh .rocket/setup.sh"]
+    assert any("Running repository setup (.majordome/setup.sh)" in m for m in messages)
+    assert _setup_calls(driver) == [f"{HIDE}; sh .majordome/setup.sh"]
     assert note is not None and "completed" in note
 
 

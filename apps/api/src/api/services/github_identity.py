@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 GITHUB_API = "https://api.github.com"
 IDENTITY_TIMEOUT_SECONDS = 5.0
-DEFAULT_AUTHOR_NAME = "Rocket Developer"
+DEFAULT_AUTHOR_NAME = "Majordome Developer"
 
 
 def noreply_email(github_id: int | str, login: str) -> str:
@@ -59,7 +59,7 @@ def commit_identity(
     elif noreply := str(github.get("noreply_email") or "").strip():
         email, email_source = noreply, "github_noreply"
     else:
-        email, email_source = f"{user_id}@rocket-chat.internal", "default"
+        email, email_source = f"{user_id}@majordome.internal", "default"
     return CommitIdentity(name, email, name_source, email_source)
 
 
@@ -68,7 +68,7 @@ async def fetch_github_identity(token: str, api_url: str = GITHUB_API) -> dict[s
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Rocket-Chat",
+        "User-Agent": "Majordome",
     }
     try:
         async with httpx.AsyncClient(timeout=IDENTITY_TIMEOUT_SECONDS) as client:

@@ -33,8 +33,8 @@ def traced_exec[**P](
         with _tracer.start_as_current_span(
             "sandbox.exec",
             attributes={
-                "rocket.session_id": str(bound.arguments.get("session_id", "")),
-                "rocket.sandbox_driver": driver,
+                "majordome.session_id": str(bound.arguments.get("session_id", "")),
+                "majordome.sandbox_driver": driver,
             },
         ) as span:
             try:
@@ -43,7 +43,7 @@ def traced_exec[**P](
                 span.record_exception(err)
                 span.set_status(Status(StatusCode.ERROR, type(err).__name__))
                 raise
-            span.set_attribute("rocket.exit_code", result.exit_code)
+            span.set_attribute("majordome.exit_code", result.exit_code)
             return result
 
     return wrapper

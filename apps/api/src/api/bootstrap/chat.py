@@ -160,7 +160,7 @@ class _Callbacks:
             stored_answer=self.stored_answer,
             event_bus=self._core.event_bus,
             org_id=self.org_id,
-            web_base_url=os.getenv("ROCKET_PUBLIC_URL", ""),
+            web_base_url=os.getenv("MAJORDOME_PUBLIC_URL", ""),
         )
 
 
@@ -181,7 +181,9 @@ class ChatBridges:
 
 def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
     bridges = ChatBridges()
-    org_id = os.getenv("CHAT_BRIDGE_ORG_ID") or os.getenv("ROCKET_WEBHOOK_ORG_ID") or "default_org"
+    org_id = (
+        os.getenv("CHAT_BRIDGE_ORG_ID") or os.getenv("MAJORDOME_WEBHOOK_ORG_ID") or "default_org"
+    )
     callbacks = _Callbacks(core, org_id).bridge_callbacks()
     if (app_id := os.getenv("TEAMS_APP_ID")) and (password := os.getenv("TEAMS_APP_PASSWORD")):
         bridges.teams = ChatBridge(TeamsPlatform(app_id, password), callbacks)

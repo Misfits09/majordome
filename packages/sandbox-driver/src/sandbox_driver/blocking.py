@@ -24,7 +24,7 @@ _in_flight = 0
 
 
 def docker_thread_limit() -> int:
-    raw = os.getenv("ROCKET_DOCKER_THREADS", "").strip()
+    raw = os.getenv("MAJORDOME_DOCKER_THREADS", "").strip()
     return int(raw) if raw.isdigit() and int(raw) >= 1 else DEFAULT_DOCKER_THREADS
 
 

@@ -18,7 +18,7 @@ test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     try {
-      localStorage.setItem("rocket.composerHintsSeen", "1");
+      localStorage.setItem("majordome.composerHintsSeen", "1");
     } catch {
       // Storage blocked: nothing to mark.
     }

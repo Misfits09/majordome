@@ -508,10 +508,10 @@ async def _send_webhook(app: FastAPI, org_id: str, payload: dict[str, Any]) -> N
         content=body,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "RocketChat-Missions/1",
-            "X-Rocket-Event": "mission.result",
-            "X-Rocket-Timestamp": str(timestamp),
-            "X-Rocket-Signature": sign(_cipher.decrypt(str(sealed)), timestamp, body),
+            "User-Agent": "Majordome-Missions/1",
+            "X-Majordome-Event": "mission.result",
+            "X-Majordome-Timestamp": str(timestamp),
+            "X-Majordome-Signature": sign(_cipher.decrypt(str(sealed)), timestamp, body),
         },
         timeout_seconds=SEND_TIMEOUT_SECONDS,
     )

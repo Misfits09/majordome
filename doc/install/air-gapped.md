@@ -1,11 +1,11 @@
 ---
 title: "Self-Hosted Models & Air-Gapped Installs"
-description: "Run Rocket Chat with Ollama or vLLM and no outbound internet"
+description: "Run Majordome with Ollama or vLLM and no outbound internet"
 ---
 
 # Self-hosted models & air-gapped installs
 
-Rocket Chat needs a model, but not a *hosted* one. Any OpenAI-compatible server (vLLM, LM Studio, llama.cpp, a corporate gateway) and Ollama work through the same path as a cloud provider, and the whole platform can run with no route to the internet.
+Majordome needs a model, but not a *hosted* one. Any OpenAI-compatible server (vLLM, LM Studio, llama.cpp, a corporate gateway) and Ollama work through the same path as a cloud provider, and the whole platform can run with no route to the internet.
 
 ## 1. Point an organization at your model server
 
@@ -30,13 +30,13 @@ Set `global.airGapped: true` (Helm) or `LITELLM_LOCAL_MODEL_COST_MAP=True` (any 
 | :--- | :--- | :--- |
 | Container images | public registries | Mirror `backend`, `frontend`, the devbox image and your sandbox images to an internal registry; set `image.repository`, `sandbox.imagePullSecrets` (Secrets that exist in the sandbox namespace) and restrict `sandboxes.allowed_images` to the mirrored names |
 | `web_search` | DuckDuckGo HTML | `search.provider: searxng` pointing at an internal instance, or remove `web_search`/`web_fetch` from agents' tool allow list |
-| `web_fetch` | public hosts only | Add an egress proxy (`search.fetchProxy`) or `ROCKET_WEB_FETCH_ALLOW_PRIVATE=true` for internal documentation sites |
+| `web_fetch` | public hosts only | Add an egress proxy (`search.fetchProxy`) or `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE=true` for internal documentation sites |
 | GitHub | github.com | `GITHUB_API_URL` for GitHub Enterprise Server; repositories on another host are refused unless the host is configured |
 | Sandbox network | open | `governance.egress_allowlist` / `block_internal_subnets` (Kubernetes enforces per sandbox) - an air-gapped cluster usually allows only the internal package mirror |
 | Package installs | public indexes | Bake the toolchain into your sandbox image, or point pip/npm at an internal mirror through the image's configuration |
 | Identity | OIDC provider | Any OIDC provider you host (Keycloak); or the built-in password sign-in (`LOCAL_AUTH_ENABLED`) |
 | Cockpit assets | self-hosted | Fonts (`next/font`, downloaded at *build* time), the Monaco editor (`/monaco`, copied from the `monaco-editor` package at build) and the terminal stylesheet are served by the app; a Playwright test fails if the cockpit requests any third-party origin. Build the frontend image where the build can fetch the fonts, then run it anywhere |
-| Telemetry | none | Rocket Chat sends none. OpenTelemetry export is off unless `observability.otlpEndpoint` is set |
+| Telemetry | none | Majordome sends none. OpenTelemetry export is off unless `observability.otlpEndpoint` is set |
 
 ## 3. Verify it
 

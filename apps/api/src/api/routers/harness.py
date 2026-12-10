@@ -59,7 +59,7 @@ router = APIRouter(prefix="/v1", tags=["External harnesses"])
 
 HELLO_TIMEOUT_SECONDS = 15.0
 PRESENCE_EVERY_SECONDS = 30.0
-RUNNER_PACKAGE_DIR_ENV = "ROCKET_RUNNER_PACKAGE_DIR"
+RUNNER_PACKAGE_DIR_ENV = "MAJORDOME_RUNNER_PACKAGE_DIR"
 
 
 class HarnessModelView(BaseModel):
@@ -361,13 +361,13 @@ async def add_runner(body: CreateRunnerRequest, request: Request) -> RunnerCreat
     runner, token = await create_runner(_db(request), org_id, user_id, body.name)
     base = public_origin(request).rstrip("/")
     wheel = await anyio.to_thread.run_sync(_bundled_wheel)
-    package = f"{base}/v1/runners/package/{wheel.name}" if wheel else "rocket-runner"
+    package = f"{base}/v1/runners/package/{wheel.name}" if wheel else "majordome-runner"
     await _audit(request, org_id, user_id, f"added the runner {runner.name}")
     return RunnerCreated(
         runner=_runner_view(runner),
         token=token,
         install_command=f"uv tool install {package}",
-        connect_command=f"rocket-runner connect --url {base} --token {token}",
+        connect_command=f"majordome-runner connect --url {base} --token {token}",
     )
 
 
@@ -387,7 +387,7 @@ async def remove_runner(runner_id: str, request: Request) -> None:
 def _bundled_wheel() -> Path | None:
     """The runner wheel this deployment ships (built with the release), if any."""
     folder = Path(os.getenv(RUNNER_PACKAGE_DIR_ENV) or "/app/runner")
-    wheels = sorted(folder.glob("rocket_runner-*.whl")) if folder.is_dir() else []
+    wheels = sorted(folder.glob("majordome_runner-*.whl")) if folder.is_dir() else []
     return wheels[-1] if wheels else None
 
 

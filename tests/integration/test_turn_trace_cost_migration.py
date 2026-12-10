@@ -38,7 +38,7 @@ async def _alembic(url: str, *args: str) -> None:
 
 @pytest.fixture
 async def database_at_045() -> AsyncIterator[tuple[str, DatabaseSessionManager]]:
-    name = f"rocket_cost_{uuid.uuid4().hex[:8]}"
+    name = f"majordome_cost_{uuid.uuid4().hex[:8]}"
     base = make_url(ADMIN_URL)
     server = DatabaseSessionManager(base.set(database="postgres").render_as_string(False))
     assert server.engine is not None

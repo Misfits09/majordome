@@ -58,7 +58,7 @@ function notify(attention: Exclude<Attention, null>, title: string): void {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const body = attention === "needs-you" ? "A turn is waiting for your approval or answer." : "The turn finished.";
   try {
-    new Notification(attention === "needs-you" ? "Rocket Chat needs you" : "Rocket Chat is done", { body, tag: title });
+    new Notification(attention === "needs-you" ? "Majordome needs you" : "Majordome is done", { body, tag: title });
   } catch {
     // Some browsers only allow notifications from a service worker; the title still says it.
   }

@@ -39,12 +39,12 @@ function runnerChecks(spec: HarnessSpec, runners: Runner[]): Check[] {
     return [{
       id: "runner",
       state: "todo",
-      text: <>Your runner {runners.map((r) => r.name).join(", ")} is offline: run <code>rocket-runner connect</code> on your machine.{orSandbox}</>,
+      text: <>Your runner {runners.map((r) => r.name).join(", ")} is offline: run <code>majordome-runner connect</code> on your machine.{orSandbox}</>,
     }];
   }
   const checks: Check[] = [{ id: "runner", state: "ok", text: <>Your runner {online.name} is online.</> }];
   if (spec.kind === "claude_code" && spec.auth !== "api_key" && online.capabilities.claude_signed_in === false) {
-    checks.push({ id: "runner-login", state: "todo", text: <>Sign Claude in on your runner: <code>rocket-runner login claude</code> with the token from <code>claude setup-token</code>.</> });
+    checks.push({ id: "runner-login", state: "todo", text: <>Sign Claude in on your runner: <code>majordome-runner login claude</code> with the token from <code>claude setup-token</code>.</> });
   }
   return checks;
 }

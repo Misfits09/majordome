@@ -330,7 +330,7 @@ async def _token_reads_repo(token: str, repo: str, api_url: str) -> bool:
         async with httpx.AsyncClient(timeout=TOKEN_CHECK_TIMEOUT_SECONDS) as client:
             response = await client.get(
                 f"{api_url.rstrip('/')}/repos/{repo}",
-                headers={"Authorization": f"Bearer {token}", "User-Agent": "Rocket-Chat"},
+                headers={"Authorization": f"Bearer {token}", "User-Agent": "Majordome"},
             )
     except httpx.HTTPError:
         return True  # unknown is not a reason to drop the App token
@@ -440,17 +440,17 @@ _PUSH_GUARD_HOOK = (
     "exit 1\n"
 )
 _PUSH_GUARD_SETUP = (
-    'mkdir -p "$HOME/.rocket/hooks" && '
-    f'printf %b {shlex.quote(_PUSH_GUARD_HOOK)} > "$HOME/.rocket/hooks/pre-push" && '
-    'chmod +x "$HOME/.rocket/hooks/pre-push" && '
-    'git config --global core.hooksPath "$HOME/.rocket/hooks"'
+    'mkdir -p "$HOME/.majordome/hooks" && '
+    f'printf %b {shlex.quote(_PUSH_GUARD_HOOK)} > "$HOME/.majordome/hooks/pre-push" && '
+    'chmod +x "$HOME/.majordome/hooks/pre-push" && '
+    'git config --global core.hooksPath "$HOME/.majordome/hooks"'
 )
 
 
 # Earlier versions put the member's signing key in a memory-backed keyring in the sandbox for
 # the length of a turn. Signing now happens on the platform at publication; this removes what a
 # sandbox started by such a version may still hold.
-_LEGACY_SIGNING_HOME = "/dev/shm/rocket-gnupg"
+_LEGACY_SIGNING_HOME = "/dev/shm/majordome-gnupg"
 _LEGACY_SIGNING_CLEANUP = (
     f"rm -rf {_LEGACY_SIGNING_HOME}; git config --global --unset-all user.signingkey; "
     "git config --global --unset-all commit.gpgsign; "

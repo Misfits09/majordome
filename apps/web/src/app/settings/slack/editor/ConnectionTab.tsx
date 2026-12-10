@@ -100,7 +100,7 @@ export const ConnectionTab: React.FC<{ editor: BotEditorState }> = ({ editor }) 
   const { manifest, loading } = useManifest(bot?.id);
   return (
     <div className="space-y-5">
-      <Field label="Bot Display Name" hint="How this bot appears in Rocket Chat cockpit.">
+      <Field label="Bot Display Name" hint="How this bot appears in Majordome cockpit.">
         {(props) => (
           <Input {...props} data-testid="bot-name-input" value={form.name} onChange={(e) => patch({ name: e.target.value })} placeholder="e.g. Senior Backend Assistant" />
         )}

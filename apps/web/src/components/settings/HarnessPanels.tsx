@@ -228,7 +228,7 @@ export const RunnersPanel: React.FC = () => {
       {created && (
         <div data-testid="runner-created" className="space-y-2 rounded-lg border border-border/70 bg-surface-elevated p-3 text-xs">
           <p className="text-foreground">On your machine (the token is shown only now):</p>
-          {[created.install_command, "rocket-runner login claude", created.connect_command].map((line) => (
+          {[created.install_command, "majordome-runner login claude", created.connect_command].map((line) => (
             <div key={line} className="flex items-center gap-2">
               <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono">{line}</code>
               <button type="button" aria-label="Copy the command" onClick={() => void navigator.clipboard?.writeText(line)} className="rounded border border-border p-1">

@@ -125,9 +125,9 @@ class SlackAssistantSettings(BaseSettings):
     )
     slack_web_base_url: str = Field(
         default="",
-        validation_alias="ROCKET_PUBLIC_URL",
+        validation_alias="MAJORDOME_PUBLIC_URL",
         description=(
-            "Public address of the Rocket Chat web app; Slack threads link to their session "
+            "Public address of the Majordome web app; Slack threads link to their session "
             "there. An organization can override it with the `slack.web_base_url` setting."
         ),
     )
@@ -138,7 +138,7 @@ class SlackAssistantSettings(BaseSettings):
         validation_alias="SLACK_DM_POLICY",
         description=(
             "Who the agent may DM: 'none' (disabled), 'paired' (only Slack users linked to a "
-            "Rocket account), or 'all' (any member of the workspace). Default: paired."
+            "Majordome account), or 'all' (any member of the workspace). Default: paired."
         ),
     )
     slack_outbound_channels: str = Field(

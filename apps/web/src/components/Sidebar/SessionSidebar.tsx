@@ -12,7 +12,7 @@ import { useRouter } from "next/navigation";
 import { useMissionStore } from "../../lib/store";
 import { SessionData } from "../../types/mission";
 import type { SessionsView } from "../../lib/store/types";
-import { BrandLink } from "../RocketChatLogo";
+import { BrandLink } from "../MajordomeLogo";
 import { OrgSwitcher } from "../OrgSwitcher";
 import { ThemeToggle } from "../Theme/ThemeToggle";
 import { IconButton } from "../ui/IconButton";

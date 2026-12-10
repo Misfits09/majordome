@@ -16,7 +16,7 @@ from tests.turn_harness import run_turn
 
 @pytest.fixture
 def gateway(monkeypatch: pytest.MonkeyPatch) -> LiteLLMGateway:
-    monkeypatch.setenv("ROCKET_MODEL_MAX_RETRIES", "2")
+    monkeypatch.setenv("MAJORDOME_MODEL_MAX_RETRIES", "2")
     return LiteLLMGateway()
 
 

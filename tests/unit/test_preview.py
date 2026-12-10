@@ -146,7 +146,7 @@ class _AppDriver(FakeSandboxDriver):
         self.seen: list[dict[str, Any]] = []
 
     async def exec_command(self, session_id: str, command: str, *a: Any, **k: Any) -> ExecResult:
-        if command.startswith("rm -f /tmp/rocket-http"):
+        if command.startswith("rm -f /tmp/majordome-http"):
             return ExecResult(0, "", "", 1)
         if "curl" in command:
             return self._curl(command)

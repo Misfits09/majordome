@@ -22,7 +22,7 @@ async def api() -> AsyncClient:
 async def test_the_version_is_the_release_baked_into_the_image(
     api: AsyncClient, monkeypatch: pytest.MonkeyPatch, configured: str, shown: str
 ) -> None:
-    monkeypatch.setenv("ROCKET_VERSION", configured)
+    monkeypatch.setenv("MAJORDOME_VERSION", configured)
 
     response = await api.get("/v1/version", headers=MEMBER)
 
@@ -33,7 +33,7 @@ async def test_the_version_is_the_release_baked_into_the_image(
 async def test_a_build_without_a_release_number_is_dev(
     api: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("ROCKET_VERSION", raising=False)
+    monkeypatch.delenv("MAJORDOME_VERSION", raising=False)
 
     assert (await api.get("/v1/version", headers=MEMBER)).json() == {"version": "dev"}
 
@@ -41,6 +41,6 @@ async def test_a_build_without_a_release_number_is_dev(
 async def test_a_dev_image_reports_the_time_it_was_built(
     api: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ROCKET_VERSION", "dev-21102026-1036")
+    monkeypatch.setenv("MAJORDOME_VERSION", "dev-21102026-1036")
 
     assert (await api.get("/v1/version", headers=MEMBER)).json() == {"version": "dev-21102026-1036"}

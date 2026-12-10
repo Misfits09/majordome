@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Release and Version Management Devtool for Rocket Chat.
+Release and Version Management Devtool for Majordome.
 
 Supports the Keep a Changelog + Semantic Versioning pattern with targeted
 component breakdowns for GitHub Release notes, container descriptions, and Helm charts.
@@ -196,7 +196,7 @@ def update_file_versions(version: str) -> None:
     if CONFIGURATION_MD.exists():
         content = CONFIGURATION_MD.read_text(encoding="utf-8")
         content = re.sub(
-            r"(ghcr\.io/rocket-chat/sandbox(?:-polyglot|-browser)?:)[0-9A-Za-z.-]+",
+            r"(ghcr\.io/misfits09/majordome-sandbox(?:-polyglot|-browser)?:)[0-9A-Za-z.-]+",
             rf"\g<1>{version}",
             content,
         )
@@ -235,7 +235,7 @@ def update_file_versions(version: str) -> None:
     if OPS_INDEX_MD.exists():
         content = OPS_INDEX_MD.read_text(encoding="utf-8")
         content = re.sub(
-            r"(oci://ghcr\.io/rocket-chat/charts/rocket-chat:)[0-9A-Za-z.-]+",
+            r"(oci://ghcr\.io/misfits09/charts/majordome:)[0-9A-Za-z.-]+",
             rf"\g<1>{version}",
             content,
         )
@@ -348,7 +348,7 @@ def extract_version_notes(changelog_text: str, target_version: str) -> str:
 def build_release_body(version: str, notes: str) -> str:
     """Format release notes for GitHub Releases and GHCR image descriptions."""
     today = date.today().isoformat()
-    return f"""# Rocket Chat v{version} ({today})
+    return f"""# Majordome v{version} ({today})
 
 {notes}
 
@@ -358,17 +358,17 @@ def build_release_body(version: str, notes: str) -> str:
 
 * **Backend Image (Multi-Arch `linux/amd64`, `linux/arm64`)**:
   ```bash
-  docker pull ghcr.io/rocket-chat/backend:v{version}
+  docker pull ghcr.io/misfits09/majordome-backend:v{version}
   ```
 
 * **Frontend Web Cockpit (`linux/amd64`, `linux/arm64`)**:
   ```bash
-  docker pull ghcr.io/rocket-chat/frontend:v{version}
+  docker pull ghcr.io/misfits09/majordome-frontend:v{version}
   ```
 
 * **Kubernetes Helm Chart (OCI Registry)**:
   ```bash
-  helm install rocket-chat oci://ghcr.io/rocket-chat/charts/rocket-chat --version {version}
+  helm install majordome oci://ghcr.io/misfits09/charts/majordome --version {version}
   ```
 """
 
@@ -402,7 +402,7 @@ def cmd_prepare(
     notes_text = "\n".join(cleaned_notes).strip()
 
     if not notes_text:
-        notes_text = f"Automated release of Rocket Chat version v{version}."
+        notes_text = f"Automated release of Majordome version v{version}."
 
     # Build new version section
     new_version_section = f"## [{version}] - {today}\n\n{notes_text}\n"
@@ -421,7 +421,7 @@ def cmd_prepare(
     sync_lockfiles()
     regenerate_references()
 
-    print(f" Successfully prepared Rocket Chat version v{version}!")
+    print(f" Successfully prepared Majordome version v{version}!")
     print(f" Updated {CHANGELOG_PATH.name} (moved [Unreleased] -> [{version}] - {today})")
     print(f" Updated package manifests and documentation references to {version}")
     print(" Release notes are generated from the changelog by `release.py notes` in CI\n")
@@ -441,7 +441,7 @@ def cmd_prepare(
         print("  1. Review changes: git diff")
         print(f"  2. Commit release: git commit -am 'chore(release): prepare v{version}'")
         print(f"  3. Tag version:    git tag -a v{version} -m 'Release v{version}'")
-        print("  4. Push to origin: git push origin main --tags")
+        print("  4. Push to origin: git push origin master --tags")
 
 
 def create_release_pr(version: str, notes_text: str) -> None:
@@ -472,7 +472,7 @@ def create_release_pr(version: str, notes_text: str) -> None:
         "--body",
         pr_body,
         "--base",
-        "main",
+        "master",
         "--head",
         branch_name,
     ]
@@ -508,7 +508,7 @@ def cmd_notes(version_arg: str, output_path: str | None = None) -> None:
 
 def cmd_check() -> None:
     versions = get_current_versions()
-    print("Rocket Chat Manifest Versions:")
+    print("Majordome Manifest Versions:")
     for manifest, ver in versions.items():
         print(f"  - {manifest}: {ver}")
 
@@ -521,7 +521,7 @@ def cmd_check() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Rocket Chat Release & Version Management Devtool")
+    parser = argparse.ArgumentParser(description="Majordome Release & Version Management Devtool")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # prepare <version> [--skip-tests] [--create-pr]

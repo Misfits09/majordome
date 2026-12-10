@@ -6,7 +6,7 @@
   "channel_name": "builds",
   "user_id": "U1",
   "user_name": "alice",
-  "command": "/rocket",
+  "command": "/majordome",
   "text": "help",
   "api_app_id": "A1",
   "is_enterprise_install": "false",

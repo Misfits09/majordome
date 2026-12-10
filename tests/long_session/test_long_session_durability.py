@@ -30,9 +30,11 @@ async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
     # Pre-seed working memory files in sandbox
     session_id = f"session_{org}"
     await driver.write_file(
-        session_id, ".rocket/PLAN.md", "# Goal: Refactor auth service\n- [ ] Step 1\n- [ ] Step 2"
+        session_id,
+        ".majordome/PLAN.md",
+        "# Goal: Refactor auth service\n- [ ] Step 1\n- [ ] Step 2",
     )
-    await driver.write_file(session_id, ".rocket/PROGRESS.md", "Started initial discovery.")
+    await driver.write_file(session_id, ".majordome/PROGRESS.md", "Started initial discovery.")
 
     # Script multiple tool calls to push context tokens past Tier 3 threshold
     steps: list[tuple[str, ...]] = []
@@ -108,7 +110,7 @@ async def test_crash_recovery_rehydrates_from_latest_checkpoint_without_recompac
                 "6. Open Threads: None\n"
                 "7. Next Steps: Complete migration\n"
                 "Active Task Checklist State: [{'id': '1', 'status': 'completed'}]\n"
-                "Working Plan (.rocket/PLAN.md):\n# Refactor Plan"
+                "Working Plan (.majordome/PLAN.md):\n# Refactor Plan"
             ),
         ),
     ]
@@ -147,7 +149,7 @@ async def test_crash_recovery_rehydrates_from_latest_checkpoint_without_recompac
     # Prefix messages match compacted prefix (system messages filtered by without_engine_notes)
     assert rehydrated[0].role == "user"
     assert "Compacted 40 intermediate turns" in (rehydrated[1].content or "")
-    assert "Working Plan (.rocket/PLAN.md)" in (rehydrated[1].content or "")
+    assert "Working Plan (.majordome/PLAN.md)" in (rehydrated[1].content or "")
     # Messages after boundary are intact
     assert rehydrated[2].content == raw_messages[41].content
     assert rehydrated[-1].content == raw_messages[-1].content
@@ -170,7 +172,7 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
         store=store,
         driver=driver1,
         steps=[
-            ("call", "file_write", {"path": ".rocket/PLAN.md", "content": "# Project Plan"}),
+            ("call", "file_write", {"path": ".majordome/PLAN.md", "content": "# Project Plan"}),
             ("say", "Plan initialized."),
         ],
     )
@@ -178,7 +180,7 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
     # Simulate sandbox release/destruction: fresh driver without files
     driver2 = FakeSandboxDriver()
     with pytest.raises(SandboxFilesystemError):
-        await driver2.read_file(f"session_{org}", ".rocket/PLAN.md")
+        await driver2.read_file(f"session_{org}", ".majordome/PLAN.md")
 
     # Second turn with fresh driver restores PLAN.md from session metadata
     await run_turn(
@@ -191,5 +193,5 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
     )
 
     # Verify PLAN.md was restored in new sandbox workspace
-    restored = await driver2.read_file(f"session_{org}", ".rocket/PLAN.md")
+    restored = await driver2.read_file(f"session_{org}", ".majordome/PLAN.md")
     assert restored.strip() == "# Project Plan"

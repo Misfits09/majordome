@@ -47,13 +47,13 @@ async def test_the_report_is_readable_and_includes_what_went_wrong() -> None:
 
 
 async def test_a_screenshot_is_requested_and_reported() -> None:
-    driver = _Driver(_ok({**REPORT, "screenshot": "/workspace/.rocket/screenshots/shot-1.png"}))
+    driver = _Driver(_ok({**REPORT, "screenshot": "/workspace/.majordome/screenshots/shot-1.png"}))
     out = await browser.browser_inspect(driver, "s", "http://localhost:3000/", screenshot=True)
     assert (
         "--screenshot" in driver.commands[0]
-        and "mkdir -p /workspace/.rocket/screenshots" in driver.commands[0]
+        and "mkdir -p /workspace/.majordome/screenshots" in driver.commands[0]
     )
-    assert "Screenshot saved to /workspace/.rocket/screenshots/shot-1.png" in out
+    assert "Screenshot saved to /workspace/.majordome/screenshots/shot-1.png" in out
 
 
 @pytest.mark.parametrize(
@@ -82,7 +82,7 @@ async def test_the_wait_is_bounded() -> None:
 
 
 async def test_an_image_without_a_browser_says_how_to_get_one() -> None:
-    driver = _Driver(ExecResult(127, "", "sh: 1: rocket-browser: not found", 1))
+    driver = _Driver(ExecResult(127, "", "sh: 1: majordome-browser: not found", 1))
     out = await browser.browser_inspect(driver, "s", "http://localhost:3000/")
     assert out.startswith("Error:") and "Dockerfile.sandbox-browser" in out
 

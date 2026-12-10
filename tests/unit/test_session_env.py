@@ -66,7 +66,7 @@ def test_a_secret_left_blank_keeps_its_value_and_a_new_one_needs_a_value(
     assert refused.status_code == 422 and "OTHER_TOKEN" in refused.json()["detail"]
 
 
-@pytest.mark.parametrize("name", ["PATH", "GIT_ASKPASS", "ROCKET_X", "1BAD", "A-B"])
+@pytest.mark.parametrize("name", ["PATH", "GIT_ASKPASS", "MAJORDOME_X", "1BAD", "A-B"])
 def test_variables_the_platform_owns_or_bad_names_are_refused(
     client: TestClient, name: str
 ) -> None:

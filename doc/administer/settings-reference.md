@@ -24,11 +24,11 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | :-- | :-- | :-- | :-- | :-- |
 | `company_name` | Organization | str | empty | Organization name given to the agent as context. |
 | `starter_skills` | Organization | list | `['review-diff', 'write-tests', 'fix-ci-failure', 'write-pr-description', 'investigate-bug', 'upgrade-dependency']` | The shipped instruction skills members can use (review-diff, write-tests, fix-ci-failure, write-pr-description, investigate-bug, upgrade-dependency). Remove one to turn it off; a skill of the organization's with the same name replaces it. |
-| `repository_skills` | Organization | bool | `True` | Offer the skills a cloned repository brings (`.rocket/skills/<name>/SKILL.md`, and `.claude/skills/`) to the agent: their names and descriptions are listed when it clones the repository, and `execute_skill` reads them. |
+| `repository_skills` | Organization | bool | `True` | Offer the skills a cloned repository brings (`.majordome/skills/<name>/SKILL.md`, and `.claude/skills/`) to the agent: their names and descriptions are listed when it clones the repository, and `execute_skill` reads them. |
 | `session_privacy_default` | Organization | `private` / `shared_org` | `private` | Whether new sessions are private to their owner or shared with the organization. |
 | `public_session_links` | Organization | bool | `False` | Let members create read-only public links to a session's conversation (anyone with the link can read it; turning this off disables links already issued). |
 | `max_turns` | Organization (ceiling: may only be lowered); operator default `AGENT_MAX_TURNS` | min 0, max 500 | `100` | Maximum reasoning steps per turn (0: no limit, the turn runs until the agent answers, is cancelled or reaches a cost cap). It is the default for agents, and the ceiling for an agent that sets its own limit. |
-| `output_offload_threshold` | Organization | min 500, max 100000 | `6000` | Character threshold above which tool execution outputs are offloaded to /workspace/.rocket/outputs with head and tail preserved in context. |
+| `output_offload_threshold` | Organization | min 500, max 100000 | `6000` | Character threshold above which tool execution outputs are offloaded to /workspace/.majordome/outputs with head and tail preserved in context. |
 | `session_files_max_mb` | Organization | min 1, max 1024 | `64` | Megabytes of files kept with one session outside its sandbox (offloaded tool outputs, the scratch files of an agent without a sandbox). The oldest are evicted past it; one file is at most a sixteenth of it, up to 4 MB. |
 | `plan_critic` | Organization | bool | `False` | Before a person decides on a plan the agent proposes (exit_plan_mode), a 'reviewer' subagent reads it and its notes are shown on the plan card and given to the agent. Costs one subagent run per proposed plan. |
 | `sso_allowed_domains` | Organization | list | empty | E-mail domains allowed to sign in (enforced when sso_enforce_domain_match is on). |
@@ -38,7 +38,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
-| `default_model` | Organization | str | empty | Organization default model (below the agent and the user's choice). Empty uses the deployment's default (ROCKET_DEFAULT_MODEL), else the default model of the default provider: Anthropic's when its key is present, then OpenRouter, OpenAI, Gemini, DeepSeek. |
+| `default_model` | Organization | str | empty | Organization default model (below the agent and the user's choice). Empty uses the deployment's default (MAJORDOME_DEFAULT_MODEL), else the default model of the default provider: Anthropic's when its key is present, then OpenRouter, OpenAI, Gemini, DeepSeek. |
 | `default_provider` | Organization | `` / `anthropic` / `openrouter` / `openai` / `gemini` / `deepseek` | empty | Whose models are the defaults (default, fast, economy and frontier) when several providers have a key. Empty picks Anthropic first, then OpenRouter, OpenAI, Gemini and DeepSeek. An explicit default, fast, economy or frontier model still wins. |
 | `frontier_model` | Organization | str | empty | Model for the hardest work: agents set to the frontier tier (tier:frontier, such as the built-in Architect). Empty uses the frontier model of the turn model's provider (claude-opus-5-5 for Anthropic). |
 | `context_windows` | Organization | dict | `{}` | Context-window size in tokens per model name or pattern (e.g. \{"my-provider/*": 32000\}), for models whose size is not known to the platform; drives when long conversations are compacted. |
@@ -81,7 +81,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `use_devcontainer_image` | Organization | bool | `True` | When a cloned repository's .devcontainer/devcontainer.json names an image that the sandbox catalogue offers, run the session on it (the workspace is kept). Images the catalogue does not offer are never used. |
 | `workspace_snapshots_kept` | Organization | min 1, max 20 | `3` | How many workspace snapshots a session keeps; the oldest is deleted past it. |
 | `workspace_release_days` | Organization | min 0, max 365 | `7` | Days an idle session keeps its workspace volume (the repositories it cloned) after its sandbox stopped; then the volume is deleted and the next turn starts blank. 0 keeps it as long as the session exists. A sandbox type can set its own. |
-| `default_image` *(deprecated)* | Organization | str | `ghcr.io/rocket-chat/sandbox:0.14.1` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
+| `default_image` *(deprecated)* | Organization | str | `ghcr.io/misfits09/majordome-sandbox:0.15.0` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
 | `allowed_images` *(deprecated)* | Organization | list | empty | Legacy fnmatch patterns of extra images sessions may use. Literal images seed the sandbox catalogue; prefer adding entries to the catalogue, which also declares what each image can do. |
 | `cpu_limit` | Organization | min 0.1 | `2.0` | CPU cores per sandbox when its sandbox type sets none. |
 | `memory_limit` | Organization | str | `4Gi` | Memory limit per sandbox (e.g. 4Gi) when its sandbox type sets none. |
@@ -92,8 +92,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `max_running_sandboxes` | Organization | min 0, max 10000 | `0` | Most sandboxes the organization may have running at once; a new session waits for an idle sandbox to be hibernated instead of starting another. 0 means no limit. |
 | `max_background_processes` | Organization | min 1, max 50 | `5` | Most background processes (dev servers, watchers, long builds) one session may run at once; the agent is told to stop one before starting another. |
 | `process_keepalive_minutes` | Organization | min 0, max 10080 | `120` | How long a sandbox with a running background process is kept out of idle hibernation, renewed whenever the process is used or its tab is open. 0 hibernates it on the normal idle timer (which ends the process). |
-| `run_repo_setup` | Organization | bool | `True` | After the agent clones a repository into the workspace, run its setup once: .rocket/setup.sh, or the onCreateCommand / postCreateCommand of its .devcontainer/devcontainer.json. It runs in the sandbox as the sandbox user with git credentials removed from its environment. |
-| `require_non_root` | Organization | bool | `False` | Run sandbox processes as an unprivileged user (uid 1000) with all Linux capabilities dropped. The image must support it (the Rocket Chat devbox does). |
+| `run_repo_setup` | Organization | bool | `True` | After the agent clones a repository into the workspace, run its setup once: .majordome/setup.sh, or the onCreateCommand / postCreateCommand of its .devcontainer/devcontainer.json. It runs in the sandbox as the sandbox user with git credentials removed from its environment. |
+| `require_non_root` | Organization | bool | `False` | Run sandbox processes as an unprivileged user (uid 1000) with all Linux capabilities dropped. The image must support it (the Majordome devbox does). |
 
 ## Git & GitHub (`github`)
 
@@ -101,8 +101,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | :-- | :-- | :-- | :-- | :-- |
 | `publish_as` | Org default, member override | `member` / `bot` | `member` | Who publishes the agent's work: member = pull requests opened with the member's linked GitHub account (the commits credit them as co-author), bot = the GitHub App opens them. Choosing bot needs the publish_as_bot capability. |
 | `signing` | Organization | `github` / `member_gpg` / `none` | `github` | github: commits are created through GitHub's API so GitHub signs them (verified, made by the GitHub App); member_gpg: a member who imported a GPG key commits as themselves, signed with it, and everyone else gets github; none: unsigned. |
-| `bot_author_name` | Organization; operator default `GIT_BOT_NAME` | str | `RocketChat Bot` | Name of the bot identity used for bot commits. |
-| `bot_author_email` | Organization; operator default `GIT_BOT_EMAIL` | str | `bot@rocketchat.internal` | E-mail of the bot identity used for bot commits. |
+| `bot_author_name` | Organization; operator default `GIT_BOT_NAME` | str | `Majordome Bot` | Name of the bot identity used for bot commits. |
+| `bot_author_email` | Organization; operator default `GIT_BOT_EMAIL` | str | `bot@majordome.internal` | E-mail of the bot identity used for bot commits. |
 | `default_branch` | Organization; operator default `GIT_DEFAULT_BRANCH` | str | `main` | Base branch for pull requests when a repository's own default branch is not known (each cloned repository's own default branch is used first). |
 | `app_token_permissions` | Organization; operator default `GITHUB_APP_DEFAULT_PERMISSIONS` | dict | `{'contents': 'read', 'pull_requests': 'read', 'checks': 'read', 'actions': 'read', 'statuses': 'read', 'issues': 'read'}` | Permissions requested for the GitHub App token the sandbox receives. Always lowered to read: add reads such as actions, checks or statuses to let the agent follow CI; writing goes through git_push with a token that never enters the sandbox. |
 | `app_token_target_repositories` | Organization | str | `all` | Repositories the GitHub App acts on for the agent, reading and changing: "all" or a comma-separated list of owner/name. Elsewhere the member's linked account is used. A bare name (deprecated) matches that repository under every owner. |
@@ -120,10 +120,10 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
 | `allowed_channel_types` | Org default, Slack bot override | list | `['public', 'private', 'im', 'mpim']` | Slack conversation types the assistant answers in. |
-| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Rocket account by their verified e-mail automatically. |
+| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Majordome account by their verified e-mail automatically. |
 | `dm_policy` | Org default, Slack bot override | `none` / `paired` / `all` | `paired` | Who the agent may direct-message. |
 | `outbound_channels` | Org default, Slack bot override | list | empty | Channel ids the agent may post or react in; `*` allows every channel the bot was invited to (never direct messages); empty limits it to the conversation it was invoked from. |
-| `web_base_url` | Organization | str | empty | Public address of the Rocket Chat web app (for example https://rocket.example.com); every Slack thread links to its session there. Empty falls back to ROCKET_PUBLIC_URL. |
+| `web_base_url` | Organization | str | empty | Public address of the Majordome web app (for example https://majordome.example.com); every Slack thread links to its session there. Empty falls back to MAJORDOME_PUBLIC_URL. |
 | `restrict_linked_members` | Organization | bool | `False` | Also block the deployment's restricted tools (by default `git_push`, `git_open_pr` and `git_revert`) for members who linked their Slack account, in their DMs and private requests. Off, those requests run with the member's own access, as in the web app; shared channel threads and unlinked users are always restricted. |
 | `live_progress` | Org default, Slack bot override | bool | `True` | Stream each tool call into the reply as a step while a turn runs, then write the answer into the same message; off, the answer is posted when the turn ends. |
 | `long_output_to_file` | Org default, Slack bot override | bool | `True` | Attach long answers and large diffs as Slack files instead of splitting them into many messages. |
@@ -189,7 +189,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `full_name` | Member | str | empty | Display name; the commit author name when no GitHub account is linked and no git name is set (a linked account's username is used otherwise). |
 | `git_author_name` | Member | str | empty | Commit author name; empty uses the linked GitHub account's username. |
 | `git_author_email` | Member | str | empty | Commit author e-mail; empty uses the linked GitHub account's primary e-mail, then its noreply address. |
-| `git_branch_prefix` | Org default, member override | str | `rocket/` | Prefix the agent uses for the branches it creates. |
+| `git_branch_prefix` | Org default, member override | str | `majordome/` | Prefix the agent uses for the branches it creates. |
 | `preferred_model` | Org default, member override | str | empty | Preferred model (below the agent, above the organization default); empty uses the organization default. |
 | `suggest_next_questions` | Org default, member override | bool | `True` | Suggest a probable next prompt after each turn. |
 | `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn ends, or waits for an approval or an answer, while its tab is in the background. The browser asks for permission once. |

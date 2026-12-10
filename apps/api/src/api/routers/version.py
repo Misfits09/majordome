@@ -21,9 +21,9 @@ class VersionInfo(BaseModel):
 
 
 def running_version() -> str:
-    # Only the image workflows set ROCKET_VERSION: the manifests carry the last release number
+    # Only the image workflows set MAJORDOME_VERSION: the manifests carry the last release number
     # on every commit after it, so reading them would label unreleased builds as released.
-    return os.getenv("ROCKET_VERSION", "").strip().removeprefix("v") or DEV_VERSION
+    return os.getenv("MAJORDOME_VERSION", "").strip().removeprefix("v") or DEV_VERSION
 
 
 @router.get("/version", response_model=VersionInfo)

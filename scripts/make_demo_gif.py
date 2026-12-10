@@ -81,7 +81,7 @@ def main() -> int:
         moment = start + tick / FPS
         index = max(0, bisect.bisect_right(stamps, moment) - 1)
         at = bisect.bisect_right(mark_times, moment) - 1
-        caption = marks[at]["caption"] if at >= 0 else "Rocket Chat"
+        caption = marks[at]["caption"] if at >= 0 else "Majordome"
         key = (index, caption)
         if key != previous_key:
             cache = _captioned(Image.open(files[index]), caption, font)

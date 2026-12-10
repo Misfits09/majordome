@@ -103,7 +103,7 @@ def test_proposing_a_change_opens_a_pull_request_as_the_member(
     proposed = repo.proposals[0]
     assert (proposed.user_id, proposed.base, proposed.path) == ("root", "main", "logs/SKILL.md")
     assert proposed.title == "Clarify the log steps"
-    assert proposed.branch.startswith("rocket/skill-logs-")
+    assert proposed.branch.startswith("majordome/skill-logs-")
     assert (
         proposed.content.endswith("\nNew steps.\n")
         and "# Owned by the data team" in proposed.content

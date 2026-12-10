@@ -34,7 +34,7 @@ IP_ATTEMPTS_PER_MINUTE = 20
 
 _hasher = PasswordHasher()
 # Verified when the e-mail is unknown, so "no such user" costs the same as "wrong password".
-_DUMMY_HASH = _hasher.hash("rocket-chat-timing-equalizer")
+_DUMMY_HASH = _hasher.hash("majordome-timing-equalizer")
 _TRUTHY = ("true", "1", "yes")
 
 

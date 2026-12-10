@@ -98,7 +98,7 @@ class CodexAdapter(CliAdapter):
     async def begin(self) -> None:
         await self._request(
             "initialize",
-            {"clientInfo": {"name": "rocket-chat", "title": "Rocket Chat", "version": "1"}},
+            {"clientInfo": {"name": "majordome", "title": "Majordome", "version": "1"}},
         )
 
     # -- turns ------------------------------------------------------------------------------

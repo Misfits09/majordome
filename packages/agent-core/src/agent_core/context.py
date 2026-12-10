@@ -203,7 +203,7 @@ class ExecutionContext:
     turn_spend: TurnSpend = field(default_factory=TurnSpend)
     # Set on a subagent's own context: which child it is.
     subagent: SubagentFrame | None = None
-    # Roles a repository defines in ``.rocket/agents/*.md``, found when it was cloned.
+    # Roles a repository defines in ``.majordome/agents/*.md``, found when it was cloned.
     repository_subagents: dict[str, SubagentConfig] = field(default_factory=dict)
 
 
@@ -521,9 +521,9 @@ class ContextManager:
         if plan:
             parts.append(f"Active Task Checklist State: {plan}")
         if working_plan:
-            parts.append(f"Working Plan (.rocket/PLAN.md):\n{working_plan}")
+            parts.append(f"Working Plan (.majordome/PLAN.md):\n{working_plan}")
         if progress_md:
-            parts.append(f"Working Progress (.rocket/PROGRESS.md):\n{progress_md}")
+            parts.append(f"Working Progress (.majordome/PROGRESS.md):\n{progress_md}")
         steering = [
             m.content.strip()
             for m in middle
@@ -702,7 +702,7 @@ class ContextManager:
 # Tool-call arguments longer than this (a whole file, a patch, an artifact) are replaced in
 # older steps; the file or artifact itself is where the content lives.
 ARGUMENT_PRUNE_CHARS = 1_500
-_OFFLOAD_PATH = re.compile(r"Full output saved to (/workspace/\.rocket/outputs/\S+?\.txt)")
+_OFFLOAD_PATH = re.compile(r"Full output saved to (/workspace/\.majordome/outputs/\S+?\.txt)")
 
 
 def _tool_names(messages: Sequence[ChatMessage]) -> dict[str, str]:

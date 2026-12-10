@@ -1,6 +1,6 @@
 "use client";
 
-import { launchRocket } from "./LaunchRocket";
+import { launchAnimation } from "./LaunchAnimation";
 import { HarnessTag } from "./HarnessIcon";
 import { useShallow } from "zustand/react/shallow";
 import React, { useState, useRef, useEffect } from "react";
@@ -289,7 +289,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
       const hasUserMessages = flightLog.some((e) => e.role === "USER");
       if (!hasUserMessages) {
         const run = document.querySelector('[data-testid="ignite-button"]')?.getBoundingClientRect();
-        if (run) launchRocket({ x: run.left + run.width / 2, y: run.top + run.height / 2 });
+        if (run) launchAnimation({ x: run.left + run.width / 2, y: run.top + run.height / 2 });
       }
 
       // Trigger thrust pulse on send button

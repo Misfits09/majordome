@@ -13,7 +13,7 @@ from api.routers import auth as auth_module
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ORIGIN = "https://rocket.example"
+ORIGIN = "https://majordome.example"
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -135,7 +135,7 @@ def test_github_without_a_public_email_gets_a_stable_internal_identity(
 
     session = verify_session_token(client.cookies[SESSION_COOKIE_NAME])
     assert session is not None
-    assert session.user_id == "usr_gh_7" and session.email == "usr_gh_7@rocket.internal"
+    assert session.user_id == "usr_gh_7" and session.email == "usr_gh_7@majordome.internal"
 
 
 def _signed_in(client: TestClient) -> None:

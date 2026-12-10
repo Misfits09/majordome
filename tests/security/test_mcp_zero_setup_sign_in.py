@@ -16,7 +16,7 @@ from api.turns.prompt import _mcp_sign_in_note
 from fastapi.testclient import TestClient
 
 ME = {"X-Tenant-Org-Id": "test_org", "X-Tenant-User-Id": "member_user", "X-User-Role": "developer"}
-PUBLIC = "https://rocket.example.test"
+PUBLIC = "https://majordome.example.test"
 SERVER = "https://kb.example.test/mcp"
 
 
@@ -54,7 +54,7 @@ def setup(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     async def probe(**_: Any) -> tuple[str, list[Any], str | None]:
         return "connected", [], None
 
-    monkeypatch.setenv("ROCKET_PUBLIC_URL", PUBLIC)
+    monkeypatch.setenv("MAJORDOME_PUBLIC_URL", PUBLIC)
     monkeypatch.setattr(mcp_engine, "resolve_public_target", public)
     monkeypatch.setattr(mcp_engine, "_post_token_request", token_endpoint)
     monkeypatch.setattr(mcp_oauth_setup, "discover", discover)

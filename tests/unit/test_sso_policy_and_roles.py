@@ -9,14 +9,14 @@ from api.auth.sso_policy import domain_permitted, map_org
 
 
 def test_single_org_mode_is_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ROCKET_SSO_ORG_MODE", raising=False)
-    monkeypatch.delenv("ROCKET_DEFAULT_ORG_ID", raising=False)
+    monkeypatch.delenv("MAJORDOME_SSO_ORG_MODE", raising=False)
+    monkeypatch.delenv("MAJORDOME_DEFAULT_ORG_ID", raising=False)
     assert map_org("a@acme.io") == "default_org"
     assert map_org("a@gmail.com") == "default_org"
 
 
 def test_domain_mode_never_groups_public_mail_domains(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ROCKET_SSO_ORG_MODE", "domain")
+    monkeypatch.setenv("MAJORDOME_SSO_ORG_MODE", "domain")
     assert map_org("a@acme.io") == "acme_io"
     assert map_org("a@gmail.com") == "default_org"
 

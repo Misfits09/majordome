@@ -1,20 +1,20 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-frontend
+  name: {{ include "majordome.fullname" . }}-frontend
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: frontend
 spec:
   replicas: {{ .Values.frontend.replicas | default 2 }}
   selector:
     matchLabels:
-      {{- include "rocket-chat.frontendSelectorLabels" . | nindent 6 }}
+      {{- include "majordome.frontendSelectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "rocket-chat.frontendSelectorLabels" . | nindent 8 }}
+        {{- include "majordome.frontendSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: frontend
     spec:
       containers:
@@ -82,7 +82,7 @@ spec:
             {{- end }}
           envFrom:
             - configMapRef:
-                name: {{ include "rocket-chat.fullname" . }}-config
+                name: {{ include "majordome.fullname" . }}-config
           startupProbe:
             httpGet:
               path: {{ .Values.frontend.probes.startup.path | default "/" }}

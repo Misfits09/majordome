@@ -4,7 +4,7 @@ A member creates a token while signed in and sends it as ``Authorization: Bearer
 (or ``?token=`` on a WebSocket). The token acts as that member, with the role the member holds
 when it is used, until it expires or is revoked.
 
-An administrator can also create a *guest* token, for a client that has no Rocket account, as
+An administrator can also create a *guest* token, for a client that has no Majordome account, as
 Slack users who never linked theirs. It acts as its own guest member (``apitoken:<token id>``),
 which cannot sign in and owns the sessions the token starts. A guest token can only hold
 conversations: create and read its sessions, run turns, answer questions and approvals.

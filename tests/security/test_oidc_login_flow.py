@@ -14,7 +14,7 @@ from fake_oidc_provider import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeProvider
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-ORIGIN = "https://rocket.example"
+ORIGIN = "https://majordome.example"
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def test_login_redirects_to_the_discovered_provider_with_signed_state(
     )
     state = oauth_state.verify(query["state"][0])
     assert state["provider"] == "oidc" and state["return_to"] == "/projects"
-    cookie = oauth_state.verify(client.cookies["rocket_oauth_state"])
+    cookie = oauth_state.verify(client.cookies["majordome_oauth_state"])
     assert cookie["state"] == query["state"][0]
     assert "cv" in cookie and cookie["nonce"] == query["nonce"][0]
     assert cookie["cv"] not in res.headers["location"]
@@ -92,7 +92,7 @@ def test_a_forged_state_parameter_is_refused(client: TestClient, idp: FakeProvid
     client.get("/api/auth/oidc/login")
     forged = oauth_state.sign({"provider": "oidc", "link_only": True, "user_id": "victim"})
     # Re-sign the browser cookie so only the *state* differs from what login issued.
-    client.cookies.set("rocket_oauth_state", oauth_state.sign({"state": forged}))
+    client.cookies.set("majordome_oauth_state", oauth_state.sign({"state": forged}))
 
     done = client.get("/api/auth/oidc/callback", params={"code": "c", "state": forged + "x"})
 

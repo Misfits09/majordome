@@ -1,6 +1,6 @@
 # Production Kubernetes Helm Chart
 
-Rocket Chat provides an official production Helm chart in `deploy/helm/platform/` for cloud enterprise Kubernetes deployments.
+Majordome provides an official production Helm chart in `deploy/helm/platform/` for cloud enterprise Kubernetes deployments.
 
 ---
 
@@ -44,11 +44,11 @@ Create a production values file (e.g. `prod-values.yaml`):
 
 ```yaml
 global:
-  domain: "rocket.internal.company.com"
+  domain: "majordome.internal.company.com"
 
 backend:
   database:
-    url: "postgresql+asyncpg://rocket_app:StrongPass@pg-cluster.internal:5432/rocket_chat"
+    url: "postgresql+asyncpg://majordome_app:StrongPass@pg-cluster.internal:5432/majordome"
   encryption:
     masterKey: "0123456789abcdef0123456789abcdef"
   slack:
@@ -65,17 +65,17 @@ sandbox:
 ### Step 2: Install via Helm (Local Chart or OCI Registry)
 From local repository checkout:
 ```bash
-helm install rocket-chat deploy/helm/platform \
-  --namespace rocket-chat \
+helm install majordome deploy/helm/platform \
+  --namespace majordome \
   --create-namespace \
   -f prod-values.yaml
 ```
 
 Or install directly from the public GitHub OCI Container Registry:
 ```bash
-helm install rocket-chat oci://ghcr.io/rocket-chat/charts/rocket-chat \
-  --version 0.14.1 \
-  --namespace rocket-chat \
+helm install majordome oci://ghcr.io/misfits09/charts/majordome \
+  --version 0.15.0 \
+  --namespace majordome \
   --create-namespace \
   -f prod-values.yaml
 ```
@@ -84,9 +84,9 @@ helm install rocket-chat oci://ghcr.io/rocket-chat/charts/rocket-chat \
 
 ## 3. External Kubernetes Secrets & Production Hardening
 
-In production environments, credentials should not be stored in plaintext inside `values.yaml`. Rocket Chat natively supports referencing existing Kubernetes Secrets (e.g. provisioned via **External Secrets Operator**, **Sealed Secrets**, **Vault CSI Provider**, or **AWS/GCP Secrets Manager**).
+In production environments, credentials should not be stored in plaintext inside `values.yaml`. Majordome natively supports referencing existing Kubernetes Secrets (e.g. provisioned via **External Secrets Operator**, **Sealed Secrets**, **Vault CSI Provider**, or **AWS/GCP Secrets Manager**).
 
-When an `existingSecret` is configured, Rocket Chat bypasses internal Secret creation and mounts credentials directly into the backend Pod using Kubernetes `secretKeyRef`.
+When an `existingSecret` is configured, Majordome bypasses internal Secret creation and mounts credentials directly into the backend Pod using Kubernetes `secretKeyRef`.
 
 ### Database Credentials
 ```yaml
@@ -178,11 +178,11 @@ github:
 Slack tokens are not deployment values: each Slack bot's tokens are pasted in **Settings → Slack** and stored encrypted with the master key. The chart's former `backend.slack.botToken`, `appToken` and `existingSecret*` values were removed in 0.3.1.
 
 ### Authentication & Single Sign-On (NextAuth, Google & OIDC)
-Rocket Chat supports NextAuth, Google Workspace, GitHub OAuth, and OIDC JWT validation out of the box. You can configure identity providers via Helm values:
+Majordome supports NextAuth, Google Workspace, GitHub OAuth, and OIDC JWT validation out of the box. You can configure identity providers via Helm values:
 ```yaml
 auth:
   enabled: true
-  nextauthUrl: "https://rocket.company.com" # Optional: defaults to https://{{ .Values.global.domain }} if TLS enabled, else http://
+  nextauthUrl: "https://majordome.company.com" # Optional: defaults to https://{{ .Values.global.domain }} if TLS enabled, else http://
   # Initial administrator bootstrapping:
   initialAdminEmail: "admin@company.com" # First-time setup administrator email
   adminEmails: "lead@company.com, ops@company.com" # Comma-separated list of additional administrators
@@ -194,7 +194,7 @@ auth:
   oidc:
     issuer: "https://auth.company.com"
     jwksUrl: "https://auth.company.com/.well-known/jwks.json"
-    audience: "rocket-chat"
+    audience: "majordome"
     clientId: "my-oidc-client-id"
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"
@@ -293,12 +293,12 @@ Operational environment variables (rendered into the ConfigMap and consumed by t
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `ROCKET_GLOBAL_CONCURRENCY_LIMIT` | `16` | Process-wide concurrent-turn ceiling |
-| `ROCKET_SESSION_LOCK_CAPACITY` | `256` | Bound on the bounded per-session single-writer lock registry |
-| `ROCKET_DB_PING_TIMEOUT_SECONDS` | `2` | Deadline for the `/v1/ready` PostgreSQL ping |
-| `ROCKET_TOOL_MAX_CONCURRENCY` | `8` | Concurrent tool calls per session |
-| `ROCKET_TOOL_PROCESS_CONCURRENCY` | `64` | Concurrent tool calls per API process (all sessions) |
-| `ROCKET_TOOL_TIMEOUT_SECONDS` | `600` | Per-tool working-time budget (waits for a person excluded) |
+| `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` | `16` | Process-wide concurrent-turn ceiling |
+| `MAJORDOME_SESSION_LOCK_CAPACITY` | `256` | Bound on the bounded per-session single-writer lock registry |
+| `MAJORDOME_DB_PING_TIMEOUT_SECONDS` | `2` | Deadline for the `/v1/ready` PostgreSQL ping |
+| `MAJORDOME_TOOL_MAX_CONCURRENCY` | `8` | Concurrent tool calls per session |
+| `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | `64` | Concurrent tool calls per API process (all sessions) |
+| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | `600` | Per-tool working-time budget (waits for a person excluded) |
 
 ---
 
@@ -306,7 +306,7 @@ Operational environment variables (rendered into the ConfigMap and consumed by t
 
 1. **Direct Ingress Routing:** Ingress routes `/api` and `/v1` directly to backend service port 8000, and WebSocket `/ws` with upgraded connection headers, while all frontend UI routes target Next.js.
 2. **Slack Socket Mode:** The Helm chart creates zero Ingress rules or public ports for Slack. Slack Bolt connects outbound via WebSockets.
-3. **Dedicated Sandbox Namespace:** Sandboxes live in `agent-sandboxes`, completely isolated from the control plane namespace (`rocket-chat`).
+3. **Dedicated Sandbox Namespace:** Sandboxes live in `agent-sandboxes`, completely isolated from the control plane namespace (`majordome`).
 4. **Fine-Grained RBAC:** The backend `ServiceAccount` possesses RBAC permissions to create, delete, and exec pods strictly within `agent-sandboxes`. It has zero permissions in any other namespace. The role was audited against the verbs the driver actually calls: pods (`get`, `list`, `create`, `delete`, `patch`), persistent volume claims (`get`, `list`, `create`, `delete`), per-sandbox NetworkPolicies (`get`, `create`, `update`, `delete`) and `pods/exec`; there is no `watch` and no access to secrets or other kinds. The chart was installed on a throwaway k3d cluster to check the contract: migrations reach head, the backend becomes Ready with the database connected, unauthenticated calls return 401, and a sandbox lifecycle (create, exec, file I/O, PTY, restricted egress, destroy) runs under exactly this role. Sandbox isolation relies on non-root, dropped capabilities, seccomp and the NetworkPolicy; a read-only root filesystem is not applied because agents install toolchains, and the per-container process limit is the kubelet's `podPidsLimit`, which your cluster should set (Docker sandboxes set it per container). Allowlisted host names are resolved to addresses when the sandbox starts. Beyond the namespace-wide `ResourceQuota`, `sandboxes.max_running_sandboxes` caps one organization so it cannot use up the shared capacity.
 5. **No ServiceAccount Mounts in Sandboxes:** All sandbox Pods run with `automountServiceAccountToken: false` to guarantee untrusted code executed in `/workspace` cannot authenticate to Kubernetes APIs.
 6. **Container Privilege Hardening & Capability Dropping:** Sandbox containers enforce `allowPrivilegeEscalation: false`, drop dangerous capabilities (`NET_RAW`, `SYS_ADMIN`, `SYS_PTRACE`, `DAC_READ_SEARCH`), and enforce Seccomp profile `RuntimeDefault`.
@@ -322,7 +322,7 @@ Command (stdio) MCP servers run in a dedicated pod, started per turn and stopped
 | Value | Default | Meaning |
 | :--- | :--- | :--- |
 | `mcpRunner.enabled` | `true` | Deploy the runner and point the backend at it (`MCP_RUNNER_URL`, `MCP_RUNNER_TOKEN`) |
-| `mcpRunner.image.repository` / `.tag` | `ghcr.io/rocket-chat/mcp-runner` / chart version | Runner image; mirror it for private or air-gapped clusters |
+| `mcpRunner.image.repository` / `.tag` | `ghcr.io/misfits09/majordome-mcp-runner` / chart version | Runner image; mirror it for private or air-gapped clusters |
 | `mcpRunner.token` | `""` | Shared secret; empty generates one and keeps it across upgrades (needs permission to read Secrets at render time, as Helm normally has) |
 | `mcpRunner.existingSecret` / `.existingSecretKey` | `""` / `MCP_RUNNER_TOKEN` | Use a Secret you manage instead |
 | `mcpRunner.maxProcesses` / `.maxProcessesPerOrg` | `32` / `8` | Servers running at once, in total and for one organization |
@@ -341,7 +341,7 @@ The runner holds only the secret it shares with the backend: no database credent
 | :--- | :--- | :--- |
 | `backend.logFormat` | `console` | `json` emits one correlated JSON object per line (`request_id`, `org_id`, `user_id`, `session_id`, `trace_id`) |
 | `observability.otlpEndpoint` | `""` | OTLP/HTTP collector URL; empty disables tracing |
-| `observability.serviceName` | `rocket-chat-api` | `service.name` resource attribute |
+| `observability.serviceName` | `majordome-api` | `service.name` resource attribute |
 
 ## Agent web access values
 
@@ -351,13 +351,13 @@ The runner holds only the secret it shares with the backend: no database credent
 | `search.searxngUrl` | `""` | Your SearXNG base URL (enable its `json` format) |
 | `search.braveApiKey` | `""` | Brave Search API key (stored in the chart secret) |
 | `search.fetchProxy` | `""` | Egress proxy for `web_fetch` (hops are still vetted) |
-| `backend.env.ROCKET_KB_MAX_DOCUMENT_CHARS` | `2000000` | Largest knowledge-base document |
-| `backend.env.ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT` | `2000` | Most chunks one document may produce |
+| `backend.env.MAJORDOME_KB_MAX_DOCUMENT_CHARS` | `2000000` | Largest knowledge-base document |
+| `backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | `2000` | Most chunks one document may produce |
 | `global.airGapped` | `false` | Sets `LITELLM_LOCAL_MODEL_COST_MAP` so nothing is fetched from the internet at startup (see [air-gapped installs](/install/air-gapped)) |
-| `sandbox.defaultImage` | `""` | Image new sandboxes start from (sets `ROCKET_DEFAULT_SANDBOX_IMAGE`); empty uses the published devbox `ghcr.io/rocket-chat/sandbox:latest` with git, Python, Node, uv, gh and ripgrep. Point it at a mirror for private or air-gapped clusters |
+| `sandbox.defaultImage` | `""` | Image new sandboxes start from (sets `MAJORDOME_DEFAULT_SANDBOX_IMAGE`); empty uses the published devbox `ghcr.io/misfits09/majordome-sandbox:latest` with git, Python, Node, uv, gh and ripgrep. Point it at a mirror for private or air-gapped clusters |
 | `sandbox.imagePullSecrets` | `[]` | Image-pull Secrets (in the sandbox namespace) for a private registry |
 
 
 ## Public URL
 
-The backend receives `ROCKET_PUBLIC_URL`, derived the same way as the web app's `NEXTAUTH_URL` (`auth.nextauthUrl`, else `https://<global.domain>` when ingress TLS is on, else `http://<global.domain>`). Slack uses it for the "Open in Rocket Chat" link on every thread; an organization can override it with the `slack.web_base_url` setting.
+The backend receives `MAJORDOME_PUBLIC_URL`, derived the same way as the web app's `NEXTAUTH_URL` (`auth.nextauthUrl`, else `https://<global.domain>` when ingress TLS is on, else `http://<global.domain>`). Slack uses it for the "Open in Majordome" link on every thread; an organization can override it with the `slack.web_base_url` setting.

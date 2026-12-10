@@ -3,7 +3,7 @@
 Each entry is an image with a name, a description and capability tags. Sessions pick an entry;
 the entry's capabilities decide which optional tools the agent has (``browser`` enables
 ``browser_inspect``). The catalogue is seeded once per organization from the deployment's
-default image (``ROCKET_DEFAULT_SANDBOX_IMAGE``) and any ``sandboxes.default_image`` /
+default image (``MAJORDOME_DEFAULT_SANDBOX_IMAGE``) and any ``sandboxes.default_image`` /
 ``allowed_images`` the organization had already set, so existing installs keep working.
 """
 
@@ -40,7 +40,7 @@ CAPABILITIES: dict[str, str] = {
     "browser": (
         "Headless browser: lets the agent open a page it built and read its text, console "
         "errors and a screenshot (browser_inspect). The image must include Chromium and "
-        "Playwright, for example the rocket-chat-sandbox-browser variant."
+        "Playwright, for example the majordome-sandbox-browser variant."
     ),
 }
 MAX_ENTRIES_PER_ORG = 50

@@ -3,7 +3,7 @@
 ``SessionEvent.payload`` is a plain dict on the wire, which is easy to drift: a publisher adds a
 key, a client reads another. These ``TypedDict`` definitions are the reviewed shape of each
 event type. The in-process event bus validates every published event against them when
-``ROCKET_VALIDATE_EVENTS=1`` (the test suite sets it), so a payload change fails the tests
+``MAJORDOME_VALIDATE_EVENTS=1`` (the test suite sets it), so a payload change fails the tests
 that exercise it until the contract and the WebSocket protocol documentation are updated.
 
 Keys marked ``NotRequired`` are optional on the wire; unknown keys are rejected.

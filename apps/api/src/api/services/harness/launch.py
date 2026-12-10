@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 # Session metadata: each harness's thread, per host (a runner and a sandbox keep separate CLI
 # state), and how much of the conversation the thread had seen when it was last used.
 THREADS_KEY = "harness_threads"
-TOOLS_DIR_ENV = "ROCKET_HARNESS_TOOLS_DIR"
+TOOLS_DIR_ENV = "MAJORDOME_HARNESS_TOOLS_DIR"
 # Platform tools whose CLI counterparts follow them: off for the agent, off for the CLI.
 _CLI_COUNTERPARTS: dict[str, tuple[str, ...]] = {
     "bash_exec": ("Bash", "BashOutput", "KillShell"),

@@ -23,7 +23,7 @@ from pydantic import AnyUrl
 logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 10.0
-CLIENT_NAME = "Rocket Chat"
+CLIENT_NAME = "Majordome"
 
 
 class DiscoveryError(RuntimeError):

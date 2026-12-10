@@ -79,10 +79,10 @@ async def test_a_capped_listing_says_how_many_there_were(tmp_path: pathlib.Path)
 @pytest.mark.skipif(
     not shutil.which("docker")
     or subprocess.run(
-        ["docker", "image", "inspect", "rocket-chat-sandbox:dev"], capture_output=True
+        ["docker", "image", "inspect", "majordome-sandbox:dev"], capture_output=True
     ).returncode
     != 0,
-    reason="needs Docker and rocket-chat-sandbox:dev (which has ripgrep)",
+    reason="needs Docker and majordome-sandbox:dev (which has ripgrep)",
 )
 async def test_in_the_sandbox_image_ripgrep_honours_gitignore() -> None:
     import uuid
@@ -91,9 +91,9 @@ async def test_in_the_sandbox_image_ripgrep_honours_gitignore() -> None:
 
     from specifications.interfaces.sandbox import WorkspaceSpec
 
-    driver = DockerSandboxDriver(default_image="rocket-chat-sandbox:dev")
+    driver = DockerSandboxDriver(default_image="majordome-sandbox:dev")
     session = f"glob-{uuid.uuid4().hex[:8]}"
-    await driver.ensure_workspace(WorkspaceSpec(session, "o", "u", "rocket-chat-sandbox:dev"))
+    await driver.ensure_workspace(WorkspaceSpec(session, "o", "u", "majordome-sandbox:dev"))
     try:
         await driver.start_sandbox(session)
         await driver.exec_command(

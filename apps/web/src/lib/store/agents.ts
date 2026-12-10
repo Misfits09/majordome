@@ -16,7 +16,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   selectedModel: "openrouter/deepseek/deepseek-v4.1-flash",
   permissionMode: "",
   selectedSandboxId: (() => {
-    try { return localStorage.getItem("rocket_selected_sandbox_id") || ""; } catch { return ""; }
+    try { return localStorage.getItem("majordome_selected_sandbox_id") || ""; } catch { return ""; }
   })(),
   modelsLoaded: false,
   defaultAgentId: "",
@@ -80,7 +80,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   },
   setSelectedSandboxId: (id: string) => {
     set({ selectedSandboxId: id });
-    try { localStorage.setItem("rocket_selected_sandbox_id", id); } catch {}
+    try { localStorage.setItem("majordome_selected_sandbox_id", id); } catch {}
   },
   setPermissionMode: (mode: PermissionMode) => {
     const currentSession = get().session;

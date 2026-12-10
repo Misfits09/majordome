@@ -76,7 +76,7 @@ class SlackOrgPolicy:
     # The agent of the bot (or of its routing decision) a thread runs; set by the bot, not
     # by an organization setting.
     default_agent_persona: str = ""
-    # Where "Open in Rocket Chat" links point (empty: no link).
+    # Where "Open in Majordome" links point (empty: no link).
     web_base_url: str = ""
     live_progress: bool = True
     long_output_to_file: bool = True

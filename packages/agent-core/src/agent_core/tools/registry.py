@@ -119,7 +119,7 @@ class ToolRegistry:
         # a turn that enables that toolset (e.g. "slack"), so transport capabilities cannot
         # leak into sessions that did not opt in.
         self._dynamic_tool_toolsets: dict[str, str] = {}
-        self._mcp: FastMCP = FastMCP("rocket-chat-tools")
+        self._mcp: FastMCP = FastMCP("majordome-tools")
         self._builtin_tools: dict[str, FunctionTool] = {}
         self._builtin_domains: dict[str, str] = {}
         self._register_tools()
@@ -255,7 +255,7 @@ class ToolRegistry:
     async def _workspace_repository_paths(self, session_id: str) -> list[str]:
         """The repositories of the workspace: from its manifest, else found on disk."""
         assert self._driver is not None
-        for manifest_path in ("/workspace/.rocket/workspace.json", ".rocket/workspace.json"):
+        for manifest_path in ("/workspace/.majordome/workspace.json", ".majordome/workspace.json"):
             try:
                 raw = await self._driver.read_file(session_id, manifest_path)
             except Exception:
@@ -826,12 +826,12 @@ class ToolRegistry:
         driver, session_id = target
         await self._ensure_sandbox(session_id)
         env = {
-            "ROCKET_HOOK_EVENT": event,
-            "ROCKET_TOOL_NAME": name,
-            "ROCKET_TOOL_ARGS": json.dumps(arguments, default=str)[:4000],
+            "MAJORDOME_HOOK_EVENT": event,
+            "MAJORDOME_TOOL_NAME": name,
+            "MAJORDOME_TOOL_ARGS": json.dumps(arguments, default=str)[:4000],
         }
         if result is not None:
-            env["ROCKET_TOOL_RESULT"] = result[:4000]
+            env["MAJORDOME_TOOL_RESULT"] = result[:4000]
         for hook in hooks:
             try:
                 outcome = await driver.exec_command(

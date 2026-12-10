@@ -1,4 +1,4 @@
 #!/bin/sh
 # The harness tools folder for tests and the stub stack: the real supervisor, run from the repo.
 ROOT=$(cd "$(dirname "$0")/../../../../.." && pwd)
-exec "${ROCKET_HARNESS_PYTHON:-python3}" "$ROOT/packages/harness-runner/src/rocket_runner/supervisor.py" "$@"
+exec "${MAJORDOME_HARNESS_PYTHON:-python3}" "$ROOT/packages/harness-runner/src/majordome_runner/supervisor.py" "$@"

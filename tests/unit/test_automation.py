@@ -363,8 +363,8 @@ async def test_a_report_is_signed_sent_and_retried_with_backoff(
     delivery = outbound_webhooks._memory_deliveries[0]
     assert delivery["attempts"] == 1 and delivery["next_attempt_at"] > 0
     headers = sent[0]["headers"]
-    stamp = int(headers["X-Rocket-Timestamp"])
-    assert headers["X-Rocket-Signature"] == sign(created.secret, stamp, sent[0]["body"])
+    stamp = int(headers["X-Majordome-Timestamp"])
+    assert headers["X-Majordome-Signature"] == sign(created.secret, stamp, sent[0]["body"])
     assert len(json.loads(sent[0]["body"])["data"]["answer"]) == outbound_webhooks.MAX_FIELD_CHARS
     assert await outbound_webhooks.attempt_delivery(None, "org", delivery_id) == "delivered"
 

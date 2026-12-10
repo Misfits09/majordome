@@ -193,7 +193,7 @@ def test_a_snapshot_size_is_read_from_its_quantity() -> None:
 
 async def test_browser_actions_are_checked_and_screenshots_named_here() -> None:
     driver = FakeSandboxDriver()
-    driver.script_command("rocket-browser-session", ExecResult(exit_code=0, stdout=json.dumps(
+    driver.script_command("majordome-browser-session", ExecResult(exit_code=0, stdout=json.dumps(
         {"results": [{"do": "navigate", "status": 200}, {"do": "screenshot", "screenshot": "/x.png"}],
          "url": "http://localhost:3000/"}), stderr="", duration_ms=1))  # fmt: skip
     out = await browser_tools.browser_session(
@@ -222,13 +222,13 @@ async def test_browser_actions_are_checked_and_screenshots_named_here() -> None:
 async def test_a_cloned_repository_offers_its_skills() -> None:
     driver = FakeSandboxDriver()
     await driver.start_sandbox("s1")
-    await driver.write_file("s1", "/workspace/app/.rocket/skills/release/SKILL.md",
+    await driver.write_file("s1", "/workspace/app/.majordome/skills/release/SKILL.md",
                             "---\nname: release\ndescription: Cut a release\n---\nRun make release.")  # fmt: skip
     driver.script_command(
         "find",
         ExecResult(
             exit_code=0,
-            stdout="/workspace/app/.rocket/skills/release/SKILL.md\n",
+            stdout="/workspace/app/.majordome/skills/release/SKILL.md\n",
             stderr="",
             duration_ms=1,
         ),
@@ -236,7 +236,7 @@ async def test_a_cloned_repository_offers_its_skills() -> None:
     found = await repository_skills.discover(driver, "s1", "/workspace/app")
     assert found == {
         "release": {
-            "path": "/workspace/app/.rocket/skills/release/SKILL.md",
+            "path": "/workspace/app/.majordome/skills/release/SKILL.md",
             "description": "Cut a release",
         }
     }
@@ -360,7 +360,9 @@ def test_a_model_call_span_carries_gen_ai_attributes_and_no_content() -> None:
         gateway._tracer = original
     attributes = dict(exporter.get_finished_spans()[0].attributes or {})
     assert attributes["gen_ai.system"] == "anthropic"
-    assert attributes["gen_ai.usage.input_tokens"] == 10 and attributes["rocket.agent_id"] == "a1"
+    assert (
+        attributes["gen_ai.usage.input_tokens"] == 10 and attributes["majordome.agent_id"] == "a1"
+    )
     assert not any("content" in key or "prompt" in key for key in attributes)
 
 
@@ -377,12 +379,14 @@ async def _clone_extras(
     await driver.write_file(
         "s1", "/workspace/app/.devcontainer/devcontainer.json", '{"image": "devbox:go"}'
     )
-    await driver.write_file("s1", "/workspace/app/.rocket/skills/lint/SKILL.md", "Lint everything.")
+    await driver.write_file(
+        "s1", "/workspace/app/.majordome/skills/lint/SKILL.md", "Lint everything."
+    )
     driver.script_command(
         "find",
         ExecResult(
             exit_code=0,
-            stdout="/workspace/app/.rocket/skills/lint/SKILL.md\n",
+            stdout="/workspace/app/.majordome/skills/lint/SKILL.md\n",
             stderr="",
             duration_ms=1,
         ),

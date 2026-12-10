@@ -28,6 +28,5 @@ def test_unknown_key_fails(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_production_refuses_the_development_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.delenv("ENCRYPTION_MASTER_KEY", raising=False)
-    monkeypatch.delenv("ROCKET_ENCRYPTION_KEY", raising=False)
     with pytest.raises(CredentialDecryptionError):
         CredentialCipher()

@@ -1,6 +1,6 @@
 # `llm-gateway`
 
-Universal model gateway for the Rocket Chat platform: the single choke point for every model call, with per-call credentials, spend reservation and usage attribution.
+Universal model gateway for the Majordome platform: the single choke point for every model call, with per-call credentials, spend reservation and usage attribution.
 
 ## Overview
 

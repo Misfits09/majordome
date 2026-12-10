@@ -45,13 +45,13 @@ async def test_run_flags_follow_the_non_root_setting(
 async def test_containers_that_outlive_a_restart_are_adopted() -> None:
     driver, client = _driver()
     container = MagicMock()
-    container.labels = {"rocket.session.id": "sess-old"}
+    container.labels = {"majordome.session.id": "sess-old"}
     client.containers.list.return_value = [container]
 
     await driver.adopt_existing_sandboxes()
 
     assert "sess-old" in driver._last_activity
-    assert client.containers.list.call_args.kwargs["filters"] == {"label": "rocket.managed=true"}
+    assert client.containers.list.call_args.kwargs["filters"] == {"label": "majordome.managed=true"}
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_hibernated_workspaces_that_outlive_a_restart_are_adopted_too() ->
     driver, client = _driver()
     client.containers.list.return_value = []
     volume = MagicMock()
-    volume.attrs = {"Labels": {"rocket.session.id": "sess-hibernated"}}
+    volume.attrs = {"Labels": {"majordome.session.id": "sess-hibernated"}}
     unlabelled = MagicMock()
     unlabelled.attrs = {"Labels": None}
     client.volumes.list.return_value = [volume, unlabelled]
@@ -67,7 +67,7 @@ async def test_hibernated_workspaces_that_outlive_a_restart_are_adopted_too() ->
     await driver.adopt_existing_sandboxes()
 
     assert set(driver._last_activity) == {"sess-hibernated"}
-    assert client.volumes.list.call_args.kwargs["filters"] == {"label": "rocket.managed=true"}
+    assert client.volumes.list.call_args.kwargs["filters"] == {"label": "majordome.managed=true"}
 
 
 @pytest.mark.asyncio

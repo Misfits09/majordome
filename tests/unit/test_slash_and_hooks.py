@@ -225,8 +225,8 @@ async def test_a_passing_pre_tool_hook_lets_the_call_through_and_gets_the_contex
     assert not result.startswith("Blocked")
     ((command, env),) = driver.hook_runs
     assert command == "hook:ok"  # arguments are never spliced into the command line
-    assert env["ROCKET_TOOL_NAME"] == "file_write"
-    assert "rm -rf" in env["ROCKET_TOOL_ARGS"]
+    assert env["MAJORDOME_TOOL_NAME"] == "file_write"
+    assert "rm -rf" in env["MAJORDOME_TOOL_ARGS"]
 
 
 async def test_a_failing_post_tool_hook_is_reported_to_the_agent() -> None:

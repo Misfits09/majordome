@@ -90,17 +90,17 @@ def _detection_script(kind: CheckKind) -> str:
         keyword = "if" if index == 0 else "elif"
         branches.append(
             f"{keyword} {candidate.guard} && command -v {candidate.binary} >/dev/null 2>&1; then "
-            f"echo '__ROCKET_TOOL__:{candidate.label}'; {candidate.command}"
+            f"echo '__MAJORDOME_TOOL__:{candidate.label}'; {candidate.command}"
         )
     joined = "; ".join(branches)
     return (
-        f"{joined}; else echo '__ROCKET_TOOL__:none'; "
+        f"{joined}; else echo '__MAJORDOME_TOOL__:none'; "
         f"echo 'No {kind} runner detected (checked npm scripts, ruff/mypy, tsc, cargo, go, make).'; exit 2; fi"
     )
 
 
 def _extract_runner_label(output: str) -> str:
-    match = re.search(r"__ROCKET_TOOL__:(\w[\w-]*)", output)
+    match = re.search(r"__MAJORDOME_TOOL__:(\w[\w-]*)", output)
     return match.group(1) if match else ""
 
 

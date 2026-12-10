@@ -475,12 +475,12 @@ async def test_a_web_session_uses_its_organizations_bot_for_slack_tools() -> Non
 def test_each_bot_has_its_own_slash_command() -> None:
     assert command_for("Triage Bot") == "/triage-bot"
     assert command_for("dify") == "/dify"
-    assert command_for("!!!") == "/rocket"
+    assert command_for("!!!") == "/majordome"
     assert _slack(_bot(command="/dify")).command == "/dify"
-    assert make_slack(_Answering()).command == "/rocket", "an assistant without a bot"
+    assert make_slack(_Answering()).command == "/majordome", "an assistant without a bot"
 
 
-@pytest.mark.parametrize("command", ["/dify", "/rocket", "/other"])
+@pytest.mark.parametrize("command", ["/dify", "/majordome", "/other"])
 async def test_a_bot_answers_its_command_and_the_legacy_one(command: str) -> None:
     from slack_bolt.async_app import AsyncApp
     from slack_bolt.authorization import AuthorizeResult
@@ -491,7 +491,7 @@ async def test_a_bot_answers_its_command_and_the_legacy_one(command: str) -> Non
 
     app = AsyncApp(authorize=authorize, request_verification_enabled=False)
     assistant = make_slack(_Answering(), bot=_bot(command="/dify"), app=app)
-    assistant._rocket_command = AsyncMock()  # type: ignore[method-assign]
+    assistant._majordome_command = AsyncMock()  # type: ignore[method-assign]
     body = {
         "command": command,
         "text": "status",
@@ -504,7 +504,7 @@ async def test_a_bot_answers_its_command_and_the_legacy_one(command: str) -> Non
 
     response = await app.async_dispatch(AsyncBoltRequest(body=body, mode="socket_mode"))
 
-    handled = assistant._rocket_command.await_count == 1
+    handled = assistant._majordome_command.await_count == 1
     assert handled is (command != "/other"), response.status
 
 

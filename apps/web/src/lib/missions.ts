@@ -338,8 +338,8 @@ export function inboundCurl(url: string, secret: string): string {
     `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
     `curl -X POST '${url}' \\`,
     "  -H 'Content-Type: application/json' \\",
-    '  -H "X-Rocket-Timestamp: $TS" \\',
-    '  -H "X-Rocket-Signature: sha256=$SIG" \\',
+    '  -H "X-Majordome-Timestamp: $TS" \\',
+    '  -H "X-Majordome-Signature: sha256=$SIG" \\',
     '  -d "$BODY"',
   ].join("\n");
 }

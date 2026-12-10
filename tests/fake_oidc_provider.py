@@ -21,8 +21,8 @@ from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
 ISSUER = "https://login.idp.test/tenant-42/v2.0"
-CLIENT_ID = "rocket-client"
-CLIENT_SECRET = "rocket-secret"
+CLIENT_ID = "majordome-client"
+CLIENT_SECRET = "majordome-secret"
 
 
 @dataclass

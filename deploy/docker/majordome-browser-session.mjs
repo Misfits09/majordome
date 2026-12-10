@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// rocket-browser-session serve | act '<json actions>'
+// majordome-browser-session serve | act '<json actions>'
 //
 // A browser that keeps its state between the agent's calls: one headless Chromium context
 // (cookies, storage, the open page) served on a Unix socket inside the sandbox. `act` starts the
@@ -16,8 +16,8 @@ import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { chromium } from "playwright-core";
 
-const SOCKET = process.env.ROCKET_BROWSER_SOCKET || "/tmp/rocket-browser.sock";
-const VIDEO_DIR = "/workspace/.rocket/recordings";
+const SOCKET = process.env.MAJORDOME_BROWSER_SOCKET || "/tmp/majordome-browser.sock";
+const VIDEO_DIR = "/workspace/.majordome/recordings";
 const IDLE_EXIT_MS = 15 * 60 * 1000;
 const clip = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}\n… [truncated]` : text);
 
@@ -154,6 +154,6 @@ const [mode, payload] = process.argv.slice(2);
 if (mode === "serve") await serve();
 else if (mode === "act") await act(payload ?? "[]");
 else {
-  console.log(JSON.stringify({ error: "Usage: rocket-browser-session serve | act '<json actions>'" }));
+  console.log(JSON.stringify({ error: "Usage: majordome-browser-session serve | act '<json actions>'" }));
   process.exitCode = 2;
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stands in for the GitHub CLI in Rocket Chat sandboxes (see Dockerfile.sandbox).
+# Stands in for the GitHub CLI in Majordome sandboxes (see Dockerfile.sandbox).
 cat >&2 <<'EOF2'
 gh is not available in this sandbox: it holds no GitHub credential.
 Use the agent's GitHub tools instead (they act on the platform's side):

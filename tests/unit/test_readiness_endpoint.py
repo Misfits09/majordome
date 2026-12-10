@@ -24,7 +24,7 @@ class _OkDatabase:
     """A manager whose session executes SELECT 1 successfully."""
 
     session_factory = object()
-    db_url = "postgresql+asyncpg://rocket_app:secret@db:5432/rocket_chat"
+    db_url = "postgresql+asyncpg://majordome_app:secret@db:5432/majordome"
 
     def session(self) -> _OkSession:
         return _OkSession()
@@ -45,7 +45,7 @@ class _FailingDatabase:
     """A manager whose session raises, as a dead pool or bad host would."""
 
     session_factory = object()
-    db_url = "postgresql+asyncpg://rocket_app:secret@db:5432/rocket_chat"
+    db_url = "postgresql+asyncpg://majordome_app:secret@db:5432/majordome"
 
     def session(self) -> _FailingSession:
         return _FailingSession()
@@ -55,7 +55,7 @@ class _RaisingDatabase:
     """A manager whose session() itself raises before a context can be entered."""
 
     session_factory = object()
-    db_url = "postgresql+asyncpg://rocket_app:secret@db:5432/rocket_chat"
+    db_url = "postgresql+asyncpg://majordome_app:secret@db:5432/majordome"
 
     def session(self) -> None:
         raise ConnectionError("pool exhausted")
@@ -72,7 +72,7 @@ class _UninitializedDatabase:
     """A manager configured with a URL but whose engine was never built."""
 
     session_factory = None
-    db_url = "postgresql+asyncpg://rocket_app:secret@db:5432/rocket_chat"
+    db_url = "postgresql+asyncpg://majordome_app:secret@db:5432/majordome"
 
 
 class _FakeCodeIndexCache:

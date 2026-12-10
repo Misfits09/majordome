@@ -37,17 +37,17 @@ async def test_session_files_are_isolated_and_bounded_in_postgres() -> None:
     store = PostgresSessionFileStore(
         db, SessionFileLimits(max_session_bytes=2_500, max_file_bytes=1_000)
     )
-    await store.put(session_id, org_a, ".rocket/outputs/1_a.txt", "a" * 1_000)
-    await store.put(session_id, org_a, ".rocket/outputs/2_b.txt", "b" * 1_000)
-    written = await store.put(session_id, org_a, ".rocket/outputs/3_c.txt", "c" * 1_000)
+    await store.put(session_id, org_a, ".majordome/outputs/1_a.txt", "a" * 1_000)
+    await store.put(session_id, org_a, ".majordome/outputs/2_b.txt", "b" * 1_000)
+    written = await store.put(session_id, org_a, ".majordome/outputs/3_c.txt", "c" * 1_000)
 
-    assert written.evicted == (".rocket/outputs/1_a.txt",)
+    assert written.evicted == (".majordome/outputs/1_a.txt",)
     assert [f.path for f in await store.list_files(session_id, org_a)] == [
-        ".rocket/outputs/3_c.txt",
-        ".rocket/outputs/2_b.txt",
+        ".majordome/outputs/3_c.txt",
+        ".majordome/outputs/2_b.txt",
     ]
-    assert await store.get(session_id, org_b, ".rocket/outputs/3_c.txt") is None
+    assert await store.get(session_id, org_b, ".majordome/outputs/3_c.txt") is None
     assert await store.list_files(session_id, org_b) == []
-    assert not await store.delete(session_id, org_b, ".rocket/outputs/3_c.txt")
-    kept = await store.get(session_id, org_a, ".rocket/outputs/3_c.txt")
+    assert not await store.delete(session_id, org_b, ".majordome/outputs/3_c.txt")
+    kept = await store.get(session_id, org_a, ".majordome/outputs/3_c.txt")
     assert kept is not None and kept.content == "c" * 1_000

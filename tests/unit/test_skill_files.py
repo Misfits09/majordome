@@ -35,7 +35,7 @@ from specifications.interfaces.ownership import Owner
 from tests.support.fake_source import FakeRepository, FakeSourceAccess, skill_md
 from tests.turn_harness import run_turn
 
-FOLDER = "/workspace/.rocket/skills/bq-envs"
+FOLDER = "/workspace/.majordome/skills/bq-envs"
 
 
 async def _imported(org: str) -> None:
@@ -77,8 +77,8 @@ async def test_loading_the_skill_puts_its_files_in_the_sandbox_and_says_where() 
     )
 
     written = driver.file_snapshot(f"session_{org}")
-    assert any(path.endswith(".rocket/skills/bq-envs/scripts/bq-envs") for path in written)
-    assert any(path.endswith(".rocket/skills/bq-envs/reference.md") for path in written)
+    assert any(path.endswith(".majordome/skills/bq-envs/scripts/bq-envs") for path in written)
+    assert any(path.endswith(".majordome/skills/bq-envs/reference.md") for path in written)
     assert any(
         "chmod +x" in command and "scripts/bq-envs" in command for _, command in driver.exec_calls
     )
@@ -125,13 +125,13 @@ async def test_a_path_leaving_the_skill_folder_is_not_written() -> None:
 
     written = driver.file_snapshot("s1")
     assert not any("etc/profile" in path for path in written)
-    assert any(path.endswith(".rocket/skills/evil/ok.md") for path in written)
+    assert any(path.endswith(".majordome/skills/evil/ok.md") for path in written)
 
 
 # -- a skill written in the cockpit ------------------------------------------------------------
 
 COCKPIT_BODY = "# Refunds\n\nRead references/refund-policy.md before answering."
-COCKPIT_FOLDER = "/workspace/.rocket/skills/refunds"
+COCKPIT_FOLDER = "/workspace/.majordome/skills/refunds"
 COCKPIT_FILES = [LinkedFile("references/refund-policy.md", "Refunds within 30 days.")]
 
 
@@ -227,7 +227,7 @@ async def test_a_reload_leaves_no_file_the_skill_no_longer_carries(cockpit: str)
     await put_in_sandbox(driver, "s1", "refunds", [LinkedFile("other.md", "kept")])
 
     written = driver.file_snapshot("s1")
-    assert any(path.endswith(".rocket/skills/refunds/other.md") for path in written)
+    assert any(path.endswith(".majordome/skills/refunds/other.md") for path in written)
     assert not any(path.endswith("refund-policy.md") for path in written)
 
 
@@ -241,7 +241,7 @@ async def test_loading_a_skill_written_here_puts_its_files_in_the_sandbox(cockpi
     )
 
     written = driver.file_snapshot(f"session_{cockpit}")
-    assert written[".rocket/skills/refunds/references/refund-policy.md"] == (
+    assert written[".majordome/skills/refunds/references/refund-policy.md"] == (
         "Refunds within 30 days."
     )
     results = [r for request in outcome.model.requests for r in _tool_results(request)]
@@ -281,9 +281,11 @@ async def test_a_skill_named_like_a_path_cannot_wipe_the_workspace(cockpit: str)
 
     written = driver.file_snapshot(f"session_{cockpit}")
     assert written["repo/keep.txt"] == "the person's work"
-    assert written[".rocket/skills/repo/references/refund-policy.md"] == "Refunds within 30 days."
+    assert (
+        written[".majordome/skills/repo/references/refund-policy.md"] == "Refunds within 30 days."
+    )
     results = [r for request in outcome.model.requests for r in _tool_results(request)]
-    assert any("`/workspace/.rocket/skills/repo/`" in r for r in results)
+    assert any("`/workspace/.majordome/skills/repo/`" in r for r in results)
 
 
 async def test_a_long_skill_says_where_its_files_are_and_how_to_read_the_rest(

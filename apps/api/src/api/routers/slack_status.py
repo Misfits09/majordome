@@ -67,7 +67,7 @@ async def get_slack_status(request: Request) -> dict[str, Any]:
         "is_connected": is_active,
         "connected": is_active,
         "socket_mode_active": is_active,
-        "bot_user_id": getattr(assistant, "bot_user_id", None) or "U_ROCKET_ASSISTANT",
+        "bot_user_id": getattr(assistant, "bot_user_id", None) or "U_MAJORDOME_ASSISTANT",
         "bot_user_name": getattr(assistant, "bot_user_name", None),
         "team_name": getattr(assistant, "team_name", None),
         "team_id": getattr(assistant, "team_id", None),
@@ -103,7 +103,7 @@ async def test_slack_socket_connection(request: Request) -> dict[str, Any]:
 
     try:
         auth_test_res = await assistant.app.client.auth_test()
-        user_name = auth_test_res.get("user", "Rocket Assistant")
+        user_name = auth_test_res.get("user", "Majordome Assistant")
         team_name = auth_test_res.get("team", "Workspace")
         bot_user_id = auth_test_res.get("user_id")
         return {

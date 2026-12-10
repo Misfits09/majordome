@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-backend
+  name: {{ include "majordome.fullname" . }}-backend
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
   type: {{ .Values.backend.service.type | default "ClusterIP" }}
@@ -26,4 +26,4 @@ spec:
       nodePort: {{ .Values.backend.service.nodePort }}
       {{- end }}
   selector:
-    {{- include "rocket-chat.backendSelectorLabels" . | nindent 4 }}
+    {{- include "majordome.backendSelectorLabels" . | nindent 4 }}

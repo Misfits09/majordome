@@ -203,7 +203,7 @@ class _ScriptedDriver:
 async def test_the_git_tab_reads_the_branch_against_its_base() -> None:
     driver = _ScriptedDriver(
         {
-            "rev-parse --abbrev-ref HEAD": "rocket/fix-greet\n",
+            "rev-parse --abbrev-ref HEAD": "majordome/fix-greet\n",
             "symbolic-ref --short refs/remotes/origin/HEAD": "origin/main\n",
             "rev-list --left-right --count": "1\t2\n",
             "log --format": "abc\x1fAda\x1f1700000000\x1fFix greet\n",
@@ -212,7 +212,7 @@ async def test_the_git_tab_reads_the_branch_against_its_base() -> None:
     )
     state = await branch_state(driver, "s", "/workspace/api", "acme/api")  # type: ignore[arg-type]
     assert (state.branch, state.base, state.ahead, state.behind, state.uncommitted) == (
-        "rocket/fix-greet", "main", 2, 1, 2,
+        "majordome/fix-greet", "main", 2, 1, 2,
     )  # fmt: skip
     assert state.commits[0].subject == "Fix greet"
 
@@ -290,7 +290,7 @@ async def test_setup_health_says_what_is_missing_and_where_to_fix_it(
         "DEEPSEEK_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv("ROCKET_SEARCH_PROVIDER", raising=False)
+    monkeypatch.delenv("MAJORDOME_SEARCH_PROVIDER", raising=False)
     checks = {
         c.id: c
         for c in await setup_health(None, "cockpit_health", None, "anthropic/claude-sonnet-5-5")
@@ -304,7 +304,7 @@ async def test_setup_health_says_what_is_missing_and_where_to_fix_it(
     assert checks["sandbox_images"].status == "unknown"
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
-    monkeypatch.setenv("ROCKET_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setenv("MAJORDOME_SEARCH_PROVIDER", "tavily")
     checks = {
         c.id: c
         for c in await setup_health(None, "cockpit_health", None, "anthropic/claude-sonnet-5-5")

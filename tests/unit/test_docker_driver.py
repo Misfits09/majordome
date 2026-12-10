@@ -36,10 +36,10 @@ def test_parse_memory_to_bytes() -> None:
 
 
 def test_tar_archive_roundtrip() -> None:
-    data = b"print('rocket test')\n"
+    data = b"print('majordome test')\n"
     archive = create_tar_archive("script.py", data)
     extracted = extract_file_from_tar(archive, "script.py")
-    assert extracted == "print('rocket test')\n"
+    assert extracted == "print('majordome test')\n"
 
 
 def test_apply_unified_diff_success() -> None:
@@ -80,10 +80,10 @@ async def test_ensure_workspace_creates_volume_idempotently() -> None:
     mock_client.volumes.create.assert_called_once_with(
         name="sandbox_vol_test_session_1",
         labels={
-            "rocket.session.id": "test_session_1",
-            "rocket.tenant.org": "org_1",
-            "rocket.tenant.user": "user_1",
-            "rocket.managed": "true",
+            "majordome.session.id": "test_session_1",
+            "majordome.tenant.org": "org_1",
+            "majordome.tenant.user": "user_1",
+            "majordome.managed": "true",
         },
     )
 
@@ -265,8 +265,8 @@ def test_a_new_build_of_a_moving_tools_tag_fills_a_new_volume() -> None:
     client.images.pull.side_effect = lambda image: next(builds)
     driver = DockerSandboxDriver(client=client)
 
-    first = driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev")
-    second = driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev")
+    first = driver._sync_harness_tools("ghcr.io/misfits09/majordome-harness-tools:dev")
+    second = driver._sync_harness_tools("ghcr.io/misfits09/majordome-harness-tools:dev")
 
     assert first != second and client.images.pull.call_count == 2
 
@@ -276,8 +276,10 @@ def test_a_pinned_tools_image_is_not_pulled_again_and_offline_uses_the_local_cop
     client.images.get.return_value = MagicMock(id="sha256:" + "3" * 64)
     driver = DockerSandboxDriver(client=client)
 
-    driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:0.11.2")
+    driver._sync_harness_tools("ghcr.io/misfits09/majordome-harness-tools:0.11.2")
     client.images.pull.assert_not_called()
 
     client.images.pull.side_effect = docker.errors.APIError("registry unreachable")
-    assert driver._sync_harness_tools("ghcr.io/rocket-chat/harness-tools:dev").endswith("3" * 32)
+    assert driver._sync_harness_tools("ghcr.io/misfits09/majordome-harness-tools:dev").endswith(
+        "3" * 32
+    )

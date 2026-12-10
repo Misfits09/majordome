@@ -122,12 +122,12 @@ class _Admitted:
     is_dm: bool
     session_user_id: str
     session_org_id: str
-    rocket_user_id: str
+    majordome_user_id: str
     org_policy: SlackOrgPolicy
     sandbox_image: str = ""
     team_id: str = ""
     workspace_org: str = ""
-    rocket_org_id: str = ""
+    majordome_org_id: str = ""
     # Private response mode: only the requester sees the work and the answer.
     private: bool = False
     # The requester is a member who linked their Slack account (not a guest).
@@ -141,7 +141,7 @@ class _Admitted:
     @property
     def runs_as_member(self) -> bool:
         """The session acts as the linked requester (a DM or their private request)."""
-        return self.linked and self.session_user_id == self.rocket_user_id
+        return self.linked and self.session_user_id == self.majordome_user_id
 
     @property
     def publishes_as_member(self) -> bool:
@@ -150,7 +150,7 @@ class _Admitted:
         return (
             self.linked
             and not self.runs_as_member
-            and self.rocket_org_id == self.session_org_id
+            and self.majordome_org_id == self.session_org_id
             and not self.org_policy.restrict_linked_members
         )
 
@@ -376,7 +376,7 @@ class SlackAssistant(
             thread_ts = event.get("thread_ts") or event.get("ts", "")
             await say(
                 text=(
-                    "Hello! I'm your Rocket Chat coding assistant. "
+                    "Hello! I'm your Majordome coding assistant. "
                     "I have access to your repositories and an isolated sandbox. "
                     "What are we building or fixing today?"
                 ),
@@ -887,8 +887,8 @@ class SlackAssistant(
         # The requester's own account when it belongs to this organization, else their guest:
         # never the workspace's shared guest, so the session is theirs alone.
         owner = (
-            admitted.rocket_user_id
-            if admitted.rocket_org_id == admitted.workspace_org
+            admitted.majordome_user_id
+            if admitted.majordome_org_id == admitted.workspace_org
             else await self._guest(admitted.workspace_org, admitted.team_id, user_id)
         )
         return replace(
@@ -969,7 +969,7 @@ class SlackAssistant(
             logger.info("Ignoring message in disallowed Slack channel type %s", channel_type)
             return None
 
-        rocket_user_id, rocket_org_id, linked = await self._resolve_member(
+        majordome_user_id, majordome_org_id, linked = await self._resolve_member(
             user_id, workspace_org, org_policy, resolved_team_id
         )
         if user_id:
@@ -979,9 +979,9 @@ class SlackAssistant(
         # Private DMs belong to the paired member; shared channel threads belong to the
         # workspace and never borrow a member's credentials.
         session_user_id = (
-            rocket_user_id if is_dm else await self._guest(workspace_org, resolved_team_id, None)
+            majordome_user_id if is_dm else await self._guest(workspace_org, resolved_team_id, None)
         )
-        session_org_id = rocket_org_id if is_dm else workspace_org
+        session_org_id = majordome_org_id if is_dm else workspace_org
         self._bind_tenant(session_org_id)
         if session_org_id != workspace_org:
             org_policy = await self._load_org_policy(session_org_id)
@@ -1012,12 +1012,12 @@ class SlackAssistant(
             is_dm=is_dm,
             session_user_id=session_user_id,
             session_org_id=session_org_id,
-            rocket_user_id=rocket_user_id,
+            majordome_user_id=majordome_user_id,
             org_policy=org_policy,
             sandbox_image=profile.sandbox_image if profile and not is_dm else "",
             team_id=resolved_team_id,
             workspace_org=workspace_org,
-            rocket_org_id=rocket_org_id,
+            majordome_org_id=majordome_org_id,
             linked=linked,
             shortcuts=shortcuts if shortcuts.any else None,
         )
@@ -1063,7 +1063,7 @@ class SlackAssistant(
             else edit_notice(admitted.prompt, admitted.edited_from)
         )
         if not overlay.attachments and await self._hold_if_busy(
-            view, held_prompt, admitted.rocket_user_id
+            view, held_prompt, admitted.majordome_user_id
         ):
             return
         if self.handler is not None:
@@ -1091,7 +1091,7 @@ class SlackAssistant(
                 view,
                 prompt=admitted.prompt,
                 overlay=overlay,
-                author_user_id=admitted.rocket_user_id,
+                author_user_id=admitted.majordome_user_id,
                 reasoning_effort=shortcuts.reasoning_effort if shortcuts else None,
                 agent_id=await self._shortcut_agent(view, admitted),
             )
@@ -1123,7 +1123,7 @@ class SlackAssistant(
         if self._resolve_agent_fn is not None:
             try:
                 agent_id = await self._resolve_agent_fn(
-                    admitted.session_org_id, admitted.rocket_user_id, name
+                    admitted.session_org_id, admitted.majordome_user_id, name
                 )
             except Exception as err:
                 logger.warning("Could not resolve the agent %r: %s", name, err)
@@ -1250,7 +1250,7 @@ class SlackAssistant(
         org_policy: SlackOrgPolicy,
         team_id: str = "",
     ) -> tuple[str, str]:
-        """The Rocket member behind a Slack user, or the anonymous workspace identity."""
+        """The Majordome member behind a Slack user, or the anonymous workspace identity."""
         member_id, org_id, _ = await self._resolve_member(
             slack_user_id, workspace_org, org_policy, team_id
         )
@@ -1263,7 +1263,7 @@ class SlackAssistant(
         org_policy: SlackOrgPolicy,
         team_id: str = "",
     ) -> tuple[str, str, bool]:
-        """The Rocket member behind a Slack user and whether they are linked (else a guest).
+        """The Majordome member behind a Slack user and whether they are linked (else a guest).
 
         Only a pairing the member confirmed from their authenticated session, or (when the
         organization enables it) a match on the member's e-mail inside this workspace's own
@@ -1414,7 +1414,7 @@ class SlackAssistant(
             ),
             denied_tools=denied,
             gated_tools=gated,
-            publish_as_user_id=admitted.rocket_user_id if gated else None,
+            publish_as_user_id=admitted.majordome_user_id if gated else None,
         )
 
     def _denied_tools(self, admitted: _Admitted, allowed: tuple[str, ...]) -> frozenset[str]:
@@ -1560,17 +1560,17 @@ def _new_session_record(
 
 
 def _participants(admitted: _Admitted) -> list[str]:
-    """The Rocket member behind a message in a public thread, to add to the session's
+    """The Majordome member behind a message in a public thread, to add to the session's
     collaborators: a linked member of the thread's organization (not its owner, not a guest)."""
     if (
         admitted.is_dm
         or admitted.private
         or not admitted.linked
-        or admitted.rocket_org_id != admitted.session_org_id
-        or admitted.rocket_user_id == admitted.session_user_id
+        or admitted.majordome_org_id != admitted.session_org_id
+        or admitted.majordome_user_id == admitted.session_user_id
     ):
         return []
-    return [admitted.rocket_user_id]
+    return [admitted.majordome_user_id]
 
 
 def _with_participants(members: list[str]) -> Callable[[SessionRecord], None]:

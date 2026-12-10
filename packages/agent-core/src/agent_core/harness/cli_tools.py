@@ -136,7 +136,7 @@ def bridge_tool_name(exposed: str) -> str:
     """The platform name of a tool the bridge exposes as ``exposed``.
 
     Platform tools keep their names; an MCP server's ``mcp__<server>__<tool>`` is exposed as
-    ``<server>__<tool>`` (the CLI adds its own ``mcp__rocket__`` prefix).
+    ``<server>__<tool>`` (the CLI adds its own ``mcp__majordome__`` prefix).
     """
     return (
         exposed if exposed in _PLATFORM_NAMES or "__" not in exposed else f"{_MCP_PREFIX}{exposed}"

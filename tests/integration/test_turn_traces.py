@@ -64,7 +64,7 @@ _RLS_STATEMENTS = (
 
 @pytest.fixture
 async def db_manager(require_database: Callable[[Exception, str], None]) -> AsyncIterator[Any]:
-    """Application-role manager: superusers bypass RLS by design, so it must be rocket_app."""
+    """Application-role manager: superusers bypass RLS by design, so it must be majordome_app."""
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("TEST_DATABASE_URL not configured")

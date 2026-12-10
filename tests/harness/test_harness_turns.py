@@ -1,6 +1,6 @@
 """Whole harness turns: the real turn engine, orchestrator, engine and supervisor, a scripted CLI.
 
-The fake driver runs the supervisor (``deploy/harness/rocket_harness.py``) and a scripted
+The fake driver runs the supervisor (``deploy/harness/majordome_harness.py``) and a scripted
 Claude Code (``tests/harness_fake_cli.py``) as local processes, so each test exercises the
 stream-json translation, the MCP bridge, the approval tool, credential delivery and the
 platform's bookkeeping exactly as a sandbox would.
@@ -38,10 +38,10 @@ class Harness:
         self.script_path = tmp_path / "script.json"
         self.log_path = tmp_path / "cli.log"
         self.orchestrators: list[AsyncReActOrchestrator] = []
-        monkeypatch.setenv("ROCKET_HARNESS_TOOLS_DIR", str(TOOLS))
-        monkeypatch.setenv("ROCKET_HARNESS_PYTHON", sys.executable)
-        monkeypatch.setenv("ROCKET_FAKE_CLI_SCRIPT", str(self.script_path))
-        monkeypatch.setenv("ROCKET_FAKE_CLI_LOG", str(self.log_path))
+        monkeypatch.setenv("MAJORDOME_HARNESS_TOOLS_DIR", str(TOOLS))
+        monkeypatch.setenv("MAJORDOME_HARNESS_PYTHON", sys.executable)
+        monkeypatch.setenv("MAJORDOME_FAKE_CLI_SCRIPT", str(self.script_path))
+        monkeypatch.setenv("MAJORDOME_FAKE_CLI_LOG", str(self.log_path))
         monkeypatch.setenv("ANTHROPIC_API_KEY", API_KEY)
 
     def script(self, *turns: list[dict[str, Any]], session_id: str = "fake-thread-1") -> None:
@@ -170,9 +170,11 @@ async def test_the_cli_gets_the_persona_the_model_and_the_platform_tools(harness
     start = next(entry for entry in harness.log() if "argv" in entry)
     argv = start["argv"]
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
-    assert "--permission-prompt-tool" in argv and "mcp__rocket__approve" in argv
-    persona = (harness.tmp / "sandbox" / "workspace/.rocket/harness/claude/persona.md").read_text()
-    assert "HARNESS-PERSONA-MARKER" in persona and "Working in Rocket Chat" in persona
+    assert "--permission-prompt-tool" in argv and "mcp__majordome__approve" in argv
+    persona = (
+        harness.tmp / "sandbox" / "workspace/.majordome/harness/claude/persona.md"
+    ).read_text()
+    assert "HARNESS-PERSONA-MARKER" in persona and "Working in Majordome" in persona
     tools = next(entry for entry in harness.log() if "mcp_tools" in entry)["mcp_tools"]
     # The platform's clone: the repository's setup, and the one git_push publishes.
     assert {"approve", "remember", "git_push", "clone_repository", "set_active_repository"} <= set(
@@ -290,8 +292,8 @@ async def test_a_runner_runs_the_turn_with_the_members_own_token(
 ) -> None:
     from api.services.harness.runner_hub import RUNNER_HUB, RunnerConnection
     from api.services.harness.runners import create_runner, record_presence
-    from rocket_runner import credentials, hosts
-    from rocket_runner.agent import Runner
+    from majordome_runner import credentials, hosts
+    from majordome_runner.agent import Runner
 
     home = tmp_path / "runner-home"
     monkeypatch.setattr(credentials, "HOME", home)
@@ -305,7 +307,7 @@ async def test_a_runner_runs_the_turn_with_the_members_own_token(
     info, token = await create_runner(None, org, "u1", "laptop")
 
     link = _Link()
-    runner = Runner("http://rocket.test", token, hosts.NativeHost(TOOLS))
+    runner = Runner("http://majordome.test", token, hosts.NativeHost(TOOLS))
 
     class _Socket:
         async def send(self, raw: str) -> None:
@@ -366,7 +368,7 @@ async def test_a_subscription_the_provider_refuses_is_recorded_until_a_turn_on_i
     from api.turns.failure import LAST_TURN_ERROR_KEY
 
     org = "harness_refused"
-    monkeypatch.setenv("ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")
+    monkeypatch.setenv("MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")
     agent = await harness.agent(org, harness={"kind": "claude_code", "auth": "subscription"})
     await save_org_config(
         None, org, "harness",

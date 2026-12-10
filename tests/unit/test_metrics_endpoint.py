@@ -21,22 +21,22 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 DOCUMENTED_SERIES = (
-    "rocket_turns_total",
-    "rocket_turn_duration_seconds",
-    "rocket_turn_time_to_first_token_seconds",
-    "rocket_tool_calls_total",
-    "rocket_tool_duration_seconds",
-    "rocket_model_tokens_total",
-    "rocket_model_cost_usd_total",
-    "rocket_websocket_connections",
-    "rocket_code_index_sessions",
-    "rocket_code_index_bytes",
-    "rocket_code_index_hits_total",
-    "rocket_code_index_misses_total",
-    "rocket_code_index_evictions_total",
-    "rocket_code_index_refusals_total",
-    "rocket_quota_rejections_total",
-    "rocket_prompt_cache_hit_ratio",
+    "majordome_turns_total",
+    "majordome_turn_duration_seconds",
+    "majordome_turn_time_to_first_token_seconds",
+    "majordome_tool_calls_total",
+    "majordome_tool_duration_seconds",
+    "majordome_model_tokens_total",
+    "majordome_model_cost_usd_total",
+    "majordome_websocket_connections",
+    "majordome_code_index_sessions",
+    "majordome_code_index_bytes",
+    "majordome_code_index_hits_total",
+    "majordome_code_index_misses_total",
+    "majordome_code_index_evictions_total",
+    "majordome_code_index_refusals_total",
+    "majordome_quota_rejections_total",
+    "majordome_prompt_cache_hit_ratio",
 )
 
 
@@ -111,28 +111,28 @@ def test_metrics_reflects_code_index_and_quota_state() -> None:
     app = _build_metrics_app()
     with TestClient(app) as client:
         body = client.get("/metrics").text
-    assert "rocket_code_index_sessions 3.0" in body
-    assert "rocket_code_index_bytes 3072.0" in body
-    assert "rocket_code_index_hits_total 11.0" in body
-    assert "rocket_code_index_refusals_total 1.0" in body
-    assert 'rocket_quota_rejections_total{scope="slack"} 14.0' in body
+    assert "majordome_code_index_sessions 3.0" in body
+    assert "majordome_code_index_bytes 3072.0" in body
+    assert "majordome_code_index_hits_total 11.0" in body
+    assert "majordome_code_index_refusals_total 1.0" in body
+    assert 'majordome_quota_rejections_total{scope="slack"} 14.0' in body
 
 
 def test_metrics_computes_prompt_cache_hit_ratio_from_ledger() -> None:
     app = _build_metrics_app()
     with TestClient(app) as client:
         body = client.get("/metrics").text
-    assert "rocket_prompt_cache_hit_ratio 0.65" in body
+    assert "majordome_prompt_cache_hit_ratio 0.65" in body
     assert (
-        'rocket_model_tokens_total{model="openrouter/deepseek/deepseek-v4.1-flash",type="prompt"} 1000.0'
+        'majordome_model_tokens_total{model="openrouter/deepseek/deepseek-v4.1-flash",type="prompt"} 1000.0'
         in body
     )
     assert (
-        'rocket_model_tokens_total{model="openrouter/deepseek/deepseek-v4.1-flash",type="cache_read"} 650.0'
+        'majordome_model_tokens_total{model="openrouter/deepseek/deepseek-v4.1-flash",type="cache_read"} 650.0'
         in body
     )
     assert (
-        'rocket_model_cost_usd_total{model="openrouter/deepseek/deepseek-v4.1-flash"} 0.0123'
+        'majordome_model_cost_usd_total{model="openrouter/deepseek/deepseek-v4.1-flash"} 0.0123'
         in body
     )
 
@@ -142,9 +142,9 @@ def test_metrics_reports_concurrency_limit_and_queue_depth() -> None:
     # No turn is running yet, so queue and active are zero but the ceiling is known.
     with TestClient(app) as client:
         body = client.get("/metrics").text
-    assert "rocket_turn_concurrency_limit 5.0" in body
-    assert "rocket_turn_queue_depth 0.0" in body
-    assert "rocket_turn_active 0.0" in body
+    assert "majordome_turn_concurrency_limit 5.0" in body
+    assert "majordome_turn_queue_depth 0.0" in body
+    assert "majordome_turn_active 0.0" in body
 
 
 def test_histogram_buckets_are_cumulative() -> None:
@@ -230,17 +230,21 @@ async def test_session_write_locks_evict_idle_entries() -> None:
 
 
 def test_recording_helpers_update_the_global_registry() -> None:
-    before_turns = METRICS.counter("rocket_turns_total", "", ("kind",))._values[("conversational",)]
+    before_turns = METRICS.counter("majordome_turns_total", "", ("kind",))._values[
+        ("conversational",)
+    ]
     record_turn("conversational", 0.42, ttft_seconds=0.12)
-    after_turns = METRICS.counter("rocket_turns_total", "", ("kind",))._values[("conversational",)]
+    after_turns = METRICS.counter("majordome_turns_total", "", ("kind",))._values[
+        ("conversational",)
+    ]
     assert after_turns == before_turns + 1
     record_tool_call("file_read", duration_seconds=0.03)
     record_tool_call("file_read")
-    assert METRICS.counter("rocket_tool_calls_total", "", ("tool",))._values[("file_read",)] >= 2
+    assert METRICS.counter("majordome_tool_calls_total", "", ("tool",))._values[("file_read",)] >= 2
 
 
 def test_websocket_connection_gauge_moves() -> None:
-    gauge = METRICS.gauge("rocket_websocket_connections", "")
+    gauge = METRICS.gauge("majordome_websocket_connections", "")
     gauge.set(None, 0.0)
     websocket_connection_opened()
     before = gauge._values[()]

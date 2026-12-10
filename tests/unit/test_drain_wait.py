@@ -51,9 +51,9 @@ async def test_zero_seconds_does_not_look() -> None:
 
 
 def test_the_wait_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ROCKET_DRAIN_WAIT_SECONDS", raising=False)
+    monkeypatch.delenv("MAJORDOME_DRAIN_WAIT_SECONDS", raising=False)
     assert main.drain_wait_seconds() == 0
-    monkeypatch.setenv("ROCKET_DRAIN_WAIT_SECONDS", "240")
+    monkeypatch.setenv("MAJORDOME_DRAIN_WAIT_SECONDS", "240")
     assert main.drain_wait_seconds() == 240
-    monkeypatch.setenv("ROCKET_DRAIN_WAIT_SECONDS", "soon")
+    monkeypatch.setenv("MAJORDOME_DRAIN_WAIT_SECONDS", "soon")
     assert main.drain_wait_seconds() == 0

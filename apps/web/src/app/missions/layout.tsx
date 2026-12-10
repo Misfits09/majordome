@@ -3,7 +3,7 @@ import { Workflow } from "lucide-react";
 import { AppTopBar } from "../../components/AppTopBar";
 
 export const metadata = {
-  title: "Missions // Rocket Chat",
+  title: "Missions // Majordome",
   description: "Missions that start agent runs on their own, and reusable session templates.",
 };
 

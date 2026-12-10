@@ -33,7 +33,7 @@ class WebhookView(BaseModel):
 
 
 class CreatedWebhookView(WebhookView):
-    # Shown once: store it to check the ``X-Rocket-Signature`` of each report.
+    # Shown once: store it to check the ``X-Majordome-Signature`` of each report.
     secret: str
 
 

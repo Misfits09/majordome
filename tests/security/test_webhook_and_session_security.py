@@ -27,7 +27,7 @@ def _signed(payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
 def _comment(association: str, repo: str = "org/backend") -> dict[str, object]:
     return {
         "action": "created",
-        "comment": {"body": "@RocketChat fix it", "author_association": association},
+        "comment": {"body": "@Majordome fix it", "author_association": association},
         "issue": {"number": 1, "labels": []},
         "repository": {"full_name": repo},
         "sender": {"login": "someone"},
@@ -82,7 +82,7 @@ def test_webhook_route_is_public_but_still_signature_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     app.state.git_engine = GitEngine(settings=GitEngineSettings())
     response = TestClient(app).post(
         "/v1/webhooks/github", content=b"{}", headers={"X-GitHub-Event": "issues"}
@@ -94,7 +94,7 @@ def test_webhook_route_is_public_but_still_signature_checked(
 @pytest.fixture
 def owner_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     app.state.session_store = InMemorySessionStore()
     client = TestClient(app)
     client.cookies.set(
@@ -148,7 +148,6 @@ def test_production_refuses_default_secrets(monkeypatch: pytest.MonkeyPatch) -> 
         "SESSION_SECRET",
         "NEXTAUTH_SECRET",
         "ENCRYPTION_MASTER_KEY",
-        "ROCKET_ENCRYPTION_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ENVIRONMENT", "production")
@@ -166,7 +165,7 @@ def test_production_accepts_a_complete_configuration(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("SESSION_SECRET", "s" * 40)
     monkeypatch.setenv("ENCRYPTION_MASTER_KEY", "k" * 40)
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_DEV_LOGIN", raising=False)
+    monkeypatch.delenv("MAJORDOME_DEV_LOGIN", raising=False)
     monkeypatch.delenv("ALLOW_DEV_LOGIN", raising=False)
     assert production_config_problems() == []
 

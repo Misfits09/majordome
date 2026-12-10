@@ -53,19 +53,19 @@ async def test_a_timeout_reports_what_was_printed_before_it() -> None:
 @pytest.mark.skipif(
     not shutil.which("docker")
     or subprocess.run(
-        ["docker", "image", "inspect", "rocket-chat-sandbox:dev"], capture_output=True
+        ["docker", "image", "inspect", "majordome-sandbox:dev"], capture_output=True
     ).returncode,
-    reason="needs Docker and rocket-chat-sandbox:dev",
+    reason="needs Docker and majordome-sandbox:dev",
 )
 async def test_a_real_docker_timeout_keeps_the_partial_output() -> None:
     from sandbox_driver.docker_driver import DockerSandboxDriver
 
     from specifications.interfaces.sandbox import WorkspaceSpec
 
-    driver = DockerSandboxDriver(default_image="rocket-chat-sandbox:dev")
+    driver = DockerSandboxDriver(default_image="majordome-sandbox:dev")
     session = f"bash-out-{uuid.uuid4().hex[:8]}"
     await driver.ensure_workspace(
-        WorkspaceSpec(session, "o", "u", container_image="rocket-chat-sandbox:dev")
+        WorkspaceSpec(session, "o", "u", container_image="majordome-sandbox:dev")
     )
     try:
         await driver.start_sandbox(session)

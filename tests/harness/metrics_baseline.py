@@ -66,9 +66,9 @@ async def _drive_one(prompt: str) -> None:
 
 
 def _parse_ttft_histogram(text: str) -> dict[str, dict[str, Any]]:
-    """Parse ``rocket_turn_time_to_first_token_seconds`` buckets per turn kind."""
+    """Parse ``majordome_turn_time_to_first_token_seconds`` buckets per turn kind."""
     pattern = re.compile(
-        r'^rocket_turn_time_to_first_token_seconds_bucket\{kind="([^"]+)",le="([^"]+)"\} ([0-9.]+)$'
+        r'^majordome_turn_time_to_first_token_seconds_bucket\{kind="([^"]+)",le="([^"]+)"\} ([0-9.]+)$'
     )
     histograms: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
@@ -108,7 +108,7 @@ def capture_metrics_baseline() -> dict[str, Any]:
     body = render_prometheus(app.state)
     histograms = _parse_ttft_histogram(body)
 
-    match = re.search(r"^rocket_prompt_cache_hit_ratio ([0-9.]+)$", body, re.MULTILINE)
+    match = re.search(r"^majordome_prompt_cache_hit_ratio ([0-9.]+)$", body, re.MULTILINE)
     cache_hit_ratio = float(match.group(1)) if match else None
 
     return {
@@ -118,8 +118,8 @@ def capture_metrics_baseline() -> dict[str, Any]:
         "cache_hit_target": 0.60,
         "stub_chunk_delay_seconds": STUB_CHUNK_DELAY_SECONDS,
         "series_present": {
-            "ttft_histogram": "rocket_turn_time_to_first_token_seconds" in body,
-            "cache_gauge": "rocket_prompt_cache_hit_ratio" in body,
+            "ttft_histogram": "majordome_turn_time_to_first_token_seconds" in body,
+            "cache_gauge": "majordome_prompt_cache_hit_ratio" in body,
         },
     }
 

@@ -1,7 +1,7 @@
 """Offload large tool execution outputs to workspace files.
 
 Tool results exceeding the threshold retain head (40 lines) and tail (20 lines)
-in active context while offloading the full content to `/workspace/.rocket/outputs/`.
+in active context while offloading the full content to `/workspace/.majordome/outputs/`.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ MAX_SESSION_CACHE_BYTES = 4 * 1024 * 1024
 _OFFLOAD_CACHE: OrderedDict[tuple[str, str], str] = OrderedDict()
 _cache_bytes = 0
 
-OUTPUT_DIRECTORY = "/workspace/.rocket/outputs"
+OUTPUT_DIRECTORY = "/workspace/.majordome/outputs"
 OUTPUT_RETENTION_DAYS = 2
 _cleaned_sessions: set[str] = set()
 
@@ -197,7 +197,7 @@ async def offload_tool_output(
         return output
 
     filename = f"{turn_index}_{call_id}.txt"
-    relative_path = f".rocket/outputs/{filename}"
+    relative_path = f".majordome/outputs/{filename}"
     display_path = f"{OUTPUT_DIRECTORY}/{filename}"
 
     await _keep_output(session_id, relative_path, output, session_files)

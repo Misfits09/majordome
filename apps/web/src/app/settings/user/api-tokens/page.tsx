@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Card, SectionTitle } from "@/components/ui/Card";
 import { useAccess } from "../../../../lib/access";
 
-const API_REFERENCE_URL = "https://rocket-chat.mintlify.site/api/rest";
+const API_REFERENCE_URL = "https://majordome.mintlify.site/api/rest";
 
 export default function ApiAccessPage() {
   const { isAdmin } = useAccess();

@@ -38,4 +38,4 @@ async def test_a_long_skill_is_given_whole_and_not_offloaded() -> None:
     last = [r for r in outcome.model.requests if r.tools][-1]
     result = next(m.content or "" for m in last.messages if m.role == "tool")
     assert "rule 300:" in result and "TRAPS-AT-THE-END" in result
-    assert ".rocket/outputs/" not in result and "cut:" not in result, "the skill was cut"
+    assert ".majordome/outputs/" not in result and "cut:" not in result, "the skill was cut"

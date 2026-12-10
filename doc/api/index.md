@@ -25,7 +25,7 @@ Create a token while signed in (with the session cookie); it is in the response 
 
 ```bash
 curl -s -X POST https://<host>/v1/user/api-tokens \
-  -H "Content-Type: application/json" --cookie "rocket_session=<your session cookie>" \
+  -H "Content-Type: application/json" --cookie "majordome_session=<your session cookie>" \
   -d '{"name": "triage bot", "expires_in_days": 90}'
 # => {"id": "1d85069603208786", "token": "rcpat_...", "expires_at": ..., ...}
 ```
@@ -38,11 +38,11 @@ curl -s -X POST https://<host>/v1/user/api-tokens \
 
 ### Guest tokens
 
-A client without a Rocket account, such as a bot answering people who never signed in, uses a guest token, as a Slack user who never linked their account does. An administrator creates it with the same body:
+A client without a Majordome account, such as a bot answering people who never signed in, uses a guest token, as a Slack user who never linked their account does. An administrator creates it with the same body:
 
 ```bash
 curl -s -X POST https://<host>/v1/admin/api-tokens \
-  -H "Content-Type: application/json" --cookie "rocket_session=<an administrator's session cookie>" \
+  -H "Content-Type: application/json" --cookie "majordome_session=<an administrator's session cookie>" \
   -d '{"name": "triage bot", "expires_in_days": 90}'
 # => {"id": "...", "user_id": "apitoken:...", "guest": true, "token": "rcpat_...", ...}
 ```

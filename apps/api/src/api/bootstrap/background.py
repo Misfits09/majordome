@@ -178,7 +178,7 @@ class BackgroundServices:
 
     def _start_provider_catalogue(self) -> None:
         """Keep the models' context windows current from the provider's own catalogue."""
-        if os.getenv("ROCKET_PROVIDER_CATALOGUE", "1").strip().lower() in {"0", "false", "no"}:
+        if os.getenv("MAJORDOME_PROVIDER_CATALOGUE", "1").strip().lower() in {"0", "false", "no"}:
             return
 
         async def _refresh() -> None:

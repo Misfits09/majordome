@@ -14,11 +14,11 @@ from typing import Any
 
 import websockets
 
-from rocket_runner import __version__
-from rocket_runner.credentials import token_for
-from rocket_runner.hosts import ContainerHost, NativeHost, session_dir
+from majordome_runner import __version__
+from majordome_runner.credentials import token_for
+from majordome_runner.hosts import ContainerHost, NativeHost, session_dir
 
-logger = logging.getLogger("rocket_runner")
+logger = logging.getLogger("majordome_runner")
 
 PING_SECONDS = 20.0
 # The variable naming the descriptor Claude Code reads its subscription token from.

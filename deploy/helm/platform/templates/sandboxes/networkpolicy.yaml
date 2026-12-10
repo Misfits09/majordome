@@ -5,7 +5,7 @@ metadata:
   name: sandbox-network-policy
   namespace: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 spec:
   # Nothing in the cluster may connect *to* a sandbox: commands reach it through the API
   # server's exec channel, not the network. (No ingress rules + the Ingress type = deny all.)
@@ -20,14 +20,14 @@ metadata:
   name: sandbox-default-egress
   namespace: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 spec:
-  # Sandboxes of organizations that restrict egress are labelled `rocket.chat/egress=restricted`
+  # Sandboxes of organizations that restrict egress are labelled `majordome.fly/egress=restricted`
   # and governed only by the per-sandbox policy the API creates (policies are additive, so they
   # must not also match this one).
   podSelector:
     matchExpressions:
-      - key: rocket.chat/egress
+      - key: majordome.fly/egress
         operator: NotIn
         values: ["restricted"]
   policyTypes:
@@ -46,7 +46,7 @@ spec:
               kubernetes.io/metadata.name: {{ .Release.Namespace }}
           podSelector:
             matchLabels:
-              {{- include "rocket-chat.backendSelectorLabels" . | nindent 14 }}
+              {{- include "majordome.backendSelectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: 8000

@@ -31,9 +31,9 @@ async def test_a_large_one_line_json_result_is_saved_whole_and_shown_bounded() -
     shown = await offload_tool_output(rendered, session_id="s-mcp", call_id="c1", threshold=6_000)
 
     assert rendered == answer
-    assert "Full output saved to /workspace/.rocket/outputs/1_c1.txt" in shown
+    assert "Full output saved to /workspace/.majordome/outputs/1_c1.txt" in shown
     assert len(shown) < 8_000
-    saved = await read_offloaded("s-mcp", "/workspace/.rocket/outputs/1_c1.txt", None)
+    saved = await read_offloaded("s-mcp", "/workspace/.majordome/outputs/1_c1.txt", None)
     assert saved is not None and json.loads(saved)["data"][-1]["metric"]["container"] == "svc-999"
 
 

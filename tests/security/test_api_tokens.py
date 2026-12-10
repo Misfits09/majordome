@@ -115,8 +115,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         pytest.skip("API tokens need PostgreSQL")
     # As deployed: no development identity and no trusted proxy headers.
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
-    with TestClient(app, base_url="https://rocket.test") as c:
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
+    with TestClient(app, base_url="https://majordome.test") as c:
         yield c
 
 

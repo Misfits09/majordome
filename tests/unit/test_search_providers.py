@@ -55,11 +55,11 @@ def test_searxng_results_are_mapped_and_capped(
             },
         )
     )
-    results = asyncio.run(SearxngProvider("http://searx.internal:8080/").search("rocket", 3))
+    results = asyncio.run(SearxngProvider("http://searx.internal:8080/").search("majordome", 3))
 
     assert [r.title for r in results] == ["T0", "T1", "T2"]
     assert seen[0].url.path == "/search"
-    assert dict(seen[0].url.params) == {"q": "rocket", "format": "json"}
+    assert dict(seen[0].url.params) == {"q": "majordome", "format": "json"}
 
 
 def test_searxng_with_json_disabled_explains_the_fix(
@@ -100,15 +100,15 @@ def test_duckduckgo_redirect_wrappers_are_unwrapped(
 @pytest.mark.parametrize(
     "env, message",
     [
-        ({"ROCKET_SEARCH_PROVIDER": "searxng"}, "ROCKET_SEARXNG_URL"),
-        ({"ROCKET_SEARCH_PROVIDER": "brave"}, "ROCKET_BRAVE_API_KEY"),
-        ({"ROCKET_SEARCH_PROVIDER": "bing"}, "Unknown"),
+        ({"MAJORDOME_SEARCH_PROVIDER": "searxng"}, "MAJORDOME_SEARXNG_URL"),
+        ({"MAJORDOME_SEARCH_PROVIDER": "brave"}, "MAJORDOME_BRAVE_API_KEY"),
+        ({"MAJORDOME_SEARCH_PROVIDER": "bing"}, "Unknown"),
     ],
 )
 def test_misconfiguration_is_reported_not_guessed(
     monkeypatch: pytest.MonkeyPatch, env: dict[str, str], message: str
 ) -> None:
-    for key in ("ROCKET_SEARXNG_URL", "ROCKET_BRAVE_API_KEY"):
+    for key in ("MAJORDOME_SEARXNG_URL", "MAJORDOME_BRAVE_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -118,30 +118,30 @@ def test_misconfiguration_is_reported_not_guessed(
 
 
 def test_the_default_provider_is_duckduckgo(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ROCKET_SEARCH_PROVIDER", raising=False)
+    monkeypatch.delenv("MAJORDOME_SEARCH_PROVIDER", raising=False)
     assert isinstance(provider_from_env(), DuckDuckGoHtmlProvider)
 
 
 def test_search_output_format_is_stable(
     monkeypatch: pytest.MonkeyPatch, serve: Callable[[Handler], list[httpx.Request]]
 ) -> None:
-    monkeypatch.setenv("ROCKET_SEARCH_PROVIDER", "searxng")
-    monkeypatch.setenv("ROCKET_SEARXNG_URL", "http://searx")
+    monkeypatch.setenv("MAJORDOME_SEARCH_PROVIDER", "searxng")
+    monkeypatch.setenv("MAJORDOME_SEARXNG_URL", "http://searx")
     serve(
         lambda r: httpx.Response(
             200, json={"results": [{"title": "T", "url": "https://u", "content": "S"}]}
         )
     )
-    assert asyncio.run(tier1.web_search("rocket", 3)) == (
-        "Search results for: 'rocket'\n\n\n1. [T](https://u)\n   S"
+    assert asyncio.run(tier1.web_search("majordome", 3)) == (
+        "Search results for: 'majordome'\n\n\n1. [T](https://u)\n   S"
     )
 
 
 def test_fetches_go_through_the_configured_egress_proxy_after_vetting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("ROCKET_WEB_FETCH_PROXY", "http://egress-proxy:3128")
-    monkeypatch.setenv("ROCKET_WEB_FETCH_ALLOW_PRIVATE", "1")
+    monkeypatch.setenv("MAJORDOME_WEB_FETCH_PROXY", "http://egress-proxy:3128")
+    monkeypatch.setenv("MAJORDOME_WEB_FETCH_ALLOW_PRIVATE", "1")
     captured: dict[str, Any] = {}
     real_client = httpx.AsyncClient
 

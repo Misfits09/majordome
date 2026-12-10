@@ -37,7 +37,7 @@ OTHER_TENANT = {
 
 @pytest.fixture
 async def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> AsyncIterator[AsyncClient]:
-    monkeypatch.setenv("ROCKET_ATTACHMENTS_DIR", str(tmp_path))
+    monkeypatch.setenv("MAJORDOME_ATTACHMENTS_DIR", str(tmp_path))
     app.state.session_store = InMemorySessionStore()
     app.state.attachment_service = AttachmentService(None)
     if not any(

@@ -1,9 +1,9 @@
 .PHONY: dev-cluster cluster-up images-build images-load helm-install helm-uninstall cluster-down docs-dev docs-check help release-prepare release-notes version-check
 
-KIND_CLUSTER_NAME ?= rocket-local
+KIND_CLUSTER_NAME ?= majordome-local
 
 help:
-	@echo "Rocket Chat Kubernetes Orchestration & Developer Tooling Targets:"
+	@echo "Majordome Kubernetes Orchestration & Developer Tooling Targets:"
 	@echo "  make dev-cluster     - Full setup: creates Kind cluster, builds & loads images, deploys Helm chart"
 	@echo "  make cluster-up      - Creates local Kind cluster with host port mappings (8000, 3000)"
 	@echo "  make images-build    - Builds backend and frontend production container images"
@@ -46,31 +46,31 @@ cluster-up:
 
 images-build:
 	@echo "Building backend Docker image..."
-	docker build -t ghcr.io/rocket-chat/backend:latest -f deploy/docker/Dockerfile.backend .
+	docker build -t ghcr.io/misfits09/majordome-backend:latest -f deploy/docker/Dockerfile.backend .
 	@echo "Building frontend Docker image..."
-	docker build -t ghcr.io/rocket-chat/frontend:latest -f deploy/docker/Dockerfile.frontend .
+	docker build -t ghcr.io/misfits09/majordome-frontend:latest -f deploy/docker/Dockerfile.frontend .
 
 images-load:
 	@echo "Loading images into Kind cluster..."
-	kind load docker-image --name $(KIND_CLUSTER_NAME) ghcr.io/rocket-chat/backend:latest
-	kind load docker-image --name $(KIND_CLUSTER_NAME) ghcr.io/rocket-chat/frontend:latest
+	kind load docker-image --name $(KIND_CLUSTER_NAME) ghcr.io/misfits09/majordome-backend:latest
+	kind load docker-image --name $(KIND_CLUSTER_NAME) ghcr.io/misfits09/majordome-frontend:latest
 	docker exec $(KIND_CLUSTER_NAME)-control-plane crictl pull pgvector/pgvector:pg16
 	docker exec $(KIND_CLUSTER_NAME)-control-plane crictl pull python:3.12-slim
 
 helm-install:
 	@OPENROUTER_KEY=$$(python3 -c "import os; from dotenv import load_dotenv; load_dotenv(); print(os.getenv('OPENROUTER_API_KEY', ''))"); \
-	DEFAULT_MODEL=$$(python3 -c "import os; from dotenv import load_dotenv; load_dotenv(); print(os.getenv('ROCKET_DEFAULT_MODEL', 'openrouter/deepseek/deepseek-v4.1-flash'))"); \
-	echo "Deploying Rocket Chat platform via Helm..."; \
-	helm upgrade --install rocket-chat deploy/helm/platform \
-		--namespace rocket-chat \
+	DEFAULT_MODEL=$$(python3 -c "import os; from dotenv import load_dotenv; load_dotenv(); print(os.getenv('MAJORDOME_DEFAULT_MODEL', 'openrouter/deepseek/deepseek-v4.1-flash'))"); \
+	echo "Deploying Majordome platform via Helm..."; \
+	helm upgrade --install majordome deploy/helm/platform \
+		--namespace majordome \
 		--create-namespace \
 		-f deploy/helm/platform/values.local.yaml \
 		--set models.openrouter.apiKey="$$OPENROUTER_KEY" \
-		--set backend.env.ROCKET_DEFAULT_MODEL="$$DEFAULT_MODEL"
+		--set backend.env.MAJORDOME_DEFAULT_MODEL="$$DEFAULT_MODEL"
 
 helm-uninstall:
-	@echo "Uninstalling Rocket Chat Helm release..."
-	helm uninstall rocket-chat --namespace rocket-chat
+	@echo "Uninstalling Majordome Helm release..."
+	helm uninstall majordome --namespace majordome
 
 cluster-down:
 	@echo "Deleting Kind cluster $(KIND_CLUSTER_NAME)..."; \

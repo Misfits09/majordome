@@ -794,7 +794,7 @@
     }
   },
   {
-    "description": "Inspect all repositories in the workspace, detect inter-repo dependencies, write/update /workspace/.rocket/workspace.json, and return a structured summary table.",
+    "description": "Inspect all repositories in the workspace, detect inter-repo dependencies, write/update /workspace/.majordome/workspace.json, and return a structured summary table.",
     "name": "workspace_status",
     "parameters": {
       "properties": {

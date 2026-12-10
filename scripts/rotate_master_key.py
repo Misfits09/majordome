@@ -16,7 +16,7 @@ decrypt with the old key is reported and left untouched rather than corrupted.
 Usage::
 
     uv run python scripts/rotate_master_key.py \
-        --database-url postgresql://postgres:postgres@localhost:5432/rocket_chat \
+        --database-url postgresql://postgres:postgres@localhost:5432/majordome \
         --old-key "$OLD_ENCRYPTION_MASTER_KEY" \
         --new-key "$NEW_ENCRYPTION_MASTER_KEY" [--apply]
 """
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--database-url",
         default=os.getenv("ADMIN_DATABASE_URL")
-        or "postgresql://postgres:postgres@localhost:5432/rocket_chat",
+        or "postgresql://postgres:postgres@localhost:5432/majordome",
     )
     parser.add_argument("--old-key", required=True, help="The master key currently in use.")
     parser.add_argument("--new-key", required=True, help="The master key to rotate to.")

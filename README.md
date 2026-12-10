@@ -1,17 +1,17 @@
 <p align="center">
-  <img src="doc/assets/banner.svg" alt="Rocket Chat: engineering agents for your team, on your infrastructure. Self-hosted, a sandbox per conversation, browser, Slack and GitHub." width="100%">
+  <img src="doc/assets/banner.svg" alt="Majordome: engineering agents for your team, on your infrastructure. Self-hosted, a sandbox per conversation, browser, Slack and GitHub." width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/rocket-chat/rocket-chat/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square" alt="License: GPL-3.0"></a>
+  <a href="https://github.com/Misfits09/majordome/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-ff5722?style=flat-square" alt="Self-hosted on Docker or Kubernetes">
-  <a href="https://artifacthub.io/packages/helm/rocket-chat/rocket-chat"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fartifacthub.io%2Fbadge%2Frepository%2Frocket-chat&style=flat-square" alt="Artifact Hub"></a>
+  <a href="https://artifacthub.io/packages/helm/majordome/majordome"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fartifacthub.io%2Fbadge%2Frepository%2Fmajordome&style=flat-square" alt="Artifact Hub"></a>
 </p>
 
 <h3 align="center">Software-engineering agents for your team, each with its own sandbox, on your infrastructure.</h3>
 
 <p align="center">
-  <a href="https://rocket-chat.mintlify.site/"><img src="https://img.shields.io/badge/Read_the_docs-ff5722?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Read the docs"></a>
+  <a href="https://majordome.mintlify.site/"><img src="https://img.shields.io/badge/Read_the_docs-ff5722?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Read the docs"></a>
   <a href="doc/quickstart.md"><img src="https://img.shields.io/badge/Quickstart-5_minutes-1f2937?style=for-the-badge&logo=docker&logoColor=white" alt="Quickstart in five minutes"></a>
   <a href="doc/install/kubernetes.md"><img src="https://img.shields.io/badge/Kubernetes-Helm_chart-326ce5?style=for-the-badge&logo=helm&logoColor=white" alt="Kubernetes with the Helm chart"></a>
   <a href="doc/compare.md"><img src="https://img.shields.io/badge/How_it_compares-6b7280?style=for-the-badge" alt="How it compares"></a>
@@ -21,9 +21,9 @@
   <img src="doc/assets/demo.gif" alt="A request typed in the cockpit, the agent working in its sandbox, the result and its diff" width="860">
 </p>
 
-> Not to be confused with Rocket.Chat, the team messaging app: Rocket Chat is a platform of coding agents your team talks to from the browser or Slack.
+> Majordome is your engineering butler: an agent that does software work in its own sandbox, and that your team talks to from the browser, Slack or GitHub.
 
-Ask for work the way you would ask a colleague with a terminal: *fix this failing test and open a pull request*. Rocket Chat gives the conversation its own **sandbox**, a disposable machine with your toolchains, where an agent reads the code, runs the tests, edits files and publishes **signed commits** while you watch, steer and approve. From the **browser** or **Slack**, on **your** Docker host or Kubernetes cluster, with **your** models.
+Ask for work the way you would ask a colleague with a terminal: *fix this failing test and open a pull request*. Majordome gives the conversation its own **sandbox**, a disposable machine with your toolchains, where an agent reads the code, runs the tests, edits files and publishes **signed commits** while you watch, steer and approve. From the **browser** or **Slack**, on **your** Docker host or Kubernetes cluster, with **your** models.
 
 ## Get started
 
@@ -32,7 +32,7 @@ Ask for work the way you would ask a colleague with a terminal: *fix this failin
     <td width="33%" valign="top">
       <h3>1. Start it</h3>
       Docker and one model key (OpenRouter, Anthropic, OpenAI, Gemini or DeepSeek).
-<pre lang="bash">curl -sSLO https://raw.githubusercontent.com/rocket-chat/rocket-chat/main/deploy/docker-compose.yml
+<pre lang="bash">curl -sSLO https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.yml
 export OPENROUTER_API_KEY=sk-or-...
 docker compose up -d</pre>
     </td>
@@ -48,7 +48,7 @@ docker compose up -d</pre>
   </tr>
 </table>
 
-This stack uses throwaway secrets, for trying Rocket Chat on your own machine. Step by step, with what to expect: **[Quickstart](doc/quickstart.md)**. For a team: **[Install your way](#install-your-way)**.
+This stack uses throwaway secrets, for trying Majordome on your own machine. Step by step, with what to expect: **[Quickstart](doc/quickstart.md)**. For a team: **[Install your way](#install-your-way)**.
 
 ## What you can ask it
 
@@ -90,7 +90,7 @@ Start from the built-in engineer, reviewer, architect or security auditor, or ma
 Your servers, your models (a self-hosted one works, even air-gapped), your rules: single sign-on, roles, spend limits and an audit trail, all in the one GPL-3.0 edition.
 
 <p align="center">
-  <a href="doc/why-rocket-chat.md"><b>Why it exists</b></a> ·
+  <a href="doc/why-majordome.md"><b>Why it exists</b></a> ·
   <a href="doc/compare.md"><b>How it compares</b></a> with Claude Code, Codex, OpenCode, Cursor, Copilot's agent, Devin and OpenHands
 </p>
 
@@ -109,7 +109,7 @@ Every setting, environment variable and Helm value is in the [configuration refe
 <details>
 <summary><b>The sandbox</b>: customized, powerful, ephemeral, autoscalable, contained</summary>
 
-- **Customized.** An image with your languages and CLIs, encrypted secrets and variables, and every repository prepared right after it is cloned (`.rocket/setup.sh`, a dev container, or setups you define). [Build your agents' sandbox](doc/administer/custom-sandboxes.md).
+- **Customized.** An image with your languages and CLIs, encrypted secrets and variables, and every repository prepared right after it is cloned (`.majordome/setup.sh`, a dev container, or setups you define). [Build your agents' sandbox](doc/administer/custom-sandboxes.md).
 - **Powerful.** CPU, memory and disk per sandbox type, which each agent picks; node pools and placement profiles; gVisor or Kata for a stronger boundary; a real shell, live previews of the apps it starts, and a browser to check them.
 - **Ephemeral.** It starts with the first command that needs it, sleeps when idle, and releases its volume when the work is long over.
 - **Autoscalable.** On Kubernetes a sandbox is a pod with its own volume; autoscalers never evict one that is mid-command.
@@ -146,7 +146,7 @@ Every setting, environment variable and Helm value is in the [configuration refe
 
 ## Documentation
 
-Organised by what you are doing, on **[the documentation site](https://rocket-chat.mintlify.site/)**:
+Organised by what you are doing, on **[the documentation site](https://majordome.mintlify.site/)**:
 
 <p align="center">
   <a href="doc/install/index.md"><img src="https://img.shields.io/badge/Install-ff5722?style=for-the-badge" alt="Install"></a>
@@ -162,4 +162,4 @@ Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md); the wo
 
 ## License
 
-Rocket Chat is free software under the **[GNU General Public License v3.0](LICENSE)**. Modified versions you distribute must stay open under the same license, with attribution to this project.
+Majordome is free software under the **[GNU General Public License v3.0](LICENSE)**. Modified versions you distribute must stay open under the same license, with attribution to this project.

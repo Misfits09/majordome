@@ -197,7 +197,7 @@ def test_the_install_flow_maps_an_installation_only_with_a_matching_signed_state
     monkeypatch.setattr(installations, "_memory", {})
     engine = GitEngine(
         settings=GitEngineSettings(
-            github_app_id="1", github_app_private_key="k", github_app_slug="rocket-app"
+            github_app_id="1", github_app_private_key="k", github_app_slug="majordome-app"
         )
     )
     engine.get_installation_account = AsyncMock(return_value="acme")  # type: ignore[method-assign]
@@ -266,7 +266,7 @@ def test_webhook_events_are_attributed_to_the_installations_organization(
 
     monkeypatch.setattr(installations, "_memory", {})
     asyncio.run(installations.bind_installation(None, 31, "org_mapped", "acme", "a"))
-    monkeypatch.setenv("ROCKET_WEBHOOK_ORG_ID", "fallback_org")
+    monkeypatch.setenv("MAJORDOME_WEBHOOK_ORG_ID", "fallback_org")
     assert asyncio.run(webhook_identity(_Req.app, "bob", 31))[0] == "org_mapped"  # type: ignore[arg-type]
     assert asyncio.run(webhook_identity(_Req.app, "bob", 999))[0] == "fallback_org"  # type: ignore[arg-type]
     assert asyncio.run(webhook_identity(_Req.app, "bob", None)) == ("fallback_org", "gh_bob")  # type: ignore[arg-type]
@@ -281,7 +281,7 @@ def test_an_app_that_authorizes_users_during_install_is_mapped_through_the_oauth
     monkeypatch.setattr(installations, "_memory", {})
     engine = GitEngine(
         settings=GitEngineSettings(
-            github_app_id="1", github_app_private_key="k", github_app_slug="rocket-app"
+            github_app_id="1", github_app_private_key="k", github_app_slug="majordome-app"
         )
     )
     engine.get_installation_account = AsyncMock(return_value="acme")  # type: ignore[method-assign]
@@ -325,7 +325,7 @@ def test_an_installation_github_only_knows_a_moment_later_is_still_mapped(
     monkeypatch.setattr(github_app, "INSTALLATION_LOOKUP_DELAY_SECONDS", 0)
     engine = GitEngine(
         settings=GitEngineSettings(
-            github_app_id="1", github_app_private_key="k", github_app_slug="rocket-app"
+            github_app_id="1", github_app_private_key="k", github_app_slug="majordome-app"
         )
     )
     engine.get_installation_account = AsyncMock(side_effect=[None, None, "acme"])  # type: ignore[method-assign]

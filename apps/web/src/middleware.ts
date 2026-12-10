@@ -11,7 +11,7 @@ export function middleware(request: NextRequest) {
 
   // Check unified backend session cookie (or legacy NextAuth cookie during transition)
   const sessionCookie =
-    request.cookies.get("rocket_session")?.value ||
+    request.cookies.get("majordome_session")?.value ||
     request.cookies.get("__Secure-next-auth.session-token")?.value ||
     request.cookies.get("next-auth.session-token")?.value;
 
@@ -34,7 +34,7 @@ export const config = {
      * - /api/auth/:path* (SSO and authentication routes)
      * - /_next/:path* (Next.js assets and client bundles)
      * - /favicon.ico, /icon.svg, /apple-icon.png (Next.js convention icons)
-     * - the public/ logo assets (components fetch these directly, e.g. RocketChatIcon)
+     * - the public/ logo assets (components fetch these directly, e.g. MajordomeIcon)
      */
     "/((?!login|shared/|api/auth|_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg).*)",
   ],

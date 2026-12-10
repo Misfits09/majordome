@@ -1,16 +1,16 @@
 ---
 title: Operate
-description: "Run Rocket Chat in production: deploy, upgrade, monitor, back up, recover."
+description: "Run Majordome in production: deploy, upgrade, monitor, back up, recover."
 ---
 
 # Operate
 
-Rocket Chat ships as container images and a Helm chart. For a single machine, Docker Compose is enough; for production use Kubernetes.
+Majordome ships as container images and a Helm chart. For a single machine, Docker Compose is enough; for production use Kubernetes.
 
 | Environment | Packaging | Storage |
 | :--- | :--- | :--- |
 | Single node | `deploy/docker-compose.yml` | Docker volumes |
-| Kubernetes 1.28+ | `deploy/helm/platform` (OCI chart `oci://ghcr.io/rocket-chat/charts/rocket-chat`) | Cloud CSI classes (`gp3`, `managed-csi`, `pd-balanced`) |
+| Kubernetes 1.28+ | `deploy/helm/platform` (OCI chart `oci://ghcr.io/misfits09/charts/majordome`) | Cloud CSI classes (`gp3`, `managed-csi`, `pd-balanced`) |
 
 ## Runbooks
 
@@ -25,7 +25,7 @@ Rocket Chat ships as container images and a Helm chart. For a single machine, Do
 
 ## Artifacts
 
-Each release publishes the backend and frontend images (multi-arch), the sandbox images (the development image and its browser variant), the Helm chart and a software bill of materials. Pin versions in production; `:latest` and `:dev` move. The backend image carries its release number in `ROCKET_VERSION`, which the settings console shows; a `:dev` image reports the date and time (UTC) it was built, such as `dev-21102026-1036`, and a run from source reports `dev`.
+Each release publishes the backend and frontend images (multi-arch), the sandbox images (the development image and its browser variant), the Helm chart and a software bill of materials. Pin versions in production; `:latest` and `:dev` move. The backend image carries its release number in `MAJORDOME_VERSION`, which the settings console shows; a `:dev` image reports the date and time (UTC) it was built, such as `dev-21102026-1036`, and a run from source reports `dev`.
 
 ## Day-two checklist
 

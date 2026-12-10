@@ -26,7 +26,7 @@ from specifications.interfaces.llm import ChatMessage, ToolDefinition
 from specifications.interfaces.session import SessionRecord, SessionSource
 
 REPO = Path(__file__).resolve().parents[3]
-SUPERVISOR = REPO / "packages" / "harness-runner" / "src" / "rocket_runner" / "supervisor.py"
+SUPERVISOR = REPO / "packages" / "harness-runner" / "src" / "majordome_runner" / "supervisor.py"
 
 
 def test_the_preamble_matches_its_reviewed_snapshot() -> None:
@@ -206,7 +206,7 @@ async def test_the_supervisor_hands_the_secret_on_a_pipe_and_relays_mcp(tmp_path
 async def test_claude_codes_scrub_is_turned_off_only_where_bubblewrap_cannot_run(
     monkeypatch: pytest.MonkeyPatch, platform: str, bwrap_works: bool, expected: str
 ) -> None:
-    from rocket_runner import supervisor
+    from majordome_runner import supervisor
 
     async def probe() -> bool:
         return bwrap_works
@@ -222,7 +222,7 @@ async def test_claude_codes_scrub_is_turned_off_only_where_bubblewrap_cannot_run
 async def test_bubblewrap_that_is_missing_or_denied_is_not_usable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from rocket_runner import supervisor
+    from majordome_runner import supervisor
 
     monkeypatch.setenv("PATH", str(tmp_path))
     assert await supervisor._probe_bwrap() is False

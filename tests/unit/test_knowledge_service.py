@@ -51,7 +51,7 @@ async def test_oversized_document_is_refused_before_any_embedding(
 ) -> None:
     from api.services import knowledge
 
-    monkeypatch.setenv("ROCKET_KB_MAX_DOCUMENT_CHARS", "100")
+    monkeypatch.setenv("MAJORDOME_KB_MAX_DOCUMENT_CHARS", "100")
     embedded: list[str] = []
 
     async def spy(text: str, model_name: str = "x") -> list[float]:
@@ -69,7 +69,7 @@ async def test_oversized_document_is_refused_before_any_embedding(
 async def test_too_many_chunks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     from api.services import knowledge
 
-    monkeypatch.setenv("ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT", "2")
+    monkeypatch.setenv("MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT", "2")
     content = "\n\n".join("paragraph " * 150 for _ in range(6))
     with pytest.raises(knowledge.IngestionLimitError, match="chunks"):
         await knowledge.ingest_document(_RecordingSession(), "kb", "org", "t", content)  # type: ignore[arg-type]

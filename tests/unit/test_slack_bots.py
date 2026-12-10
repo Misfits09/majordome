@@ -170,7 +170,7 @@ async def test_check_tokens_validates_prefix() -> None:
 def test_manifest_generation() -> None:
     record = _make_bot(name="Code Assistant")
     record.listen_channels = ["C_ALL"]
-    generated = manifest(record, web_url="https://rocket.example.com")
+    generated = manifest(record, web_url="https://majordome.example.com")
 
     assert generated["display_information"]["name"] == "Code Assistant"
     assert "oauth_config" in generated
@@ -337,7 +337,7 @@ def test_slack_bots_admin_endpoints(api_client: TestClient) -> None:
                     team_name="Test Workspace",
                     bot_user_id="U_BOT",
                     app_id="A_APP",
-                    handle="rocket-bot",
+                    handle="majordome-bot",
                 )
             ),
         ),
@@ -355,7 +355,7 @@ def test_slack_bots_admin_endpoints(api_client: TestClient) -> None:
         data = create_res.json()
         bot_id = data["id"]
         assert data["name"] == "Dev Assistant"
-        assert data["handle"] == "rocket-bot"
+        assert data["handle"] == "majordome-bot"
         assert data["response_mode"] == "private"
         assert "bot_token" not in data
 

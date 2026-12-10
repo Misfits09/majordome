@@ -1,4 +1,4 @@
 #!/bin/sh
 # A scripted stand-in for Claude Code (tests/harness_fake_cli.py).
 ROOT=$(cd "$(dirname "$0")/../../../../.." && pwd)
-exec "${ROCKET_HARNESS_PYTHON:-python3}" "$ROOT/tests/harness_fake_cli.py" "$@"
+exec "${MAJORDOME_HARNESS_PYTHON:-python3}" "$ROOT/tests/harness_fake_cli.py" "$@"

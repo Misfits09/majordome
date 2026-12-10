@@ -46,9 +46,9 @@ async def test_production_refuses_to_start_without_its_database(
 
 
 def test_the_cluster_bus_is_only_on_when_postgres_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ROCKET_EVENT_BUS", raising=False)
+    monkeypatch.delenv("MAJORDOME_EVENT_BUS", raising=False)
     assert cluster_bus_enabled() is False
-    monkeypatch.setenv("ROCKET_EVENT_BUS", " Postgres ")
+    monkeypatch.setenv("MAJORDOME_EVENT_BUS", " Postgres ")
     assert cluster_bus_enabled() is True
 
 
@@ -110,7 +110,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(STUB_ENV_FLAG, "1")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
-    monkeypatch.delenv("ROCKET_EVENT_BUS", raising=False)
+    monkeypatch.delenv("MAJORDOME_EVENT_BUS", raising=False)
 
 
 async def test_core_assembly_publishes_the_shared_services(fake_runtime: None) -> None:

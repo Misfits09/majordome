@@ -113,7 +113,7 @@ async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
 
     _spawn_background_turn(
         session_id=ctx.session_id,
-        prompt="Continue execution of unfinished tasks from .rocket/PLAN.md and .rocket/PROGRESS.md.",
+        prompt="Continue execution of unfinished tasks from .majordome/PLAN.md and .majordome/PROGRESS.md.",
         orchestrator=ctx.req.orchestrator,
         event_bus=ctx.req.event_bus,
         driver=ctx.req.driver,

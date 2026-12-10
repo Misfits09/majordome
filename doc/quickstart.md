@@ -5,22 +5,22 @@ description: From nothing to your first finished task in about five minutes.
 
 # Quickstart
 
-You will start Rocket Chat on your own machine, give it a model, and ask it to do real work. It takes about five minutes, most of it waiting for images to download.
+You will start Majordome on your own machine, give it a model, and ask it to do real work. It takes about five minutes, most of it waiting for images to download.
 
-![Rocket Chat working on a request](assets/demo.gif)
+![Majordome working on a request](assets/demo.gif)
 
 ## Before you start
 
-* **Docker** with the Compose plugin (Docker Desktop on macOS or Windows, Docker Engine on Linux). Rocket Chat starts each conversation's sandbox as a container on this Docker host.
+* **Docker** with the Compose plugin (Docker Desktop on macOS or Windows, Docker Engine on Linux). Majordome starts each conversation's sandbox as a container on this Docker host.
 * **A model key** from one of OpenRouter, Anthropic, OpenAI, Gemini or DeepSeek. OpenRouter is the easiest way to try several models with one key.
 * A few gigabytes of free memory and disk: the stack runs a database, the API, the web app, and one container per conversation.
 
-> **This stack uses throwaway secrets and a one-click developer login.** It is for trying Rocket Chat on your own machine. For anything other people can reach, use [Docker Compose for production](/install/docker-compose) or [Kubernetes](/install/kubernetes).
+> **This stack uses throwaway secrets and a one-click developer login.** It is for trying Majordome on your own machine. For anything other people can reach, use [Docker Compose for production](/install/docker-compose) or [Kubernetes](/install/kubernetes).
 
 ## 1. Start it
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/rocket-chat/rocket-chat/main/deploy/docker-compose.yml -o docker-compose.yml
+curl -sSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.yml -o docker-compose.yml
 export OPENROUTER_API_KEY=sk-or-...     # or ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY
 docker compose up -d
 ```
@@ -31,7 +31,7 @@ Wait until every container reports `healthy`:
 docker compose ps
 ```
 
-You should see `rocket_postgres`, `rocket_mcp_runner`, `rocket_backend` and `rocket_frontend`.
+You should see `majordome_postgres`, `majordome_mcp_runner`, `majordome_backend` and `majordome_frontend`.
 
 ## 2. Sign in
 

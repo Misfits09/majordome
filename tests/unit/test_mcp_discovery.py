@@ -109,7 +109,7 @@ async def test_a_client_is_registered_as_a_public_pkce_client() -> None:
                 json={
                     **seen[-1],
                     "client_id": "dyn-123",
-                    "redirect_uris": ["https://rocket.example/v1/mcp/oauth/callback"],
+                    "redirect_uris": ["https://majordome.example/v1/mcp/oauth/callback"],
                 },
             )
         return _full_server().get(str(request.url), httpx2.Response(404))
@@ -117,21 +117,21 @@ async def test_a_client_is_registered_as_a_public_pkce_client() -> None:
     http = _client(httpx2.MockTransport(respond))
     found = await discover(SERVER, client=http)
     registered = await register_client(
-        found, "https://rocket.example/v1/mcp/oauth/callback", client=http
+        found, "https://majordome.example/v1/mcp/oauth/callback", client=http
     )
 
     assert registered.client_id == "dyn-123" and registered.client_secret is None
     sent = seen[0]
     assert sent["token_endpoint_auth_method"] == "none"
-    assert sent["redirect_uris"] == ["https://rocket.example/v1/mcp/oauth/callback"]
-    assert sent["client_name"] == "Rocket Chat"
+    assert sent["redirect_uris"] == ["https://majordome.example/v1/mcp/oauth/callback"]
+    assert sent["client_name"] == "Majordome"
     assert sent["grant_types"] == ["authorization_code", "refresh_token"]
 
 
 async def test_a_server_that_does_not_allow_registration_asks_for_a_client_id() -> None:
     found = await discover(SERVER, client=_client(**_full_server(registration=False)))
     with pytest.raises(DiscoveryError, match="pre-registered"):
-        await register_client(found, "https://rocket.example/cb")
+        await register_client(found, "https://majordome.example/cb")
 
 
 async def test_a_registration_the_server_rejects_is_reported() -> None:
@@ -143,4 +143,4 @@ async def test_a_registration_the_server_rejects_is_reported() -> None:
     http = _client(httpx2.MockTransport(respond))
     found = await discover(SERVER, client=http)
     with pytest.raises(DiscoveryError, match="registration failed"):
-        await register_client(found, "https://rocket.example/cb", client=http)
+        await register_client(found, "https://majordome.example/cb", client=http)

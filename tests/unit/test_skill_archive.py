@@ -110,8 +110,8 @@ async def test_a_zipped_skill_folder_is_saved_and_its_files_reach_the_sandbox(
         org, driver=driver, script=[("execute_skill", {"skill_name": "pdf-tools", "arguments": {}})]
     )
     written = driver.file_snapshot(f"session_{org}")
-    assert written[".rocket/skills/pdf-tools/scripts/fill.sh"] == "#!/bin/sh\necho filled"
-    assert written[".rocket/skills/pdf-tools/references/fields.md"] == "# Fields"
+    assert written[".majordome/skills/pdf-tools/scripts/fill.sh"] == "#!/bin/sh\necho filled"
+    assert written[".majordome/skills/pdf-tools/references/fields.md"] == "# Fields"
     assert not any("logo.png" in path or "MACOSX" in path for path in written)
 
 

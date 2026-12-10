@@ -16,14 +16,15 @@ class CredentialCipher:
     """Provides cryptographic protection for third-party API keys using AES-256-GCM."""
 
     def __init__(self, master_key: str | bytes | None = None) -> None:
-        """Initialize cipher with a 256-bit key or read from ENCRYPTION_MASTER_KEY / ROCKET_ENCRYPTION_KEY env var."""
-        raw_key = master_key or env_value("ENCRYPTION_MASTER_KEY", "ROCKET_ENCRYPTION_KEY")
+        """Initialize cipher with a 256-bit key or read from ENCRYPTION_MASTER_KEY env var."""
+        raw_key = master_key or env_value("ENCRYPTION_MASTER_KEY")
         if not raw_key:
             if os.getenv("ENVIRONMENT", "").strip().lower() == "production":
                 raise CredentialDecryptionError(
                     "ENCRYPTION_MASTER_KEY is required in production; refusing the dev key"
                 )
-            # Deterministic key for local development and tests only.
+            # Deterministic key for local development and tests only. Its text predates the
+            # rename on purpose: a new one would strand what development deployments sealed.
             raw_key = "rocket-chat-default-development-encryption-key-32bytes!!"
 
         if isinstance(raw_key, str):

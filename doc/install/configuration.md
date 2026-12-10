@@ -1,6 +1,6 @@
 # Master Configuration Reference
 
-This document provides a comprehensive catalog of all environment variables, policy settings, and runtime flags available in Rocket Chat across the Control Plane, Sandbox Drivers, Security, and Integrations.
+This document provides a comprehensive catalog of all environment variables, policy settings, and runtime flags available in Majordome across the Control Plane, Sandbox Drivers, Security, and Integrations.
 
 ---
 
@@ -13,55 +13,55 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `DEFAULT_SANDBOX_DRIVER` | string | `docker` | Active sandbox driver: `docker` for local container runtimes, `k8s` for Kubernetes clusters. |
-| `ROCKET_DEFAULT_MODEL` | string | from the keys | Default model for sessions that do not specify one. Empty (the default) picks it from the provider keys the deployment holds, Anthropic first: `anthropic/claude-sonnet-5-5` with `ANTHROPIC_API_KEY`, else `openrouter/anthropic/claude-sonnet-5.5`, then OpenAI, Gemini and DeepSeek. An organization can prefer another provider (`models.default_provider`). |
+| `MAJORDOME_DEFAULT_MODEL` | string | from the keys | Default model for sessions that do not specify one. Empty (the default) picks it from the provider keys the deployment holds, Anthropic first: `anthropic/claude-sonnet-5-5` with `ANTHROPIC_API_KEY`, else `openrouter/anthropic/claude-sonnet-5.5`, then OpenAI, Gemini and DeepSeek. An organization can prefer another provider (`models.default_provider`). |
 | `LOG_LEVEL` | string | `INFO` | Configurable backend log verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. |
 | `LOG_FORMAT` | string | `console` | Logging output structure: `console` (colored human-readable) or `json` (structured machine-readable for Datadog, Loki, CloudWatch). |
 | `AGENT_MAX_TURNS` | int | `100` | Deployment default for the step limit of a turn (`0` = no limit). The organization's *Max steps per turn* setting and an agent's own limit take precedence. |
-| `ROCKET_FALLBACK_MODELS` | string | `""` | Comma-separated ordered fallback models used on transient provider failures. Handled natively by LiteLLM (`fallbacks`). E.g. `openrouter/openai/gpt-4o,openrouter/google/gemini-2.5-pro`. |
-| `ROCKET_MODEL_MAX_RETRIES` | int | `2` | Retry attempts for transient provider errors (rate limit, timeout, 5xx), delegated to LiteLLM (`num_retries`). |
-| `ROCKET_CODE_INDEX_MAX_SESSIONS` | int | `16` | Maximum number of per-session semantic code indexes kept in process memory (LRU). The index is derived data, so eviction is always safe. |
-| `ROCKET_CODE_INDEX_MAX_BYTES` | int | `201326592` (192 MiB) | Total byte ceiling for all cached code indexes. A full session is ~9 MB (1500 chunks × 1536 float32 vectors); keep this well below `backend.resources.limits.memory`. |
-| `ROCKET_CODE_INDEX_TTL_SECONDS` | int | `900` | Age after which a cached code index is rebuilt on next use. |
-| `ROCKET_CODE_INDEX_MAX_FILES` | int | `300` | Maximum workspace files scanned when building a code index. |
-| `ROCKET_CODE_INDEX_MAX_CHUNKS` | int | `1500` | Maximum chunks stored per code index build. |
-| `ROCKET_PROMPT_CACHE` | bool | `true` | Emit provider prompt-cache breakpoints on the stable system-prompt prefix and tool schemas (Anthropic-compatible models). |
-| `ROCKET_ATTACHMENTS_DIR` | path | `/tmp/rocket_chat_attachments` | Host directory for content-addressed attachment blobs. Mount a persistent volume here in production so uploads survive a pod restart. |
-| `ROCKET_ATTACHMENT_MAX_BYTES` | int | `26214400` (25 MiB) | Per-file upload cap enforced server-side for web and Slack attachments. |
-| `ROCKET_ATTACHMENT_INLINE_BYTES` | int | `65536` (64 KiB) | Byte budget for inlining a text attachment's content into the model prompt; longer files are truncated with a marker. |
-| `ROCKET_ATTACHMENT_SIGNING_KEY` | secret | *(ephemeral)* | HMAC key for signed attachment retrieval. When unset, an ephemeral per-process key is generated (tokens do not survive a restart or span replicas). |
-| `ROCKET_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
-| `ROCKET_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
-| `ROCKET_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |
-| `ROCKET_WEB_FETCH_ALLOW_PRIVATE` | bool | `false` | Lets the agent's `web_fetch` reach private, loopback and link-local addresses. Off by default so a prompt-injected agent cannot read cloud metadata or internal services; enable only for trusted single-tenant installs that need internal docs. |
-| `ROCKET_TOOL_TIMEOUT_SECONDS` | int | `600` | Per-tool working-time budget; an over-budget tool is recorded with `status="timeout"` rather than failing the whole batch. Time spent waiting for a person (a question or an approval) does not count: those wait as long as it takes. |
-| `ROCKET_GLOBAL_CONCURRENCY_LIMIT` | int | `16` | Process-wide maximum number of concurrent turns. |
-| `ROCKET_SESSION_LOCK_CAPACITY` | int | `256` | Maximum number of per-session single-writer locks retained (bounded registry). |
-| `ROCKET_DB_PING_TIMEOUT_SECONDS` | int | `2` | Deadline for the `/v1/ready` PostgreSQL ping. |
-| `ROCKET_DOCKER_THREADS` | int | `64` | Size of the Docker driver's private thread pool for the blocking Docker SDK (a long command holds a thread for its whole run). When full, further Docker calls queue; the rest of the API is unaffected. Watch `rocket_docker_blocking_calls`. |
-| `ROCKET_TURN_AUTO_RESUME_ATTEMPTS` | int | `2` | How many times a task is resumed automatically after a restart interrupted it (`0` disables). Organizations can also opt out with `governance.auto_resume_turns`. |
-| `ROCKET_SEARCH_PROVIDER` | enum | `duckduckgo` | `web_search` backend: `duckduckgo` (zero-config HTML fallback, fragile), `searxng` (your own instance; set `ROCKET_SEARXNG_URL`, enable the `json` format) `brave` (set `ROCKET_BRAVE_API_KEY`) or `tavily` (set `ROCKET_TAVILY_API_KEY`). Setup health warns while it is `duckduckgo`. A misconfigured provider is reported to the model, never silently replaced. |
-| `ROCKET_SEARXNG_URL` | url | – | Base URL of the SearXNG instance (operator-configured, so a private address is fine). |
-| `ROCKET_BRAVE_API_KEY` | secret | – | Brave Search API key, sent as a header only. |
-| `ROCKET_TAVILY_API_KEY` | secret | – | Tavily API key, sent as a header only. |
-| `ROCKET_WEB_FETCH_PROXY` | url | – | Egress proxy for `web_fetch`. Every hop is still vetted for private/link-local targets, but the address cannot be pinned, so the proxy should enforce its own allowlist. |
-| `ROCKET_KB_MAX_DOCUMENT_CHARS` | int | `2000000` | Largest knowledge-base document accepted (`413` above it). |
-| `ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT` | int | `2000` | Most chunks one document may be split into and embedded (`413` above it). |
-| `ROCKET_API_RATE_LIMIT_PER_USER` | int | `60` | Per-user API turn rate limit (per minute) on the authenticated path. Counted **per replica**: with N replicas the effective ceiling is up to N times this value. |
-| `ROCKET_API_RATE_LIMIT_PER_ORG` | int | `300` | Per-organisation API turn rate limit (per minute) on the authenticated path. Counted per replica, like the per-user limit. |
+| `MAJORDOME_FALLBACK_MODELS` | string | `""` | Comma-separated ordered fallback models used on transient provider failures. Handled natively by LiteLLM (`fallbacks`). E.g. `openrouter/openai/gpt-4o,openrouter/google/gemini-2.5-pro`. |
+| `MAJORDOME_MODEL_MAX_RETRIES` | int | `2` | Retry attempts for transient provider errors (rate limit, timeout, 5xx), delegated to LiteLLM (`num_retries`). |
+| `MAJORDOME_CODE_INDEX_MAX_SESSIONS` | int | `16` | Maximum number of per-session semantic code indexes kept in process memory (LRU). The index is derived data, so eviction is always safe. |
+| `MAJORDOME_CODE_INDEX_MAX_BYTES` | int | `201326592` (192 MiB) | Total byte ceiling for all cached code indexes. A full session is ~9 MB (1500 chunks × 1536 float32 vectors); keep this well below `backend.resources.limits.memory`. |
+| `MAJORDOME_CODE_INDEX_TTL_SECONDS` | int | `900` | Age after which a cached code index is rebuilt on next use. |
+| `MAJORDOME_CODE_INDEX_MAX_FILES` | int | `300` | Maximum workspace files scanned when building a code index. |
+| `MAJORDOME_CODE_INDEX_MAX_CHUNKS` | int | `1500` | Maximum chunks stored per code index build. |
+| `MAJORDOME_PROMPT_CACHE` | bool | `true` | Emit provider prompt-cache breakpoints on the stable system-prompt prefix and tool schemas (Anthropic-compatible models). |
+| `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Host directory for content-addressed attachment blobs. Mount a persistent volume here in production so uploads survive a pod restart. |
+| `MAJORDOME_ATTACHMENT_MAX_BYTES` | int | `26214400` (25 MiB) | Per-file upload cap enforced server-side for web and Slack attachments. |
+| `MAJORDOME_ATTACHMENT_INLINE_BYTES` | int | `65536` (64 KiB) | Byte budget for inlining a text attachment's content into the model prompt; longer files are truncated with a marker. |
+| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(ephemeral)* | HMAC key for signed attachment retrieval. When unset, an ephemeral per-process key is generated (tokens do not survive a restart or span replicas). |
+| `MAJORDOME_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
+| `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
+| `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |
+| `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE` | bool | `false` | Lets the agent's `web_fetch` reach private, loopback and link-local addresses. Off by default so a prompt-injected agent cannot read cloud metadata or internal services; enable only for trusted single-tenant installs that need internal docs. |
+| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | int | `600` | Per-tool working-time budget; an over-budget tool is recorded with `status="timeout"` rather than failing the whole batch. Time spent waiting for a person (a question or an approval) does not count: those wait as long as it takes. |
+| `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` | int | `16` | Process-wide maximum number of concurrent turns. |
+| `MAJORDOME_SESSION_LOCK_CAPACITY` | int | `256` | Maximum number of per-session single-writer locks retained (bounded registry). |
+| `MAJORDOME_DB_PING_TIMEOUT_SECONDS` | int | `2` | Deadline for the `/v1/ready` PostgreSQL ping. |
+| `MAJORDOME_DOCKER_THREADS` | int | `64` | Size of the Docker driver's private thread pool for the blocking Docker SDK (a long command holds a thread for its whole run). When full, further Docker calls queue; the rest of the API is unaffected. Watch `majordome_docker_blocking_calls`. |
+| `MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS` | int | `2` | How many times a task is resumed automatically after a restart interrupted it (`0` disables). Organizations can also opt out with `governance.auto_resume_turns`. |
+| `MAJORDOME_SEARCH_PROVIDER` | enum | `duckduckgo` | `web_search` backend: `duckduckgo` (zero-config HTML fallback, fragile), `searxng` (your own instance; set `MAJORDOME_SEARXNG_URL`, enable the `json` format) `brave` (set `MAJORDOME_BRAVE_API_KEY`) or `tavily` (set `MAJORDOME_TAVILY_API_KEY`). Setup health warns while it is `duckduckgo`. A misconfigured provider is reported to the model, never silently replaced. |
+| `MAJORDOME_SEARXNG_URL` | url | – | Base URL of the SearXNG instance (operator-configured, so a private address is fine). |
+| `MAJORDOME_BRAVE_API_KEY` | secret | – | Brave Search API key, sent as a header only. |
+| `MAJORDOME_TAVILY_API_KEY` | secret | – | Tavily API key, sent as a header only. |
+| `MAJORDOME_WEB_FETCH_PROXY` | url | – | Egress proxy for `web_fetch`. Every hop is still vetted for private/link-local targets, but the address cannot be pinned, so the proxy should enforce its own allowlist. |
+| `MAJORDOME_KB_MAX_DOCUMENT_CHARS` | int | `2000000` | Largest knowledge-base document accepted (`413` above it). |
+| `MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | int | `2000` | Most chunks one document may be split into and embedded (`413` above it). |
+| `MAJORDOME_API_RATE_LIMIT_PER_USER` | int | `60` | Per-user API turn rate limit (per minute) on the authenticated path. Counted **per replica**: with N replicas the effective ceiling is up to N times this value. |
+| `MAJORDOME_API_RATE_LIMIT_PER_ORG` | int | `300` | Per-organisation API turn rate limit (per minute) on the authenticated path. Counted per replica, like the per-user limit. |
 | `ENCRYPTION_MASTER_KEY` | string | *(Required)* | 32-character hex key (256-bit) used by `CredentialCipher` to encrypt stored model credentials (organization and member keys) at rest via AES-256-GCM. |
 | `CREDENTIALS_ENCRYPTION_KEY` | secret | *(dev fallback)* | Fernet key protecting user OAuth/PAT tokens at rest (`services/credentials.py`): a base64 32-byte key, or any string (SHA-256-derived). **Required in production**; when unset a deterministic development key is used. Rotating it requires re-encrypting stored tokens. |
-| `DATABASE_URL` | string | *(Required)* | Async PostgreSQL connection string for application runtime (e.g. `postgresql+asyncpg://rocket_app:pass@host:5432/rocket_chat`). Enforces Row-Level Security. |
+| `DATABASE_URL` | string | *(Required)* | Async PostgreSQL connection string for application runtime (e.g. `postgresql+asyncpg://majordome_app:pass@host:5432/majordome`). Enforces Row-Level Security. |
 | `ADMIN_DATABASE_URL` | string | `None` | Schema-owner PostgreSQL connection string used by Alembic migrations (DDL, RLS policies) and by the cross-tenant maintenance loops (interrupted-turn recovery, retention, MCP refresh) that row-level security would otherwise hide. |
-| `ROCKET_EVENT_BUS` | enum | `memory` | `memory` keeps events in-process (one replica). `postgres` shares events, per-session sequence numbers and approval/answer/cancel decisions between replicas over PostgreSQL `LISTEN`/`NOTIFY`, so a WebSocket on one replica follows a turn running on another: a conversation opened on any replica while a turn runs on another shows its steps, its thought in progress and its text so far at once, and the sidebar's status socket follows every replica's sessions. The Helm chart selects it automatically when more than one replica can run. |
-| `ROCKET_RUN_MIGRATIONS` | bool | `true` | The container entrypoint applies Alembic migrations before starting. The Helm chart sets `false` and migrates in an init container instead. |
-| `ROCKET_AUTO_CREATE_SCHEMA` | bool | `false` | Development/test only: create tables with `create_all` at startup instead of requiring Alembic. Ignored when `ENVIRONMENT=production`. |
-| `ROCKET_VERSION` | string | `dev` | The version the settings console shows. Release images set it to the release number (`0.5.0`) and dev images to `dev-DDMMYYYY-HHMM` (UTC); leave it unset for a build from source, which reports `dev`. |
+| `MAJORDOME_EVENT_BUS` | enum | `memory` | `memory` keeps events in-process (one replica). `postgres` shares events, per-session sequence numbers and approval/answer/cancel decisions between replicas over PostgreSQL `LISTEN`/`NOTIFY`, so a WebSocket on one replica follows a turn running on another: a conversation opened on any replica while a turn runs on another shows its steps, its thought in progress and its text so far at once, and the sidebar's status socket follows every replica's sessions. The Helm chart selects it automatically when more than one replica can run. |
+| `MAJORDOME_RUN_MIGRATIONS` | bool | `true` | The container entrypoint applies Alembic migrations before starting. The Helm chart sets `false` and migrates in an init container instead. |
+| `MAJORDOME_AUTO_CREATE_SCHEMA` | bool | `false` | Development/test only: create tables with `create_all` at startup instead of requiring Alembic. Ignored when `ENVIRONMENT=production`. |
+| `MAJORDOME_VERSION` | string | `dev` | The version the settings console shows. Release images set it to the release number (`0.5.0`) and dev images to `dev-DDMMYYYY-HHMM` (UTC); leave it unset for a build from source, which reports `dev`. |
 
 ### Authentication & Single Sign-On (OIDC / OAuth)
 
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `NEXTAUTH_URL` | string | `http://localhost:3000` | Canonical public URL of the Rocket Chat web application. |
+| `NEXTAUTH_URL` | string | `http://localhost:3000` | Canonical public URL of the Majordome web application. |
 | `NEXTAUTH_SECRET` | string | *(Required in prod)* | Cryptographic session signing key for NextAuth.js JWT session cookies. |
 | `LOCAL_AUTH_ENABLED` | bool | `false` | Enables email + password sign-in with built-in accounts (argon2id, lock-out after 5 failures for 15 minutes). Needs PostgreSQL. See [SSO & sign-in setup](/administer/sso). |
 | `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` | string | `None` | With local accounts, the first administrator is created from these on start (never modifies an existing account). `INITIAL_ADMIN_EMAIL` alone also promotes an SSO login with that address to administrator. |
@@ -71,26 +71,26 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `OIDC_JWKS_URL` | string | discovered | JWKS endpoint for bearer-token validation. Only needed for providers without OIDC discovery; otherwise the `jwks_uri` from discovery is used. |
 | `OIDC_CLIENT_ID` | string | `None` | OAuth client ID for enterprise OpenID Connect. |
 | `OIDC_CLIENT_SECRET` | string | `None` | OAuth client secret for enterprise OpenID Connect. |
-| `GITHUB_CLIENT_ID` | string | `None` | The GitHub App's **Client ID**, for linking members' GitHub accounts (with `GITHUB_CLIENT_SECRET`, a client secret generated on the App's page). The App's Callback URL is `https://<your Rocket Chat>/api/auth/github/callback`. |
+| `GITHUB_CLIENT_ID` | string | `None` | The GitHub App's **Client ID**, for linking members' GitHub accounts (with `GITHUB_CLIENT_SECRET`, a client secret generated on the App's page). The App's Callback URL is `https://<your Majordome>/api/auth/github/callback`. |
 | `GITHUB_CLIENT_SECRET` | string | `None` | GitHub OAuth client secret for authentication. |
 | `GOOGLE_CLIENT_ID` | string | `None` | Google OAuth client ID for corporate Google Workspace login. |
 | `GOOGLE_CLIENT_SECRET` | string | `None` | Google OAuth client secret. |
 | `GOOGLE_ALLOWED_DOMAIN` | string | `None` | Optional domain restriction for Google logins (e.g. `company.com`). |
 | `OIDC_PUBLIC_KEY` | string | `None` | Static PEM-formatted RSA public key for offline RS256 JWT signature verification. |
 | `OIDC_AUDIENCE` | string | `None` | Expected JWT audience (`aud` claim). |
-| `ENVIRONMENT` | string | `development` | Set to `production` to fail closed: the API refuses to boot with a default/missing `SESSION_SECRET`/`ENCRYPTION_MASTER_KEY` or with `DEV_AUTH_BYPASS`, `ROCKET_DEV_LOGIN` or `ALLOW_DEV_LOGIN` enabled, and ignores the development identity. The Helm chart sets it to `production`. |
-| `SESSION_SECRET` | string | *(Required in prod)* | Signs the `rocket_session` cookie (>= 32 chars). Falls back to `NEXTAUTH_SECRET`. |
+| `ENVIRONMENT` | string | `development` | Set to `production` to fail closed: the API refuses to boot with a default/missing `SESSION_SECRET`/`ENCRYPTION_MASTER_KEY` or with `DEV_AUTH_BYPASS`, `MAJORDOME_DEV_LOGIN` or `ALLOW_DEV_LOGIN` enabled, and ignores the development identity. The Helm chart sets it to `production`. |
+| `SESSION_SECRET` | string | *(Required in prod)* | Signs the `majordome_session` cookie (>= 32 chars). Falls back to `NEXTAUTH_SECRET`. |
 | `ENCRYPTION_MASTER_KEY` | string | *(Required in prod)* | Encrypts credentials at rest. After a rotation, list the retired key(s) in `ENCRYPTION_PREVIOUS_KEYS` (comma separated) so old values stay readable. |
 | `DEV_AUTH_BYPASS` | bool | `false` | **Local development only.** Gives anonymous requests an admin `dev_user` identity and honours `X-Tenant-*` / `X-User-Role` headers. Ignored (and refused at startup) in production. |
-| `ROCKET_DEV_LOGIN` | bool | `false` | Enables the login-page developer form without the anonymous bypass. Roles are server-assigned and the org is fixed unless `DEV_AUTH_BYPASS` is also on. |
-| `ROCKET_TRUST_PROXY_HEADERS` | bool | `false` | Trust `X-Tenant-User-Id`, `X-Tenant-Org-Id` and `X-User-Role` as identity. Only enable behind a proxy that strips and re-sets them. |
-| `ROCKET_SSO_ORG_MODE` | `single` \| `domain` | `single` | `single` puts every SSO user in `ROCKET_DEFAULT_ORG_ID`; `domain` derives the org from a corporate e-mail domain (public mail domains still map to the default org). |
-| `ROCKET_DEFAULT_ORG_ID` | string | `default_org` | Organization for SSO users in `single` mode. |
+| `MAJORDOME_DEV_LOGIN` | bool | `false` | Enables the login-page developer form without the anonymous bypass. Roles are server-assigned and the org is fixed unless `DEV_AUTH_BYPASS` is also on. |
+| `MAJORDOME_TRUST_PROXY_HEADERS` | bool | `false` | Trust `X-Tenant-User-Id`, `X-Tenant-Org-Id` and `X-User-Role` as identity. Only enable behind a proxy that strips and re-sets them. |
+| `MAJORDOME_SSO_ORG_MODE` | `single` \| `domain` | `single` | `single` puts every SSO user in `MAJORDOME_DEFAULT_ORG_ID`; `domain` derives the org from a corporate e-mail domain (public mail domains still map to the default org). |
+| `MAJORDOME_DEFAULT_ORG_ID` | string | `default_org` | Organization for SSO users in `single` mode. |
 | `SSO_ALLOWED_DOMAINS` | string | `None` | Comma-separated e-mail domains allowed to sign in with any provider. The org setting `general.sso_allowed_domains` applies in addition when `sso_enforce_domain_match` is on. |
 | `GITHUB_WEBHOOK_SECRET` | string | *(Required)* | HMAC secret for `POST /v1/webhooks/github`. Without it every webhook is rejected. |
 | `GITHUB_ALLOWED_REPOS` | string | `None` | Comma-separated fnmatch patterns (`acme/*`) of repositories whose events may start sessions. |
-| `ROCKET_WEBHOOK_ORG_ID` | string | `default_org` | Organization that owns sessions started by webhooks. |
-| `ROCKET_ALLOW_UNSIGNED_WEBHOOKS` | bool | `false` | Development only: accept webhooks when no secret is configured. Ignored in production. |
+| `MAJORDOME_WEBHOOK_ORG_ID` | string | `default_org` | Organization that owns sessions started by webhooks. |
+| `MAJORDOME_ALLOW_UNSIGNED_WEBHOOKS` | bool | `false` | Development only: accept webhooks when no secret is configured. Ignored in production. |
 
 ### Kubernetes Sandbox Driver (`K8sSandboxDriver`)
 
@@ -107,9 +107,9 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `K8S_WARMED_POOL_SIZE` | int | `0` | Number of pre-warmed idle Pods to maintain in the sandbox namespace for instant turn startup. |
 | `K8S_WARMED_IMAGE` | string | Same as default | Container image used for pre-warmed pool pods. |
 | `K8S_IMAGE_PULL_SECRETS` | string | `None` | Comma-delimited list of Kubernetes Secret names for pulling sandbox images from private container registries. |
-| `ROCKET_PLATFORM_NAMESPACE` | string | `None` | Namespace of the API pods. With the two below, every restricted sandbox's NetworkPolicy allows the API's git gateway (and nothing else of the platform). Set by the Helm chart. |
-| `ROCKET_PLATFORM_POD_LABELS` | string | `None` | `key=value,key=value` labels selecting the API pods. |
-| `ROCKET_PLATFORM_POD_PORT` | int | `8000` | The API container's port. |
+| `MAJORDOME_PLATFORM_NAMESPACE` | string | `None` | Namespace of the API pods. With the two below, every restricted sandbox's NetworkPolicy allows the API's git gateway (and nothing else of the platform). Set by the Helm chart. |
+| `MAJORDOME_PLATFORM_POD_LABELS` | string | `None` | `key=value,key=value` labels selecting the API pods. |
+| `MAJORDOME_PLATFORM_POD_PORT` | int | `8000` | The API container's port. |
 | `K8S_VOLUME_SNAPSHOT_CLASS` | string | `None` | The `VolumeSnapshotClass` workspace snapshots use (Helm `sandbox.snapshots.volumeSnapshotClass`); empty uses the cluster default. Snapshots need a CSI driver with snapshot support. |
 
 ### Docker Sandbox Driver (`DockerSandboxDriver`)
@@ -118,7 +118,7 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | :--- | :--- | :--- | :--- |
 | `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` | Inactivity duration before stopping the Docker container while preserving its named volume. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the container and volume of a session that no longer exists are pruned. |
-| `DOCKER_SNAPSHOT_VOLUME` | string | `rocket_workspace_snapshots` | Docker volume where workspace snapshots are kept as archives. Back it up with your other volumes. |
+| `DOCKER_SNAPSHOT_VOLUME` | string | `majordome_workspace_snapshots` | Docker volume where workspace snapshots are kept as archives. Back it up with your other volumes. |
 | `DOCKER_SNAPSHOT_HELPER_IMAGE` | string | `alpine:3.20` | Small image (with `tar` and `sh`) that writes and reads the snapshot archives; mirror it for air-gapped installs. |
 
 ### MCP runner (command MCP servers)
@@ -159,7 +159,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_FILE_DOWNLOAD_TIMEOUT_SECONDS` | float | `30` | Download timeout for Slack-hosted files. |
 | `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. Configured per bot under **Policy**; inherits organization policy by default. |
 | `SLACK_HEALTH_CHECK_SECONDS` | float | `30` | How often the Socket Mode watchdog checks the connection; two failed checks in a row reconnect it (`0` disables it). |
-| `ROCKET_PUBLIC_URL` | url | *(empty; the Helm chart sets it)* | Public address of the web app. Every Slack thread links to its session there (an organization can override it with `slack.web_base_url`). |
+| `MAJORDOME_PUBLIC_URL` | url | *(empty; the Helm chart sets it)* | Public address of the web app. Every Slack thread links to its session there (an organization can override it with `slack.web_base_url`). |
 | `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Allowlist of channel ids. Configured per bot under **Policy**. |
 
 ### Git Engine & GitHub App
@@ -168,9 +168,9 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | :--- | :--- | :--- | :--- |
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
-| `ROCKET_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox:0.14.1` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
-| `ROCKET_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-polyglot:0.14.1` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
-| `ROCKET_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/rocket-chat/sandbox-browser:0.14.1` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
+| `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.15.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
+| `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.15.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
+| `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.15.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. |
@@ -193,13 +193,13 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | `TEAMS_APP_PASSWORD` | string | `None` | The Azure Bot's client secret (for replies through the Bot Connector). |
 | `MATTERMOST_URL` | string | `None` | The Mattermost server (`https://chat.example.com`). |
 | `MATTERMOST_BOT_TOKEN` | string | `None` | A Mattermost bot account's access token. |
-| `CHAT_BRIDGE_ORG_ID` | string | `ROCKET_WEBHOOK_ORG_ID` | The organization Teams and Mattermost users work in. |
-| `GIT_BOT_NAME` | string | `RocketChat Bot` | Author name injected into Git commits. |
-| `GIT_BOT_EMAIL` | string | `bot@rocketchat.internal` | Author email injected into Git commits. |
+| `CHAT_BRIDGE_ORG_ID` | string | `MAJORDOME_WEBHOOK_ORG_ID` | The organization Teams and Mattermost users work in. |
+| `GIT_BOT_NAME` | string | `Majordome Bot` | Author name injected into Git commits. |
+| `GIT_BOT_EMAIL` | string | `bot@majordome.internal` | Author email injected into Git commits. |
 | `GIT_DEFAULT_BRANCH` | string | `main` | Default target branch for repository checkouts. |
-| `ROCKET_PROVIDER_CATALOGUE` | bool | `1` | Read each model's context window and largest reply from OpenRouter's public listing at start-up and every six hours, so a new model is not held to a default window. Set `0` for an air-gapped deployment (LiteLLM's table and the model family are used instead). |
-| `ROCKET_DRAIN_WAIT_SECONDS` | int | `0` | When the API stops, wait up to this long for the turns it is running to finish instead of interrupting them (they resume with a recap otherwise). Raise `backend.terminationGracePeriodSeconds` above it. Useful with several replicas or the cluster bus. |
-| `ROCKET_GIT_GATEWAY_URL` | string | `http://host.docker.internal:8000` | The API's address **as a sandbox reaches it**, for the git gateway: sandboxes hold no GitHub credential and clone and fetch through `<url>/v1/git/…`. The Docker driver maps `host.docker.internal` to the host on every engine, so the default works when the API publishes port 8000 on the host; the Helm chart sets the backend Service's in-cluster address. |
+| `MAJORDOME_PROVIDER_CATALOGUE` | bool | `1` | Read each model's context window and largest reply from OpenRouter's public listing at start-up and every six hours, so a new model is not held to a default window. Set `0` for an air-gapped deployment (LiteLLM's table and the model family are used instead). |
+| `MAJORDOME_DRAIN_WAIT_SECONDS` | int | `0` | When the API stops, wait up to this long for the turns it is running to finish instead of interrupting them (they resume with a recap otherwise). Raise `backend.terminationGracePeriodSeconds` above it. Useful with several replicas or the cluster bus. |
+| `MAJORDOME_GIT_GATEWAY_URL` | string | `http://host.docker.internal:8000` | The API's address **as a sandbox reaches it**, for the git gateway: sandboxes hold no GitHub credential and clone and fetch through `<url>/v1/git/…`. The Docker driver maps `host.docker.internal` to the host on every engine, so the default works when the API publishes port 8000 on the host; the Helm chart sets the backend Service's in-cluster address. |
 
 ### External harnesses (Claude Code and Codex)
 
@@ -207,14 +207,14 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `ROCKET_HARNESS_TOOLS_IMAGE` | string | `ghcr.io/rocket-chat/harness-tools:0.11.2` | The tools image (pinned Claude Code and Codex CLIs, a standalone Python and the `rocket-harness` supervisor) mounted read-only at `/opt/rocket-harness` in harness sandboxes and runners' containers. Docker fills one volume per host from it; Kubernetes copies it with an init container. Point it at a mirror for private registries. |
-| `ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES` | bool | `false` | Whether members' own subscriptions may run in this deployment's sandboxes (`harness.subscriptions_in_sandboxes`); otherwise only on their runners. Anthropic's terms allow a person to run the official Claude Code with their own subscription: check that your deployment's use fits them. |
-| `ROCKET_HARNESS_DISABLED_KINDS` | csv | *(empty)* | Harnesses switched off for every organization (`claude_code`, `codex`), whatever the organizations chose. |
-| `ROCKET_HARNESS_IDLE_SECONDS` | int | `600` | How long a session's CLI process stays warm after a turn, so a follow-up skips the start. |
-| `ROCKET_HARNESS_TOOLS_DIR` | path | `/opt/rocket-harness` | Where the harness tools are found in a sandbox. Only for development with the fake driver (point it at `tests/fixtures/harness/tools`). |
-| `ROCKET_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
-| `ROCKET_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `rocket-runner connect --token`. |
-| `ROCKET_RUNNER_HOME` | path | `~/.rocket-runner` | On a member's machine: where the runner keeps sessions and the member's own sign-in (readable by them alone). |
+| `MAJORDOME_HARNESS_TOOLS_IMAGE` | string | `ghcr.io/misfits09/majordome-harness-tools:0.11.2` | The tools image (pinned Claude Code and Codex CLIs, a standalone Python and the `majordome-harness` supervisor) mounted read-only at `/opt/majordome-harness` in harness sandboxes and runners' containers. Docker fills one volume per host from it; Kubernetes copies it with an init container. Point it at a mirror for private registries. |
+| `MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES` | bool | `false` | Whether members' own subscriptions may run in this deployment's sandboxes (`harness.subscriptions_in_sandboxes`); otherwise only on their runners. Anthropic's terms allow a person to run the official Claude Code with their own subscription: check that your deployment's use fits them. |
+| `MAJORDOME_HARNESS_DISABLED_KINDS` | csv | *(empty)* | Harnesses switched off for every organization (`claude_code`, `codex`), whatever the organizations chose. |
+| `MAJORDOME_HARNESS_IDLE_SECONDS` | int | `600` | How long a session's CLI process stays warm after a turn, so a follow-up skips the start. |
+| `MAJORDOME_HARNESS_TOOLS_DIR` | path | `/opt/majordome-harness` | Where the harness tools are found in a sandbox. Only for development with the fake driver (point it at `tests/fixtures/harness/tools`). |
+| `MAJORDOME_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
+| `MAJORDOME_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `majordome-runner connect --token`. |
+| `MAJORDOME_RUNNER_HOME` | path | `~/.majordome-runner` | On a member's machine: where the runner keeps sessions and the member's own sign-in (readable by them alone). |
 
 ### Sandbox sizing, web access, tracing and tuning
 
@@ -225,14 +225,14 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `SANDBOX_CPU_REQUEST` | string | `50m` | Kubernetes only. CPU the scheduler reserves for a sandbox (a placement profile may override it). |
 | `SANDBOX_MEMORY_REQUEST` | string | `128Mi` | Kubernetes only. Memory the scheduler reserves for a sandbox (a placement profile may override it). |
 | `CLOUD_PROVIDER` | string | *(unset)* | Cloud of the cluster (`aws`, `azure`, `gcp`), used to pick a persistent-volume storage class when none is configured. `K8S_CLOUD_PROVIDER` is the same variable. |
-| `ROCKET_EGRESS_PROXY_IMAGE` | string | `python:3.12-slim` | Docker driver only. Image of the allow-listing egress proxy started for organizations with an egress allow-list. |
+| `MAJORDOME_EGRESS_PROXY_IMAGE` | string | `python:3.12-slim` | Docker driver only. Image of the allow-listing egress proxy started for organizations with an egress allow-list. |
 | `CORS_ALLOW_ORIGINS` | string | `http://localhost:3000` | Comma-separated origins the API accepts cross-origin browser requests from. |
 | `ADMIN_EMAILS` | string | *(unset)* | Comma-separated e-mail addresses that receive the administrator role when they sign in (`INITIAL_ADMIN_EMAIL` does the same for one address). |
 | `OPENROUTER_API_KEY` | secret | *(unset)* | The deployment's own OpenRouter key: the fallback when a member and the organization have no key of their own (see the *Members' own keys* model setting); an organization credential for the same provider replaces it for that organization. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | string | *(unset)* | Turns on OpenTelemetry tracing and names the OTLP collector. Without it tracing is off. |
-| `OTEL_SERVICE_NAME` | string | `rocket-chat-api` | Service name reported with traces. |
-| `ROCKET_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal session is closed. |
-| `ROCKET_MAX_CACHED_SESSIONS` | int | `256` | Sessions whose conversation the orchestrator keeps in memory (least recently used evicted first). |
+| `OTEL_SERVICE_NAME` | string | `majordome-api` | Service name reported with traces. |
+| `MAJORDOME_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal session is closed. |
+| `MAJORDOME_MAX_CACHED_SESSIONS` | int | `256` | Sessions whose conversation the orchestrator keeps in memory (least recently used evicted first). |
 | `ALEMBIC_CONFIG` | path | *(auto)* | Path of `alembic.ini` for migrations when it is not in the working directory. |
 | `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL (set it for GitHub Enterprise Server). |
 | `GITHUB_APP_DEFAULT_PERMISSIONS` | string | `contents:read,pull_requests:read` | Permissions the GitHub App token requests when the organization's *app_token_permissions* setting is empty. |
@@ -243,10 +243,9 @@ These names still work but log a warning at start-up; use the name on the right.
 
 | Retired name | Use instead |
 | :--- | :--- |
-| `ROCKET_MAX_TURNS`, `MAX_TURNS` | `AGENT_MAX_TURNS` |
+| `MAX_TURNS` | `AGENT_MAX_TURNS` |
 | `SANDBOX_DRIVER` | `DEFAULT_SANDBOX_DRIVER` |
-| `DEFAULT_MODEL` | `ROCKET_DEFAULT_MODEL` |
-| `ROCKET_ENCRYPTION_KEY` | `ENCRYPTION_MASTER_KEY` |
+| `DEFAULT_MODEL` | `MAJORDOME_DEFAULT_MODEL` |
 
 ---
 

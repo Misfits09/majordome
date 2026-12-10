@@ -91,7 +91,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
             className="flex items-center justify-between gap-2 text-[12px] font-mono text-neutral-300"
           >
             <span className="truncate" title={`${c.name} @ ${c.sha}`}>
-              {c.name.replace("rocket-checkpoint-", "#")} ·{" "}
+              {c.name.replace("majordome-checkpoint-", "#")} ·{" "}
               {new Date(c.created_at * 1000).toLocaleTimeString()}
             </span>
             {confirming === c.name ? (

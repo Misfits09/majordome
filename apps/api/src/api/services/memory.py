@@ -63,7 +63,7 @@ DEDUPE_SIMILARITY = 0.95
 DEFAULT_TOP_K = 5
 DEFAULT_DECAY_HALF_LIFE_DAYS = 30.0
 
-SUMMARY_MODEL_ENV = "ROCKET_MEMORY_SUMMARY_MODEL"
+SUMMARY_MODEL_ENV = "MAJORDOME_MEMORY_SUMMARY_MODEL"
 # The summary only needs the gist of the turn range; a bounded window protects the cheap
 # model's context and keeps the auxiliary call inexpensive.
 SUMMARY_TRANSCRIPT_CHARS = 6000

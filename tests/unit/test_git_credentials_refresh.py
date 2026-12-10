@@ -28,8 +28,8 @@ def _bundle(token: str | None) -> GitCredentialBundle:
     return GitCredentialBundle(
         token=token,
         mode="app" if token else "public",
-        author_name="Rocket Bot",
-        author_email="bot@rocket-chat.internal",
+        author_name="Majordome Bot",
+        author_email="bot@majordome.internal",
     )
 
 
@@ -60,7 +60,7 @@ async def test_reinjection_replaces_the_capability_instead_of_accumulating(
 
     assert _capability(driver) != first, "a fresh capability every turn"
     # The whole file is replaced: one capability header, never one per turn.
-    assert gateway_writes(driver, "sess")[-1].count("X-Rocket-Git-Capability") == 1
+    assert gateway_writes(driver, "sess")[-1].count("X-Majordome-Git-Capability") == 1
     # The setup script is identical both times: nothing credential-dependent is in it.
     first_setup, second_setup = _setup_scripts(driver)
     assert first_setup == second_setup

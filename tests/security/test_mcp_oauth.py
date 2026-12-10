@@ -69,7 +69,7 @@ def _register_oauth_server(client: TestClient, scope: str, headers: dict[str, st
         "encrypted_auth": {
             "oauth_authorization_url": "https://idp.example.test/authorize",
             "oauth_token_url": "https://idp.example.test/token",
-            "oauth_client_id": "rocket",
+            "oauth_client_id": "majordome",
         },
         "tools": [],
         "status": "offline",

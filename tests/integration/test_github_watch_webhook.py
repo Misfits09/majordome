@@ -55,7 +55,7 @@ async def wired(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     app.state.event_bus = AsyncIOEventBus()
     app.state.session_write_locks = SessionWriteLocks(8)
     app.state.git_engine = GitEngine(settings=GitEngineSettings(github_webhook_secret=SECRET))
-    monkeypatch.delenv("ROCKET_WEBHOOK_ORG_ID", raising=False)
+    monkeypatch.delenv("MAJORDOME_WEBHOOK_ORG_ID", raising=False)
     started: list[tuple[str, str]] = []
 
     async def start(_app: Any, _org: str, session_id: str, prompt: str, **_: Any) -> bool:

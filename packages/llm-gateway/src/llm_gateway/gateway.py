@@ -168,9 +168,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
         # The platform's model facts (the provider's live catalogue): which models read images.
         self.model_catalogue: ModelCatalogueProtocol | None = None
         self._usage_ledger: list[dict[str, Any]] = []
-        env_retries = os.getenv("ROCKET_MODEL_MAX_RETRIES")
+        env_retries = os.getenv("MAJORDOME_MODEL_MAX_RETRIES")
         self._max_retries: int = int(env_retries) if env_retries and env_retries.isdigit() else 2
-        self._prompt_cache_enabled: bool = os.getenv("ROCKET_PROMPT_CACHE", "true").lower() not in (
+        self._prompt_cache_enabled: bool = os.getenv(
+            "MAJORDOME_PROMPT_CACHE", "true"
+        ).lower() not in (
             "false",
             "0",
             "no",
@@ -1035,11 +1037,11 @@ def _model_call_span(request: ModelRequest, scope: ModelScope | None) -> trace.S
     if request.max_tokens:
         attributes["gen_ai.request.max_tokens"] = request.max_tokens
     if scope is not None:
-        attributes["rocket.org_id"] = scope.org_id
+        attributes["majordome.org_id"] = scope.org_id
         if scope.agent_id:
-            attributes["rocket.agent_id"] = scope.agent_id
+            attributes["majordome.agent_id"] = scope.agent_id
         if scope.call_role:
-            attributes["rocket.call_role"] = scope.call_role
+            attributes["majordome.call_role"] = scope.call_role
     span.set_attributes(attributes)
     return span
 
@@ -1057,8 +1059,8 @@ def _end_model_call_span(
         span.set_attribute("gen_ai.usage.output_tokens", int(usage.get("completion_tokens") or 0))
     if finish_reason:
         span.set_attribute("gen_ai.response.finish_reasons", [finish_reason])
-    span.set_attribute("rocket.cost_usd", round(cost_usd, 6))
-    span.set_attribute("rocket.key_source", key_source)
+    span.set_attribute("majordome.cost_usd", round(cost_usd, 6))
+    span.set_attribute("majordome.key_source", key_source)
     if failed:
         span.set_status(trace.Status(trace.StatusCode.ERROR))
     span.end()

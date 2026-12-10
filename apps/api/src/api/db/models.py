@@ -21,7 +21,7 @@ from sqlalchemy.types import JSON
 
 
 class Base(DeclarativeBase):
-    """Base declarative class for all Rocket Chat database entities."""
+    """Base declarative class for all Majordome database entities."""
 
     type_annotation_map: ClassVar[dict[Any, Any]] = {
         dict[str, Any]: JSON().with_variant(JSONB, "postgresql"),

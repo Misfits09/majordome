@@ -24,7 +24,7 @@ from types import TracebackType
 from specifications.interfaces.git import SigningKey
 
 COMMAND_TIMEOUT_SECONDS = 300.0
-PUBLISH_REF = "refs/rocket/publish"
+PUBLISH_REF = "refs/majordome/publish"
 _IDENTITY_FORMAT = "%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%P"
 # A memory-backed directory keeps a signing key off disk where the platform's OS offers one. The
 # keyring path is kept short either way: gpg-agent's socket lives in it, and Unix socket paths
@@ -61,7 +61,7 @@ class HostRepository:
         self.path = Path()
 
     async def __aenter__(self) -> HostRepository:
-        self._root = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="rocket-publish-"))
+        self._root = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="majordome-publish-"))
         self.path = self._root / "repo.git"
         await self._git("init", "--quiet", "--bare", str(self.path), cwd=self._root)
         # A declared promisor remote: an object a push unexpectedly needs is fetched from it

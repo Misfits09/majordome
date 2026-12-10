@@ -24,7 +24,7 @@ from api.services.settings import effective_settings, load_org_config
 logger = logging.getLogger(__name__)
 
 Status = Literal["ok", "warning", "error", "unknown"]
-DOCS = "https://docs.rocket-chat.dev"
+DOCS = "https://majordome.mintlify.site"
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ def _search_check() -> HealthCheck:
         "Web search",
         "warning",
         "Web search scrapes DuckDuckGo, which breaks without notice. Configure SearXNG, Brave "
-        "or Tavily (ROCKET_SEARCH_PROVIDER).",
+        "or Tavily (MAJORDOME_SEARCH_PROVIDER).",
         "Search providers",
         f"{DOCS}/install/configuration",
     )

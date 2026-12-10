@@ -20,7 +20,7 @@ The bot posts **Working on it…** and updates that message with the step it is 
 
 ## Limits
 
-Teams and Mattermost users are not linked to Rocket Chat accounts: their work runs as a guest member of the organization, without anyone's personal credentials. The agent cannot push or open pull requests from these platforms, and each person may start a few requests a minute. A failed turn says it failed without showing the raw error; the session in the web app has the details.
+Teams and Mattermost users are not linked to Majordome accounts: their work runs as a guest member of the organization, without anyone's personal credentials. The agent cannot push or open pull requests from these platforms, and each person may start a few requests a minute. A failed turn says it failed without showing the raw error; the session in the web app has the details.
 
 ## For operators
 

@@ -4,24 +4,24 @@
 #
 #   cp deploy/.env.example deploy/.env      # then fill every REQUIRED value
 #   docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml up -d
-name: rocket-chat
+name: majordome
 
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: rocket_postgres
+    container_name: majordome_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: rocket_chat
+      POSTGRES_DB: majordome
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}
-      ROCKET_APP_DB_PASSWORD: ${ROCKET_APP_DB_PASSWORD:?set ROCKET_APP_DB_PASSWORD, the password of the unprivileged API role (openssl rand -hex 24)}
+      MAJORDOME_APP_DB_PASSWORD: ${MAJORDOME_APP_DB_PASSWORD:?set MAJORDOME_APP_DB_PASSWORD, the password of the unprivileged API role (openssl rand -hex 24)}
     # No published port: only the backend, on the compose network, talks to the database.
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/init-rls.sh:/docker-entrypoint-initdb.d/init-rls.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d rocket_chat"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d majordome"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -32,8 +32,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/rocket-chat/mcp-runner:latest
-    container_name: rocket_mcp_runner
+    image: ghcr.io/misfits09/majordome-mcp-runner:latest
+    container_name: majordome_mcp_runner
     restart: unless-stopped
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
@@ -56,15 +56,15 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/rocket-chat/backend:latest
-    container_name: rocket_backend
+    image: ghcr.io/misfits09/majordome-backend:latest
+    container_name: majordome_backend
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+asyncpg://rocket_app:${ROCKET_APP_DB_PASSWORD}@postgres:5432/rocket_chat
-      ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/rocket_chat
+      DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD}@postgres:5432/majordome
+      ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/majordome
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY (openssl rand -hex 32)}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET, at least 32 characters (openssl rand -hex 32)}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -72,7 +72,7 @@ services:
       DEFAULT_SANDBOX_DRIVER: docker
       MCP_RUNNER_URL: http://mcp-runner:8100
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
-      ROCKET_DEFAULT_MODEL: ${ROCKET_DEFAULT_MODEL:-}
+      MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
       NEXTAUTH_URL: ${NEXTAUTH_URL:?set NEXTAUTH_URL to the public https URL of the web app}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       # Password sign-in for installs without an identity provider (argon2id hashes, lock-out
@@ -118,8 +118,8 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (public URL of the API)}
         NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:?set NEXT_PUBLIC_WS_URL (public ws(s) URL of the API)}
-    image: ghcr.io/rocket-chat/frontend:latest
-    container_name: rocket_frontend
+    image: ghcr.io/misfits09/majordome-frontend:latest
+    container_name: majordome_frontend
     restart: unless-stopped
     ports:
       - "3000:3000"

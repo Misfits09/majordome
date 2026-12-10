@@ -20,11 +20,11 @@ from specifications.interfaces.session import SessionRecord, SessionSource
 
 ADMIN_DB_URL = os.getenv(
     "ADMIN_DATABASE_URL",
-    "postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat",
+    "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
 )
 APP_DB_URL = os.getenv(
     "TEST_DATABASE_URL",
-    "postgresql+asyncpg://rocket_app:rocket_app@localhost:5432/rocket_chat",
+    "postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome",
 )
 
 
@@ -32,7 +32,7 @@ APP_DB_URL = os.getenv(
 async def db_manager(require_database: Callable[[Exception, str], None]):
     """
     Provision database manager with PostgreSQL Row-Level Security.
-    Connects as application user 'rocket_app' (non-superuser), as PostgreSQL superusers
+    Connects as application user 'majordome_app' (non-superuser), as PostgreSQL superusers
     bypass Row-Level Security by kernel design.
     """
     try:
@@ -47,16 +47,16 @@ async def db_manager(require_database: Callable[[Exception, str], None]):
             """
             DO $$
             BEGIN
-                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rocket_app') THEN
-                    CREATE ROLE rocket_app WITH LOGIN PASSWORD 'rocket_app';
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'majordome_app') THEN
+                    CREATE ROLE majordome_app WITH LOGIN PASSWORD 'majordome_app';
                 END IF;
             END
             $$;
             """,
-            "GRANT ALL PRIVILEGES ON DATABASE rocket_chat TO rocket_app;",
-            "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO rocket_app;",
-            "GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO rocket_app;",
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO rocket_app;",
+            "GRANT ALL PRIVILEGES ON DATABASE majordome TO majordome_app;",
+            "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO majordome_app;",
+            "GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO majordome_app;",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO majordome_app;",
         ]
         for stmt in setup_stmts:
             await s.execute(text(stmt))

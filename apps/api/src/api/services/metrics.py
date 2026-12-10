@@ -63,8 +63,8 @@ DEFAULT_SESSION_LOCK_CAPACITY = 256
 
 
 def global_concurrency_limit() -> int:
-    """Maximum concurrent turns in this process (``ROCKET_GLOBAL_CONCURRENCY_LIMIT``)."""
-    raw = os.getenv("ROCKET_GLOBAL_CONCURRENCY_LIMIT", "").strip()
+    """Maximum concurrent turns in this process (``MAJORDOME_GLOBAL_CONCURRENCY_LIMIT``)."""
+    raw = os.getenv("MAJORDOME_GLOBAL_CONCURRENCY_LIMIT", "").strip()
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
     return DEFAULT_GLOBAL_CONCURRENCY_LIMIT
@@ -72,15 +72,15 @@ def global_concurrency_limit() -> int:
 
 def session_lock_capacity() -> int:
     """Maximum distinct session locks retained before idle ones are evicted."""
-    raw = os.getenv("ROCKET_SESSION_LOCK_CAPACITY", "").strip()
+    raw = os.getenv("MAJORDOME_SESSION_LOCK_CAPACITY", "").strip()
     if raw.isdigit() and int(raw) >= 1:
         return int(raw)
     return DEFAULT_SESSION_LOCK_CAPACITY
 
 
 def db_ping_timeout_seconds() -> float:
-    """Deadline for the readiness database ping (``ROCKET_DB_PING_TIMEOUT_SECONDS``)."""
-    raw = os.getenv("ROCKET_DB_PING_TIMEOUT_SECONDS", "").strip()
+    """Deadline for the readiness database ping (``MAJORDOME_DB_PING_TIMEOUT_SECONDS``)."""
+    raw = os.getenv("MAJORDOME_DB_PING_TIMEOUT_SECONDS", "").strip()
     try:
         value = float(raw)
     except ValueError:
@@ -330,69 +330,69 @@ class MetricsRegistry:
 METRICS = MetricsRegistry()
 
 TURNS_TOTAL = METRICS.counter(
-    "rocket_turns_total",
+    "majordome_turns_total",
     "Completed agent turns, split by conversational vs sandbox execution.",
     ("kind",),
 )
 TURN_DURATION = METRICS.histogram(
-    "rocket_turn_duration_seconds",
+    "majordome_turn_duration_seconds",
     "End-to-end turn duration in seconds, split by turn kind.",
     _TURN_BUCKETS,
     ("kind",),
 )
 TTFT = METRICS.histogram(
-    "rocket_turn_time_to_first_token_seconds",
+    "majordome_turn_time_to_first_token_seconds",
     "Time from turn start to the first streamed token, split by turn kind.",
     _TURN_BUCKETS,
     ("kind",),
 )
 TOOL_CALLS = METRICS.counter(
-    "rocket_tool_calls_total",
+    "majordome_tool_calls_total",
     "Tool invocations, labelled by tool name.",
     ("tool",),
 )
 TOOL_DURATION = METRICS.histogram(
-    "rocket_tool_duration_seconds",
+    "majordome_tool_duration_seconds",
     "Tool execution duration in seconds, labelled by tool name.",
     (0.05, 0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0),
     ("tool",),
 )
 WEB_SOCKET_CONNECTIONS = METRICS.gauge(
-    "rocket_websocket_connections",
+    "majordome_websocket_connections",
     "Currently open cockpit WebSocket connections.",
 )
 QUOTA_REJECTIONS = METRICS.counter(
-    "rocket_quota_rejections_total",
+    "majordome_quota_rejections_total",
     "Requests rejected by a quota or rate-limit gate, labelled by scope.",
     ("scope",),
 )
 AUTH_FAILURES = METRICS.counter(
-    "rocket_auth_failures_total",
+    "majordome_auth_failures_total",
     "Requests rejected for missing or invalid credentials, labelled by reason.",
     ("reason",),
 )
 PROMPT_CACHE_HIT_RATIO = METRICS.gauge(
-    "rocket_prompt_cache_hit_ratio",
+    "majordome_prompt_cache_hit_ratio",
     "Cached prompt tokens divided by total prompt tokens from the usage ledger.",
 )
 TURN_QUEUE_DEPTH = METRICS.gauge(
-    "rocket_turn_queue_depth",
+    "majordome_turn_queue_depth",
     "Turns admitted but waiting for a global concurrency slot.",
 )
 TURN_ACTIVE = METRICS.gauge(
-    "rocket_turn_active",
+    "majordome_turn_active",
     "Turns currently holding a global concurrency slot.",
 )
 TURN_CONCURRENCY_LIMIT = METRICS.gauge(
-    "rocket_turn_concurrency_limit",
+    "majordome_turn_concurrency_limit",
     "Configured process-wide concurrent turn ceiling.",
 )
 DOCKER_CALLS_IN_FLIGHT = METRICS.gauge(
-    "rocket_docker_blocking_calls",
+    "majordome_docker_blocking_calls",
     "Docker SDK calls running or queued on the driver's dedicated thread pool.",
 )
 SESSION_LOCKS = METRICS.gauge(
-    "rocket_session_write_locks",
+    "majordome_session_write_locks",
     "Per-session single-writer locks currently retained.",
 )
 
@@ -495,24 +495,24 @@ def _render_code_index(app_state: object | None) -> list[str]:
     if not stats:
         return []
     return [
-        "# HELP rocket_code_index_sessions Cached per-session code indexes.",
-        "# TYPE rocket_code_index_sessions gauge",
-        f"rocket_code_index_sessions {float(stats.get('sessions', 0))}",
-        "# HELP rocket_code_index_bytes Resident bytes held by the code-index cache.",
-        "# TYPE rocket_code_index_bytes gauge",
-        f"rocket_code_index_bytes {float(stats.get('bytes', 0))}",
-        "# HELP rocket_code_index_hits_total Code-index cache hits.",
-        "# TYPE rocket_code_index_hits_total counter",
-        f"rocket_code_index_hits_total {float(stats.get('hits', 0))}",
-        "# HELP rocket_code_index_misses_total Code-index cache misses.",
-        "# TYPE rocket_code_index_misses_total counter",
-        f"rocket_code_index_misses_total {float(stats.get('misses', 0))}",
-        "# HELP rocket_code_index_evictions_total Code-index evictions (LRU/TTL/byte budget).",
-        "# TYPE rocket_code_index_evictions_total counter",
-        f"rocket_code_index_evictions_total {float(stats.get('evictions', 0))}",
-        "# HELP rocket_code_index_refusals_total Indexes refused for exceeding the byte budget.",
-        "# TYPE rocket_code_index_refusals_total counter",
-        f"rocket_code_index_refusals_total {float(stats.get('refusals', 0))}",
+        "# HELP majordome_code_index_sessions Cached per-session code indexes.",
+        "# TYPE majordome_code_index_sessions gauge",
+        f"majordome_code_index_sessions {float(stats.get('sessions', 0))}",
+        "# HELP majordome_code_index_bytes Resident bytes held by the code-index cache.",
+        "# TYPE majordome_code_index_bytes gauge",
+        f"majordome_code_index_bytes {float(stats.get('bytes', 0))}",
+        "# HELP majordome_code_index_hits_total Code-index cache hits.",
+        "# TYPE majordome_code_index_hits_total counter",
+        f"majordome_code_index_hits_total {float(stats.get('hits', 0))}",
+        "# HELP majordome_code_index_misses_total Code-index cache misses.",
+        "# TYPE majordome_code_index_misses_total counter",
+        f"majordome_code_index_misses_total {float(stats.get('misses', 0))}",
+        "# HELP majordome_code_index_evictions_total Code-index evictions (LRU/TTL/byte budget).",
+        "# TYPE majordome_code_index_evictions_total counter",
+        f"majordome_code_index_evictions_total {float(stats.get('evictions', 0))}",
+        "# HELP majordome_code_index_refusals_total Indexes refused for exceeding the byte budget.",
+        "# TYPE majordome_code_index_refusals_total counter",
+        f"majordome_code_index_refusals_total {float(stats.get('refusals', 0))}",
     ]
 
 
@@ -526,9 +526,9 @@ def _render_quota(app_state: object | None) -> list[str]:
     # the documented family so Grafana does not have to know the internal name.
     QUOTA_REJECTIONS.set({"scope": "slack"}, float(denied))
     return [
-        "# HELP rocket_slack_turns_admitted_total Slack turns admitted by the workspace quota gate.",
-        "# TYPE rocket_slack_turns_admitted_total counter",
-        f"rocket_slack_turns_admitted_total {admitted}",
+        "# HELP majordome_slack_turns_admitted_total Slack turns admitted by the workspace quota gate.",
+        "# TYPE majordome_slack_turns_admitted_total counter",
+        f"majordome_slack_turns_admitted_total {admitted}",
     ]
 
 
@@ -570,21 +570,21 @@ def _render_model_usage(app_state: object | None) -> list[str]:
         )
 
     lines = [
-        "# HELP rocket_model_tokens_total Model tokens by model and type.",
-        "# TYPE rocket_model_tokens_total counter",
+        "# HELP majordome_model_tokens_total Model tokens by model and type.",
+        "# TYPE majordome_model_tokens_total counter",
     ]
     for model, token_type in sorted(per_model_tokens):
         lines.append(
-            f'rocket_model_tokens_total{{model="{_escape_label(model)}",'
+            f'majordome_model_tokens_total{{model="{_escape_label(model)}",'
             f'type="{token_type}"}} {per_model_tokens[(model, token_type)]}'
         )
     lines += [
-        "# HELP rocket_model_cost_usd_total Estimated model cost in USD by model.",
-        "# TYPE rocket_model_cost_usd_total counter",
+        "# HELP majordome_model_cost_usd_total Estimated model cost in USD by model.",
+        "# TYPE majordome_model_cost_usd_total counter",
     ]
     for model in sorted(per_model_cost):
         lines.append(
-            f'rocket_model_cost_usd_total{{model="{_escape_label(model)}"}} {per_model_cost[model]}'
+            f'majordome_model_cost_usd_total{{model="{_escape_label(model)}"}} {per_model_cost[model]}'
         )
     PROMPT_CACHE_HIT_RATIO.set(None, (cache_read_total / prompt_total) if prompt_total > 0 else 0.0)
     return lines
@@ -617,12 +617,12 @@ def render_prometheus(app_state: object | None = None) -> str:
     dropped = METRICS.dropped_series()
     if dropped:
         lines += [
-            "# HELP rocket_metrics_series_dropped_total Label combinations dropped to bound cardinality.",
-            "# TYPE rocket_metrics_series_dropped_total counter",
+            "# HELP majordome_metrics_series_dropped_total Label combinations dropped to bound cardinality.",
+            "# TYPE majordome_metrics_series_dropped_total counter",
         ]
         for metric in sorted(dropped):
             lines.append(
-                f'rocket_metrics_series_dropped_total{{metric="{_escape_label(metric)}"}} '
+                f'majordome_metrics_series_dropped_total{{metric="{_escape_label(metric)}"}} '
                 f"{dropped[metric]}"
             )
     lines.extend(extra)
@@ -713,7 +713,7 @@ class GlobalConcurrencyGate:
     The orchestrator's per-session ``_active_tasks`` guard only prevents a second
     turn on the *same* session; nothing stops N sessions from each starting a turn
     and saturating the pod. This gate adds the missing global ceiling and reports the
-    waiting depth so operators can size ``ROCKET_GLOBAL_CONCURRENCY_LIMIT``.
+    waiting depth so operators can size ``MAJORDOME_GLOBAL_CONCURRENCY_LIMIT``.
     """
 
     def __init__(self, limit: int) -> None:

@@ -1,4 +1,4 @@
-"""Rocket Chat FastAPI Control Plane and Service Host."""
+"""Majordome FastAPI Control Plane and Service Host."""
 
 import logging
 import os
@@ -109,7 +109,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application lifecycle, driver initializations, and embedded background tasks."""
     enforce_production_config()
     logger.info(
-        "Rocket Chat Control Plane starting up with log level: %s", logging.getLevelName(log_level)
+        "Majordome Control Plane starting up with log level: %s", logging.getLevelName(log_level)
     )
     core = await assemble_core(app)
     background = BackgroundServices(app, core)
@@ -166,9 +166,9 @@ async def _shut_down(
 
 
 def drain_wait_seconds() -> float:
-    """How long shutdown lets running turns finish (``ROCKET_DRAIN_WAIT_SECONDS``, 0: not at all)."""
+    """How long shutdown lets running turns finish (``MAJORDOME_DRAIN_WAIT_SECONDS``, 0: not at all)."""
     try:
-        return max(0.0, float(os.getenv("ROCKET_DRAIN_WAIT_SECONDS", "0")))
+        return max(0.0, float(os.getenv("MAJORDOME_DRAIN_WAIT_SECONDS", "0")))
     except ValueError:
         return 0.0
 
@@ -183,9 +183,9 @@ async def _cleanup_warm_pool(driver: SandboxDriverProtocol) -> None:
 
 
 app = FastAPI(
-    title="Rocket Chat Control Plane",
+    title="Majordome Control Plane",
     description="FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    version="0.14.1",
+    version="0.15.0",
     lifespan=lifespan,
 )
 sandbox_mcp_app = sandbox_mcp_http_app(app.state)

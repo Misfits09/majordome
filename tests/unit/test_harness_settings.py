@@ -50,7 +50,7 @@ async def test_the_operators_kill_switch_wins_over_the_organization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _enable("hs_kill")
-    monkeypatch.setenv("ROCKET_HARNESS_DISABLED_KINDS", "claude_code")
+    monkeypatch.setenv("MAJORDOME_HARNESS_DISABLED_KINDS", "claude_code")
     assert "switched off" in str(
         await harness_setup_problem(None, "hs_kill", "claude_code", "sandbox")
     )
@@ -65,7 +65,7 @@ async def test_subscriptions_run_in_sandboxes_only_with_the_operators_switch(
     with pytest.raises(HarnessUnavailableError) as refused:
         await check(None, _session("hs_sub_sandbox"), "u1", spec)
     assert refused.value.error_kind == "harness_auth"
-    monkeypatch.setenv("ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")
+    monkeypatch.setenv("MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")
     assert await check(None, _session("hs_sub_sandbox"), "u1", spec) == spec
     with pytest.raises(HarnessUnavailableError, match="only you use"):
         await check(None, _session("hs_sub_sandbox", is_shared=True), "u1", spec)

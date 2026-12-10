@@ -14,9 +14,9 @@ def production_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENCRYPTION_MASTER_KEY", "k" * 40)
     for flag in (
         "DEV_AUTH_BYPASS",
-        "ROCKET_DEV_LOGIN",
+        "MAJORDOME_DEV_LOGIN",
         "ALLOW_DEV_LOGIN",
-        "ROCKET_AUTO_CREATE_SCHEMA",
+        "MAJORDOME_AUTO_CREATE_SCHEMA",
     ):
         monkeypatch.delenv(flag, raising=False)
     monkeypatch.delenv("TEST_DATABASE_URL", raising=False)

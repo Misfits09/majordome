@@ -305,7 +305,7 @@ export default function SlackSettingsPage() {
       {/* Member Linking */}
       <UserScopeSection
         title="Link your Slack account"
-        description="Pair your Slack user with this Rocket Chat account so direct messages run as you."
+        description="Pair your Slack user with this Majordome account so direct messages run as you."
       >
         <SlackLinkPanel />
       </UserScopeSection>

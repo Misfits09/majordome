@@ -52,16 +52,16 @@ async def test_large_output_offloaded_to_file_with_head_and_tail_preserved() -> 
     assert "Line 0499:" in res
 
     # 4. Notice containing file path is present
-    expected_path = "/workspace/.rocket/outputs/3_call_99.txt"
+    expected_path = "/workspace/.majordome/outputs/3_call_99.txt"
     assert f"Full output saved to {expected_path}" in res
 
     # 5. Full file is durably written to sandbox and readable
-    saved = await driver.read_file("s1", ".rocket/outputs/3_call_99.txt")
+    saved = await driver.read_file("s1", ".majordome/outputs/3_call_99.txt")
     assert saved == large_output
 
     # 6. Ranged read_file can page through middle lines
     middle_page = await driver.read_file(
-        "s1", ".rocket/outputs/3_call_99.txt", start_line=100, end_line=110
+        "s1", ".majordome/outputs/3_call_99.txt", start_line=100, end_line=110
     )
     assert "Line 0099:" in middle_page
     assert "Line 0109:" in middle_page
@@ -84,7 +84,7 @@ async def test_tier1_mcp_output_offloaded_without_sandbox_and_read_back() -> Non
         driver=None,
         turn_index=1,
     )
-    assert "Full output saved to /workspace/.rocket/outputs/1_call_jira.txt" in res
+    assert "Full output saved to /workspace/.majordome/outputs/1_call_jira.txt" in res
 
     # 2. Call file_read through ToolRegistry without driver
     registry = ToolRegistry(driver=None, session_id="s_mcp")
@@ -92,7 +92,7 @@ async def test_tier1_mcp_output_offloaded_without_sandbox_and_read_back() -> Non
 
     content = await registry.call_tool(
         "file_read",
-        {"path": "/workspace/.rocket/outputs/1_call_jira.txt", "start_line": 50, "end_line": 60},
+        {"path": "/workspace/.majordome/outputs/1_call_jira.txt", "start_line": 50, "end_line": 60},
     )
     assert "[lines 50-60 of 300]" in content
     assert "Item 049:" in content
@@ -121,7 +121,7 @@ async def test_cached_offload_file_read_skips_ensure_sandbox() -> None:
 
     content = await registry.call_tool(
         "file_read",
-        {"path": "/workspace/.rocket/outputs/1_call_fast.txt", "start_line": 1, "end_line": 5},
+        {"path": "/workspace/.majordome/outputs/1_call_fast.txt", "start_line": 1, "end_line": 5},
     )
     assert "Data line 0" in content
     registry._ensure_sandbox.assert_not_called()

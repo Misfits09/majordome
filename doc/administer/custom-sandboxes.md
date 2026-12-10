@@ -11,7 +11,7 @@ The result is a **temporary environment, ready to use**: your toolchains, your b
 
 ## What an agent gets by default
 
-The default image (`ghcr.io/rocket-chat/sandbox`) is a development environment that runs as an unprivileged user and contains git, Python with `uv`, Node with `pnpm` and `npm`, build tools, `ripgrep`, `fd` and `jq`. The agent also gets a persistent workspace under `/workspace`, an optional interactive shell, a live preview for the servers it starts, and, on request, a browser for checking the apps it builds.
+The default image (`ghcr.io/misfits09/majordome-sandbox`) is a development environment that runs as an unprivileged user and contains git, Python with `uv`, Node with `pnpm` and `npm`, build tools, `ripgrep`, `fd` and `jq`. The agent also gets a persistent workspace under `/workspace`, an optional interactive shell, a live preview for the servers it starts, and, on request, a browser for checking the apps it builds.
 
 That is enough for many projects. The rest of this page is for when it is not.
 
@@ -30,7 +30,7 @@ That is enough for many projects. The rest of this page is for when it is not.
 Start from the default image so you keep everything above, and add what your repositories need. The default image runs as the unprivileged user `agent` (uid 1000) and has no `sudo`, so install as `root` and switch back.
 
 ```dockerfile
-FROM ghcr.io/rocket-chat/sandbox:latest
+FROM ghcr.io/misfits09/majordome-sandbox:latest
 
 USER root
 
@@ -61,7 +61,7 @@ Then **Settings → Sandboxes → Add sandbox**, with a name, the image and a de
 * **Run as non-root** if your organization requires it (*Require non-root* in the sandbox settings): the image must set a non-root `USER`.
 * **Private registry?** On Kubernetes, name your pull secrets under `sandbox.imagePullSecrets` in the Helm values.
 * **Air-gapped?** Mirror the default image into your registry and set `sandbox.defaultImage` ([Self-hosted models and air-gapped installs](/install/air-gapped)).
-* **The browser** is a capability, not a default: the `rocket-chat-sandbox-browser` image has Chromium and Playwright, and you tick *Browser tools* on an entry that uses it.
+* **The browser** is a capability, not a default: the `majordome-sandbox-browser` image has Chromium and Playwright, and you tick *Browser tools* on an entry that uses it.
 
 Installed dependencies also persist in a session's workspace across restarts, so a custom image mainly saves the first install.
 
@@ -73,9 +73,9 @@ Tick **Secret** for a credential: it is stored encrypted, never shown again, and
 
 ## Step 3: repository setup
 
-Right after the agent clones a repository, Rocket Chat can prepare it once, in its folder, before the agent's first command:
+Right after the agent clones a repository, Majordome can prepare it once, in its folder, before the agent's first command:
 
-* the repository's own **`.rocket/setup.sh`** (or the `onCreateCommand` and `postCreateCommand` of its `.devcontainer/devcontainer.json`), or
+* the repository's own **`.majordome/setup.sh`** (or the `onCreateCommand` and `postCreateCommand` of its `.devcontainer/devcontainer.json`), or
 * **Repository setups** you define under *Settings → Sandboxes*, for a repository you cannot change or a monorepo whose services each need their own preparation. Each names a repository (`owner/name` or a pattern such as `acme/*`), a folder, and the commands.
 
 ```bash

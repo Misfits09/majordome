@@ -1,7 +1,7 @@
 """Against a real provider, the second step of a turn reads the history from the prompt cache.
 
 Opt-in (it spends provider credit): ``RUN_LIVE_LLM_TESTS=1`` with a key for the model in
-``ROCKET_LIVE_CACHE_MODEL`` (default an Anthropic-style model through OpenRouter, the family
+``MAJORDOME_LIVE_CACHE_MODEL`` (default an Anthropic-style model through OpenRouter, the family
 that needs explicit cache markers). Providers only cache prefixes above a minimum size, so the
 stable prompt here is deliberately long.
 """
@@ -18,7 +18,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import SystemPrompt
 
-MODEL = os.getenv("ROCKET_LIVE_CACHE_MODEL", "openrouter/anthropic/claude-haiku-4.5")
+MODEL = os.getenv("MAJORDOME_LIVE_CACHE_MODEL", "openrouter/anthropic/claude-haiku-4.5")
 
 pytestmark = pytest.mark.skipif(
     not (os.getenv("RUN_LIVE_LLM_TESTS") and os.getenv("OPENROUTER_API_KEY")),

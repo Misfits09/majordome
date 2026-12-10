@@ -2,7 +2,7 @@
 
 A skill brings files whatever its origin: the folder of the entry it was imported from, or the
 files a person attached where it was written. When the agent loads the skill, they are written
-under ``/workspace/.rocket/skills/<name>/`` in the sandbox (executables stay executable), and the
+under ``/workspace/.majordome/skills/<name>/`` in the sandbox (executables stay executable), and the
 skill's instructions open with a note naming that folder and the files, so paths the instructions
 give relative to their folder resolve there.
 
@@ -31,7 +31,7 @@ from api.services.skills_lookup import _memory_skill_files
 from specifications.interfaces.external_sources import LinkedFile
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
-SKILLS_ROOT = "/workspace/.rocket/skills"
+SKILLS_ROOT = "/workspace/.majordome/skills"
 MAX_LISTED_FILES = 30
 CHMOD_TIMEOUT_SECONDS = 20
 # The instructions of a skill are its root document: a file may not take its place.

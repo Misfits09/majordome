@@ -168,10 +168,10 @@ def wrap_with_deadline(command: str, timeout_seconds: int) -> str:
     # bash when the image has it: models write bash (``[[ ]]``, ``${PIPESTATUS[0]}``, arrays),
     # and under ``sh`` (dash) those fail with "Bad substitution". POSIX commands run the same.
     return (
-        "if command -v bash >/dev/null 2>&1; then rocket_sh=bash; else rocket_sh=sh; fi; "
+        "if command -v bash >/dev/null 2>&1; then majordome_sh=bash; else majordome_sh=sh; fi; "
         "if command -v timeout >/dev/null 2>&1; "
-        f'then exec timeout -s KILL {int(timeout_seconds)} "$rocket_sh" -c {quoted}; '
-        f'else exec "$rocket_sh" -c {quoted}; fi'
+        f'then exec timeout -s KILL {int(timeout_seconds)} "$majordome_sh" -c {quoted}; '
+        f'else exec "$majordome_sh" -c {quoted}; fi'
     )
 
 

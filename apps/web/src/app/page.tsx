@@ -27,7 +27,7 @@ export default function MissionControlPage() {
     // 2. Check cached last session id in localStorage for instant restore
     try {
       const cachedId =
-        typeof window !== "undefined" ? localStorage.getItem("rocket_last_session_id") : null;
+        typeof window !== "undefined" ? localStorage.getItem("majordome_last_session_id") : null;
       if (cachedId && cachedId !== "draft" && cachedId !== "new") {
         router.replace(`/chat/${cachedId}`);
         return;

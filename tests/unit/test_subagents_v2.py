@@ -244,7 +244,7 @@ def test_a_repository_role_file_from_the_cockpit_export_is_read() -> None:
         '---\nid: docs_writer\nkind: subagent\nname: "Docs writer"\n'
         "whitelisted_tools: [file_read, file_write]\nmax_turns: 12\ntier: fast\n---\n\nWrite docs."
     )
-    role = parse_role_file(".rocket/agents/docs_writer.md", exported)
+    role = parse_role_file(".majordome/agents/docs_writer.md", exported)
     assert role is not None
     assert (role.id, role.name, role.tier, role.max_turns) == (
         "docs_writer",
@@ -256,7 +256,7 @@ def test_a_repository_role_file_from_the_cockpit_export_is_read() -> None:
     assert role.source == "repository" and not role.can_ask_user
 
     agent = "---\nid: persona-x\nkind: agent\n---\n\nAn agent, not a role."
-    assert parse_role_file(".rocket/agents/persona-x.md", agent) is None
+    assert parse_role_file(".majordome/agents/persona-x.md", agent) is None
 
 
 def test_a_childs_events_map_to_nested_session_events() -> None:

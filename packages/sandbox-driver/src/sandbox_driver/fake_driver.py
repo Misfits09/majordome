@@ -206,18 +206,18 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             raise SandboxNotFoundError(f"Sandbox for session {session_id} is not running.")
         self.process_argvs.append(list(argv))
         local_dir = self._process_dirs.setdefault(
-            session_id, tempfile.mkdtemp(prefix="rocket-fake-")
+            session_id, tempfile.mkdtemp(prefix="majordome-fake-")
         )
         # Like a sandbox, the process gets no variable of the host but the basics it needs to
-        # run (and the ``ROCKET_*`` switches tests set), plus the session's own environment.
+        # run (and the ``MAJORDOME_*`` switches tests set), plus the session's own environment.
         host = {
             name: value
             for name, value in os.environ.items()
-            if name in _HOST_BASICS or name.startswith("ROCKET_")
+            if name in _HOST_BASICS or name.startswith("MAJORDOME_")
         }
         merged = {**host, **self.merged_env(session_id, env)}
         if self.mirror_root:
-            merged["ROCKET_FAKE_SANDBOX_ROOT"] = self.mirror_root
+            merged["MAJORDOME_FAKE_SANDBOX_ROOT"] = self.mirror_root
         return await LocalProcess.start(argv, merged, local_dir)
 
     def hold_awake(self, session_id: str, seconds: float, reason: str = "process") -> None:

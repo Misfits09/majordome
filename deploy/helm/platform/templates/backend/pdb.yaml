@@ -2,10 +2,10 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-backend
+  name: {{ include "majordome.fullname" . }}-backend
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
   # Never voluntarily disrupt the last backend pod: a session's event bus, approval
@@ -14,5 +14,5 @@ spec:
   minAvailable: {{ .Values.backend.podDisruptionBudget.minAvailable | default 1 }}
   selector:
     matchLabels:
-      {{- include "rocket-chat.backendSelectorLabels" . | nindent 6 }}
+      {{- include "majordome.backendSelectorLabels" . | nindent 6 }}
 {{- end }}

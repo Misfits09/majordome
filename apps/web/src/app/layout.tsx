@@ -3,7 +3,7 @@ import { Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Rocket Chat | AI Agent Cockpit",
+  title: "Majordome | AI Agent Cockpit",
   description: "Next-Generation Autonomous AI Agent Platform",
   icons: {
     icon: [
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 };
 
 import { AuthProvider } from "../components/AuthProvider";
-import { LaunchRocketHost } from "../components/LaunchRocket";
+import { LaunchAnimationHost } from "../components/LaunchAnimation";
 import { ViewportSync } from "../components/ViewportSync";
 
 // next/font downloads the font files at build time and serves them from this app, so the
@@ -64,7 +64,7 @@ export default function RootLayout({
       <body suppressHydrationWarning className="bg-void text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
         <ViewportSync />
         <AuthProvider>{children}</AuthProvider>
-        <LaunchRocketHost />
+        <LaunchAnimationHost />
       </body>
     </html>
   );

@@ -13,10 +13,10 @@ drill that proves those procedures work on this release. The drill is executable
 | Asset | Where it lives | Backup mechanism | Loss impact |
 | :--- | :--- | :--- | :--- |
 | Tenant data (sessions, traces, memories, audit) | PostgreSQL 16 | Logical `pg_dump` + managed-DB PITR | Conversation history and governance trail lost for the window |
-| Attachment blobs | `ROCKET_ATTACHMENTS_DIR` volume / workspace PVC | Volume snapshot (cloud CSI) | Uploaded files unreadable; rows remain and point at missing bytes |
+| Attachment blobs | `MAJORDOME_ATTACHMENTS_DIR` volume / workspace PVC | Volume snapshot (cloud CSI) | Uploaded files unreadable; rows remain and point at missing bytes |
 | Session workspaces (cloned repositories, work in progress) | One PVC (Kubernetes) or named volume (Docker) per session | `VolumeSnapshot`s: the chart's scheduled backup (`sandbox.snapshots.backup`), and per-session snapshots (before an idle pause with `sandboxes.snapshot_before_hibernate`, or on demand); Docker: archives in `DOCKER_SNAPSHOT_VOLUME` | The session restarts blank; the agent clones again, unpushed work is lost |
 | Model credentials / user credentials | PostgreSQL, AES-256-GCM / Fernet encrypted | Follows the database | **Unrecoverable without the master key** — see §6 |
-| Container images & Helm chart | GHCR (`ghcr.io/rocket-chat/...`) | Immutable tagged artifacts + SBOM | Redeploy the last known-good tag |
+| Container images & Helm chart | GHCR (`ghcr.io/misfits09/majordome-...`) | Immutable tagged artifacts + SBOM | Redeploy the last known-good tag |
 | Kubernetes secrets | Cluster secret store / external vault | Vault replication / external-secrets | Reread from the vault; never only in-cluster |
 
 **Targets.** A logical dump completes in well under a second on the reference dataset, so set
@@ -30,7 +30,7 @@ pod readiness).
 
 A PostgreSQL dump alone is **not** a complete recovery. Restore these in order:
 
-1. **`ENCRYPTION_MASTER_KEY` and `CREDENTIALS_ENCRYPTION_KEY`** (and `ROCKET_ATTACHMENT_SIGNING_KEY`)
+1. **`ENCRYPTION_MASTER_KEY` and `CREDENTIALS_ENCRYPTION_KEY`** (and `MAJORDOME_ATTACHMENT_SIGNING_KEY`)
    from the secret vault — a restored database whose ciphertext cannot be decrypted is worthless.
 2. **The PostgreSQL database**.
 3. **The attachment volume** captured at or before the database snapshot, so rows and blobs stay
@@ -46,7 +46,7 @@ Custom-format logical backup (compressible, parallel-restorable):
 
 ```bash
 pg_dump --dbname="$ADMIN_DATABASE_URL" --format=custom \
-  --file="/backups/rocket_chat_$(date +%F_%H%M).dump"
+  --file="/backups/majordome_$(date +%F_%H%M).dump"
 ```
 
 > [!TIP]
@@ -70,28 +70,28 @@ copy. See the storage class guidance in [Cloud Storage & CSI](/operate/cloud-sto
 
 ## 4. Restore Runbook
 
-Run as the database superuser / schema owner; the application role (`rocket_app`) is subject to
+Run as the database superuser / schema owner; the application role (`majordome_app`) is subject to
 forced RLS and cannot create the schema.
 
 ```bash
 # 1. Create a fresh database (never restore over the live one).
-createdb "rocket_chat_restore"
+createdb "majordome_restore"
 
 # 2. Restore the dump.
 pg_restore --no-owner --no-privileges \
-  --dbname="$ADMIN_DATABASE_URL_BASE/rocket_chat_restore" \
-  /backups/rocket_chat_2026-10-09_0200.dump
+  --dbname="$ADMIN_DATABASE_URL_BASE/majordome_restore" \
+  /backups/majordome_2026-10-09_0200.dump
 
 # 3. Prove the schema revision — a restore that cannot state its revision is an unverified restore.
-DATABASE_URL="postgresql+asyncpg://…/rocket_chat_restore" uv run alembic upgrade head
-DATABASE_URL="postgresql+asyncpg://…/rocket_chat_restore" uv run alembic current
+DATABASE_URL="postgresql+asyncpg://…/majordome_restore" uv run alembic upgrade head
+DATABASE_URL="postgresql+asyncpg://…/majordome_restore" uv run alembic current
 # expected: 009_session_messages (head)
 ```
 
 Then point the control plane at the restored database (update the `DATABASE_URL` /
 `ADMIN_DATABASE_URL` secret), roll the backend deployment, and confirm `/v1/ready` returns
 **200** before shifting traffic. Attachment volume is mounted at the same
-`ROCKET_ATTACHMENTS_DIR` path; keep the database snapshot and volume snapshot within the same
+`MAJORDOME_ATTACHMENTS_DIR` path; keep the database snapshot and volume snapshot within the same
 backup window so `attachments.workspace_path` rows resolve.
 
 ---
@@ -104,10 +104,10 @@ migration chain. Output of the recorded run:
 
 ```text
 == 1. Backup / restore round trip ==
-  [   704.4 ms] alembic upgrade head on rocket_chat_backup
-  [    82.4 ms] backup (plain) rocket_chat_backup -> rocket_chat_drill.dump
-  [   249.6 ms] restore (plain) rocket_chat_drill.dump -> rocket_chat_restore
-  [   354.1 ms] alembic upgrade head on rocket_chat_restore (no-op proof)
+  [   704.4 ms] alembic upgrade head on majordome_backup
+  [    82.4 ms] backup (plain) majordome_backup -> majordome_drill.dump
+  [   249.6 ms] restore (plain) majordome_drill.dump -> majordome_restore
+  [   354.1 ms] alembic upgrade head on majordome_restore (no-op proof)
   dump size: 52134 bytes
   revision: source=009_session_messages (head) restore=009_session_messages (head)
   public base tables: source=23 restore=23
@@ -142,7 +142,7 @@ migration chain. Output of the recorded run:
 == Drill summary ==
   backup/restore: revision=009_session_messages (head) tables=24 dump=52134 bytes
   migration chain: 8 revisions each reversed cleanly
-  scratch databases kept: rocket_chat_backup, rocket_chat_restore, rocket_chat_drill_mig
+  scratch databases kept: majordome_backup, majordome_restore, majordome_drill_mig
 ```
 
 Run it before every release against the release branch:
@@ -166,7 +166,7 @@ Secrets are the part of recovery that backups cannot fix. The full rotation proc
   (`--apply` to persist; dry-run by default).
 * **`CREDENTIALS_ENCRYPTION_KEY`** protects user OAuth/PAT tokens (Fernet). Rotating it has the
   same all-or-nothing effect.
-* **`ROCKET_ATTACHMENT_SIGNING_KEY`** only signs short-lived retrieval tokens; rotating it
+* **`MAJORDOME_ATTACHMENT_SIGNING_KEY`** only signs short-lived retrieval tokens; rotating it
   invalidates outstanding preview links and nothing else.
 
 ---

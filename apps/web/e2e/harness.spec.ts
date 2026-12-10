@@ -193,7 +193,7 @@ test.describe("External harnesses", () => {
     await panel.getByTestId("runner-name").fill("Build box");
     await panel.getByTestId("runner-add").click();
     const created = panel.getByTestId("runner-created");
-    await expect(created).toContainText("rocket-runner connect");
+    await expect(created).toContainText("majordome-runner connect");
     await expect(created).toContainText("rcrun_");
     await expect(panel.getByTestId("runner-row")).toContainText("Build box");
     await page.reload();

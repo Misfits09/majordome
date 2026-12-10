@@ -168,7 +168,7 @@ async def test_update_task_checklist_syncs_to_sandbox_plan_md() -> None:
         driver.write_file.assert_called_once()
         kwargs = driver.write_file.call_args.kwargs
         assert kwargs["session_id"] == "s1"
-        assert ".rocket/PLAN.md" in kwargs["path"]
+        assert ".majordome/PLAN.md" in kwargs["path"]
         assert "- [x] Setup database" in kwargs["content"]
         assert "- [ ] Run migrations (in progress)" in kwargs["content"]
     finally:

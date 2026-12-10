@@ -228,7 +228,7 @@ export function blankDraft(kind: AgentKind, scope: OwnerScope, teamId: string | 
   };
 }
 
-// --- .rocket/agents/<id>.md (front matter, then the prompt) -------------------------------
+// --- .majordome/agents/<id>.md (front matter, then the prompt) -------------------------------
 
 const EXPORTED = [
   "name",
@@ -286,7 +286,7 @@ function applySubagentField(fields: SubagentFields, key: "tier" | "isolation", v
   return { ...fields, isolation: oneOf<SubagentIsolation>(["none", "worktree"], value) || fields.isolation };
 }
 
-/** The agent as a `.rocket/agents/<id>.md` file (no credentials, ever). */
+/** The agent as a `.majordome/agents/<id>.md` file (no credentials, ever). */
 export function toMarkdown(draft: AgentDraft): string {
   const lines = ["---", `id: ${draft.id}`, `kind: ${draft.kind}`];
   for (const key of EXPORTED) {
@@ -295,7 +295,7 @@ export function toMarkdown(draft: AgentDraft): string {
     lines.push(`${key}: ${Array.isArray(value) ? `[${value.join(", ")}]` : JSON.stringify(value)}`);
   }
   if (draft.subagent) {
-    // What the repository loader reads of a role (``.rocket/agents``); budgets stay the organization's.
+    // What the repository loader reads of a role (``.majordome/agents``); budgets stay the organization's.
     lines.push(`tier: ${draft.subagent.tier}`);
     if (draft.subagent.isolation !== "sandbox") lines.push(`isolation: ${draft.subagent.isolation}`);
   }
@@ -321,7 +321,7 @@ function parseValue(raw: string): ParsedValue {
   }
 }
 
-/** A draft from a `.rocket/agents/*.md` file, over ``base`` (unknown keys are ignored). */
+/** A draft from a `.majordome/agents/*.md` file, over ``base`` (unknown keys are ignored). */
 export function fromMarkdown(text: string, base: AgentDraft): AgentDraft {
   const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text.replace(/\r\n/g, "\n"));
   if (!match) return { ...base, system_prompt: text.trim() };

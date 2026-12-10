@@ -359,7 +359,7 @@ class ModelRequest:
     # against this schema; auxiliary callers then validate with Pydantic instead of
     # scraping prose with regexes.
     response_schema: dict[str, Any] | None = None
-    response_schema_name: str = "rocket_response"
+    response_schema_name: str = "majordome_response"
     # Constrained tool choice. "none" forces a plain-text completion even when tools are
     # present in the request — used by the terminal synthesis step so a tool-heavy turn
     # that exhausts its budget still produces a real answer instead of another tool call.

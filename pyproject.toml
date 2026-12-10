@@ -1,6 +1,6 @@
 [project]
-name = "rocket-chat"
-version = "0.14.1"
+name = "majordome"
+version = "0.15.0"
 description = "Autonomous AI pair-programming platform"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -14,7 +14,7 @@ dependencies = [
     "git-engine",
     "config-engine",
     "mcp-runner",
-    "rocket-runner",
+    "majordome-runner",
     "api",
     "pgvector>=0.5.0",
 ]
@@ -29,7 +29,7 @@ members = [
 sandbox-driver = { workspace = true }
 llm-gateway = { workspace = true }
 agent-core = { workspace = true }
-rocket-runner = { workspace = true }
+majordome-runner = { workspace = true }
 slack-assistant = { workspace = true }
 chat-bridges = { workspace = true }
 git-engine = { workspace = true }

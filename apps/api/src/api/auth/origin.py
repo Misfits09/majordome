@@ -6,8 +6,8 @@ import os
 
 from fastapi import Request
 
-# Set by the Helm chart (ROCKET_PUBLIC_URL, derived like NEXTAUTH_URL) or by the operator.
-_ORIGIN_VARIABLES = ("ROCKET_PUBLIC_URL", "NEXTAUTH_URL", "APP_URL", "FRONTEND_URL")
+# Set by the Helm chart (MAJORDOME_PUBLIC_URL, derived like NEXTAUTH_URL) or by the operator.
+_ORIGIN_VARIABLES = ("MAJORDOME_PUBLIC_URL", "NEXTAUTH_URL", "APP_URL", "FRONTEND_URL")
 
 
 def public_origin(request: Request) -> str:

@@ -4,7 +4,7 @@ opened, a spend limit blocked a turn.
 Each report is stored (``outbound_deliveries``) before it is sent, so a restart loses none, then
 sent at once in the background; a failure is retried with exponential backoff by the periodic
 sweeper until ``MAX_ATTEMPTS``. Requests go through the SSRF-safe client and carry an HMAC of
-``<timestamp>.<body>`` with the webhook's secret (``X-Rocket-Signature: sha256=<hex>``), which
+``<timestamp>.<body>`` with the webhook's secret (``X-Majordome-Signature: sha256=<hex>``), which
 is sealed at rest and shown once, when the webhook is created.
 """
 
@@ -221,11 +221,11 @@ async def attempt_delivery(db_mgr: Any, org_id: str, delivery_id: str) -> str:
     timestamp = int(time.time())
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "RocketChat-Webhooks/1",
-        "X-Rocket-Event": str(delivery["event"]),
-        "X-Rocket-Delivery": delivery_id,
-        "X-Rocket-Timestamp": str(timestamp),
-        "X-Rocket-Signature": sign(secret, timestamp, body),
+        "User-Agent": "Majordome-Webhooks/1",
+        "X-Majordome-Event": str(delivery["event"]),
+        "X-Majordome-Delivery": delivery_id,
+        "X-Majordome-Timestamp": str(timestamp),
+        "X-Majordome-Signature": sign(secret, timestamp, body),
     }
     error = ""
     try:

@@ -13,9 +13,7 @@ from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 
 OWNER = {"X-Tenant-Org-Id": "test_org", "X-Tenant-User-Id": "ck_owner", "X-User-Role": "developer"}
 VIEWER = {**OWNER, "X-Tenant-User-Id": "ck_viewer", "X-User-Role": "readonly"}
-LISTING = (
-    "rocket-checkpoint-2-turn\tbbb2222\t1700000200\nrocket-checkpoint-1\taaa1111\t1700000100\n"
-)
+LISTING = "majordome-checkpoint-2-turn\tbbb2222\t1700000200\nmajordome-checkpoint-1\taaa1111\t1700000100\n"
 
 
 class _RepoDriver(FakeSandboxDriver):
@@ -81,8 +79,8 @@ def test_checkpoints_are_listed_newest_first(
     body = client.get(f"/v1/sessions/{session_id}/checkpoints", headers=OWNER).json()
     assert body["available"] is True
     assert [c["name"] for c in body["checkpoints"]] == [
-        "rocket-checkpoint-2-turn",
-        "rocket-checkpoint-1",
+        "majordome-checkpoint-2-turn",
+        "majordome-checkpoint-1",
     ]
 
 
@@ -111,19 +109,19 @@ def test_rewind_restores_only_known_checkpoints(
 
     files = client.post(
         f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "rocket-checkpoint-1"},
+        json={"reference": "majordome-checkpoint-1"},
         headers=OWNER,
     )
     assert files.status_code == 200
-    assert any("checkout 'rocket-checkpoint-1' -- ." in c for c in driver.commands)
+    assert any("checkout 'majordome-checkpoint-1' -- ." in c for c in driver.commands)
 
     hard = client.post(
         f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "rocket-checkpoint-2-turn", "mode": "hard"},
+        json={"reference": "majordome-checkpoint-2-turn", "mode": "hard"},
         headers=OWNER,
     )
     assert hard.status_code == 200
-    assert any("reset --hard 'rocket-checkpoint-2-turn'" in c for c in driver.commands)
+    assert any("reset --hard 'majordome-checkpoint-2-turn'" in c for c in driver.commands)
 
 
 def test_a_reference_that_is_a_shell_payload_is_refused(
@@ -145,7 +143,7 @@ def test_a_read_only_member_may_look_but_not_change(
     assert (
         client.post(
             f"/v1/sessions/{session_id}/checkpoints/rewind",
-            json={"reference": "rocket-checkpoint-1"},
+            json={"reference": "majordome-checkpoint-1"},
             headers=VIEWER,
         ).status_code
         == 403
@@ -160,7 +158,7 @@ def test_changing_needs_a_running_sandbox(client: TestClient, session_id: str) -
     app.state.sandbox_driver = _RepoDriver()
     response = client.post(
         f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "rocket-checkpoint-1"},
+        json={"reference": "majordome-checkpoint-1"},
         headers=OWNER,
     )
     assert response.status_code == 409

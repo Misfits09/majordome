@@ -5,9 +5,9 @@ description: Connect a git repository of skills, import what you need, and let t
 
 # Skills from a repository
 
-Keep your skills in a git repository, versioned and reviewed like code, and let Rocket Chat follow it. You **connect** a repository as a source, **import** the skills you want for yourself, a team or the organization, and from then on the repository decides: a push updates the skills, a skill that leaves the repository is flagged, and a change you make to one becomes a pull request.
+Keep your skills in a git repository, versioned and reviewed like code, and let Majordome follow it. You **connect** a repository as a source, **import** the skills you want for yourself, a team or the organization, and from then on the repository decides: a push updates the skills, a skill that leaves the repository is flagged, and a change you make to one becomes a pull request.
 
-This is different from the skills a repository brings into a session when the agent clones it (`.rocket/skills/`, see [Skills](/use/extend#skills)): a source feeds the skills of **Settings → Skills**, available in every session, whatever repository the agent works on.
+This is different from the skills a repository brings into a session when the agent clones it (`.majordome/skills/`, see [Skills](/use/extend#skills)): a source feeds the skills of **Settings → Skills**, available in every session, whatever repository the agent works on.
 
 ## What a repository offers
 
@@ -39,7 +39,7 @@ An imported skill shows a badge with its source (and its plugin) that links to i
 
 ## Staying in sync
 
-Rocket Chat reads a source again when its branch moves: a **push** webhook brings it forward, and every source is read at least every 15 minutes anyway. **Synchronise** on the source's card reads it now. Then:
+Majordome reads a source again when its branch moves: a **push** webhook brings it forward, and every source is read at least every 15 minutes anyway. **Synchronise** on the source's card reads it now. Then:
 
 - a skill whose folder changed is updated (name, description, instructions and files);
 - a skill whose folder **left the repository** is deactivated and flagged *Out of sync*: it is no longer offered to agents, and the card invites you to delete it. If the folder comes back, the skill is reactivated;
@@ -50,7 +50,7 @@ The push webhook needs the GitHub App to send **Push** events ([GitHub](/adminis
 
 ## Changing a synchronised skill
 
-A synchronised skill is not edited in Rocket Chat. Its pencil reads **Propose a change**: edit the name, description or instructions and **Propose change**, and Rocket Chat opens a pull request on the repository, on a new `rocket/skill-<name>-…` branch from the branch the source follows, **with your linked GitHub account** (never the App). The front matter of `SKILL.md` is kept as written unless you change the name or description. The skill changes in Rocket Chat once the pull request is merged and the source is read again. If the file changed in the repository since the last read, the proposal is refused: synchronise, then propose again. Without a linked GitHub account, the editor tells you to link one.
+A synchronised skill is not edited in Majordome. Its pencil reads **Propose a change**: edit the name, description or instructions and **Propose change**, and Majordome opens a pull request on the repository, on a new `majordome/skill-<name>-…` branch from the branch the source follows, **with your linked GitHub account** (never the App). The front matter of `SKILL.md` is kept as written unless you change the name or description. The skill changes in Majordome once the pull request is merged and the source is read again. If the file changed in the repository since the last read, the proposal is refused: synchronise, then propose again. Without a linked GitHub account, the editor tells you to link one.
 
 Agents work the same way: when an agent with **Propose changes** proposes an edit to a synchronised skill ([Proposals](/use/extend#proposals-an-agent-improves-its-instructions-and-skills)), approving it opens the pull request as the reviewer, and the proposal links to it. The agent sees the pull request with `list_my_proposals`.
 
@@ -58,7 +58,7 @@ You can still turn a synchronised skill off, move it to another owner (except a 
 
 ## Files a skill brings
 
-When the agent loads a synchronised skill, the other files of its folder are written under `/workspace/.rocket/skills/<name>/` in the session's sandbox (executables stay executable), and the instructions end with a note naming that folder: paths the instructions give relative to their folder (`scripts/run.sh`) resolve there. A file that is not UTF-8 text or is larger than 1 MB is not carried; the skill's source says which. An agent without a sandbox gets the instructions and the note, without the files. Loading the skill again wipes that folder first, so a file the skill no longer carries cannot linger: keep nothing of your own there.
+When the agent loads a synchronised skill, the other files of its folder are written under `/workspace/.majordome/skills/<name>/` in the session's sandbox (executables stay executable), and the instructions end with a note naming that folder: paths the instructions give relative to their folder (`scripts/run.sh`) resolve there. A file that is not UTF-8 text or is larger than 1 MB is not carried; the skill's source says which. An agent without a sandbox gets the instructions and the note, without the files. Loading the skill again wipes that folder first, so a file the skill no longer carries cannot linger: keep nothing of your own there.
 
 A writer needs no repository for a file or two: **Settings → Skills** attaches the same kind of file to a skill you write. See [Supporting files](/use/extend#supporting-files).
 

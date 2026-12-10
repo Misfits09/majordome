@@ -195,7 +195,7 @@ async def _writers(ctx: TurnContext) -> int:
 
 
 async def _roles(ctx: TurnContext) -> Mapping[str, SubagentConfig]:
-    """The organization's roles, plus those the active repository defines (``.rocket/agents``)
+    """The organization's roles, plus those the active repository defines (``.majordome/agents``)
     when its sandbox is already up (a turn never wakes a sandbox just to read them)."""
     configs = await load_subagent_configs(ctx.req.db_mgr, ctx.session.tenant_org_id)
     driver, folder = ctx.req.driver, active_repository_of(ctx.session)

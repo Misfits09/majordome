@@ -1,6 +1,6 @@
 ---
 title: REST API
-description: Every endpoint the Rocket Chat API serves, generated from its OpenAPI schema.
+description: Every endpoint the Majordome API serves, generated from its OpenAPI schema.
 ---
 
 # REST API
@@ -344,7 +344,7 @@ Every member's API tokens in the organization (administrators).
 
 ### `POST /v1/admin/api-tokens`
 
-Create a guest token (administrators), for a client without a Rocket account, as a Slack
+Create a guest token (administrators), for a client without a Majordome account, as a Slack
 user who never linked theirs. It acts as its own guest member, which owns the sessions it
 starts, and can only hold conversations. The token is in this response only.
 
@@ -1359,7 +1359,7 @@ to the victim's server (or the reverse). A sign-in whose tools cannot be listed 
 
 ### `GET /v1/mcp/oauth/client-metadata.json`
 
-Rocket Chat's OAuth client metadata, for authorization servers that accept a URL as the
+Majordome's OAuth client metadata, for authorization servers that accept a URL as the
 client ID (no registration on the provider's side). Public: it holds no secret.
 
 **Responses:** `200`
@@ -1689,8 +1689,8 @@ secret (``webhook``); the new one is shown once.
 
 ### `POST /v1/webhooks/missions/{org_id}/{mission_id}`
 
-A mission's own webhook: ``X-Rocket-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
-with the mission's inbound secret and ``X-Rocket-Timestamp`` within five minutes. The JSON
+A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
+with the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON
 body is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 
@@ -1700,8 +1700,8 @@ body is what the run is about (capped). A webhook trigger with ``delay_minutes``
 | :--- | :--- | :--- | :--- |
 | org_id | path | yes | string |
 | mission_id | path | yes | string |
-| X-Rocket-Timestamp | header | no | string |
-| X-Rocket-Signature | header | no | string |
+| X-Majordome-Timestamp | header | no | string |
+| X-Majordome-Signature | header | no | string |
 
 **Responses:** `200`
 

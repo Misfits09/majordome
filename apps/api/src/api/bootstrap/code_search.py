@@ -33,11 +33,11 @@ def _int_setting(name: str, default: int) -> int:
 def _code_index_budgets() -> tuple[int, int, float, int, int]:
     """Read the code-index budgets from the environment (tunable per deployment)."""
     return (
-        _int_setting("ROCKET_CODE_INDEX_MAX_SESSIONS", DEFAULT_CACHE_MAX_SESSIONS),
-        _int_setting("ROCKET_CODE_INDEX_MAX_BYTES", DEFAULT_CACHE_MAX_BYTES),
-        float(_int_setting("ROCKET_CODE_INDEX_TTL_SECONDS", int(DEFAULT_CACHE_TTL_SECONDS))),
-        _int_setting("ROCKET_CODE_INDEX_MAX_FILES", DEFAULT_MAX_FILES),
-        _int_setting("ROCKET_CODE_INDEX_MAX_CHUNKS", DEFAULT_MAX_CHUNKS),
+        _int_setting("MAJORDOME_CODE_INDEX_MAX_SESSIONS", DEFAULT_CACHE_MAX_SESSIONS),
+        _int_setting("MAJORDOME_CODE_INDEX_MAX_BYTES", DEFAULT_CACHE_MAX_BYTES),
+        float(_int_setting("MAJORDOME_CODE_INDEX_TTL_SECONDS", int(DEFAULT_CACHE_TTL_SECONDS))),
+        _int_setting("MAJORDOME_CODE_INDEX_MAX_FILES", DEFAULT_MAX_FILES),
+        _int_setting("MAJORDOME_CODE_INDEX_MAX_CHUNKS", DEFAULT_MAX_CHUNKS),
     )
 
 

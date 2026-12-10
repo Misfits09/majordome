@@ -178,7 +178,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "Whether a member's subscription may run in this deployment's sandboxes (otherwise only "
             "on the member's own runner). Anthropic's terms allow a person to run the official Claude "
             "Code with their own subscription; check that this deployment's use fits them.",
-            env=("ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES",),
+            env=("MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES",),
         ),
         _spec(
             "disabled_kinds",
@@ -188,7 +188,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             _HARNESS_ADMISSION,
             "Harnesses the operator switched off for every organization (for example after a "
             "vendor changes its terms): claude_code, codex.",
-            env=("ROCKET_HARNESS_DISABLED_KINDS",),
+            env=("MAJORDOME_HARNESS_DISABLED_KINDS",),
         ),
         _spec(
             "org_keys",
@@ -260,7 +260,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             True,
             "org",
             "apps/api/src/api/turns/callbacks.py",
-            "Offer the skills a cloned repository brings (`.rocket/skills/<name>/SKILL.md`, and "
+            "Offer the skills a cloned repository brings (`.majordome/skills/<name>/SKILL.md`, and "
             "`.claude/skills/`) to the agent: their names and descriptions are listed when it "
             "clones the repository, and `execute_skill` reads them.",
             label="Repository skills",
@@ -296,7 +296,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             minimum=0,
             maximum=500,
             ceiling=True,
-            env=("AGENT_MAX_TURNS", "ROCKET_MAX_TURNS", "MAX_TURNS"),
+            env=("AGENT_MAX_TURNS", "MAX_TURNS"),
         ),
         _spec(
             "output_offload_threshold",
@@ -305,7 +305,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _DISPATCHER,
             "Character threshold above which tool execution outputs are offloaded to "
-            "/workspace/.rocket/outputs with head and tail preserved in context.",
+            "/workspace/.majordome/outputs with head and tail preserved in context.",
             minimum=500,
             maximum=100000,
         ),
@@ -357,7 +357,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _TURN_ROUTING,
             "Organization default model (below the agent and the user's choice). Empty uses the "
-            "deployment's default (ROCKET_DEFAULT_MODEL), else the default model of the default "
+            "deployment's default (MAJORDOME_DEFAULT_MODEL), else the default model of the default "
             "provider: Anthropic's when its key is present, then OpenRouter, OpenAI, Gemini, "
             "DeepSeek.",
         ),
@@ -827,7 +827,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _TURN_CALLBACKS,
             "After the agent clones a repository into the workspace, run its setup once: "
-            ".rocket/setup.sh, or the onCreateCommand / postCreateCommand of its "
+            ".majordome/setup.sh, or the onCreateCommand / postCreateCommand of its "
             ".devcontainer/devcontainer.json. It runs in the sandbox as the sandbox user with "
             "git credentials removed from its environment.",
         ),
@@ -838,7 +838,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _PROVISIONING,
             "Run sandbox processes as an unprivileged user (uid 1000) with all Linux "
-            "capabilities dropped. The image must support it (the Rocket Chat devbox does).",
+            "capabilities dropped. The image must support it (the Majordome devbox does).",
         ),
     ),
     "github": (
@@ -869,7 +869,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
         _spec(
             "bot_author_name",
             "str",
-            "RocketChat Bot",
+            "Majordome Bot",
             "org",
             "apps/api/src/api/services/turn_service.py",
             "Name of the bot identity used for bot commits.",
@@ -878,7 +878,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
         _spec(
             "bot_author_email",
             "str",
-            "bot@rocketchat.internal",
+            "bot@majordome.internal",
             "org",
             "apps/api/src/api/services/turn_service.py",
             "E-mail of the bot identity used for bot commits.",
@@ -967,7 +967,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "org",
             "packages/slack-assistant/src/slack_assistant/policy.py",
-            "Link a Slack user to a Rocket account by their verified e-mail automatically.",
+            "Link a Slack user to a Majordome account by their verified e-mail automatically.",
         ),
         _spec(
             "dm_policy",
@@ -994,8 +994,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             "packages/slack-assistant/src/slack_assistant/policy.py",
-            "Public address of the Rocket Chat web app (for example https://rocket.example.com); "
-            "every Slack thread links to its session there. Empty falls back to ROCKET_PUBLIC_URL.",
+            "Public address of the Majordome web app (for example https://majordome.example.com); "
+            "every Slack thread links to its session there. Empty falls back to MAJORDOME_PUBLIC_URL.",
         ),
         _spec(
             "restrict_linked_members",
@@ -1416,7 +1416,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
         _spec(
             "git_branch_prefix",
             "str",
-            "rocket/",
+            "majordome/",
             "org_default",
             _TURN_PROMPT,
             "Prefix the agent uses for the branches it creates.",

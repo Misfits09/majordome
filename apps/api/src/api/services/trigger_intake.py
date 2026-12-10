@@ -1,8 +1,8 @@
 """From a parsed event to mission runs: which organization it belongs to, which missions take it,
 and whether this delivery was already handled.
 
-Forge webhooks carry no Rocket identity: the organization is the one that mapped the installation
-the event came through (only an unmapped installation falls back to ``ROCKET_WEBHOOK_ORG_ID``).
+Forge webhooks carry no Majordome identity: the organization is the one that mapped the installation
+the event came through (only an unmapped installation falls back to ``MAJORDOME_WEBHOOK_ORG_ID``).
 Every enabled mission with a trigger that takes the event starts a run, each claimed once per
 delivery in ``webhook_deliveries`` (unique per organization, source and delivery), so several
 replicas receiving the same delivery start each run once. An organization with no mission on
@@ -51,7 +51,7 @@ async def webhook_identity(
     mapped = (
         await installation_org(db_mgr, installation_id) if installation_id is not None else None
     )
-    org_id: str = mapped or os.getenv("ROCKET_WEBHOOK_ORG_ID") or "default_org"
+    org_id: str = mapped or os.getenv("MAJORDOME_WEBHOOK_ORG_ID") or "default_org"
     safe_login = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in sender_login)
     return org_id, f"{_FORGE_PREFIX.get(forge, forge)}_{safe_login}"
 

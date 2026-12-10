@@ -27,7 +27,7 @@ test.describe("Blank sessions and GitHub settings", () => {
         contentType: "application/json",
         body: JSON.stringify({
           app_configured: true,
-          install_url: "https://github.com/apps/rocket/installations/new?state=abc",
+          install_url: "https://github.com/apps/majordome/installations/new?state=abc",
           installations: [{ installation_id: 42, account_login: "acme" }],
         }),
       }),
@@ -38,7 +38,7 @@ test.describe("Blank sessions and GitHub settings", () => {
     await expect(panel.getByTestId("github-installation")).toContainText("acme");
     await expect(panel.getByTestId("github-install-link")).toHaveAttribute(
       "href",
-      /github\.com\/apps\/rocket\/installations\/new/,
+      /github\.com\/apps\/majordome\/installations\/new/,
     );
   });
 

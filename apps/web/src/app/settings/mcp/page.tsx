@@ -16,7 +16,7 @@ import { hasCapability } from "../../../lib/access";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { canManageOwner, ownerKey, type OwnerKey } from "../../../lib/ownership";
 
-const SIGN_IN_MESSAGE = "rocket-mcp-sign-in";
+const SIGN_IN_MESSAGE = "majordome-mcp-sign-in";
 
 export default function McpSettingsPage() {
   const [confirm, confirmDialog] = useConfirm();

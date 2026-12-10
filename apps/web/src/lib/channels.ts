@@ -2,7 +2,7 @@ import { slackThreadLink } from "./slack";
 
 export type ThreadPlatform = "slack" | "teams" | "mattermost" | "github";
 
-/** The conversation outside Rocket Chat a session is bound to (a Slack, Teams or Mattermost
+/** The conversation outside Majordome a session is bound to (a Slack, Teams or Mattermost
  * thread, a GitHub issue or pull request), with a link to open it when one is known. */
 export interface ThreadBinding {
   platform: ThreadPlatform;

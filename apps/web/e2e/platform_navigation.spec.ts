@@ -10,7 +10,7 @@ test.describe("Full-Fledged Platform Navigation & Markdown Engine", () => {
   test("the sidebar lists sessions and the composer chooses the agent", async ({ page }) => {
     const sidebar = page.getByTestId("session-sidebar");
     await expect(sidebar).toBeVisible();
-    await expect(sidebar.getByText("Rocket Chat")).toBeVisible();
+    await expect(sidebar.getByText("Majordome")).toBeVisible();
     // One place chooses the agent: the composer, for the next message.
     await expect(page.getByTestId("assigned-agent-button")).toHaveCount(0);
 

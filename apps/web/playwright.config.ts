@@ -41,7 +41,7 @@ export default defineConfig({
           cwd: "../..",
           env: {
             // Deterministic model + sandbox: no provider calls, no Docker.
-            ROCKET_MODEL_STUB: "deterministic",
+            MAJORDOME_MODEL_STUB: "deterministic",
             DEFAULT_SANDBOX_DRIVER: "fake",
             // In-memory session store by default: the suite needs no database and cannot
             // be affected by a developer's exported DATABASE_URL. Set E2E_DATABASE_URL (the
@@ -53,7 +53,7 @@ export default defineConfig({
             DEV_AUTH_BYPASS: "true",
             // Specs act as other members through identity headers; on PostgreSQL their user
             // rows must exist (sessions reference users), so unknown identities are created.
-            ROCKET_AUTO_PROVISION_TENANTS: "true",
+            MAJORDOME_AUTO_PROVISION_TENANTS: "true",
             // The MCP runner started below: command (stdio) servers are exercised for real.
             MCP_RUNNER_URL: "http://127.0.0.1:8100",
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
@@ -67,8 +67,8 @@ export default defineConfig({
           cwd: "../..",
           env: {
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
-            MCP_RUNNER_CACHE_DIR: "/tmp/rocket-e2e-mcp-cache",
-            MCP_RUNNER_WORK_DIR: "/tmp/rocket-e2e-mcp-work",
+            MCP_RUNNER_CACHE_DIR: "/tmp/majordome-e2e-mcp-cache",
+            MCP_RUNNER_WORK_DIR: "/tmp/majordome-e2e-mcp-work",
           },
         },
         {

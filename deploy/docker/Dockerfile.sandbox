@@ -1,4 +1,4 @@
-# Rocket Chat devbox: the default agent workspace image.
+# Majordome devbox: the default agent workspace image.
 # Runs unprivileged (uid 1000) so `sandboxes.require_non_root` works; there is deliberately no
 # sudo, because sandboxes run with no-new-privileges and a setuid escalation path would be dead
 # weight. Everything an agent needs is installed at build time.
@@ -30,16 +30,16 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash agent \
     && mkdir -p /workspace \
     && chown agent:agent /workspace
 USER agent
-RUN echo ".rocket/" >> /home/agent/.gitignore \
+RUN echo ".majordome/" >> /home/agent/.gitignore \
     && git config --global core.excludesFile /home/agent/.gitignore
 ENV HOME=/home/agent \
     PATH=/home/agent/.local/bin:${PATH} \
     UV_LINK_MODE=copy \
-    UV_CACHE_DIR=/workspace/.rocket/cache/uv \
-    PNPM_HOME=/workspace/.rocket/cache/pnpm \
-    GOMODCACHE=/workspace/.rocket/cache/go/pkg/mod \
-    GOCACHE=/workspace/.rocket/cache/go/build \
-    PIP_CACHE_DIR=/workspace/.rocket/cache/pip \
-    CARGO_HOME=/workspace/.rocket/cache/cargo
+    UV_CACHE_DIR=/workspace/.majordome/cache/uv \
+    PNPM_HOME=/workspace/.majordome/cache/pnpm \
+    GOMODCACHE=/workspace/.majordome/cache/go/pkg/mod \
+    GOCACHE=/workspace/.majordome/cache/go/build \
+    PIP_CACHE_DIR=/workspace/.majordome/cache/pip \
+    CARGO_HOME=/workspace/.majordome/cache/cargo
 WORKDIR /workspace
 CMD ["tail", "-f", "/dev/null"]

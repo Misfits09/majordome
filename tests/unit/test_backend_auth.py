@@ -105,7 +105,7 @@ def test_oauth_login_redirect_google(test_app, monkeypatch):
     location = res.headers["location"]
     assert "accounts.google.com/o/oauth2/v2/auth" in location
     assert "mock_google_client_id" in location
-    assert "rocket_oauth_state" in client.cookies
+    assert "majordome_oauth_state" in client.cookies
 
 
 def test_oauth_login_redirect_github(test_app, monkeypatch):

@@ -69,7 +69,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
                 "oauth_mode": "member",
                 "oauth_authorization_url": "https://idp.example/authorize",
                 "oauth_token_url": "https://idp.example/token",
-                "oauth_client_id": "rocket",
+                "oauth_client_id": "majordome",
             },
             "tools": [],
             "status": "needs_sign_in",

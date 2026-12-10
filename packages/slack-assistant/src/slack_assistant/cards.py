@@ -105,7 +105,7 @@ def build_pull_request_card(card: PullRequestCard, link_url: str | None) -> list
         _url_button("Open pull request", card.url, "open_pull_request")
     ]
     if link_url:
-        buttons.append(_url_button("Open in Rocket Chat", link_url, OPEN_SESSION_ACTION_ID))
+        buttons.append(_url_button("Open in Majordome", link_url, OPEN_SESSION_ACTION_ID))
     return [
         {
             "type": "section",
@@ -163,7 +163,7 @@ def build_summary_card(
     if summary.pull_request_url:
         parts.append(f"<{summary.pull_request_url}|pull request>")
     if link_url:
-        parts.append(f"<{link_url}|Open in Rocket Chat>")
+        parts.append(f"<{link_url}|Open in Majordome>")
     blocks: list[dict[str, Any]] = []
     if summary.wait_notice:
         blocks.append(

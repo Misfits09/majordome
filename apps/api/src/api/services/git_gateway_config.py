@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # The configuration travels in this variable of the one command that writes it, so the
 # capability is never part of a command line a driver or a trace could record.
-CONTENT_VARIABLE = "ROCKET_GIT_GATEWAY_CONFIG"
+CONTENT_VARIABLE = "MAJORDOME_GIT_GATEWAY_CONFIG"
 WRITE = (
     f'umask 077 && mkdir -p "{GATEWAY_CONFIG_DIR}" && '
     f'printf %s "${CONTENT_VARIABLE}" > "{GATEWAY_CONFIG_PATH}.tmp" && '

@@ -3,9 +3,9 @@
 It speaks the shapes observed on Claude Code 2.1.333 (``system/init``, ``stream_event`` deltas,
 ``assistant`` and ``user`` messages, ``rate_limit_event``, ``result``, ``control_response``),
 reads its credential from the descriptor its ``*_FILE_DESCRIPTOR`` variable names, and is a real
-MCP client of the ``rocket`` server in its ``--mcp-config``: it asks the permission-prompt tool
-before acting, as the CLI does. Tests drive it with a script (``ROCKET_FAKE_CLI_SCRIPT``) and
-read what it received from a log (``ROCKET_FAKE_CLI_LOG``).
+MCP client of the ``majordome`` server in its ``--mcp-config``: it asks the permission-prompt tool
+before acting, as the CLI does. Tests drive it with a script (``MAJORDOME_FAKE_CLI_SCRIPT``) and
+read what it received from a log (``MAJORDOME_FAKE_CLI_LOG``).
 
 Script: ``{"session_id": str, "turns": [[step, ...], ...]}``; a step is one of
 ``{"say": text}``, ``{"tool": name, "input": {...}, "result": text}``,
@@ -30,7 +30,7 @@ _ids = itertools.count(1)
 
 
 def _local(path: str) -> str:
-    root = os.environ.get("ROCKET_FAKE_SANDBOX_ROOT", "")
+    root = os.environ.get("MAJORDOME_FAKE_SANDBOX_ROOT", "")
     return os.path.join(root, path.lstrip("/")) if root and path.startswith("/") else path
 
 
@@ -39,7 +39,7 @@ def _arg(argv: list[str], name: str) -> str | None:
 
 
 def _log(entry: dict[str, Any]) -> None:
-    path = os.environ.get("ROCKET_FAKE_CLI_LOG")
+    path = os.environ.get("MAJORDOME_FAKE_CLI_LOG")
     if path:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry) + "\n")
@@ -95,7 +95,7 @@ class FakeClaude:
     def __init__(self, argv: list[str]) -> None:
         self.argv = argv
         self.model = _arg(argv, "--model") or "claude-sonnet-5-5"
-        with open(os.environ["ROCKET_FAKE_CLI_SCRIPT"], encoding="utf-8") as handle:
+        with open(os.environ["MAJORDOME_FAKE_CLI_SCRIPT"], encoding="utf-8") as handle:
             self.script = json.load(handle)
         self.turn_index = 0
         self.inbox: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -124,7 +124,7 @@ class FakeClaude:
         config_path = _arg(self.argv, "--mcp-config")
         if config_path:
             with open(_local(config_path), encoding="utf-8") as handle:
-                server = json.load(handle)["mcpServers"]["rocket"]
+                server = json.load(handle)["mcpServers"]["majordome"]
             self.mcp = McpClient(server["command"], server["args"])
             _log({"mcp_tools": self.mcp.tools})
         threading.Thread(target=self._read_stdin, daemon=True).start()
@@ -353,7 +353,7 @@ class FakeClaude:
 
     def _mcp(self, tool: str, arguments: dict[str, Any]) -> None:
         call_id = f"toolu_{next(_ids)}"
-        name = f"mcp__rocket__{tool}"
+        name = f"mcp__majordome__{tool}"
         self._message(
             self.model, [{"type": "tool_use", "id": call_id, "name": name, "input": arguments}]
         )

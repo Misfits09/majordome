@@ -1,8 +1,8 @@
 """Who may sign in through SSO, and which organization they land in.
 
 Organization assignment is explicit configuration, never inferred from a public mail
-domain: ``ROCKET_SSO_ORG_MODE=single`` (default) places every user in one organization
-(``ROCKET_DEFAULT_ORG_ID``), ``domain`` derives it from a *corporate* e-mail domain.
+domain: ``MAJORDOME_SSO_ORG_MODE=single`` (default) places every user in one organization
+(``MAJORDOME_DEFAULT_ORG_ID``), ``domain`` derives it from a *corporate* e-mail domain.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ PUBLIC_MAIL_DOMAINS = frozenset(
 
 
 def default_org_id() -> str:
-    return os.getenv("ROCKET_DEFAULT_ORG_ID", "default_org")
+    return os.getenv("MAJORDOME_DEFAULT_ORG_ID", "default_org")
 
 
 def email_domain(email: str) -> str:
@@ -54,7 +54,7 @@ def map_org(email: str, claimed_org: str | None = None) -> str:
     if claimed_org:
         # Asserted by the identity provider itself, so it is as trustworthy as the login.
         return claimed_org
-    if os.getenv("ROCKET_SSO_ORG_MODE", "single").strip().lower() == "domain":
+    if os.getenv("MAJORDOME_SSO_ORG_MODE", "single").strip().lower() == "domain":
         domain = email_domain(email)
         if domain and domain not in PUBLIC_MAIL_DOMAINS:
             return re.sub(r"[^a-z0-9]+", "_", domain).strip("_")

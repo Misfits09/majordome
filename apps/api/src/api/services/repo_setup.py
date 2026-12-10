@@ -1,6 +1,6 @@
 """Per-repository environment setup.
 
-A repository can say how to prepare a workspace: ``.rocket/setup.sh``, or the
+A repository can say how to prepare a workspace: ``.majordome/setup.sh``, or the
 ``onCreateCommand`` / ``postCreateCommand`` of a ``.devcontainer/devcontainer.json`` (the rest
 of a dev container - image, features, mounts - is the platform's job, not the repository's).
 The command runs once per workspace, right after the clone, as the sandbox user, without the
@@ -22,10 +22,10 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
 
-SETUP_SCRIPT = ".rocket/setup.sh"
+SETUP_SCRIPT = ".majordome/setup.sh"
 DEVCONTAINER = ".devcontainer/devcontainer.json"
 WORKSPACE = "/workspace"
-MARKER_DIR = f"{WORKSPACE}/.rocket"
+MARKER_DIR = f"{WORKSPACE}/.majordome"
 SETUP_TIMEOUT_SECONDS = 900
 MAX_COMMAND_CHARS = 8000
 _DEVCONTAINER_HOOKS = ("onCreateCommand", "postCreateCommand")
@@ -103,7 +103,7 @@ def _marker_path(directory: str) -> str:
 async def find_setup_plan(
     driver: SandboxDriverProtocol, session_id: str, directory: str = WORKSPACE
 ) -> SetupPlan | None:
-    """``.rocket/setup.sh`` wins; otherwise a dev container's create hooks."""
+    """``.majordome/setup.sh`` wins; otherwise a dev container's create hooks."""
     script = await _read(driver, session_id, f"{directory}/{SETUP_SCRIPT}")
     if script is not None and script.strip():
         return SetupPlan(source=SETUP_SCRIPT, command=f"sh {shlex.quote(SETUP_SCRIPT)}")

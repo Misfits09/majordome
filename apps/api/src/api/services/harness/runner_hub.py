@@ -9,7 +9,7 @@ short commands (diffs, checkpoints) and relays the supervisor's stdio, as JSON m
 * runner -> platform: ``hello``, ``ping``, ``ok`` / ``error`` (answers), ``exec.result``,
   ``job.out`` (``stream``, base64 ``data``), ``job.exit``.
 
-Paths are the sandbox's (``/workspace/...``, ``/opt/rocket-harness/...``): the runner maps
+Paths are the sandbox's (``/workspace/...``, ``/opt/majordome-harness/...``): the runner maps
 them onto its own folders, so the engine and adapters need not know where a CLI runs.
 """
 

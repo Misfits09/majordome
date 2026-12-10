@@ -41,7 +41,7 @@ def setup_tracing(app: FastAPI) -> bool:
     """Install the OTLP exporter and instrument HTTP/WebSocket requests when configured."""
     if not tracing_enabled():
         return False
-    resource = Resource.create({SERVICE_NAME: os.getenv("OTEL_SERVICE_NAME", "rocket-chat-api")})
+    resource = Resource.create({SERVICE_NAME: os.getenv("OTEL_SERVICE_NAME", "majordome-api")})
     provider = TracerProvider(resource=resource)
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(provider)
@@ -67,7 +67,7 @@ def traced_turn[**P, R](
         with (
             log_context(session_id=session_id),
             _tracer.start_as_current_span(
-                "agent.turn", attributes={"rocket.session_id": session_id}
+                "agent.turn", attributes={"majordome.session_id": session_id}
             ) as span,
         ):
             try:

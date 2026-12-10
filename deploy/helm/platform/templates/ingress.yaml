@@ -2,10 +2,10 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}
+  name: {{ include "majordome.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -34,7 +34,7 @@ spec:
             pathType: {{ .pathType | default "Prefix" }}
             backend:
               service:
-                name: {{ printf "%s-%s" (include "rocket-chat.fullname" $) .service }}
+                name: {{ printf "%s-%s" (include "majordome.fullname" $) .service }}
                 port:
                   number: {{ eq .service "backend" | ternary 8000 3000 }}
           {{- end }}

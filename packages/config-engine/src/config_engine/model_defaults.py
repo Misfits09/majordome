@@ -196,9 +196,9 @@ def embedding_model_for(available: Iterable[str]) -> str:
 
 
 def deployment_default_model(environ: Mapping[str, str] | None = None) -> str:
-    """The operator's ``ROCKET_DEFAULT_MODEL``, else the default for the keys in the environment."""
+    """The operator's ``MAJORDOME_DEFAULT_MODEL``, else the default for the keys in the environment."""
     source = os.environ if environ is None else environ
-    for name in ("ROCKET_DEFAULT_MODEL", "DEFAULT_MODEL"):
+    for name in ("MAJORDOME_DEFAULT_MODEL", "DEFAULT_MODEL"):
         if value := (source.get(name) or "").strip():
             return value
     return default_model_for(providers_from_environment(source))

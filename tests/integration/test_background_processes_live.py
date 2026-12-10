@@ -13,7 +13,7 @@ from sandbox_driver.docker_driver import DockerSandboxDriver
 
 from specifications.interfaces.sandbox import WorkspaceSpec
 
-IMAGE = "rocket-chat-sandbox:dev"
+IMAGE = "majordome-sandbox:dev"
 
 
 def _ready() -> bool:

@@ -147,9 +147,9 @@ async def test_a_lost_thread_starts_a_new_one_and_failures_carry_their_kind() ->
 
 def test_the_config_keeps_credentials_out_of_files_and_commands() -> None:
     adapter = CodexAdapter(launch(kind="codex", model="gpt-5.5-codex"), RecordingSink())
-    config = adapter.config_files(["/x/rocket-harness", "mcp", "--socket", "/tmp/s"])[0].content
+    config = adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])[0].content
 
     assert 'cli_auth_credentials_store = "ephemeral"' in config
     assert "ignore_default_excludes = false" in config
-    assert "[mcp_servers.rocket]" in config
+    assert "[mcp_servers.majordome]" in config
     assert adapter.secret_fd_env() is None

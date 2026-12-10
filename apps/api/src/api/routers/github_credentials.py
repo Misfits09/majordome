@@ -113,7 +113,7 @@ async def link_user_github_account(
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
-                    "User-Agent": "Rocket-Chat",
+                    "User-Agent": "Majordome",
                 },
             )
             if gh_res.status_code == 200:
@@ -226,7 +226,7 @@ async def test_user_github_token(req: GitHubTestPATRequest, request: Request) ->
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
-                    "User-Agent": "Rocket-Chat",
+                    "User-Agent": "Majordome",
                 },
             )
             if res.status_code == 200:

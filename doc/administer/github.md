@@ -9,31 +9,31 @@ This guide details how to create and configure a GitHub App to enable automated 
 1. Navigate to your GitHub Organization or Personal account **Settings** > **Developer settings** > **GitHub Apps**.
 2. Click **New GitHub App**.
 3. Configure core details:
-   - **GitHub App name:** `Rocket Chat Autonomous Engineer` (or your preferred name).
+   - **GitHub App name:** `Majordome Autonomous Engineer` (or your preferred name).
    - **Homepage URL:** `https://your-domain.com`.
 
 ---
 
 ### Sign-in and installation redirects
 
-The App does two jobs that each need GitHub to send a person back to Rocket Chat:
+The App does two jobs that each need GitHub to send a person back to Majordome:
 
 * **Members link their GitHub account** (an OAuth sign-in through the App), which gives the agent a token acting as them.
 * **Administrators map an installation** to their organization (see [Mapping installations to organizations](#mapping-installations-to-organizations)).
 
-On the App's settings page, **Identifying and authorizing users** holds the **Callback URL** and the checkbox **Request user authorization (OAuth) during installation**. **Post installation** holds the **Setup URL**. While that checkbox is ticked, GitHub disables the Setup URL and sends administrators to the Callback URL after an installation instead. You don't need both: Rocket Chat handles an installation arriving at either.
+On the App's settings page, **Identifying and authorizing users** holds the **Callback URL** and the checkbox **Request user authorization (OAuth) during installation**. **Post installation** holds the **Setup URL**. While that checkbox is ticked, GitHub disables the Setup URL and sends administrators to the Callback URL after an installation instead. You don't need both: Majordome handles an installation arriving at either.
 
 Configure it this way (one URL for both jobs):
 
 | GitHub App setting | Value |
 | :--- | :--- |
-| **Callback URL** | `https://<your Rocket Chat>/api/auth/github/callback` (add one line per address Rocket Chat is reached at). |
-| **Expire user authorization tokens** | On (Rocket Chat refreshes linked tokens). |
-| **Request user authorization (OAuth) during installation** | **On.** After an installation or a configuration change, GitHub sends the administrator to the Callback URL with the installation, and Rocket Chat maps it. |
+| **Callback URL** | `https://<your Majordome>/api/auth/github/callback` (add one line per address Majordome is reached at). |
+| **Expire user authorization tokens** | On (Majordome refreshes linked tokens). |
+| **Request user authorization (OAuth) during installation** | **On.** After an installation or a configuration change, GitHub sends the administrator to the Callback URL with the installation, and Majordome maps it. |
 | **Enable Device Flow** | Off. |
 | **Setup URL** | Leave empty (GitHub disables it while the checkbox above is on). |
 
-If you prefer to keep **Request user authorization (OAuth) during installation** off, set **Setup URL** to `https://<your Rocket Chat>/api/v1/github/setup` and tick **Redirect on update**, so configuring an existing installation also comes back. Members still link their account through the Callback URL.
+If you prefer to keep **Request user authorization (OAuth) during installation** off, set **Setup URL** to `https://<your Majordome>/api/v1/github/setup` and tick **Redirect on update**, so configuring an existing installation also comes back. Members still link their account through the Callback URL.
 
 Then, on the same page, generate a **client secret**. The App's **Client ID** and that secret are `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`: no separate OAuth App is needed. The App's URL name (`github.com/apps/<slug>`) is `GITHUB_APP_SLUG`, which shows the install link in **Settings > Organization > Git & GitHub**.
 
@@ -43,7 +43,7 @@ Then, on the same page, generate a **client secret**. The App's **Client ID** an
 
 1. In the **Webhook** section:
    - Check **Active**.
-   - **Webhook URL:** `https://<your-rocket-chat-domain>/v1/webhooks/github` (e.g. `https://rocket.company.com/v1/webhooks/github`).
+   - **Webhook URL:** `https://<your-majordome-domain>/v1/webhooks/github` (e.g. `https://majordome.company.com/v1/webhooks/github`).
    - **Webhook secret:** Generate a 32-character random string:
      ```bash
      openssl rand -hex 20
@@ -99,7 +99,7 @@ What each event starts is the missions' choice: see [Missions](/use/automation#m
 
 ---
 
-## 7. Rocket Chat Configuration
+## 7. Majordome Configuration
 
 Set the environment variables in your deployment:
 
@@ -113,7 +113,7 @@ MIIEowIBAAKCAQEA0k...
 -----END RSA PRIVATE KEY-----"
 
 # The App's URL name (github.com/apps/<slug>): enables the install link in Settings > Organization > Git & GitHub.
-GITHUB_APP_SLUG="rocket-chat-engineer"
+GITHUB_APP_SLUG="majordome-engineer"
 
 # Members link their GitHub account through the App: its Client ID and a client secret.
 GITHUB_CLIENT_ID="Iv23li..."
@@ -124,7 +124,7 @@ GITHUB_CLIENT_SECRET="generated-on-the-app-page"
 
 ## 8. Dual-Layer GitHub Integration Architecture
 
-Rocket Chat implements a two-tier hybrid GitHub engine designed for enterprise compliance and developer convenience:
+Majordome implements a two-tier hybrid GitHub engine designed for enterprise compliance and developer convenience:
 
 ### Layer 1: Organization GitHub App (System Infrastructure)
 * **Scope**: Org-wide installation on managed repositories.
@@ -135,7 +135,7 @@ Rocket Chat implements a two-tier hybrid GitHub engine designed for enterprise c
 ### Layer 2: User Personal OAuth & Git Credential Broker
 * **Scope**: Each member's own GitHub account, linked under **Settings → Git identity** (`/settings/github`).
 * **Role**: Allows the AI agent to open Pull Requests and publish commits **as the authenticated user**, preserving developer identity in git log and PR metrics. Commits made as the member carry their GitHub **username** and e-mail by default (their primary e-mail, else the account's `id+login@users.noreply.github.com` address); the member can change either under **Settings → Git identity**.
-* **Credentials never rest in the sandbox**: the sandbox holds no GitHub token at all. Its git reads through the platform's read-only git gateway, using a file in the sandbox's home (`~/.rocket/git-gateway.conf`) that holds only a capability for that one session, renewed by the platform every hour. Every token stays on the platform, and commits leave only through `git_push`.
+* **Credentials never rest in the sandbox**: the sandbox holds no GitHub token at all. Its git reads through the platform's read-only git gateway, using a file in the sandbox's home (`~/.majordome/git-gateway.conf`) that holds only a capability for that one session, renewed by the platform every hour. Every token stays on the platform, and commits leave only through `git_push`.
 
 ---
 
@@ -165,7 +165,7 @@ The read tools need the App's **Pull requests** and **Contents** read permission
    Fix broken unit tests in tests/unit/test_auth.py
    ```
 3. Add the label **`ai-fix`** to the issue.
-4. Rocket Chat receives the HMAC-signed webhook, provisions a sandbox, reproduces the failure, creates a signed commit with `Co-authored-by:` trailers, pushes a branch `rocket/fix-issue-...`, and opens a pull request.
+4. Majordome receives the HMAC-signed webhook, provisions a sandbox, reproduces the failure, creates a signed commit with `Co-authored-by:` trailers, pushes a branch `majordome/fix-issue-...`, and opens a pull request.
 
 ## Mapping installations to organizations
 
@@ -173,13 +173,13 @@ One GitHub App serves the whole platform, but an installation belongs to one Git
 
 1. Set `GITHUB_APP_SLUG` (the `github.com/apps/<slug>` part of your App's URL).
 2. As an organization administrator open **Settings > Organization > Git & GitHub > GitHub App installations** and choose **Install on a GitHub account**. The link carries a signed, short-lived `state` naming your organization and you.
-3. GitHub sends you back with the installation id; Rocket Chat confirms with GitHub that it is a real installation of this App and maps it to your organization.
+3. GitHub sends you back with the installation id; Majordome confirms with GitHub that it is a real installation of this App and maps it to your organization.
 
 GitHub sends you back through the App's Callback URL or its Setup URL, as configured in [Sign-in and installation redirects](#sign-in-and-installation-redirects).
 
 To map an installation that already exists, use the same link: GitHub shows the account's existing installation; open its configuration and save it. **Settings > Organization > Git & GitHub** then says whether the installation was mapped, and if not, why.
 
-Agents of an organization only ever use the installations mapped to it (matched to the repository owner), and GitHub webhook events are attributed to the organization that mapped the installation they came through. An organization with no mapping gets no App token. Single-organization installs that predate mapping can keep the old behaviour with `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS=true` (`github.allowUnmappedInstallations` in the Helm chart) and set `ROCKET_WEBHOOK_ORG_ID` for webhook sessions.
+Agents of an organization only ever use the installations mapped to it (matched to the repository owner), and GitHub webhook events are attributed to the organization that mapped the installation they came through. An organization with no mapping gets no App token. Single-organization installs that predate mapping can keep the old behaviour with `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS=true` (`github.allowUnmappedInstallations` in the Helm chart) and set `MAJORDOME_WEBHOOK_ORG_ID` for webhook sessions.
 
 ## Sessions that follow a pull request
 
@@ -223,9 +223,9 @@ A session never starts from a repository: the workspace is always blank and the 
 
 ### Repository setup
 
-A repository can prepare its own workspace. Right after the agent clones a repository (the `clone_repository` tool), Rocket Chat runs the setup of that repository once, in its folder: `.rocket/setup.sh` if it has one, otherwise the `onCreateCommand` and `postCreateCommand` of `.devcontainer/devcontainer.json` (string, list or named-object forms; comments allowed). Only those commands are honoured - the image, features and mounts of a dev container are the platform's choice (the sandbox catalogue). Setup runs as the sandbox user with the GitHub token removed from its environment, has 15 minutes, reports progress and failures in the session, and is not repeated while the file is unchanged. Organizations can turn it off with `sandboxes.run_repo_setup`.
+A repository can prepare its own workspace. Right after the agent clones a repository (the `clone_repository` tool), Majordome runs the setup of that repository once, in its folder: `.majordome/setup.sh` if it has one, otherwise the `onCreateCommand` and `postCreateCommand` of `.devcontainer/devcontainer.json` (string, list or named-object forms; comments allowed). Only those commands are honoured - the image, features and mounts of a dev container are the platform's choice (the sandbox catalogue). Setup runs as the sandbox user with the GitHub token removed from its environment, has 15 minutes, reports progress and failures in the session, and is not repeated while the file is unchanged. Organizations can turn it off with `sandboxes.run_repo_setup`.
 
-**Setups your organization defines.** A repository you cannot change, or a monorepo whose services each need their own preparation, gets its setup from **Settings → Sandboxes → Repository setups** (administrators). Each setup names a repository (`owner/name` or a pattern such as `acme/*`), a folder inside it (a path, `*` for each top-level folder, or empty for the root) and the bash commands that prepare it. The platform runs them in that folder right before the agent's first command there (`bash_exec`, tests, builds, package installs, background processes), once per workspace, and again when the commands change or the workspace was released; the agent sees one line saying it ran. If the setup fails, the agent's command does not run and the agent is shown the failing output, so it fixes the setup instead of building blind. These commands are written by your administrators, so unlike a repository's own `.rocket/setup.sh` they run with the agent's own access, private modules included. Example, for a Go monorepo whose services need generated code:
+**Setups your organization defines.** A repository you cannot change, or a monorepo whose services each need their own preparation, gets its setup from **Settings → Sandboxes → Repository setups** (administrators). Each setup names a repository (`owner/name` or a pattern such as `acme/*`), a folder inside it (a path, `*` for each top-level folder, or empty for the root) and the bash commands that prepare it. The platform runs them in that folder right before the agent's first command there (`bash_exec`, tests, builds, package installs, background processes), once per workspace, and again when the commands change or the workspace was released; the agent sees one line saying it ran. If the setup fails, the agent's command does not run and the agent is shown the failing output, so it fixes the setup instead of building blind. These commands are written by your administrators, so unlike a repository's own `.majordome/setup.sh` they run with the agent's own access, private modules included. Example, for a Go monorepo whose services need generated code:
 
 ```bash
 [ -d _tools ] || vendir sync -l
@@ -241,7 +241,7 @@ make base && make mocks
 Work through these in order; the agent's own explanation in the session usually names the first one.
 
 1. **The repository was never cloned.** Naming `owner/name` in the prompt does not clone it by itself; the agent has to call `clone_repository`. Ask it to, or check its steps in the session for the refusal it reports.
-2. **The linked GitHub token expired.** A GitHub App user token lives eight hours (OAuth Apps' tokens do not expire). Rocket Chat stores the expiry and an encrypted single-use refresh token when you link GitHub and renews the token before it is used, so a link made with this version keeps working. A link made earlier, or one GitHub revoked, is detected (`GET /user` is rejected), **withheld from the sandbox**, reported in the session ("Your linked GitHub token is no longer valid…") and the App installation token is used instead. Re-link under **Settings > Git identity**.
+2. **The linked GitHub token expired.** A GitHub App user token lives eight hours (OAuth Apps' tokens do not expire). Majordome stores the expiry and an encrypted single-use refresh token when you link GitHub and renews the token before it is used, so a link made with this version keeps working. A link made earlier, or one GitHub revoked, is detected (`GET /user` is rejected), **withheld from the sandbox**, reported in the session ("Your linked GitHub token is no longer valid…") and the App installation token is used instead. Re-link under **Settings > Git identity**.
 3. **No App installation is mapped to the organization.** The App fallback only mints tokens for installations mapped under **Settings > Organization > Git & GitHub > GitHub App installations**. A single-organization deployment that predates mapping can set `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS=true` (the Helm chart's `github.allowUnmappedInstallations`); never enable it on a multi-organization deployment.
 4. **The image has no `git`.** Minimal images such as `python:3.12-slim` ship without it. Cloning installs `git` and CA certificates first (`apt-get` or `apk`, which needs a root sandbox); with `sandboxes.require_non_root` use an image that already includes git, such as the published devbox.
 

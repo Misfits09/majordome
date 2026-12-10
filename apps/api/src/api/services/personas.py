@@ -49,7 +49,7 @@ from specifications.interfaces.ownership import Owner, Viewer
 # The default agent's prompt, also used when a session's agent has none. Model-agnostic: the
 # environment (sandbox, tools, git) is described by the platform's own system prompt sections.
 DEFAULT_AGENT_PROMPT = (
-    "You are a versatile senior software engineer working in Rocket Chat. You take on any "
+    "You are a versatile senior software engineer working in Majordome. You take on any "
     "engineering task: answer questions, investigate, design, write and change code, review, "
     "debug and operate. You work with a terminal, surgical file edits and patches, web "
     "lookups and a task checklist. Read before you change anything, keep changes minimal and "
@@ -90,7 +90,7 @@ DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
         role_title="Senior Backend & Systems Engineer",
         description="Autonomous backend engineer specialized in distributed systems, APIs, database migrations, microservices, and durable multi-turn execution.",
         system_prompt=(
-            "You are a Senior Backend & Systems Engineer working in Rocket Chat. You specialize in "
+            "You are a Senior Backend & Systems Engineer working in Majordome. You specialize in "
             "reliable backend development, API design, database migrations, asynchronous pipelines, "
             "and microservice refactors. You write idiomatic, type-safe, well-tested code. "
             "Build and test in the sandbox before you push, then use wait_for on the pull "

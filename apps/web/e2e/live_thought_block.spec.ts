@@ -51,7 +51,7 @@ test("a thought still being written looks different from a finished one", async 
   const quip = indicator.getByTestId("loading-quip");
   await expect(quip).toBeVisible();
   await expect(quip).toHaveAttribute("aria-hidden", "true");
-  await expect(indicator.getByTestId("rocket-loader")).toBeVisible();
+  await expect(indicator.getByTestId("majordome-loader")).toBeVisible();
   await expect(page.getByTestId("action-group-toggle").getByTestId("loading-quip")).toHaveCount(0);
   const [quipBox, statusBox] = await Promise.all([
     quip.boundingBox(),

@@ -50,6 +50,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # GHCR repository names are lowercase; the owner (Misfits09) is not.
+      - name: Registry owner
+        id: owner
+        run: echo "name=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v6
@@ -61,7 +65,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ inputs.image }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ steps.owner.outputs.name }}/${{ inputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ inputs.image }}-${{ matrix.arch }}
           cache-to: type=gha,scope=${{ inputs.image }}-${{ matrix.arch }},mode=max
       - name: Export the digest
@@ -96,10 +100,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the multi-arch tags
         env:
-          REPO: ghcr.io/${{ github.repository_owner }}/${{ inputs.image }}
+          IMAGE: ${{ inputs.image }}
           TAGS: ${{ inputs.tags }}
         run: |
           set -euo pipefail
+          REPO="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE"
           tag_args=()
           while read -r tag; do
             [ -n "$tag" ] && tag_args+=(-t "$REPO:$tag")

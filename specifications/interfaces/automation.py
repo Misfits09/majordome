@@ -247,7 +247,7 @@ class TriggerEvent:
     installation_id: int | None = None
     # The author is trusted by the source (a repository insider): only then may it start work.
     trusted: bool = False
-    # A comment that addresses the agent ("@rocketchat", "/agent", ...).
+    # A comment that addresses the agent ("@majordome", "/agent", ...).
     mentions_agent: bool = False
     # How many times a run of this event was postponed because it could not start (a harness's
     # usage or concurrency limit); bounds the retries.

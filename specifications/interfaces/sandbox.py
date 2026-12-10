@@ -98,7 +98,7 @@ class WorkspaceSpec:
     # place nothing (Docker) ignore it. Empty: the deployment's default placement.
     profile: str = ""
     # The external-harness tools image (the pinned Claude Code and Codex CLIs and the supervisor)
-    # to mount read-only at ``/opt/rocket-harness``; empty: none. Only sessions whose agent runs a
+    # to mount read-only at ``/opt/majordome-harness``; empty: none. Only sessions whose agent runs a
     # harness ask for it, so every other sandbox is unchanged.
     harness_tools: str = ""
 
@@ -129,7 +129,7 @@ MAX_SESSION_ENV_VALUE_CHARS = 8192
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 # Variables the platform or the shell owns: neither layer may shadow them.
 _RESERVED_ENV = frozenset({"PATH", "HOME", "SHELL", "USER", "PWD", "HOSTNAME"})
-_RESERVED_ENV_PREFIXES = ("GIT_", "ROCKET_", "LD_")
+_RESERVED_ENV_PREFIXES = ("GIT_", "MAJORDOME_", "LD_")
 
 
 def session_env_name_problem(name: str) -> str | None:

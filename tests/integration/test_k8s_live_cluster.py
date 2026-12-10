@@ -1,7 +1,7 @@
 """The Kubernetes driver against a real cluster.
 
-Opt-in: set ``ROCKET_K8S_LIVE=1`` and point ``KUBECONFIG`` at a throwaway k3d cluster that has the
-sandbox image imported (``k3d image import rocket-chat-sandbox:dev -c <cluster>``). The test
+Opt-in: set ``MAJORDOME_K8S_LIVE=1`` and point ``KUBECONFIG`` at a throwaway k3d cluster that has the
+sandbox image imported (``k3d image import majordome-sandbox:dev -c <cluster>``). The test
 refuses any context that is not named ``k3d-*`` and works only inside a namespace it creates and
 deletes, so it can never touch a real cluster.
 """
@@ -25,10 +25,10 @@ from sandbox_driver.k8s_driver import K8sSandboxDriver
 
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
 
-IMAGE = os.getenv("ROCKET_K8S_LIVE_IMAGE", "rocket-chat-sandbox:dev")
+IMAGE = os.getenv("MAJORDOME_K8S_LIVE_IMAGE", "majordome-sandbox:dev")
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("ROCKET_K8S_LIVE") != "1", reason="set ROCKET_K8S_LIVE=1 with a k3d KUBECONFIG"
+    os.getenv("MAJORDOME_K8S_LIVE") != "1", reason="set MAJORDOME_K8S_LIVE=1 with a k3d KUBECONFIG"
 )
 
 
@@ -37,7 +37,7 @@ async def driver() -> AsyncIterator[K8sSandboxDriver]:
     _, active = config.list_kube_config_contexts()
     assert active["name"].startswith("k3d-"), f"refusing to run against context {active['name']}"
     await config.load_kube_config()
-    namespace = f"rocket-live-{uuid.uuid4().hex[:6]}"
+    namespace = f"majordome-live-{uuid.uuid4().hex[:6]}"
     api = client.CoreV1Api()
     await api.create_namespace(client.V1Namespace(metadata=client.V1ObjectMeta(name=namespace)))
     try:
@@ -424,9 +424,9 @@ async def test_the_session_environment_never_appears_on_a_command_line(
 ) -> None:
     session_id = await _started(driver)
     secret = f"cap-{uuid.uuid4().hex}"
-    driver.set_session_env(session_id, {"ROCKET_TEST_CAPABILITY": secret})
+    driver.set_session_env(session_id, {"MAJORDOME_TEST_CAPABILITY": secret})
 
-    seen = await driver.exec_command(session_id, 'printf %s "$ROCKET_TEST_CAPABILITY"')
+    seen = await driver.exec_command(session_id, 'printf %s "$MAJORDOME_TEST_CAPABILITY"')
     running = asyncio.create_task(driver.exec_command(session_id, "sleep 4"))
     await asyncio.sleep(1.5)
     listed = await driver.exec_command(
@@ -444,7 +444,7 @@ async def test_a_restricted_sandbox_reaches_the_platform_pods_and_nothing_else(
 ) -> None:
     from sandbox_driver.egress import PlatformPeer
 
-    labels = {"app.kubernetes.io/name": "rocket-live-platform"}
+    labels = {"app.kubernetes.io/name": "majordome-live-platform"}
     api = client.CoreV1Api()
     await api.create_namespaced_pod(
         driver.namespace,

@@ -22,11 +22,11 @@ from specifications.interfaces.llm import ChatMessage
 
 DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
-    "postgresql+asyncpg://rocket_app:rocket_app@localhost:5432/rocket_chat",
+    "postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome",
 )
 ADMIN_DATABASE_URL = os.getenv(
     "ADMIN_DATABASE_URL",
-    "postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat",
+    "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
 )
 
 
@@ -47,7 +47,7 @@ async def _seed_tenant_fixtures(admin_mgr: DatabaseSessionManager) -> None:
             user = UserModel(
                 id="restart_test_user",
                 org_id="restart_test_org",
-                email="restart@rocket.chat",
+                email="restart@majordome.fly",
                 name="Restart Tester",
             )
             session.add(user)

@@ -76,13 +76,13 @@ class _MultiRepoDriver(FakeSandboxDriver):
                 return ExecResult(0, " M src/app.py\n?? untracked.txt\n", "", 1)
             return ExecResult(0, "", "", 1)
 
-        if "cat << 'EOF' > /workspace/.rocket/workspace.json" in command:
-            content = command.split("cat << 'EOF' > /workspace/.rocket/workspace.json\n", 1)[1]
+        if "cat << 'EOF' > /workspace/.majordome/workspace.json" in command:
+            content = command.split("cat << 'EOF' > /workspace/.majordome/workspace.json\n", 1)[1]
             content = content.rsplit("\nEOF", 1)[0]
-            self.files["/workspace/.rocket/workspace.json"] = content
+            self.files["/workspace/.majordome/workspace.json"] = content
             return ExecResult(0, "", "", 1)
 
-        if "mkdir -p /workspace/.rocket" in command:
+        if "mkdir -p /workspace/.majordome" in command:
             return ExecResult(0, "", "", 1)
 
         return ExecResult(0, "ok\n", "", 1)
@@ -198,8 +198,8 @@ async def test_workspace_status_15_repos() -> None:
     assert "Clean" in result
 
     # Check that manifest file was written
-    assert "/workspace/.rocket/workspace.json" in driver.files
-    manifest = json.loads(driver.files["/workspace/.rocket/workspace.json"])
+    assert "/workspace/.majordome/workspace.json" in driver.files
+    manifest = json.loads(driver.files["/workspace/.majordome/workspace.json"])
     assert manifest["version"] == 1
     assert len(manifest["repositories"]) == 15
     assert len(manifest["dependency_order"]) == 15
@@ -274,12 +274,12 @@ async def test_build_workspace_context() -> None:
     repos = [f"/workspace/repo-{i:02d}" for i in range(12)]
     driver_multi = _MultiRepoDriver(repos)
     # The agent switched one repository to its own branch: that is what the note must say.
-    driver_multi.branches["/workspace/repo-01"] = "feat/rocket-SVC-21926"
+    driver_multi.branches["/workspace/repo-01"] = "feat/majordome-SVC-21926"
     registry_multi = ToolRegistry(driver=driver_multi)
     ctx_multi = await registry_multi.build_workspace_context()
     lines = ctx_multi.splitlines()
     assert len(lines) <= 10
     assert "Workspace Repositories (12):" in lines[0]
     assert "- repo-00 (branch: main)" in ctx_multi
-    assert "- repo-01 (branch: feat/rocket-SVC-21926)" in ctx_multi
+    assert "- repo-01 (branch: feat/majordome-SVC-21926)" in ctx_multi
     assert "... and 4 more repositories" in ctx_multi

@@ -225,8 +225,8 @@ def test_a_delayed_webhook_answers_when_its_run_starts_and_lists_it(
     body = json.dumps({"environment": "omega"}).encode()
     stamp = int(time.time())
     signed = {
-        "X-Rocket-Timestamp": str(stamp),
-        "X-Rocket-Signature": sign(mission["inbound_secret"], stamp, body),
+        "X-Majordome-Timestamp": str(stamp),
+        "X-Majordome-Signature": sign(mission["inbound_secret"], stamp, body),
     }
 
     answer = client.post(mission["inbound_path"], content=body, headers=signed).json()

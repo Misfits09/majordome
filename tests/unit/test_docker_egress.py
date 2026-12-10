@@ -51,8 +51,8 @@ def test_the_same_policy_shares_one_proxy_whatever_the_order_or_case() -> None:
 
 
 def test_the_sandbox_is_told_to_use_the_proxy_for_everything_but_itself() -> None:
-    env = proxy_environment("rocket-egress-abc")
-    assert env["HTTPS_PROXY"] == env["https_proxy"] == "http://rocket-egress-abc:3128"
+    env = proxy_environment("majordome-egress-abc")
+    assert env["HTTPS_PROXY"] == env["https_proxy"] == "http://majordome-egress-abc:3128"
     assert "127.0.0.1" in env["NO_PROXY"]
 
 
@@ -101,13 +101,13 @@ def test_an_existing_proxy_and_network_are_reused() -> None:
 def test_proxies_nobody_uses_are_removed_and_used_ones_kept() -> None:
     used = MagicMock(labels={PROXY_LABEL: "aaa"})
     unused = MagicMock(labels={PROXY_LABEL: "bbb"})
-    unused.name = "rocket-egress-bbb"
+    unused.name = "majordome-egress-bbb"
     sandbox = MagicMock(labels={POLICY_LABEL: "aaa"})
     client = MagicMock()
     client.containers.list.side_effect = lambda **kw: (
         [sandbox] if kw["filters"]["label"] == POLICY_LABEL else [used, unused]
     )
-    assert remove_unused_proxies(client) == ["rocket-egress-bbb"]
+    assert remove_unused_proxies(client) == ["majordome-egress-bbb"]
     unused.remove.assert_called_once_with(force=True)
     used.remove.assert_not_called()
 
@@ -127,7 +127,10 @@ async def test_a_restricted_sandbox_starts_on_the_internal_network_with_proxy_va
         docker_egress,
         "ensure_egress",
         lambda c, s: docker_egress.EgressSettings(
-            "p123", INTERNAL_NETWORK, "rocket-egress-p123", proxy_environment("rocket-egress-p123")
+            "p123",
+            INTERNAL_NETWORK,
+            "majordome-egress-p123",
+            proxy_environment("majordome-egress-p123"),
         ),
     )
     monkeypatch.setattr("sandbox_driver.docker_driver.ensure_egress", docker_egress.ensure_egress)
@@ -137,7 +140,7 @@ async def test_a_restricted_sandbox_starts_on_the_internal_network_with_proxy_va
 
     run = client.containers.run.call_args.kwargs
     assert run["network"] == INTERNAL_NETWORK
-    assert run["environment"]["HTTPS_PROXY"] == "http://rocket-egress-p123:3128"
+    assert run["environment"]["HTTPS_PROXY"] == "http://majordome-egress-p123:3128"
     assert run["labels"][POLICY_LABEL] == "p123"
 
 

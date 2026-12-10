@@ -317,7 +317,7 @@ class DeclaredSettings(dict[str, Any]):
     """The effective values of one domain, which only answers for keys the registry declares.
 
     A read of anything else is a feature that can never be configured (its value is always the
-    code's fallback), so the tests (``ROCKET_STRICT_SETTINGS=1``) fail on it; in production it
+    code's fallback), so the tests (``MAJORDOME_STRICT_SETTINGS=1``) fail on it; in production it
     is logged once per key instead of taking a turn down.
     """
 
@@ -329,7 +329,7 @@ class DeclaredSettings(dict[str, Any]):
         if key in specs_for(self.domain):
             return
         message = f"{self.domain}.{key} is not declared in the settings registry"
-        if os.getenv("ROCKET_STRICT_SETTINGS") == "1":
+        if os.getenv("MAJORDOME_STRICT_SETTINGS") == "1":
             raise UndeclaredSettingError(message)
         if (self.domain, key) not in _reported_undeclared:
             _reported_undeclared.add((self.domain, key))

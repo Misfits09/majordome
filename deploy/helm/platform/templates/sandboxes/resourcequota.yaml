@@ -5,7 +5,7 @@ metadata:
   name: sandbox-quota
   namespace: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 spec:
   hard:
     pods: {{ .Values.sandbox.quota.pods | quote }}

@@ -44,7 +44,7 @@ async def test_gateway_credential_injection(monkeypatch: pytest.MonkeyPatch) -> 
         provider="openrouter",
         api_key="sk-or-test-key",
         api_base="https://openrouter.ai/api/v1",
-        custom_headers={"HTTP-Referer": "https://rocket.chat"},
+        custom_headers={"HTTP-Referer": "https://majordome.fly"},
     )
     request = ModelRequest(
         model="openrouter/anthropic/claude-3.7-sonnet",
@@ -67,7 +67,7 @@ async def test_gateway_credential_injection(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert captured_kwargs["api_key"] == "sk-or-test-key"
     assert captured_kwargs["api_base"] == "https://openrouter.ai/api/v1"
-    assert captured_kwargs["extra_headers"] == {"HTTP-Referer": "https://rocket.chat"}
+    assert captured_kwargs["extra_headers"] == {"HTTP-Referer": "https://majordome.fly"}
     assert captured_kwargs["thinking"] == {"type": "enabled", "budget_tokens": 4096}
     assert captured_kwargs["reasoning_effort"] == "high"
     assert len(captured_kwargs["tools"]) == 1

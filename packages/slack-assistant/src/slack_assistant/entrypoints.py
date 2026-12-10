@@ -14,7 +14,7 @@ from slack_assistant.artifacts import head_of, upload_file
 from slack_assistant.block_kit import (
     build_home_view,
     markdown_to_slack_mrkdwn,
-    open_in_rocket_context,
+    open_in_majordome_context,
     pull_request_links,
 )
 from slack_assistant.bot import DEFAULT_COMMAND
@@ -28,17 +28,17 @@ logger = logging.getLogger(__name__)
 
 def help_text(command: str) -> str:
     return (
-        "*Rocket Chat in Slack*\n"
+        "*Majordome in Slack*\n"
         f"• `{command} new <task>`: start a new thread working on a task\n"
         f"• `{command} status`: your recent and running threads\n"
         f"• `{command} stop`: stop what you have running in this channel\n"
-        f"• `{command} pair`: link your Slack account to Rocket Chat\n"
-        "• Mention me, or message me directly, to talk in a thread. *Ask Rocket* in a message's "
+        f"• `{command} pair`: link your Slack account to Majordome\n"
+        "• Mention me, or message me directly, to talk in a thread. *Ask Majordome* in a message's "
         "⋮ menu works on that message."
     )
 
 
-SHORTCUT_CALLBACK_ID = "ask_rocket"
+SHORTCUT_CALLBACK_ID = "ask_majordome"
 MAX_STATUS_ROWS = 8
 
 
@@ -54,13 +54,13 @@ def channel_type_of(channel_id: str) -> str:
 class SlackEntrypointsMixin(SlackGatesMixin):
     @property
     def command(self) -> str:
-        """This bot's slash command (``/rocket`` for apps set up before bots had their own)."""
+        """This bot's slash command (``/majordome`` for apps set up before bots had their own)."""
         return self.bot.command if self.bot is not None else DEFAULT_COMMAND
 
     @property
     def bot_name(self) -> str:
         """The name people know this bot by."""
-        return self.bot.name if self.bot is not None and self.bot.name else "Rocket"
+        return self.bot.name if self.bot is not None and self.bot.name else "Majordome"
 
     async def _web_base_of(self, team_id: str) -> str:
         """The organization's web address (``slack.web_base_url``), the one every thread's
@@ -71,17 +71,19 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         return self._web_base(policy)
 
     def _register_entrypoints(self) -> None:
-        async def handle_rocket(ack: AsyncAck, body: dict[str, Any], respond: AsyncRespond) -> None:
+        async def handle_majordome(
+            ack: AsyncAck, body: dict[str, Any], respond: AsyncRespond
+        ) -> None:
             await ack()
-            await self._rocket_command(body, respond)
+            await self._majordome_command(body, respond)
 
         # Slack only delivers the commands this app declares, so answering the legacy
-        # ``/rocket`` too keeps apps installed from an older manifest working.
+        # ``/majordome`` too keeps apps installed from an older manifest working.
         for command in dict.fromkeys((self.command, DEFAULT_COMMAND)):
-            self.app.command(command)(handle_rocket)
+            self.app.command(command)(handle_majordome)
 
         @self.app.shortcut(SHORTCUT_CALLBACK_ID)
-        async def handle_ask_rocket(ack: AsyncAck, shortcut: dict[str, Any]) -> None:
+        async def handle_ask_majordome(ack: AsyncAck, shortcut: dict[str, Any]) -> None:
             await ack()
             await self._ask_about_message(shortcut)
 
@@ -92,7 +94,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
 
     # -- slash command -----------------------------------------------------------------------
 
-    async def _rocket_command(self, body: dict[str, Any], respond: AsyncRespond) -> None:
+    async def _majordome_command(self, body: dict[str, Any], respond: AsyncRespond) -> None:
         verb, _, rest = str(body.get("text", "")).strip().partition(" ")
         verb = verb.lower()
         if verb == "new":
@@ -205,7 +207,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         return f":stop_button: Stopped {stopped} running thread{'s' if stopped != 1 else ''}."
 
     async def _pair_text(self, body: dict[str, Any]) -> str:
-        """Start linking the caller to a Rocket account. The link is confirmed with this
+        """Start linking the caller to a Majordome account. The link is confirmed with this
         one-time code from the member's signed-in session, so typing someone's e-mail address
         claims nothing; the reply is ephemeral, as the code is a secret."""
         if self._begin_pairing_fn is None:
@@ -217,14 +219,14 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         base = await self._web_base_of(team_id)
         if base:
             return (
-                "🔗 *Link your Rocket Chat account*\n"
-                f"<{base}/link-slack?code={code}|Open this link> while signed in to Rocket Chat "
+                "🔗 *Link your Majordome account*\n"
+                f"<{base}/link-slack?code={code}|Open this link> while signed in to Majordome "
                 f"and confirm (valid 10 minutes, single use). Or enter the code `{code}` in "
                 "*Settings → Slack & Chat Ops*."
             )
         return (
-            "🔗 *Link your Rocket Chat account*\n"
-            "Open *Settings → Slack & Chat Ops* in Rocket Chat while signed in and enter the "
+            "🔗 *Link your Majordome account*\n"
+            "Open *Settings → Slack & Chat Ops* in Majordome while signed in and enter the "
             f"code `{code}` (valid for 10 minutes, single use)."
         )
 
@@ -289,7 +291,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             }
         ]
         unlinked = [url for url in pull_requests if url not in answer]
-        if context := open_in_rocket_context(
+        if context := open_in_majordome_context(
             self._session_link(policy, session_id), pull_request_links(unlinked)
         ):
             blocks.append(context)
@@ -321,7 +323,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
         ]
-        if context := open_in_rocket_context(self._session_link(policy, session_id)):
+        if context := open_in_majordome_context(self._session_link(policy, session_id)):
             blocks.append(context)
         try:
             await self.app.client.chat_postMessage(channel=slack_user_id, text=text, blocks=blocks)
@@ -362,7 +364,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             logger.warning("Could not publish the App Home for %s: %s", user_id, err)
 
     async def _linked_name(self, user_id: str, team_id: str | None) -> str | None:
-        """Who the Slack user is in Rocket Chat, by name (their member id when it is unknown)."""
+        """Who the Slack user is in Majordome, by name (their member id when it is unknown)."""
         if self.resolve_user_fn is None:
             return None
         org = await self._workspace_org(team_id or self.team_id or "")

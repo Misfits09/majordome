@@ -18,7 +18,7 @@ RESPONSE_MODES = ("thread", "private")
 DISMISS = "dismiss"
 # The follow-up classifier's two answers.
 RESPOND, IGNORE = "respond", "ignore"
-DEFAULT_COMMAND = "/rocket"
+DEFAULT_COMMAND = "/majordome"
 
 
 def command_for(handle: str) -> str:

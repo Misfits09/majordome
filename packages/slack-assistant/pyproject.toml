@@ -1,7 +1,7 @@
 [project]
 name = "slack-assistant"
-version = "0.14.1"
-description = "Native Slack Assistant Integration for Rocket Chat using Socket Mode"
+version = "0.15.0"
+description = "Native Slack Assistant Integration for Majordome using Socket Mode"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

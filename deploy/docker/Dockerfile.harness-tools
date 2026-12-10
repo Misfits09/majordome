@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # The external-harness tools: the pinned Claude Code and Codex CLIs, a standalone Python and the
-# rocket-harness supervisor, under /opt/rocket-harness. Sandboxes of agents that run a harness
+# majordome-harness supervisor, under /opt/majordome-harness. Sandboxes of agents that run a harness
 # mount it read-only (Docker: a volume filled once per host; Kubernetes: an init container), so
 # no sandbox image carries the CLIs and upgrading one is a new tools image, never a new sandbox.
-# Versions are pinned here and listed, with checksums, in /opt/rocket-harness/MANIFEST.
+# Versions are pinned here and listed, with checksums, in /opt/majordome-harness/MANIFEST.
 ARG CLAUDE_CODE_VERSION=2.1.333
 ARG CODEX_VERSION=0.172.0
 ARG PYTHON_VERSION=3.12
@@ -17,31 +17,31 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /usr/local/bin/uv
-RUN mkdir -p /opt/rocket-harness/bin /opt/rocket-harness/lib
+RUN mkdir -p /opt/majordome-harness/bin /opt/majordome-harness/lib
 # Claude Code's native build (glibc): its installer verifies the download against the release's
 # published checksum.
 RUN curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
-    && cp -L /root/.local/bin/claude /opt/rocket-harness/bin/claude
+    && cp -L /root/.local/bin/claude /opt/majordome-harness/bin/claude
 # Codex's static (musl) build: it runs on any Linux image.
 RUN arch="$([ "${TARGETARCH}" = "arm64" ] && echo aarch64 || echo x86_64)" \
     && curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-${arch}-unknown-linux-musl.tar.gz" \
        | tar -xz -C /tmp \
-    && install -m 0755 "/tmp/codex-${arch}-unknown-linux-musl" /opt/rocket-harness/bin/codex
+    && install -m 0755 "/tmp/codex-${arch}-unknown-linux-musl" /opt/majordome-harness/bin/codex
 # A relocatable Python for the supervisor, so it needs nothing from the sandbox image.
-RUN UV_PYTHON_INSTALL_DIR=/opt/rocket-harness/python uv python install "${PYTHON_VERSION}" \
-    && ln -s "$(ls -d /opt/rocket-harness/python/cpython-*/bin/python3 | head -n 1)" /opt/rocket-harness/bin/python3
-COPY packages/harness-runner/src/rocket_runner/supervisor.py /opt/rocket-harness/lib/rocket_harness.py
-RUN printf '#!/bin/sh\nexec /opt/rocket-harness/bin/python3 /opt/rocket-harness/lib/rocket_harness.py "$@"\n' \
-        > /opt/rocket-harness/bin/rocket-harness \
-    && chmod 0755 /opt/rocket-harness/bin/rocket-harness \
+RUN UV_PYTHON_INSTALL_DIR=/opt/majordome-harness/python uv python install "${PYTHON_VERSION}" \
+    && ln -s "$(ls -d /opt/majordome-harness/python/cpython-*/bin/python3 | head -n 1)" /opt/majordome-harness/bin/python3
+COPY packages/harness-runner/src/majordome_runner/supervisor.py /opt/majordome-harness/lib/majordome_harness.py
+RUN printf '#!/bin/sh\nexec /opt/majordome-harness/bin/python3 /opt/majordome-harness/lib/majordome_harness.py "$@"\n' \
+        > /opt/majordome-harness/bin/majordome-harness \
+    && chmod 0755 /opt/majordome-harness/bin/majordome-harness \
     && { echo "claude-code ${CLAUDE_CODE_VERSION}"; echo "codex ${CODEX_VERSION}"; \
-         echo "supervisor $(/opt/rocket-harness/bin/rocket-harness --version)"; \
-         cd /opt/rocket-harness && sha256sum bin/claude bin/codex lib/rocket_harness.py; } \
-       > /opt/rocket-harness/MANIFEST \
-    && /opt/rocket-harness/bin/claude --version && /opt/rocket-harness/bin/codex --version
+         echo "supervisor $(/opt/majordome-harness/bin/majordome-harness --version)"; \
+         cd /opt/majordome-harness && sha256sum bin/claude bin/codex lib/majordome_harness.py; } \
+       > /opt/majordome-harness/MANIFEST \
+    && /opt/majordome-harness/bin/claude --version && /opt/majordome-harness/bin/codex --version
 
 # Only what a sandbox mounts, plus the shell and cp the copy steps use.
 FROM busybox:1.37-glibc
-COPY --from=build /opt/rocket-harness /opt/rocket-harness
-LABEL org.opencontainers.image.title="rocket-chat-harness-tools" \
-      org.opencontainers.image.description="Claude Code, Codex and the rocket-harness supervisor, mounted into harness sandboxes"
+COPY --from=build /opt/majordome-harness /opt/majordome-harness
+LABEL org.opencontainers.image.title="majordome-harness-tools" \
+      org.opencontainers.image.description="Claude Code, Codex and the majordome-harness supervisor, mounted into harness sandboxes"

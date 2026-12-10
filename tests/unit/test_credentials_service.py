@@ -120,8 +120,8 @@ async def test_resolve_git_credentials_priority_app() -> None:
     settings = GitEngineSettings(
         github_app_id="app-123",
         github_app_private_key="dummy-key",
-        bot_author_name="Rocket Bot",
-        bot_author_email="bot@rocket.test",
+        bot_author_name="Majordome Bot",
+        bot_author_email="bot@majordome.test",
     )
     git_engine = GitEngine(settings=settings)
     git_engine.get_github_access_token = AsyncMock(return_value="ghs_temp_installation_token_abc")  # type: ignore[method-assign]
@@ -130,7 +130,7 @@ async def test_resolve_git_credentials_priority_app() -> None:
         None,
         org_id,
         "github",
-        {"bot_author_name": "Rocket Bot", "bot_author_email": "bot@rocket.test"},
+        {"bot_author_name": "Majordome Bot", "bot_author_email": "bot@majordome.test"},
         [],
     )
 
@@ -143,8 +143,8 @@ async def test_resolve_git_credentials_priority_app() -> None:
 
     assert bundle.mode == "app"
     assert bundle.token == "ghs_temp_installation_token_abc"
-    assert bundle.author_name == "Rocket Bot"
-    assert bundle.author_email == "bot@rocket.test"
+    assert bundle.author_name == "Majordome Bot"
+    assert bundle.author_email == "bot@majordome.test"
 
 
 @pytest.mark.asyncio
@@ -171,7 +171,7 @@ async def test_resolve_git_credentials_fallback_none() -> None:
 
 @pytest.mark.asyncio
 async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ROCKET_GIT_GATEWAY_URL", "http://gw.internal:8000")
+    monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", "http://gw.internal:8000")
     driver = FakeSandboxDriver()
     driver.script_command(
         "git config", ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
@@ -198,7 +198,7 @@ async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPat
     assert "GITHUB_TOKEN" not in env and "GH_TOKEN" not in env
     assert "--unset-all credential.helper" in script, "the old token helper is removed"
     # Its git reaches GitHub through the gateway file, with a session-scoped capability.
-    assert "include.path '~/.rocket/git-gateway.conf'" in script
+    assert "include.path '~/.majordome/git-gateway.conf'" in script
     assert '[url "http://gw.internal:8000/v1/git/"]' in config
     grant = git_gateway_token.verify(capability_in(config))
     assert (grant.session_id, grant.org_id, grant.user_id) == ("session_xyz", "o", "u")

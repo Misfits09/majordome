@@ -44,7 +44,7 @@ def generate_pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-MCP_OAUTH_COOKIE = "rocket_mcp_oauth"
+MCP_OAUTH_COOKIE = "majordome_mcp_oauth"
 OAUTH_FLOW_TTL_SECONDS = oauth_state.STATE_TTL_SECONDS
 
 
@@ -137,7 +137,7 @@ async def _post_token_request(token_url: str, payload: dict[str, str]) -> dict[s
         resp = await client.post(
             token_url,
             data=payload,
-            headers={"Accept": "application/json", "User-Agent": "RocketChat-MCP/1.0"},
+            headers={"Accept": "application/json", "User-Agent": "Majordome-MCP/1.0"},
         )
     if resp.status_code != 200:
         # The body can echo credentials; log the status only.

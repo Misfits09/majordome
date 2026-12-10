@@ -178,7 +178,7 @@ async def test_undeclared_reads_only_log_outside_the_test_suite(
 ) -> None:
     from api.services.settings import effective_settings
 
-    monkeypatch.delenv("ROCKET_STRICT_SETTINGS")
+    monkeypatch.delenv("MAJORDOME_STRICT_SETTINGS")
     sandboxes = await effective_settings(None, "org_declared", "sandboxes")
 
     assert sandboxes.get("default_profile") is None

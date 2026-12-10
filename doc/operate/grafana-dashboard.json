@@ -3,7 +3,7 @@
     {
       "name": "DS_PROMETHEUS",
       "label": "Prometheus",
-      "description": "Prometheus datasource scraping the Rocket Chat backend /metrics endpoint",
+      "description": "Prometheus datasource scraping the Majordome backend /metrics endpoint",
       "type": "datasource",
       "pluginId": "prometheus",
       "pluginName": "Prometheus"
@@ -30,7 +30,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(rocket_turn_time_to_first_token_seconds_bucket[10m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(majordome_turn_time_to_first_token_seconds_bucket[10m])))",
           "legendFormat": "{{kind}} p95"
         }
       ]
@@ -51,12 +51,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(rocket_turn_duration_seconds_bucket[10m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(majordome_turn_duration_seconds_bucket[10m])))",
           "legendFormat": "{{kind}} p95"
         },
         {
           "refId": "B",
-          "expr": "sum by (kind) (rate(rocket_turns_total[10m]))",
+          "expr": "sum by (kind) (rate(majordome_turns_total[10m]))",
           "legendFormat": "{{kind}} turns/s"
         }
       ]
@@ -84,7 +84,7 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "rocket_prompt_cache_hit_ratio", "legendFormat": "cache hit ratio" }
+        { "refId": "A", "expr": "majordome_prompt_cache_hit_ratio", "legendFormat": "cache hit ratio" }
       ]
     },
     {
@@ -95,7 +95,7 @@
       "gridPos": { "h": 6, "w": 6, "x": 6, "y": 8 },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        { "refId": "A", "expr": "rocket_websocket_connections", "legendFormat": "connections" }
+        { "refId": "A", "expr": "majordome_websocket_connections", "legendFormat": "connections" }
       ]
     },
     {
@@ -112,9 +112,9 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "rocket_turn_queue_depth", "legendFormat": "queued" },
-        { "refId": "B", "expr": "rocket_turn_active", "legendFormat": "active" },
-        { "refId": "C", "expr": "rocket_turn_concurrency_limit", "legendFormat": "limit" }
+        { "refId": "A", "expr": "majordome_turn_queue_depth", "legendFormat": "queued" },
+        { "refId": "B", "expr": "majordome_turn_active", "legendFormat": "active" },
+        { "refId": "C", "expr": "majordome_turn_concurrency_limit", "legendFormat": "limit" }
       ]
     },
     {
@@ -131,7 +131,7 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "sum by (tool) (rate(rocket_tool_calls_total[5m]))", "legendFormat": "{{tool}}" }
+        { "refId": "A", "expr": "sum by (tool) (rate(majordome_tool_calls_total[5m]))", "legendFormat": "{{tool}}" }
       ]
     },
     {
@@ -148,8 +148,8 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "sum by (type) (rate(rocket_model_tokens_total[5m]))", "legendFormat": "{{type}} tokens/s" },
-        { "refId": "B", "expr": "sum(rate(rocket_model_cost_usd_total[5m]))", "legendFormat": "USD/s" }
+        { "refId": "A", "expr": "sum by (type) (rate(majordome_model_tokens_total[5m]))", "legendFormat": "{{type}} tokens/s" },
+        { "refId": "B", "expr": "sum(rate(majordome_model_cost_usd_total[5m]))", "legendFormat": "USD/s" }
       ]
     },
     {
@@ -166,8 +166,8 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "rocket_code_index_bytes", "legendFormat": "resident bytes" },
-        { "refId": "B", "expr": "rocket_code_index_sessions * 9 * 1024 * 1024", "legendFormat": "~9 MiB x sessions" }
+        { "refId": "A", "expr": "majordome_code_index_bytes", "legendFormat": "resident bytes" },
+        { "refId": "B", "expr": "majordome_code_index_sessions * 9 * 1024 * 1024", "legendFormat": "~9 MiB x sessions" }
       ]
     },
     {
@@ -184,10 +184,10 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "rate(rocket_code_index_hits_total[5m])", "legendFormat": "hits/s" },
-        { "refId": "B", "expr": "rate(rocket_code_index_misses_total[5m])", "legendFormat": "misses/s" },
-        { "refId": "C", "expr": "rate(rocket_code_index_evictions_total[5m])", "legendFormat": "evictions/s" },
-        { "refId": "D", "expr": "rate(rocket_code_index_refusals_total[5m])", "legendFormat": "refusals/s" }
+        { "refId": "A", "expr": "rate(majordome_code_index_hits_total[5m])", "legendFormat": "hits/s" },
+        { "refId": "B", "expr": "rate(majordome_code_index_misses_total[5m])", "legendFormat": "misses/s" },
+        { "refId": "C", "expr": "rate(majordome_code_index_evictions_total[5m])", "legendFormat": "evictions/s" },
+        { "refId": "D", "expr": "rate(majordome_code_index_refusals_total[5m])", "legendFormat": "refusals/s" }
       ]
     },
     {
@@ -204,17 +204,17 @@
         "overrides": []
       },
       "targets": [
-        { "refId": "A", "expr": "sum by (scope) (rate(rocket_quota_rejections_total[5m]))", "legendFormat": "{{scope}}" }
+        { "refId": "A", "expr": "sum by (scope) (rate(majordome_quota_rejections_total[5m]))", "legendFormat": "{{scope}}" }
       ]
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": ["rocket-chat", "operator"],
+  "tags": ["majordome", "operator"],
   "templating": { "list": [] },
   "time": { "from": "now-6h", "to": "now" },
   "timezone": "",
-  "title": "Rocket Chat — Operations",
-  "uid": "rocket-chat-ops",
+  "title": "Majordome — Operations",
+  "uid": "majordome-ops",
   "version": 1
 }

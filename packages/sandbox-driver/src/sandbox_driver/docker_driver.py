@@ -66,8 +66,8 @@ from specifications.interfaces.sandbox import (
 logger = logging.getLogger(__name__)
 
 # Where the harness tools are mounted, and the label recording which tools image a container has.
-HARNESS_TOOLS_MOUNT = "/opt/rocket-harness"
-HARNESS_TOOLS_LABEL = "rocket.harness_tools"
+HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
+HARNESS_TOOLS_LABEL = "majordome.harness_tools"
 
 
 class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
@@ -151,10 +151,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 self._client.volumes.get(volume_name)
             except docker.errors.NotFound:
                 labels = {
-                    "rocket.session.id": spec.session_id,
-                    "rocket.tenant.org": spec.tenant_org_id,
-                    "rocket.tenant.user": spec.tenant_user_id,
-                    "rocket.managed": "true",
+                    "majordome.session.id": spec.session_id,
+                    "majordome.tenant.org": spec.tenant_org_id,
+                    "majordome.tenant.user": spec.tenant_user_id,
+                    "majordome.managed": "true",
                 }
                 self._client.volumes.create(name=volume_name, labels=labels)
 
@@ -198,10 +198,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             nano_cpus = int(spec.resources.cpu_cores * 1_000_000_000)
             mem_bytes = parse_memory_to_bytes(spec.resources.memory_limit)
             labels = {
-                "rocket.session.id": session_id,
-                "rocket.tenant.org": spec.tenant_org_id,
-                "rocket.tenant.user": spec.tenant_user_id,
-                "rocket.managed": "true",
+                "majordome.session.id": session_id,
+                "majordome.tenant.org": spec.tenant_org_id,
+                "majordome.tenant.user": spec.tenant_user_id,
+                "majordome.managed": "true",
             }
             environment = {**DEFAULT_SANDBOX_CACHE_ENV, **dict(spec.env_vars)}
             volumes = {volume_name: {"bind": "/workspace", "mode": "rw"}}
@@ -265,13 +265,13 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         """
         # Named after the image's id, not its tag: a new build of a moving tag (``:dev``)
         # gets a new volume instead of the one filled from the previous build.
-        name = "rocket-harness-tools-" + self._harness_tools_image(image).split(":")[-1][:32]
+        name = "majordome-harness-tools-" + self._harness_tools_image(image).split(":")[-1][:32]
         try:
             self._client.volumes.get(name)
             return name
         except docker.errors.NotFound:
             pass
-        self._client.volumes.create(name=name, labels={"rocket.managed": "true"})
+        self._client.volumes.create(name=name, labels={"majordome.managed": "true"})
         try:
             self._client.containers.run(
                 image,
@@ -321,7 +321,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             volumes=volumes,
             remove=True,
             network_mode="none",
-            labels={"app.kubernetes.io/managed-by": "rocket-chat"},
+            labels={"app.kubernetes.io/managed-by": "majordome"},
         )
 
     async def snapshot_workspace(self, session_id: str, label: str) -> WorkspaceSnapshot:
@@ -711,12 +711,12 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         """
 
         def _list() -> list[str]:
-            managed: dict[str, str | list[str] | bool] = {"label": "rocket.managed=true"}
+            managed: dict[str, str | list[str] | bool] = {"label": "majordome.managed=true"}
             containers = self._client.containers.list(all=True, filters=managed)
             volumes = self._client.volumes.list(filters=managed)
             return [
-                *(c.labels.get("rocket.session.id", "") for c in containers),
-                *((v.attrs.get("Labels") or {}).get("rocket.session.id", "") for v in volumes),
+                *(c.labels.get("majordome.session.id", "") for c in containers),
+                *((v.attrs.get("Labels") or {}).get("majordome.session.id", "") for v in volumes),
             ]
 
         for session_id in await run_blocking(_list):
@@ -815,7 +815,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
 
 
 # Workspace snapshots: the archives' volume, and the small image that writes and reads them.
-SNAPSHOT_VOLUME = os.getenv("DOCKER_SNAPSHOT_VOLUME", "rocket_workspace_snapshots")
+SNAPSHOT_VOLUME = os.getenv("DOCKER_SNAPSHOT_VOLUME", "majordome_workspace_snapshots")
 SNAPSHOT_HELPER_IMAGE = os.getenv("DOCKER_SNAPSHOT_HELPER_IMAGE", "alpine:3.20")
 _ARCHIVE = re.compile(r"^[A-Za-z0-9_.-]{1,200}\.tgz$")
 

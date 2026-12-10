@@ -48,12 +48,12 @@ class _Sandbox(FakeSandboxDriver):
         workdir = k.get("workdir")
         if command == "git remote get-url origin":
             return ExecResult(0, "https://github.com/acme/backend-services.git\n", "", 1)
-        if command.startswith("cat /workspace/.rocket/setup-"):
+        if command.startswith("cat /workspace/.majordome/setup-"):
             marker = command.split()[1]
             return ExecResult(
                 0 if marker in self.markers else 1, self.markers.get(marker, ""), "", 1
             )
-        if command.startswith("mkdir -p /workspace/.rocket && printf"):
+        if command.startswith("mkdir -p /workspace/.majordome && printf"):
             marker = command.rsplit("> ", 1)[1]
             self.markers[marker] = command.split("printf %s ", 1)[1].split(" >")[0].strip("'")
             return ExecResult(0, "", "", 1)

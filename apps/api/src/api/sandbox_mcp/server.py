@@ -50,7 +50,7 @@ _SANDBOX_ID_SCHEMA = {
 
 def build_sandbox_mcp(service: SandboxMcpServiceProtocol) -> FastMCP:
     """The MCP server over ``service``; the proxied tools' schemas are the platform's own."""
-    server = FastMCP("rocket-chat-sandboxes", instructions=INSTRUCTIONS)
+    server = FastMCP("majordome-sandboxes", instructions=INSTRUCTIONS)
     _add_lifecycle_tools(server, service)
     for definition in _proxied_definitions():
         server.add_tool(ProxiedTool.of(definition, service))

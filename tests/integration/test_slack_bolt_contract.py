@@ -101,7 +101,7 @@ class BoltStack:
         self.assistant.team_id = "T1"
         self.assistant._slack_api_ready = True
         self.assistant.settings = self.assistant.settings.model_copy(
-            update={"slack_web_base_url": "https://rocket.example"}
+            update={"slack_web_base_url": "https://majordome.example"}
         )
 
         async def record_response(webhook: Any, body: dict[str, Any]) -> Any:
@@ -203,37 +203,37 @@ async def test_messages_from_bots_are_ignored(bolt: BoltStack) -> None:
 
 @pytest.mark.asyncio
 async def test_the_help_command_replies_privately(bolt: BoltStack) -> None:
-    await bolt.dispatch(payload("command_rocket"))
+    await bolt.dispatch(payload("command_majordome"))
     assert bolt.responses and bolt.responses[0]["response_type"] == "ephemeral"
-    assert "/rocket new" in bolt.responses[0]["text"]
+    assert "/majordome new" in bolt.responses[0]["text"]
 
 
 @pytest.mark.asyncio
-async def test_rocket_new_starts_a_thread_and_works_in_it(bolt: BoltStack) -> None:
-    body = payload("command_rocket", text="new update the changelog", trigger_id="TRIGGER_NEW_1")
+async def test_majordome_new_starts_a_thread_and_works_in_it(bolt: BoltStack) -> None:
+    body = payload("command_majordome", text="new update the changelog", trigger_id="TRIGGER_NEW_1")
     await bolt.dispatch(body)
     await bolt.settle()
 
     opening = bolt.client.sent("chat.postMessage")[0]
-    assert "asked Rocket: update the changelog" in opening["text"]
+    assert "asked Majordome: update the changelog" in opening["text"]
     replies = [a for a in bolt.client.sent("chat.postMessage") if a.get("thread_ts")]
     assert replies and "Fixed it." in json.dumps(replies)
 
 
 @pytest.mark.asyncio
-async def test_rocket_status_lists_threads_and_says_when_there_are_none(bolt: BoltStack) -> None:
-    await bolt.dispatch(payload("command_rocket", text="status", trigger_id="T_STATUS_1"))
+async def test_majordome_status_lists_threads_and_says_when_there_are_none(bolt: BoltStack) -> None:
+    await bolt.dispatch(payload("command_majordome", text="status", trigger_id="T_STATUS_1"))
     assert "no Slack threads" in bolt.responses[-1]["text"]
 
     await bolt.dispatch(payload("event_app_mention"))
     await bolt.settle()
-    await bolt.dispatch(payload("command_rocket", text="status", trigger_id="T_STATUS_2"))
+    await bolt.dispatch(payload("command_majordome", text="status", trigger_id="T_STATUS_2"))
     assert "slack_C1_1700000000_000100" in bolt.responses[-1]["text"]
 
 
 @pytest.mark.asyncio
 async def test_the_message_shortcut_works_on_that_message(bolt: BoltStack) -> None:
-    await bolt.dispatch(payload("shortcut_ask_rocket"))
+    await bolt.dispatch(payload("shortcut_ask_majordome"))
     await bolt.settle()
 
     replies = bolt.client.sent("chat.postMessage")
@@ -267,12 +267,12 @@ async def test_the_stop_command_only_stops_the_callers_own_turn(bolt: BoltStack)
     await _wait_for(lambda: "slack_C1_1700000000_000100" in bolt.assistant._active_turns)
 
     try:
-        stranger = payload("command_rocket", text="stop", user_id="U2", trigger_id="T_STOP_1")
+        stranger = payload("command_majordome", text="stop", user_id="U2", trigger_id="T_STOP_1")
         await bolt.dispatch(stranger)
         assert cancelled == []
         assert "nothing running" in bolt.responses[-1]["text"]
 
-        await bolt.dispatch(payload("command_rocket", text="stop", trigger_id="T_STOP_2"))
+        await bolt.dispatch(payload("command_majordome", text="stop", trigger_id="T_STOP_2"))
         assert cancelled == ["slack_C1_1700000000_000100"]
     finally:
         model.gate.set()
@@ -502,27 +502,27 @@ async def test_a_reply_in_the_dm_thread_continues_the_private_session(bolt: Bolt
 
 
 @pytest.mark.asyncio
-async def test_rocket_pair_replies_privately_with_a_link_and_the_code(bolt: BoltStack) -> None:
+async def test_majordome_pair_replies_privately_with_a_link_and_the_code(bolt: BoltStack) -> None:
     async def begin(slack_user_id: str, team_id: str) -> str:
         return "ABCD2345"
 
     bolt.assistant._begin_pairing_fn = begin
-    await bolt.dispatch(payload("command_rocket", text="pair", trigger_id="TRIGGER_PAIR_1"))
+    await bolt.dispatch(payload("command_majordome", text="pair", trigger_id="TRIGGER_PAIR_1"))
 
     reply = bolt.responses[-1]
     assert reply["response_type"] == "ephemeral"
-    assert "<https://rocket.example/link-slack?code=ABCD2345|" in reply["text"]
+    assert "<https://majordome.example/link-slack?code=ABCD2345|" in reply["text"]
     assert "`ABCD2345`" in reply["text"], "the code stays as the manual way"
 
 
 @pytest.mark.asyncio
-async def test_rocket_pair_falls_back_to_the_code_without_a_web_address(bolt: BoltStack) -> None:
+async def test_majordome_pair_falls_back_to_the_code_without_a_web_address(bolt: BoltStack) -> None:
     async def begin(slack_user_id: str, team_id: str) -> str:
         return "ABCD2345"
 
     bolt.assistant._begin_pairing_fn = begin
     bolt.assistant.settings = bolt.assistant.settings.model_copy(update={"slack_web_base_url": ""})
-    await bolt.dispatch(payload("command_rocket", text="pair", trigger_id="TRIGGER_PAIR_2"))
+    await bolt.dispatch(payload("command_majordome", text="pair", trigger_id="TRIGGER_PAIR_2"))
 
     assert "link-slack" not in bolt.responses[-1]["text"]
     assert "`ABCD2345`" in bolt.responses[-1]["text"]

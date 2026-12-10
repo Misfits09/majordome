@@ -2,9 +2,9 @@
 
 * **Workspace binding** maps a Slack workspace (team) to the organization that owns it, so
   Slack events are processed under the right tenant and policy instead of ``default_org``.
-* **Account pairing** links a Slack user to a Rocket member. The Slack side only ever
+* **Account pairing** links a Slack user to a Majordome member. The Slack side only ever
   *starts* the flow (a bot's ``pair`` command issues a one-time code); the link is completed by the
-  member from their authenticated Rocket session, so typing someone's e-mail address in
+  member from their authenticated Majordome session, so typing someone's e-mail address in
   Slack can never claim their account.
 * **Guests** own what Slack users who are not linked start: one read-only member per Slack
   user (``slack:<team>:<user>``) and one per workspace for shared channel threads
@@ -219,7 +219,7 @@ async def unbind_workspace(db_mgr: Any, team_id: str, org_id: str) -> bool:
 async def find_member(
     db_mgr: Any, slack_user_id: str, org_id: str, email: str | None = None
 ) -> tuple[str, str] | None:
-    """The Rocket member linked to ``slack_user_id`` *inside* ``org_id``.
+    """The Majordome member linked to ``slack_user_id`` *inside* ``org_id``.
 
     Matching by e-mail is only used when the caller explicitly allows it, and never
     crosses organizations: another tenant's member with the same address is not a match.

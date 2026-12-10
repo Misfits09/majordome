@@ -49,7 +49,7 @@ async def test_tool_calls_become_platform_steps_with_results() -> None:
     completed = {p["name"]: p for p in sink.of("tool_completed")}
     assert completed["bash_exec"]["status"] in ("completed", "error")
     refused = [p for p in sink.of("tool_completed") if p["status"] == "error"]
-    assert refused and "Rocket gate" in refused[0]["result"]
+    assert refused and "Majordome gate" in refused[0]["result"]
     assert sink.changed and sink.changed[0].endswith("notes.txt")
     assert ends[-1].error is None
 
@@ -203,7 +203,9 @@ def test_the_command_line_names_every_file_and_never_the_secret() -> None:
     )
     adapter.permission_mode = "plan"
 
-    argv = adapter.argv(["/opt/rocket-harness/bin/rocket-harness", "mcp", "--socket", "/tmp/s"])
+    argv = adapter.argv(
+        ["/opt/majordome-harness/bin/majordome-harness", "mcp", "--socket", "/tmp/s"]
+    )
 
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert argv[argv.index("--resume") + 1] == "t-1"
@@ -218,17 +220,17 @@ def test_settings_restrict_the_models_and_the_mcp_config_names_the_bridge() -> N
     adapter = ClaudeCodeAdapter(launch(), RecordingSink())
     files = {
         f.path.rsplit("/", 1)[-1]: f.content
-        for f in adapter.config_files(["/x/rocket-harness", "mcp", "--socket", "/tmp/s"])
+        for f in adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])
     }
 
     assert json.loads(files["settings.json"])["availableModels"] == [
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
     ]
-    server = json.loads(files["mcp.json"])["mcpServers"]["rocket"]
+    server = json.loads(files["mcp.json"])["mcpServers"]["majordome"]
     assert server == {
         "type": "stdio",
-        "command": "/x/rocket-harness",
+        "command": "/x/majordome-harness",
         "args": ["mcp", "--socket", "/tmp/s"],
     }
     assert files["persona.md"] == "PERSONA"

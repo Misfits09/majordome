@@ -131,7 +131,7 @@ async def list_org_api_tokens(request: Request) -> list[ApiTokenView]:
 
 @router.post("/admin/api-tokens", response_model=CreatedApiToken, status_code=201)
 async def create_guest_api_token(body: CreateApiTokenRequest, request: Request) -> CreatedApiToken:
-    """Create a guest token (administrators), for a client without a Rocket account, as a Slack
+    """Create a guest token (administrators), for a client without a Majordome account, as a Slack
     user who never linked theirs. It acts as its own guest member, which owns the sessions it
     starts, and can only hold conversations. The token is in this response only."""
     org_id, admin_user, _ = _require_admin(request)

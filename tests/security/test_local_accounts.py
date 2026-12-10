@@ -68,7 +68,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     from api.routers import auth as auth_router
 
     monkeypatch.setattr(auth_router, "_login_throttle", AddressThrottle(limit=1000))
-    with TestClient(app, base_url="https://rocket.test") as c:
+    with TestClient(app, base_url="https://majordome.test") as c:
         yield c
 
 

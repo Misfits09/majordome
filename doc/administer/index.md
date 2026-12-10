@@ -1,6 +1,6 @@
 ---
 title: Administer
-description: Set Rocket Chat up for your organization.
+description: Set Majordome up for your organization.
 ---
 
 # Administer

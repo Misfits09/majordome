@@ -48,7 +48,7 @@ async def test_docker_sandbox_lifecycle_and_volume_persistence() -> None:
         # 4. Write data to volume via exec and write_file API
         exec_write = await driver.exec_command(
             session_id=session_id,
-            command='echo "rocket-v1" > /workspace/session_data.txt',
+            command='echo "majordome-v1" > /workspace/session_data.txt',
         )
         assert exec_write.exit_code == 0
 
@@ -78,7 +78,7 @@ async def test_docker_sandbox_lifecycle_and_volume_persistence() -> None:
         assert status == SandboxStatus.RUNNING
 
         persisted_content = await driver.read_file(session_id=session_id, path="session_data.txt")
-        assert persisted_content.strip() == "rocket-v1"
+        assert persisted_content.strip() == "majordome-v1"
 
         persisted_config = await driver.read_file(session_id=session_id, path="config.py")
         assert persisted_config == "API_VERSION = 1\nDEBUG = True\n"

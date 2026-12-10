@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import os
 
-SANDBOX_IMAGE_TAG = "0.14.1"
-SANDBOX_REGISTRY = "ghcr.io/rocket-chat"
+SANDBOX_IMAGE_TAG = "0.15.0"
+SANDBOX_REGISTRY = "ghcr.io/misfits09"
 
 
 def _image(env_name: str, repository: str) -> str:
@@ -18,11 +18,11 @@ def _image(env_name: str, repository: str) -> str:
 
 
 # The devbox: git, Python with uv, Node, build tools, ripgrep, fd; runs as an unprivileged user.
-DEFAULT_SANDBOX_IMAGE = _image("ROCKET_DEFAULT_SANDBOX_IMAGE", "sandbox")
+DEFAULT_SANDBOX_IMAGE = _image("MAJORDOME_DEFAULT_SANDBOX_IMAGE", "majordome-sandbox")
 # The devbox plus Go, Rust (rustup) and Java 21, for polyglot repositories and heavier builds.
-POLYGLOT_SANDBOX_IMAGE = _image("ROCKET_POLYGLOT_SANDBOX_IMAGE", "sandbox-polyglot")
+POLYGLOT_SANDBOX_IMAGE = _image("MAJORDOME_POLYGLOT_SANDBOX_IMAGE", "majordome-sandbox-polyglot")
 # The devbox plus Chromium and Playwright, for the ``browser`` capability.
-BROWSER_SANDBOX_IMAGE = _image("ROCKET_BROWSER_SANDBOX_IMAGE", "sandbox-browser")
+BROWSER_SANDBOX_IMAGE = _image("MAJORDOME_BROWSER_SANDBOX_IMAGE", "majordome-sandbox-browser")
 # The external-harness tools (the pinned Claude Code and Codex CLIs and the supervisor), mounted
 # read-only into the sandboxes of agents that run a harness, and into runners' containers.
-HARNESS_TOOLS_IMAGE = _image("ROCKET_HARNESS_TOOLS_IMAGE", "harness-tools")
+HARNESS_TOOLS_IMAGE = _image("MAJORDOME_HARNESS_TOOLS_IMAGE", "majordome-harness-tools")

@@ -72,8 +72,8 @@ def _record(
 @pytest.fixture
 def stack(monkeypatch: pytest.MonkeyPatch) -> Iterator[PairingCodes]:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
-    monkeypatch.setenv("ROCKET_PUBLIC_URL", "https://rocket.example.com")
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.setenv("MAJORDOME_PUBLIC_URL", "https://majordome.example.com")
     codes = PairingCodes()
 
     async def guest_of(_db: Any, _org: str, member_id: str) -> tuple[str, str] | None:
@@ -131,7 +131,7 @@ def test_the_link_goes_to_the_slack_user_through_the_sessions_own_bot(stack: Pai
     assert post["token"] == "xoxb-bot1" and post["channel"] == "D1"
     link = next(w for w in post["text"].split("<")[1:] if w.startswith("https://")).split("|")[0]
     code = link.split("code=")[1].split("&")[0]
-    assert link == pairing_link("https://rocket.example.com", code, DM_SESSION)
+    assert link == pairing_link("https://majordome.example.com", code, DM_SESSION)
     # The code is the Slack user's, so confirming it links that Slack user.
     assert code in post["text"] and "A colleague" in post["text"]
 

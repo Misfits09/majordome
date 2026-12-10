@@ -1,1 +1,1 @@
-"""Specifications and architectural interfaces for the Rocket Chat platform."""
+"""Specifications and architectural interfaces for the Majordome platform."""

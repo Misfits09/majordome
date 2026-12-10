@@ -35,8 +35,8 @@ def _api_rate_limit_setting(name: str, default: int) -> int:
 # workspace and per (team, user); the API turn path needs the same ceiling. The buckets
 # are process-wide and bounded, matching the shipped replicas: 1 topology.
 _api_rate_limiter = GovernanceRateLimiter(
-    per_user_per_minute=_api_rate_limit_setting("ROCKET_API_RATE_LIMIT_PER_USER", 60),
-    per_org_per_minute=_api_rate_limit_setting("ROCKET_API_RATE_LIMIT_PER_ORG", 300),
+    per_user_per_minute=_api_rate_limit_setting("MAJORDOME_API_RATE_LIMIT_PER_USER", 60),
+    per_org_per_minute=_api_rate_limit_setting("MAJORDOME_API_RATE_LIMIT_PER_ORG", 300),
 )
 
 

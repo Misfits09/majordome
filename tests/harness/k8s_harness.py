@@ -76,7 +76,7 @@ class FakeK8sHarness:
     """Simulates Kubernetes CoreV1Api, PVC lifecycle, Pod lifecycle, node pinning, and exec."""
 
     def __init__(self, base_dir: str | None = None) -> None:
-        self.storage_root = base_dir or tempfile.mkdtemp(prefix="rocket_k8s_vol_")
+        self.storage_root = base_dir or tempfile.mkdtemp(prefix="majordome_k8s_vol_")
         self.pvcs: dict[str, V1PersistentVolumeClaim] = {}
         self.pods: dict[str, V1Pod] = {}
         self.default_node = "k8s-node-worker-01"

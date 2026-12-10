@@ -6,7 +6,7 @@ import { SettingsShell } from "../../components/settings/SettingsShell";
 import { Settings } from "lucide-react";
 
 export const metadata = {
-  title: "Settings & Governance // Rocket Chat",
+  title: "Settings & Governance // Majordome",
   description: "Enterprise configuration, custom agents, MCP registries, and security vault.",
 };
 

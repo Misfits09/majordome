@@ -9306,7 +9306,7 @@
             "title": "Bot User Id"
           },
           "command": {
-            "default": "/rocket",
+            "default": "/majordome",
             "description": "The slash command the bot answers",
             "title": "Command",
             "type": "string"
@@ -12679,8 +12679,8 @@
   },
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    "title": "Rocket Chat Control Plane",
-    "version": "0.14.1"
+    "title": "Majordome Control Plane",
+    "version": "0.15.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -13307,7 +13307,7 @@
         ]
       },
       "post": {
-        "description": "Create a guest token (administrators), for a client without a Rocket account, as a Slack\nuser who never linked theirs. It acts as its own guest member, which owns the sessions it\nstarts, and can only hold conversations. The token is in this response only.",
+        "description": "Create a guest token (administrators), for a client without a Majordome account, as a Slack\nuser who never linked theirs. It acts as its own guest member, which owns the sessions it\nstarts, and can only hold conversations. The token is in this response only.",
         "operationId": "create_guest_api_token_v1_admin_api_tokens_post",
         "requestBody": {
           "content": {
@@ -16938,7 +16938,7 @@
     },
     "/v1/mcp/oauth/client-metadata.json": {
       "get": {
-        "description": "Rocket Chat's OAuth client metadata, for authorization servers that accept a URL as the\nclient ID (no registration on the provider's side). Public: it holds no secret.",
+        "description": "Majordome's OAuth client metadata, for authorization servers that accept a URL as the\nclient ID (no registration on the provider's side). Public: it holds no secret.",
         "operationId": "mcp_oauth_client_metadata_v1_mcp_oauth_client_metadata_json_get",
         "responses": {
           "200": {
@@ -25579,7 +25579,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook: ``X-Rocket-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">``\nwith the mission's inbound secret and ``X-Rocket-Timestamp`` within five minutes. The JSON\nbody is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">``\nwith the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON\nbody is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -25602,21 +25602,21 @@
           },
           {
             "in": "header",
-            "name": "X-Rocket-Timestamp",
+            "name": "X-Majordome-Timestamp",
             "required": false,
             "schema": {
               "default": "",
-              "title": "X-Rocket-Timestamp",
+              "title": "X-Majordome-Timestamp",
               "type": "string"
             }
           },
           {
             "in": "header",
-            "name": "X-Rocket-Signature",
+            "name": "X-Majordome-Signature",
             "required": false,
             "schema": {
               "default": "",
-              "title": "X-Rocket-Signature",
+              "title": "X-Majordome-Signature",
               "type": "string"
             }
           }

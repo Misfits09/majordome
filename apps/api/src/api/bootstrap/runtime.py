@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def cluster_bus_enabled() -> bool:
     """Whether several API replicas may be serving at once (shared event bus configured)."""
-    return os.getenv("ROCKET_EVENT_BUS", "memory").strip().lower() == "postgres"
+    return os.getenv("MAJORDOME_EVENT_BUS", "memory").strip().lower() == "postgres"
 
 
 def build_sandbox_driver() -> SandboxDriverProtocol:
@@ -43,9 +43,9 @@ def build_llm_gateway() -> LiteLLMGateway | DeterministicStubGateway:
 
 
 def default_model() -> str:
-    """The operator's ``ROCKET_DEFAULT_MODEL``, else the default for the keys in the
+    """The operator's ``MAJORDOME_DEFAULT_MODEL``, else the default for the keys in the
     environment (Anthropic first; see ``config_engine.model_defaults``)."""
-    model = env_value("ROCKET_DEFAULT_MODEL", "DEFAULT_MODEL") or default_model_for(
+    model = env_value("MAJORDOME_DEFAULT_MODEL", "DEFAULT_MODEL") or default_model_for(
         providers_from_environment()
     )
     logger.debug("Configured default model: %s", model)

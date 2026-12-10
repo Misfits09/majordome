@@ -36,7 +36,7 @@ def test_tokens_and_the_gateway_capability_are_redacted_from_tool_output() -> No
     output = (
         "GITHUB_TOKEN=ghs_" + "a" * 36 + "\n"
         "token=github_pat_" + "b" * 40 + "\n"
-        f'\textraHeader = "X-Rocket-Git-Capability: {capability}"\n'
+        f'\textraHeader = "X-Majordome-Git-Capability: {capability}"\n'
     )
 
     result = redactor.redact(output)

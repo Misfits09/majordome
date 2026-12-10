@@ -45,7 +45,7 @@ export const PresetStep: React.FC<{ form: McpServerFormState }> = ({ form }) => 
           <p>{preset.setup}</p>
           {preset.auth === "oauth2" && (
             <p className="mt-1">
-              Leave the OAuth fields empty: Rocket Chat discovers the provider&apos;s endpoints and registers itself
+              Leave the OAuth fields empty: Majordome discovers the provider&apos;s endpoints and registers itself
               automatically. If the provider does not allow that, create an OAuth app there with the redirect URL{" "}
               <code className="font-mono">{oauthCallbackUrl()}</code> and enter its client ID and secret.
             </p>

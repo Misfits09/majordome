@@ -25,12 +25,12 @@ from specifications.interfaces.git import (
 )
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
-CHECKPOINT_TAG_PREFIX = "rocket-checkpoint-"
+CHECKPOINT_TAG_PREFIX = "majordome-checkpoint-"
 # Where the session's own work starts in a repository: what was cloned (or, for a workspace that
 # was not cloned by the platform, the first snapshot before a change). The Changes view measures
 # from it, so a session that checks out a long-lived branch shows what *it* changed, not the
 # branch's whole history against the default branch.
-SESSION_BASE_REF = "refs/rocket/session-base"
+SESSION_BASE_REF = "refs/majordome/session-base"
 # ``GitPolicy.signing`` as the publishing engine's modes.
 ENGINE_SIGNING: dict[str, SigningMode] = {
     "github": SigningMode.GITHUB_APP,
@@ -222,7 +222,7 @@ parent=$(git rev-parse -q --verify HEAD || true)
 if [ -n "$parent" ]; then git read-tree HEAD; fi
 git add -A
 tree=$(git write-tree)
-identity="-c user.name=rocket-chat -c user.email=checkpoint@rocket.chat"
+identity="-c user.name=majordome -c user.email=checkpoint@majordome.fly"
 if [ -n "$parent" ]; then
   commit=$(git $identity commit-tree "$tree" -p "$parent" -m {message})
 else
@@ -262,7 +262,7 @@ async def git_checkpoint(
         driver,
         session_id,
         _SNAPSHOT_SCRIPT.format(
-            message=_sh_quote(f"Rocket Chat checkpoint {tag}"),
+            message=_sh_quote(f"Majordome checkpoint {tag}"),
             tag=_sh_quote(tag),
             prefix=CHECKPOINT_TAG_PREFIX,
             keep=MAX_CHECKPOINTS + 1,
@@ -475,7 +475,7 @@ _MANUAL_GITHUB_WRITE_NOTICES = (
     (
         r"\bgit\s+(?:-[^\s]+\s+)*push\b",
         "Direct 'git push' from the sandbox shell cannot authenticate because the sandbox holds no credentials. "
-        "Use the native 'git_push' tool (or 'git_open_pr') instead. It pushes your branch through Rocket Chat's "
+        "Use the native 'git_push' tool (or 'git_open_pr') instead. It pushes your branch through Majordome's "
         "authenticated GitEngine, applies GitHub App tokens, and signs commits automatically.",
     ),
     (

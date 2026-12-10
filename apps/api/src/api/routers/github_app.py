@@ -1,6 +1,6 @@
 """Mapping GitHub App installations to organizations.
 
-The administrator starts from Rocket Chat: ``install-url`` returns GitHub's install link with a
+The administrator starts from Majordome: ``install-url`` returns GitHub's install link with a
 signed ``state`` naming the organization and the administrator. GitHub redirects back to
 ``/v1/github/setup`` with the new installation id; the state must verify, belong to the caller,
 and GitHub must confirm the installation, before it is mapped.
@@ -109,7 +109,7 @@ async def _caller(request: Request) -> tuple[str, str, list[str]]:
     """
     ctx = resolve_identity(request)
     if ctx is None:
-        raise HTTPException(status_code=401, detail="Sign in to Rocket Chat, then start again.")
+        raise HTTPException(status_code=401, detail="Sign in to Majordome, then start again.")
     live = await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
     return live.org_id, live.user_id, list(live.roles)
 

@@ -424,7 +424,7 @@ async def test_an_agent_allowlist_does_not_take_back_a_linked_members_tools() ->
             is_dm=False,
             session_user_id="member-alice" if linked else "guest-U1",
             session_org_id="org",
-            rocket_user_id="member-alice" if linked else "guest-U1",
+            majordome_user_id="member-alice" if linked else "guest-U1",
             org_policy=SlackOrgPolicy(restrict_linked_members=restrict),
             private=True,
             linked=linked,

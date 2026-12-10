@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { RocketChatIcon } from "./RocketChatLogo";
+import { MajordomeIcon } from "./MajordomeLogo";
 
 /** Where the flight starts: the middle of the Run button. */
 export interface LaunchOrigin {
@@ -10,7 +10,7 @@ export interface LaunchOrigin {
   y: number;
 }
 
-const LAUNCH_EVENT = "rocket:launch";
+const LAUNCH_EVENT = "majordome:launch";
 const SIZE = 56;
 const CHARGE_MS = 190;
 const FLIGHT_MS = 780;
@@ -42,14 +42,14 @@ const degrees = (radians: number) => (radians * 180) / Math.PI;
  * Starts a flight from ``origin`` (the Run button's centre). The flight is not drawn by the
  * composer that asks for it: sending the first message replaces the new-conversation page with
  * the session's, which unmounts that composer and would end the animation a third of the way
- * up. ``LaunchRocketHost``, mounted once in the root layout, outlives the navigation.
+ * up. ``LaunchAnimationHost``, mounted once in the root layout, outlives the navigation.
  */
-export function launchRocket(origin: LaunchOrigin): void {
+export function launchAnimation(origin: LaunchOrigin): void {
   window.dispatchEvent(new CustomEvent<LaunchOrigin>(LAUNCH_EVENT, { detail: origin }));
 }
 
-/** Draws every flight asked for with ``launchRocket``; mount it once, outside any page. */
-export const LaunchRocketHost: React.FC = () => {
+/** Draws every flight asked for with ``launchAnimation``; mount it once, outside any page. */
+export const LaunchAnimationHost: React.FC = () => {
   const [flights, setFlights] = useState<{ id: number; origin: LaunchOrigin }[]>([]);
   const next = useRef(0);
 
@@ -76,7 +76,7 @@ export const LaunchRocketHost: React.FC = () => {
 
 /** The "Working" indicator's rocket, if the conversation has drawn it: where the flight lands. */
 function loaderCenter(): Point | null {
-  const loader = document.querySelector('[data-testid="rocket-loader"]');
+  const loader = document.querySelector('[data-testid="majordome-loader"]');
   if (!loader) return null;
   const box = loader.getBoundingClientRect();
   return box.width > 0 ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
@@ -206,14 +206,14 @@ const Flight: React.FC<{ origin: LaunchOrigin; onDone: () => void }> = ({ origin
   }, []);
 
   return createPortal(
-    <div data-testid="launch-rocket" aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
+    <div data-testid="launch-animation" aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
       <div ref={trailRef} className="absolute inset-0" />
       <div
         ref={shipRef}
         className="absolute opacity-0"
         style={{ left: origin.x - SIZE / 2, top: origin.y - SIZE / 2, width: SIZE, height: SIZE, willChange: "transform, opacity", filter: SHIP_FILTER }}
       >
-        <RocketChatIcon bare size={SIZE} className="h-full w-full" />
+        <MajordomeIcon bare size={SIZE} className="h-full w-full" />
       </div>
     </div>,
     document.body,

@@ -2,16 +2,16 @@
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-backend
+  name: {{ include "majordome.fullname" . }}-backend
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "rocket-chat.fullname" . }}-backend
+    name: {{ include "majordome.fullname" . }}-backend
   # Replicas share the event stream and approval/cancel decisions through PostgreSQL
   # (backend.eventBus), so any replica can serve any session.
   minReplicas: {{ .Values.backend.autoscaling.minReplicas | default 1 }}

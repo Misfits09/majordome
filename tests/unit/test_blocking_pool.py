@@ -15,7 +15,7 @@ marker: contextvars.ContextVar[str] = contextvars.ContextVar("marker", default="
 
 @pytest.fixture(autouse=True)
 def _small_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ROCKET_DOCKER_THREADS", "2")
+    monkeypatch.setenv("MAJORDOME_DOCKER_THREADS", "2")
     monkeypatch.setattr(blocking, "_pool", None)
 
 

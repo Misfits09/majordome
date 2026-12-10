@@ -1,4 +1,4 @@
-"""Shared pytest configuration for the Rocket Chat test suite.
+"""Shared pytest configuration for the Majordome test suite.
 
 The FastAPI ``app`` is a module-level singleton, so tests that swap
 ``app.state.*`` (scripted orchestrators, fake sandbox drivers, custom stores)
@@ -20,23 +20,23 @@ from api.main import app
 # `X-Tenant-User-Id`), which the PostgreSQL store normally rejects for unknown
 # identities (foreign key). Development/E2E/CI enable on-demand tenant provisioning;
 # enabling it here keeps local runs identical to CI.
-os.environ.setdefault("ROCKET_AUTO_PROVISION_TENANTS", "true")
+os.environ.setdefault("MAJORDOME_AUTO_PROVISION_TENANTS", "true")
 # The suite impersonates tenants with headers and relies on the anonymous development
 # identity; production mode (see tests/security) turns both off explicitly.
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")
-os.environ.setdefault("ROCKET_TRUST_PROXY_HEADERS", "true")
+os.environ.setdefault("MAJORDOME_TRUST_PROXY_HEADERS", "true")
 # Tests build the schema with create_all; real deployments only ever run Alembic.
-os.environ.setdefault("ROCKET_AUTO_CREATE_SCHEMA", "true")
+os.environ.setdefault("MAJORDOME_AUTO_CREATE_SCHEMA", "true")
 # Every event published on the bus is validated against its payload contract.
-os.environ.setdefault("ROCKET_VALIDATE_EVENTS", "1")
+os.environ.setdefault("MAJORDOME_VALIDATE_EVENTS", "1")
 # The application defaults to the Docker driver; unit and integration tests run on the fake
 # driver so they need no daemon. Tests of the Docker driver build it explicitly.
 os.environ.setdefault("DEFAULT_SANDBOX_DRIVER", "fake")
 # Tests never reach the provider's public model listing: context windows come from fixtures.
-os.environ.setdefault("ROCKET_PROVIDER_CATALOGUE", "0")
+os.environ.setdefault("MAJORDOME_PROVIDER_CATALOGUE", "0")
 # Reading a setting the registry does not declare fails the test instead of silently using the
 # code's fallback (api.services.settings.DeclaredSettings).
-os.environ.setdefault("ROCKET_STRICT_SETTINGS", "1")
+os.environ.setdefault("MAJORDOME_STRICT_SETTINGS", "1")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -62,7 +62,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = kept
 
 
-DISPOSABLE_DB_ENV = "ROCKET_TEST_DB_IS_DISPOSABLE"
+DISPOSABLE_DB_ENV = "MAJORDOME_TEST_DB_IS_DISPOSABLE"
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
@@ -174,7 +174,7 @@ async def clean_tenant_state() -> None:
 
     admin_url = os.getenv(
         "ADMIN_DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat",
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
     )
     manager = DatabaseSessionManager(admin_url)
     try:
@@ -197,7 +197,7 @@ async def clean_tenant_state() -> None:
 async def seed_test_identities() -> None:
     """Provision the tenant identities the HTTP tests impersonate (once per process).
 
-    Complements `ROCKET_AUTO_PROVISION_TENANTS` (which covers sessions created through
+    Complements `MAJORDOME_AUTO_PROVISION_TENANTS` (which covers sessions created through
     the API): some tests write to the store directly, and a few assert on a specific
     organisation. Skips silently when no database is configured; provisioning errors
     are allowed to surface, because a half-provisioned database must not look like a pass.
@@ -211,7 +211,7 @@ async def seed_test_identities() -> None:
 
     admin_url = os.getenv(
         "ADMIN_DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat",
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
     )
     manager = DatabaseSessionManager(admin_url)
     try:
@@ -229,7 +229,7 @@ async def seed_test_identities() -> None:
                         UserModel(
                             id=user_id,
                             org_id="default_org",
-                            email=f"{user_id}@rocket.chat",
+                            email=f"{user_id}@majordome.fly",
                             name=user_id.replace("_", " ").title(),
                         )
                     )
@@ -367,7 +367,7 @@ async def tenant_rows() -> None:
                         UserModel(
                             id=user_id,
                             org_id=owner,
-                            email=f"{user_id}@rocket.chat",
+                            email=f"{user_id}@majordome.fly",
                             name=user_id,
                         )
                     )

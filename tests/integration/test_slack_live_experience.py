@@ -24,7 +24,7 @@ def _live(stack: Stack, **policy: Any) -> AsyncMock:
     stack.assistant.app = SimpleNamespace(client=client)  # type: ignore[assignment]
     stack.assistant._slack_api_ready = True
     stack.assistant.settings = stack.assistant.settings.model_copy(
-        update={"slack_web_base_url": "https://rocket.example"}
+        update={"slack_web_base_url": "https://majordome.example"}
     )
     return client
 
@@ -65,7 +65,7 @@ async def test_a_turn_streams_its_current_step_then_replaces_it_with_the_answer(
     assert [b["type"] for b in blocks] == ["section", "context"], "no buttons under an answer"
     footer = blocks[-1]["elements"][0]["text"]
     assert "Done in" in footer
-    assert f"<https://rocket.example/chat/{SESSION_ID}|Open in Rocket Chat>" in footer
+    assert f"<https://majordome.example/chat/{SESSION_ID}|Open in Majordome>" in footer
     assert stack.say.await_count == 1, "one reply: no suggested next step, no notice"
     client.agents_sessions_setStatus.assert_awaited_with(
         channel_id=THREAD[0], thread_ts=THREAD[1], status="active"

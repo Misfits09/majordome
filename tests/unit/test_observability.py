@@ -108,8 +108,8 @@ def test_a_turn_parents_its_tool_and_sandbox_spans(spans: InMemorySpanExporter) 
     turn, tool, exec_span = by_name["agent.turn"], by_name["agent.tool"], by_name["sandbox.exec"]
     assert tool.parent is not None and tool.parent.span_id == turn.context.span_id
     assert exec_span.parent is not None and exec_span.parent.span_id == tool.context.span_id
-    assert turn.attributes is not None and turn.attributes["rocket.session_id"] == "s1"
-    assert exec_span.attributes is not None and exec_span.attributes["rocket.exit_code"] == 0
+    assert turn.attributes is not None and turn.attributes["majordome.session_id"] == "s1"
+    assert exec_span.attributes is not None and exec_span.attributes["majordome.exit_code"] == 0
     assert "hunter2" not in json.dumps({s.name: dict(s.attributes or {}) for s in by_name.values()})
 
 
@@ -123,7 +123,7 @@ def test_a_failing_tool_marks_its_span_as_an_error(spans: InMemorySpanExporter) 
     asyncio.run(run())
     (tool,) = [s for s in spans.get_finished_spans() if s.name == "agent.tool"]
     assert tool.status.status_code.name == "ERROR"
-    assert tool.attributes is not None and tool.attributes["rocket.tool_status"] == "error"
+    assert tool.attributes is not None and tool.attributes["majordome.tool_status"] == "error"
 
 
 def test_tracing_stays_off_without_an_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,7 +146,7 @@ def test_rejected_requests_are_counted_and_logged_without_the_credential(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     client = TestClient(_guarded_app())
     before_missing = AUTH_FAILURES.value({"reason": "missing_credentials"})
     before_invalid = AUTH_FAILURES.value({"reason": "invalid_credentials"})
@@ -160,7 +160,7 @@ def test_rejected_requests_are_counted_and_logged_without_the_credential(
     assert AUTH_FAILURES.value({"reason": "missing_credentials"}) == before_missing + 1
     assert AUTH_FAILURES.value({"reason": "invalid_credentials"}) == before_invalid + 1
     assert "s3cret-token" not in caplog.text
-    assert 'rocket_auth_failures_total{reason="invalid_credentials"}' in render_prometheus()
+    assert 'majordome_auth_failures_total{reason="invalid_credentials"}' in render_prometheus()
 
 
 def test_every_response_carries_a_request_id_and_keeps_a_well_formed_inbound_one() -> None:

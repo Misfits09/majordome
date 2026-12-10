@@ -1,7 +1,7 @@
 """Pluggable web-search backends.
 
 Scraping a public HTML endpoint is fragile and rate-limited, so the default is only a
-zero-configuration fallback. Self-hosters point ``ROCKET_SEARCH_PROVIDER`` at a SearXNG
+zero-configuration fallback. Self-hosters point ``MAJORDOME_SEARCH_PROVIDER`` at a SearXNG
 instance they run (no API key, no third party), the Brave Search API or Tavily.
 
 The SearXNG, Brave and Tavily endpoints are operator configuration, not model-chosen URLs, so they
@@ -107,7 +107,7 @@ class SearxngProvider:
 
 
 class BraveProvider:
-    """The Brave Search API (requires ``ROCKET_BRAVE_API_KEY``)."""
+    """The Brave Search API (requires ``MAJORDOME_BRAVE_API_KEY``)."""
 
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key
@@ -132,7 +132,7 @@ class BraveProvider:
 
 
 class TavilyProvider:
-    """Tavily's search API (requires ``ROCKET_TAVILY_API_KEY``)."""
+    """Tavily's search API (requires ``MAJORDOME_TAVILY_API_KEY``)."""
 
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key
@@ -158,32 +158,34 @@ class TavilyProvider:
 # Provider -> the variable holding its key or address (empty for none needed).
 PROVIDER_SETTINGS = {
     "duckduckgo": "",
-    "searxng": "ROCKET_SEARXNG_URL",
-    "brave": "ROCKET_BRAVE_API_KEY",
-    "tavily": "ROCKET_TAVILY_API_KEY",
+    "searxng": "MAJORDOME_SEARXNG_URL",
+    "brave": "MAJORDOME_BRAVE_API_KEY",
+    "tavily": "MAJORDOME_TAVILY_API_KEY",
 }
 
 
 def configured_provider_name() -> str:
-    return os.getenv("ROCKET_SEARCH_PROVIDER", "duckduckgo").strip().lower() or "duckduckgo"
+    return os.getenv("MAJORDOME_SEARCH_PROVIDER", "duckduckgo").strip().lower() or "duckduckgo"
 
 
 def provider_from_env() -> SearchProvider:
-    """Select the backend from ``ROCKET_SEARCH_PROVIDER`` (default ``duckduckgo``)."""
+    """Select the backend from ``MAJORDOME_SEARCH_PROVIDER`` (default ``duckduckgo``)."""
     name = configured_provider_name()
     if name == "duckduckgo":
         return DuckDuckGoHtmlProvider()
     if name == "searxng":
-        url = os.getenv("ROCKET_SEARXNG_URL", "").strip()
+        url = os.getenv("MAJORDOME_SEARXNG_URL", "").strip()
         if not url:
-            raise SearchProviderError("ROCKET_SEARCH_PROVIDER=searxng needs ROCKET_SEARXNG_URL.")
+            raise SearchProviderError(
+                "MAJORDOME_SEARCH_PROVIDER=searxng needs MAJORDOME_SEARXNG_URL."
+            )
         return SearxngProvider(url)
     if name in ("brave", "tavily"):
         variable = PROVIDER_SETTINGS[name]
         key = os.getenv(variable, "").strip()
         if not key:
-            raise SearchProviderError(f"ROCKET_SEARCH_PROVIDER={name} needs {variable}.")
+            raise SearchProviderError(f"MAJORDOME_SEARCH_PROVIDER={name} needs {variable}.")
         return BraveProvider(key) if name == "brave" else TavilyProvider(key)
     raise SearchProviderError(
-        f"Unknown ROCKET_SEARCH_PROVIDER '{name}' (use duckduckgo, searxng, brave or tavily)."
+        f"Unknown MAJORDOME_SEARCH_PROVIDER '{name}' (use duckduckgo, searxng, brave or tavily)."
     )

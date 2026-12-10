@@ -44,7 +44,7 @@ def spec():
         tenant_user_id="user_beta",
         container_image="python:3.12-slim",
         resources=ResourceLimits(cpu_cores=2.0, memory_limit="4Gi", disk_size="25Gi"),
-        env_vars={"ROCKET_ENV": "production"},
+        env_vars={"MAJORDOME_ENV": "production"},
     )
 
 
@@ -306,7 +306,7 @@ async def test_warmed_pods_pool_reconciliation_and_node_selection(mock_clients):
 
     first_warm_pod = core_v1.create_namespaced_pod.call_args_list[0][1]["body"]
     assert first_warm_pod.metadata.name == "pod-warm-0"
-    assert first_warm_pod.metadata.labels["rocket.sandbox.pool"] == "warm"
+    assert first_warm_pod.metadata.labels["majordome.sandbox.pool"] == "warm"
 
     # Cleanup warm pool
     await driver.cleanup_warm_pool()
@@ -636,7 +636,7 @@ async def test_pods_that_outlive_a_restart_are_adopted_for_idle_tracking(mock_cl
 
     assert "sess-old" in driver._last_activity
     selector = core_v1.list_namespaced_pod.call_args.kwargs["label_selector"]
-    assert selector == "app.kubernetes.io/managed-by=rocket-chat"
+    assert selector == "app.kubernetes.io/managed-by=majordome"
 
 
 @pytest.mark.asyncio
@@ -820,13 +820,13 @@ def test_a_sandbox_start_waits_two_minutes_for_a_node() -> None:
 @pytest.mark.parametrize(
     ("image", "policy"),
     [
-        ("ghcr.io/rocket-chat/harness-tools:dev", "Always"),
-        ("ghcr.io/rocket-chat/harness-tools:latest", "Always"),
-        ("ghcr.io/rocket-chat/harness-tools", "Always"),
-        ("ghcr.io/rocket-chat/harness-tools:feat-external-harnesses", "Always"),
-        ("ghcr.io/rocket-chat/harness-tools:0.11.2", "IfNotPresent"),
+        ("ghcr.io/misfits09/majordome-harness-tools:dev", "Always"),
+        ("ghcr.io/misfits09/majordome-harness-tools:latest", "Always"),
+        ("ghcr.io/misfits09/majordome-harness-tools", "Always"),
+        ("ghcr.io/misfits09/majordome-harness-tools:feat-external-harnesses", "Always"),
+        ("ghcr.io/misfits09/majordome-harness-tools:0.11.2", "IfNotPresent"),
         ("registry:5000/mirror/harness-tools:v0.12.0", "IfNotPresent"),
-        ("ghcr.io/rocket-chat/harness-tools@sha256:" + "a" * 64, "IfNotPresent"),
+        ("ghcr.io/misfits09/majordome-harness-tools@sha256:" + "a" * 64, "IfNotPresent"),
     ],
 )
 def test_a_moving_harness_tools_tag_is_pulled_on_every_start(image: str, policy: str) -> None:

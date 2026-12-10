@@ -1,4 +1,4 @@
-"""The stdio channel to the ``rocket-harness`` supervisor, as JSON frames."""
+"""The stdio channel to the ``majordome-harness`` supervisor, as JSON frames."""
 
 from __future__ import annotations
 

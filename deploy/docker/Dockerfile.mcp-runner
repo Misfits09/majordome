@@ -1,4 +1,4 @@
-# Rocket Chat MCP runner: hosts command (stdio) MCP servers away from the control plane and the
+# Majordome MCP runner: hosts command (stdio) MCP servers away from the control plane and the
 # agent sandboxes. It holds only the secret it shares with the API; every server starts in a clean
 # environment as an unprivileged user, with package caches on the /cache volume.
 FROM node:22-bookworm-slim AS node

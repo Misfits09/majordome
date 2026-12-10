@@ -41,7 +41,7 @@ from specifications.interfaces.session import (
 from .models import OrganizationModel, SessionModel, TurnTraceModel, UserModel
 from .session import DatabaseSessionManager
 
-AUTO_PROVISION_ENV_FLAG = "ROCKET_AUTO_PROVISION_TENANTS"
+AUTO_PROVISION_ENV_FLAG = "MAJORDOME_AUTO_PROVISION_TENANTS"
 
 # Canonical terminal/intermediate states of a turn trace row. A turn is inserted as
 # `running` and updated in place to one of the terminal states, so the row's lifecycle is

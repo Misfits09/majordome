@@ -1,4 +1,4 @@
-"""Native Slack Assistant integration for Rocket Chat."""
+"""Native Slack Assistant integration for Majordome."""
 
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.block_kit import (

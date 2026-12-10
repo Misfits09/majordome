@@ -101,7 +101,7 @@ async def test_clone_commit_then_git_push_publishes_with_the_members_account_whe
 
         made = await driver.exec_command(
             "s1",
-            "cd /workspace/widgets && git checkout -q -b feat/rocket-x && echo hi > a.txt"
+            "cd /workspace/widgets && git checkout -q -b feat/majordome-x && echo hi > a.txt"
             " && git add -A && git commit -q -m 'feat: add a'",
         )
         assert made.exit_code == 0, made.stderr
@@ -110,10 +110,10 @@ async def test_clone_commit_then_git_push_publishes_with_the_members_account_whe
     finally:
         current_execution_ctx.reset(token)
 
-    assert result.startswith("Published 1 commit(s) to acme/widgets@feat/rocket-x"), result
+    assert result.startswith("Published 1 commit(s) to acme/widgets@feat/majordome-x"), result
     assert "Published with your GitHub account" in result
     assert set(github.tokens) == {"Bearer gho_member"}
-    assert git(bare, "log", "-1", "--format=%an|%s", "refs/heads/feat/rocket-x") == (
+    assert git(bare, "log", "-1", "--format=%an|%s", "refs/heads/feat/majordome-x") == (
         "widgets-app[bot]|feat: add a"
     )
 

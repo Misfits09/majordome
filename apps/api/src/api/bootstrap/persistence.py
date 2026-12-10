@@ -62,7 +62,7 @@ async def open_persistence(database_url: str | None) -> Persistence:
 
 
 async def _prepare_schema(manager: DatabaseSessionManager) -> None:
-    auto_create = os.getenv("ROCKET_AUTO_CREATE_SCHEMA", "").lower() in ("1", "true", "yes")
+    auto_create = os.getenv("MAJORDOME_AUTO_CREATE_SCHEMA", "").lower() in ("1", "true", "yes")
     if auto_create and not is_production():
         # Development/test convenience only. Real deployments migrate with Alembic.
         await manager.create_tables()
@@ -85,7 +85,7 @@ async def _seed_default_identity(manager: DatabaseSessionManager) -> None:
                 UserModel(
                     id=DEV_USER_ID,
                     org_id=DEFAULT_ORG_ID,
-                    email="dev@rocket.chat",
+                    email="dev@majordome.fly",
                     name="Developer",
                 )
             )

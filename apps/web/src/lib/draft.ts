@@ -1,5 +1,5 @@
 /** Unsent composer text, kept per conversation so a reload or a server restart does not lose it. */
-const PREFIX = "rocket:draft:";
+const PREFIX = "majordome:draft:";
 
 export function draftKey(sessionId: string | undefined): string {
   return `${PREFIX}${sessionId || "draft"}`;

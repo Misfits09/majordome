@@ -133,11 +133,11 @@ def _env_limit(name: str, default: int) -> int:
 
 
 def max_document_chars() -> int:
-    return _env_limit("ROCKET_KB_MAX_DOCUMENT_CHARS", DEFAULT_MAX_DOCUMENT_CHARS)
+    return _env_limit("MAJORDOME_KB_MAX_DOCUMENT_CHARS", DEFAULT_MAX_DOCUMENT_CHARS)
 
 
 def max_chunks_per_document() -> int:
-    return _env_limit("ROCKET_KB_MAX_CHUNKS_PER_DOCUMENT", DEFAULT_MAX_CHUNKS_PER_DOCUMENT)
+    return _env_limit("MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT", DEFAULT_MAX_CHUNKS_PER_DOCUMENT)
 
 
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"

@@ -9,7 +9,7 @@
   </defs>
   <rect width="1200" height="630" fill="#0f1117"/>
 
-  <text x="60" y="70" fill="#f9fafb" font-size="30" font-weight="700">Rocket Chat, one sandbox per conversation</text>
+  <text x="60" y="70" fill="#f9fafb" font-size="30" font-weight="700">Majordome, one sandbox per conversation</text>
   <text x="60" y="104" fill="#9ca3af" font-size="18">The agent works in a throwaway machine that never holds your GitHub token.</text>
 
   <!-- People -->

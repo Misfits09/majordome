@@ -5,7 +5,7 @@ description: Let agents run through the official Claude Code or Codex program, c
 
 # External harnesses
 
-An agent can run its turns through the official **Claude Code** or **Codex** program instead of Rocket's own loop (see [Claude Code and Codex agents](/use/external-harnesses)). Both harnesses are available unless you block them; members' subscriptions are off until you allow them.
+An agent can run its turns through the official **Claude Code** or **Codex** program instead of Majordome's own loop (see [Claude Code and Codex agents](/use/external-harnesses)). Both harnesses are available unless you block them; members' subscriptions are off until you allow them.
 
 ## Settings
 
@@ -22,12 +22,12 @@ An agent can run its turns through the official **Claude Code** or **Codex** pro
 
 The operator decides two things in the deployment's environment ([configuration](/install/configuration)):
 
-* `ROCKET_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES`: whether subscriptions may run in this deployment's sandboxes at all (off by default: then only on members' runners).
-* `ROCKET_HARNESS_DISABLED_KINDS`: a kill switch per harness, whatever organizations chose.
+* `MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES`: whether subscriptions may run in this deployment's sandboxes at all (off by default: then only on members' runners).
+* `MAJORDOME_HARNESS_DISABLED_KINDS`: a kill switch per harness, whatever organizations chose.
 
 ## Subscriptions and the vendors' terms
 
-Anthropic's terms let a person run the official Claude Code with their own subscription; they do not let a product offer Claude.ai sign-in to its users or route other people's requests through one person's plan. Rocket therefore:
+Anthropic's terms let a person run the official Claude Code with their own subscription; they do not let a product offer Claude.ai sign-in to its users or route other people's requests through one person's plan. Majordome therefore:
 
 * never offers a Claude or ChatGPT sign-in itself: a member pastes the token from `claude setup-token`, or uses their own login on a runner;
 * uses a subscription only for its owner's own requests, never for another member, a service member (a mission of the organization) or a shared session;
@@ -49,7 +49,7 @@ Harness models obey the organization's **Model policy** (`models.allowed_models`
 
 The programs come from one **harness tools image**, mounted read-only into the sandboxes of harness agents only; sandbox images, custom ones included, are unchanged. With an egress allowlist, a harness sandbox may also reach its vendor (`api.anthropic.com`, `claude.ai`, `statsig.anthropic.com` for Claude Code; `api.openai.com`, `chatgpt.com`, `auth.openai.com` for Codex).
 
-A harness sandbox starts before the turn's first answer: keeping a few warm sandboxes, and the program staying warm between turns (`ROCKET_HARNESS_IDLE_SECONDS`), keeps follow-ups quick.
+A harness sandbox starts before the turn's first answer: keeping a few warm sandboxes, and the program staying warm between turns (`MAJORDOME_HARNESS_IDLE_SECONDS`), keeps follow-ups quick.
 
 ## Usage
 

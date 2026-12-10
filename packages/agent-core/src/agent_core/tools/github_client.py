@@ -24,7 +24,7 @@ def headers(access: GithubAccess, accept: str = "application/vnd.github+json") -
     result = {
         "Accept": accept,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "rocket-chat-agent",
+        "User-Agent": "majordome-agent",
     }
     if access.token:
         result["Authorization"] = f"Bearer {access.token}"

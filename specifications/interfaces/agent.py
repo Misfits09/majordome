@@ -51,7 +51,7 @@ DEFAULT_SUBAGENT_COST_USD = 3.0
 SUBAGENT_STATUSES: tuple[str, ...] = ("completed", "partial", "blocked", "failed", "cancelled")
 FINDING_SEVERITIES: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 # Where a role definition comes from: shipped, the organization's, or a repository's
-# ``.rocket/agents/*.md``.
+# ``.majordome/agents/*.md``.
 SUBAGENT_SOURCES: tuple[str, ...] = ("builtin", "org", "repository")
 
 
@@ -809,8 +809,8 @@ class GitPolicy:
     publish_as: str = "member"
     signing: str = "github"
     default_branch: str = "main"
-    bot_name: str = "RocketChat Bot"
-    bot_email: str = "bot@rocketchat.internal"
+    bot_name: str = "Majordome Bot"
+    bot_email: str = "bot@majordome.internal"
     user_name: str = ""
     user_email: str = ""
     user_token: str | None = field(default=None, repr=False)

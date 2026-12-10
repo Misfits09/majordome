@@ -1,8 +1,8 @@
 """Where a job runs on the runner: a local container (default) or the machine itself.
 
-The platform speaks in sandbox paths (``/workspace/...``, ``/opt/rocket-harness/...``). In a
+The platform speaks in sandbox paths (``/workspace/...``, ``/opt/majordome-harness/...``). In a
 container they are real: the session's folder is mounted at ``/workspace`` and the tools image at
-``/opt/rocket-harness``. Natively they are mapped onto this machine's folders.
+``/opt/majordome-harness``. Natively they are mapped onto this machine's folders.
 """
 
 from __future__ import annotations
@@ -15,12 +15,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from rocket_runner.credentials import HOME
+from majordome_runner.credentials import HOME
 
 SANDBOX_WORKSPACE = "/workspace"
-SANDBOX_TOOLS = "/opt/rocket-harness"
-DEFAULT_IMAGE = "ghcr.io/misfits09/rocket-chat-sandbox:latest"
-DEFAULT_TOOLS_IMAGE = "ghcr.io/misfits09/rocket-chat-harness-tools:latest"
+SANDBOX_TOOLS = "/opt/majordome-harness"
+DEFAULT_IMAGE = "ghcr.io/misfits09/majordome-sandbox:latest"
+DEFAULT_TOOLS_IMAGE = "ghcr.io/misfits09/majordome-harness-tools:latest"
 
 
 def session_dir(session_id: str) -> Path:
@@ -92,7 +92,7 @@ class ContainerHost:
 
     @staticmethod
     def name(session_id: str) -> str:
-        return "rocket-runner-" + session_dir(session_id).name
+        return "majordome-runner-" + session_dir(session_id).name
 
     async def _run(self, *args: str, limit_seconds: int = 600) -> dict[str, Any]:
         process = await asyncio.create_subprocess_exec(
@@ -110,7 +110,7 @@ class ContainerHost:
             return
         workspace = session_dir(session_id) / "workspace"
         await asyncio.to_thread(_make_dir, workspace)
-        volume = "rocket-harness-tools-" + self.tools_image.rsplit(":", 1)[-1].replace("/", "-")
+        volume = "majordome-harness-tools-" + self.tools_image.rsplit(":", 1)[-1].replace("/", "-")
         await self._ensure_tools(volume)
         created = await self._run(
             "run", "-d", "--name", name,
@@ -193,9 +193,9 @@ def native_tools_dir() -> Path:
     folder = HOME / "tools"
     bin_dir = folder / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    supervisor = bin_dir / "rocket-harness"
+    supervisor = bin_dir / "majordome-harness"
     supervisor.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m rocket_runner.supervisor "$@"\n'
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m majordome_runner.supervisor "$@"\n'
     )
     supervisor.chmod(0o755)
     for cli in ("claude", "codex"):

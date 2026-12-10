@@ -32,7 +32,7 @@ def _sandbox_image() -> str:
     The bare Python image has no git, and the engine then installs it with ``apt-get`` over the
     network, which is the one thing this test must not depend on.
     """
-    devbox = "rocket-chat-sandbox:dev"
+    devbox = "majordome-sandbox:dev"
     if shutil.which("docker"):
         found = subprocess.run(["docker", "image", "inspect", devbox], capture_output=True)
         if found.returncode == 0:
@@ -64,8 +64,8 @@ async def test_git_and_webhook_interoperability(
     git_settings = GitEngineSettings(
         github_webhook_secret=secret,
         github_trigger_label="ai-fix",
-        bot_author_name="RocketChat Bot",
-        bot_author_email="bot@rocketchat.internal",
+        bot_author_name="Majordome Bot",
+        bot_author_email="bot@majordome.internal",
     )
     git_engine = GitEngine(driver=driver, settings=git_settings)
 
@@ -163,7 +163,7 @@ async def test_git_and_webhook_interoperability(
                 branch=f"agent/issue-{issue_number}-fix",
                 co_authors=[
                     CoAuthor(name="Alice Developer", email="alice@acme.com"),
-                    CoAuthor(name="RocketChat Bot", email="bot@rocketchat.internal"),
+                    CoAuthor(name="Majordome Bot", email="bot@majordome.internal"),
                 ],
                 signing_mode=SigningMode.GITHUB_APP,
             )
@@ -177,7 +177,7 @@ async def test_git_and_webhook_interoperability(
             )
             assert log_res.exit_code == 0
             assert "Co-authored-by: Alice Developer <alice@acme.com>" in log_res.stdout
-            assert "Co-authored-by: RocketChat Bot <bot@rocketchat.internal>" in log_res.stdout
+            assert "Co-authored-by: Majordome Bot <bot@majordome.internal>" in log_res.stdout
 
             # Open PR: a local bare repository stands in for GitHub's git endpoint, and the
             # REST call is answered by a stub - the engine must return GitHub's own URL.
@@ -254,7 +254,7 @@ async def test_git_and_webhook_interoperability(
                 {
                     "action": "created",
                     "comment": {
-                        "body": "@RocketChat please ensure unit tests are also included in test_calculator.py.",
+                        "body": "@Majordome please ensure unit tests are also included in test_calculator.py.",
                         "author_association": "MEMBER",
                     },
                     "issue": {

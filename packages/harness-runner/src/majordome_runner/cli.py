@@ -1,8 +1,8 @@
-"""``rocket-runner``: connect this machine to a Rocket Chat deployment as a harness runner.
+"""``majordome-runner``: connect this machine to a Majordome deployment as a harness runner.
 
-rocket-runner login claude          # stores the token from `claude setup-token`, locally
-rocket-runner connect --url https://rocket.example.com --token rcrun_...
-rocket-runner connect ... --native  # run jobs on this machine instead of a container
+majordome-runner login claude          # stores the token from `claude setup-token`, locally
+majordome-runner connect --url https://majordome.example.com --token rcrun_...
+majordome-runner connect ... --native  # run jobs on this machine instead of a container
 """
 
 from __future__ import annotations
@@ -14,10 +14,10 @@ import logging
 import os
 import sys
 
-from rocket_runner import __version__
-from rocket_runner.agent import Runner
-from rocket_runner.credentials import save, token_for
-from rocket_runner.hosts import (
+from majordome_runner import __version__
+from majordome_runner.agent import Runner
+from majordome_runner.credentials import save, token_for
+from majordome_runner.hosts import (
     DEFAULT_IMAGE,
     DEFAULT_TOOLS_IMAGE,
     ContainerHost,
@@ -37,14 +37,16 @@ def _login(kind: str) -> int:
         print("No token given.", file=sys.stderr)
         return 1
     save("claude", token)
-    print("Saved on this machine only (~/.rocket-runner/credentials.json, readable by you alone).")
+    print(
+        "Saved on this machine only (~/.majordome-runner/credentials.json, readable by you alone)."
+    )
     return 0
 
 
 def _connect(args: argparse.Namespace) -> int:
-    token = args.token or os.environ.get("ROCKET_RUNNER_TOKEN", "")
+    token = args.token or os.environ.get("MAJORDOME_RUNNER_TOKEN", "")
     if not token:
-        print("Give the runner token (--token or ROCKET_RUNNER_TOKEN).", file=sys.stderr)
+        print("Give the runner token (--token or MAJORDOME_RUNNER_TOKEN).", file=sys.stderr)
         return 1
     if args.native:
         print("Native mode: an agent's commands run on this machine with your permissions.")
@@ -60,7 +62,7 @@ def _connect(args: argparse.Namespace) -> int:
         host = ContainerHost(engine, args.image, args.tools_image)
     if token_for("claude") is None:
         print(
-            "No Claude token stored: Claude Code agents paying with your subscription will fail. Run `rocket-runner login claude`."
+            "No Claude token stored: Claude Code agents paying with your subscription will fail. Run `majordome-runner login claude`."
         )
     asyncio.run(Runner(args.url, token, host).run_forever())
     return 0
@@ -68,7 +70,7 @@ def _connect(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="rocket-runner",
+        prog="majordome-runner",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -79,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     login.add_argument("kind", choices=("claude", "codex"))
     connect = sub.add_parser("connect", help="run this member's harness jobs")
     connect.add_argument("--url", required=True, help="the deployment's address")
-    connect.add_argument("--token", default="", help="the runner token (or ROCKET_RUNNER_TOKEN)")
+    connect.add_argument("--token", default="", help="the runner token (or MAJORDOME_RUNNER_TOKEN)")
     connect.add_argument(
         "--native", action="store_true", help="run jobs on this machine, not in a container"
     )

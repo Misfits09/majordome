@@ -16,7 +16,7 @@ from sandbox_driver.docker_driver import DockerSandboxDriver
 
 from specifications.interfaces.sandbox import WorkspaceSpec
 
-IMAGE = "rocket-chat-sandbox:dev"
+IMAGE = "majordome-sandbox:dev"
 pytestmark = pytest.mark.skipif(
     not shutil.which("docker")
     or subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0,

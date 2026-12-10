@@ -21,7 +21,7 @@ def _full_policy() -> SlackOrgPolicy:
         auto_link_by_verified_email=True,
         allowed_tools=("file_read",),
         default_agent_persona="persona-x",
-        web_base_url="https://rocket.example.com",
+        web_base_url="https://majordome.example.com",
         live_progress=False,
         long_output_to_file=False,
         long_output_chars=900,

@@ -34,7 +34,7 @@ test.describe("The composer", () => {
     await composer(page).fill("half-written thought for the first conversation");
     // The draft is saved a moment after typing.
     await expect
-      .poll(() => page.evaluate((id) => localStorage.getItem(`rocket:draft:${id}`), first))
+      .poll(() => page.evaluate((id) => localStorage.getItem(`majordome:draft:${id}`), first))
       .toContain("half-written");
 
     await openFromList(page, second);

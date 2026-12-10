@@ -1,4 +1,4 @@
-# Multi-stage production Dockerfile for Rocket Chat Next.js Web Mission Control
+# Multi-stage production Dockerfile for Majordome Next.js Web Mission Control
 # Stage 1: Install dependencies and build Next.js application in standalone mode
 FROM node:22-alpine AS builder
 RUN apk add --no-cache libc6-compat

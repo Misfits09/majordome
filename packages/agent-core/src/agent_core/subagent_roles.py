@@ -1,5 +1,5 @@
 """The subagent roles a turn may delegate to: the built-in ones, the index the agent reads, and
-the roles a repository defines in ``.rocket/agents/*.md``.
+the roles a repository defines in ``.majordome/agents/*.md``.
 
 Every piece of this the model reads is bounded: the index rides in the cached system prompt of
 every step, and a repository's role files are text from the repository, like its AGENTS.md.
@@ -210,9 +210,9 @@ def with_role_enum(
     return ToolDefinition(definition.name, description, schema)
 
 
-# --- roles from the repository (``.rocket/agents/*.md``) ----------------------------------------
+# --- roles from the repository (``.majordome/agents/*.md``) ----------------------------------------
 
-REPOSITORY_ROLES_DIR = ".rocket/agents"
+REPOSITORY_ROLES_DIR = ".majordome/agents"
 MAX_REPOSITORY_ROLES = 12
 MAX_ROLE_DESCRIPTION_CHARS = 300
 _ROLE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -257,7 +257,7 @@ def _as_int(value: Any, default: int, ceiling: int) -> int:
 
 
 def parse_role_file(path: str, text: str) -> SubagentConfig | None:
-    """A role from one ``.rocket/agents/<id>.md`` file, or ``None`` when it is not one.
+    """A role from one ``.majordome/agents/<id>.md`` file, or ``None`` when it is not one.
 
     A repository's role is never more than an organization's could be: no sandbox of its own,
     no budget above the default, no right to ask the person or to delegate.
@@ -306,7 +306,7 @@ def parse_role_file(path: str, text: str) -> SubagentConfig | None:
 async def load_repository_roles(
     driver: SandboxDriverProtocol, session_id: str, folder: str
 ) -> dict[str, SubagentConfig]:
-    """The roles ``folder`` defines in ``.rocket/agents/*.md`` (best effort, at most a dozen)."""
+    """The roles ``folder`` defines in ``.majordome/agents/*.md`` (best effort, at most a dozen)."""
     directory = posixpath.join(folder, REPOSITORY_ROLES_DIR)
     listing = await driver.exec_command(
         session_id,

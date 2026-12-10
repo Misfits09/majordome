@@ -29,7 +29,7 @@ _PUSH_REFUSED = (
 
 
 # A tool that sees git fail can tell an expired capability from a missing branch by this header.
-_ERROR_HEADER_EXPIRED = {"X-Rocket-Git-Error": "capability_expired"}
+_ERROR_HEADER_EXPIRED = {"X-Majordome-Git-Error": "capability_expired"}
 
 
 def _gateway(request: Request) -> GitGateway:

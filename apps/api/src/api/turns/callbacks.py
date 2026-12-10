@@ -895,7 +895,7 @@ async def build_turn_callbacks(
             agent_team_id=binding.policy.attribution.team_id,
         )
         if skill is None:
-            # A skill of a repository the session cloned (``.rocket/skills``), read now.
+            # A skill of a repository the session cloned (``.majordome/skills``), read now.
             record = await store.get_session(ctx.session_id, include_history=False)
             if text := await repository_skills.read_skill(driver, record, skill_name):
                 return SkillInstructions(skill_name, text)

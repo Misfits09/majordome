@@ -10,7 +10,7 @@ test.describe("Agent Cockpit E2E Verification", () => {
 
   test("renders telemetry header and avionics branding", async ({ page }) => {
     await expect(page).toHaveURL(/\/chat\/.+/, { timeout: 15000 });
-    await expect(page.locator("aside, header, main").getByText("Rocket Chat").first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("aside, header, main").getByText("Majordome").first()).toBeVisible({ timeout: 10000 });
     await expect(page.getByText(/Ready|Executing/i).first()).toBeVisible({ timeout: 10000 });
   });
 
@@ -104,7 +104,7 @@ test.describe("Agent Cockpit E2E Verification", () => {
 
   test("renders login cockpit with enterprise portal and identity form", async ({ page }) => {
     await page.goto("/login");
-    await expect(page.getByRole("heading", { name: "Rocket Chat Cockpit" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Majordome Cockpit" })).toBeVisible();
     await expect(page.getByPlaceholder("e.g. jdoe")).toBeVisible();
     await expect(page.getByRole("button", { name: /Enter Flight Deck/i })).toBeVisible();
   });

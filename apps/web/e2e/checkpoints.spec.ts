@@ -27,8 +27,8 @@ test("lists checkpoints and rewinds after a confirmation", async ({ page, reques
       body: JSON.stringify({
         available: true,
         checkpoints: [
-          { name: "rocket-checkpoint-2-turn", sha: "bbb2222", created_at: 1_700_000_200 },
-          { name: "rocket-checkpoint-1", sha: "aaa1111", created_at: 1_700_000_100 },
+          { name: "majordome-checkpoint-2-turn", sha: "bbb2222", created_at: 1_700_000_200 },
+          { name: "majordome-checkpoint-1", sha: "aaa1111", created_at: 1_700_000_100 },
         ],
       }),
     }),
@@ -45,5 +45,5 @@ test("lists checkpoints and rewinds after a confirmation", async ({ page, reques
   await page.getByTestId("checkpoint-confirm").click();
 
   await expect(page.getByText("Workspace restored.")).toBeVisible();
-  expect(rewinds).toEqual([{ reference: "rocket-checkpoint-1", mode: "files" }]);
+  expect(rewinds).toEqual([{ reference: "majordome-checkpoint-1", mode: "files" }]);
 });

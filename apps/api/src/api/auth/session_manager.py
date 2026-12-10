@@ -15,8 +15,8 @@ from .context import RequestContext
 
 logger = logging.getLogger(__name__)
 
-SESSION_COOKIE_NAME = "rocket_session"
-DEFAULT_SESSION_SECRET = "rocket-chat-development-session-secret-key-32-chars-min"
+SESSION_COOKIE_NAME = "majordome_session"
+DEFAULT_SESSION_SECRET = "majordome-development-session-secret-key-32-chars-min"
 SESSION_DURATION_SECONDS = 30 * 24 * 60 * 60  # 30 days
 
 
@@ -110,7 +110,7 @@ def extract_session_context(request: HTTPConnection) -> RequestContext | None:
         if ctx:
             return ctx
 
-    # 2. Check unified rocket_session cookie
+    # 2. Check unified majordome_session cookie
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
     if cookie_token:
         ctx = verify_session_token(cookie_token)

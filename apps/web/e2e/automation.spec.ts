@@ -24,7 +24,7 @@ test.describe("Automation: outbound webhooks", () => {
         await route.continue();
       }
     });
-    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/rocket");
+    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/majordome");
     await panel.getByTestId("webhook-add").click();
     await expect(panel.getByRole("alert")).toContainText("https://");
   });
@@ -36,7 +36,7 @@ test.describe("Automation: outbound webhooks", () => {
           status: 201,
           json: {
             id: "owh_1",
-            url: "https://hooks.example.com/rocket",
+            url: "https://hooks.example.com/majordome",
             events: ["turn.completed"],
             description: "",
             enabled: true,
@@ -50,7 +50,7 @@ test.describe("Automation: outbound webhooks", () => {
     });
     await page.goto("/settings/org/automation");
     const panel = page.getByTestId("webhooks-panel");
-    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/rocket");
+    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/majordome");
     await panel.getByTestId("webhook-add").click();
     await expect(panel.getByTestId("webhook-secret")).toContainText("whsec_E2E_SHOWN_ONCE");
   });

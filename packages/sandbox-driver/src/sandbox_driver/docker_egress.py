@@ -24,13 +24,13 @@ from specifications.interfaces.sandbox import WorkspaceSpec
 
 logger = logging.getLogger(__name__)
 
-INTERNAL_NETWORK = "rocket-sandbox-egress"
+INTERNAL_NETWORK = "majordome-sandbox-egress"
 PROXY_PORT = 3128
 # Lets sandboxes and their proxy reach services published on the Docker host (the API's git
 # gateway) by the same name on Docker Desktop and on Linux engines.
 HOST_GATEWAY = {"host.docker.internal": "host-gateway"}
-POLICY_LABEL = "rocket.egress.policy"
-PROXY_LABEL = "rocket.egress.proxy"
+POLICY_LABEL = "majordome.egress.policy"
+PROXY_LABEL = "majordome.egress.proxy"
 DEFAULT_PROXY_IMAGE = "python:3.12-slim"
 PROXY_READY_TIMEOUT_SECONDS = 15.0
 
@@ -57,7 +57,7 @@ def policy_id(spec: WorkspaceSpec) -> str:
 
 
 def proxy_name(policy: str) -> str:
-    return f"rocket-egress-{policy}"
+    return f"majordome-egress-{policy}"
 
 
 def proxy_environment(name: str) -> dict[str, str]:
@@ -85,7 +85,7 @@ def ensure_egress(client: docker.DockerClient, spec: WorkspaceSpec) -> EgressSet
                 INTERNAL_NETWORK,
                 driver="bridge",
                 internal=True,
-                labels={"rocket.managed": "true"},
+                labels={"majordome.managed": "true"},
             )
         except docker.errors.APIError as err:
             if getattr(err.response, "status_code", None) != 409:
@@ -97,7 +97,7 @@ def ensure_egress(client: docker.DockerClient, spec: WorkspaceSpec) -> EgressSet
         if proxy.status != "running":
             proxy.start()
     except docker.errors.NotFound:
-        image = os.getenv("ROCKET_EGRESS_PROXY_IMAGE", DEFAULT_PROXY_IMAGE)
+        image = os.getenv("MAJORDOME_EGRESS_PROXY_IMAGE", DEFAULT_PROXY_IMAGE)
         try:
             client.images.get(image)
         except docker.errors.ImageNotFound:
@@ -115,7 +115,7 @@ def ensure_egress(client: docker.DockerClient, spec: WorkspaceSpec) -> EgressSet
                     "PORT": str(PROXY_PORT),
                 },
                 extra_hosts=HOST_GATEWAY,
-                labels={"rocket.managed": "true", PROXY_LABEL: policy},
+                labels={"majordome.managed": "true", PROXY_LABEL: policy},
                 cap_drop=["ALL"],
                 security_opt=["no-new-privileges:true"],
                 read_only=True,

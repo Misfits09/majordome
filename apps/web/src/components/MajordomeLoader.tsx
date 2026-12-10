@@ -1,5 +1,5 @@
 import React from "react";
-import { RocketChatIcon } from "./RocketChatLogo";
+import { MajordomeIcon } from "./MajordomeLogo";
 import { cn } from "./ui/cn";
 
 /**
@@ -17,13 +17,13 @@ const PARTICLES: ReadonlyArray<{ d: string; s: string; delay: string; size: stri
   { d: "28px", s: "-1.5px", delay: "0.98s", size: "h-[3px] w-[3px]" },
 ];
 
-export interface RocketLoaderProps {
+export interface MajordomeLoaderProps {
   size?: "sm" | "md" | "lg" | "hero";
   className?: string;
 }
 
 /** The bare ship in active propulsion with glowing jet flare and energetic exhaust trail. */
-export const RocketLoader: React.FC<RocketLoaderProps> = ({ size = "md", className }) => {
+export const MajordomeLoader: React.FC<MajordomeLoaderProps> = ({ size = "md", className }) => {
   const scaleClass =
     size === "sm"
       ? "scale-75"
@@ -35,7 +35,7 @@ export const RocketLoader: React.FC<RocketLoaderProps> = ({ size = "md", classNa
 
   return (
     <div
-      data-testid="rocket-loader"
+      data-testid="majordome-loader"
       aria-hidden="true"
       className={cn(
         "relative h-6 w-6 flex-shrink-0 [transform-origin:center]",
@@ -64,7 +64,7 @@ export const RocketLoader: React.FC<RocketLoaderProps> = ({ size = "md", classNa
       </span>
 
       {/* The bare ship floating with micro-thrust vibration */}
-      <RocketChatIcon bare className="relative z-10 h-6 w-6 motion-safe:animate-rocket-flight" />
+      <MajordomeIcon bare className="relative z-10 h-6 w-6 motion-safe:animate-rocket-flight" />
     </div>
   );
 };

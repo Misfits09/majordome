@@ -89,13 +89,13 @@ class ToolDispatcher:
         self._file_locks: dict[tuple[str, str], list[Any]] = {}
         # Per session: how many of one session's calls run at once.
         self.max_concurrency = max_concurrency or _env_positive_int(
-            "ROCKET_TOOL_MAX_CONCURRENCY", _DEFAULT_MAX_CONCURRENCY
+            "MAJORDOME_TOOL_MAX_CONCURRENCY", _DEFAULT_MAX_CONCURRENCY
         )
         self.process_concurrency = process_concurrency or _env_positive_int(
-            "ROCKET_TOOL_PROCESS_CONCURRENCY", _DEFAULT_PROCESS_CONCURRENCY
+            "MAJORDOME_TOOL_PROCESS_CONCURRENCY", _DEFAULT_PROCESS_CONCURRENCY
         )
         self.tool_timeout_seconds = tool_timeout_seconds or _env_positive_int(
-            "ROCKET_TOOL_TIMEOUT_SECONDS", _DEFAULT_TOOL_TIMEOUT_SECONDS
+            "MAJORDOME_TOOL_TIMEOUT_SECONDS", _DEFAULT_TOOL_TIMEOUT_SECONDS
         )
         self._process_limit = asyncio.Semaphore(self.process_concurrency)
         # session_id -> [semaphore, users]; dropped when no call of the session holds or awaits it.
@@ -242,7 +242,8 @@ class ToolDispatcher:
         live_token = current_live_output.set(live)
         call_token = current_tool_call_id.set(call_id)
         with _tracer.start_as_current_span(
-            "agent.tool", attributes={"rocket.tool": tool_name, "rocket.session_id": session_id}
+            "agent.tool",
+            attributes={"majordome.tool": tool_name, "majordome.session_id": session_id},
         ) as span:
             try:
                 if argument_error is not None:
@@ -265,7 +266,7 @@ class ToolDispatcher:
                 status = "error"
                 span.record_exception(err)
                 span.set_status(Status(StatusCode.ERROR, str(err)))
-            span.set_attribute("rocket.tool_status", status)
+            span.set_attribute("majordome.tool_status", status)
             current_tool_call_id.reset(call_token)
             current_live_output.reset(live_token)
             live.close()

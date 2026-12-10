@@ -52,8 +52,8 @@ def _admitted(**overrides: Any) -> _Admitted:
 
     base = _Admitted(
         prompt="p", title_text="fix it", team_scope="T1", is_dm=False, session_user_id="slack:T1",
-        session_org_id="thread_org", rocket_user_id="grace", org_policy=SlackOrgPolicy(),
-        workspace_org="thread_org", rocket_org_id="thread_org", linked=True,
+        session_org_id="thread_org", majordome_user_id="grace", org_policy=SlackOrgPolicy(),
+        workspace_org="thread_org", majordome_org_id="thread_org", linked=True,
     )  # fmt: skip
     return replace(base, **overrides)
 
@@ -63,7 +63,7 @@ def test_a_linked_member_who_writes_in_a_public_thread_becomes_a_collaborator() 
     assert record.metadata["link_access"] is True and not record.is_shared
     assert record.collaborators == ["grace"]
     assert _participants(_admitted(linked=False)) == []
-    assert _participants(_admitted(rocket_org_id="other")) == []
+    assert _participants(_admitted(majordome_org_id="other")) == []
     dm = _new_session_record("s", _admitted(is_dm=True, session_user_id="grace"), "D1", "1.0", "U1")
     assert dm.metadata["link_access"] is False and dm.collaborators == []
 

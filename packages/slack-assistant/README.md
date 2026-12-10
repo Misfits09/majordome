@@ -1,10 +1,10 @@
 # `slack-assistant`
 
-Native Slack Assistant Integration for Rocket Chat using Socket Mode.
+Native Slack Assistant Integration for Majordome using Socket Mode.
 
 ## Overview
 
-This package implements the Slack Assistant integration for the Rocket Chat platform. It establishes an outbound WebSocket connection via Slack's 100% Socket Mode (`AsyncSocketModeHandler`), interacts with the official Slack Assistant API, and streams real-time agent status updates and Block Kit interactive diffs.
+This package implements the Slack Assistant integration for the Majordome platform. It establishes an outbound WebSocket connection via Slack's 100% Socket Mode (`AsyncSocketModeHandler`), interacts with the official Slack Assistant API, and streams real-time agent status updates and Block Kit interactive diffs.
 
 ### Key Features
 1. **100% Socket Mode:** No public webhook ingress or static IP required. Connects via persistent outbound WebSocket (`xapp-...` + `xoxb-...`).

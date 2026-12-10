@@ -7,7 +7,7 @@ engine, its events, human gates, Slack and missions reach the harness through
 agent's MCP servers reach the CLI through one MCP server (``HARNESS_MCP_SERVER``) tunnelled to
 the turn's tool registry, so gates, guidance and redaction apply as they do for the native loop.
 
-The CLI runs under a small supervisor (``rocket-harness``) that multiplexes three streams on one
+The CLI runs under a small supervisor (``majordome-harness``) that multiplexes three streams on one
 stdio channel: the CLI's own protocol, the MCP tunnel and control frames. A credential reaches
 the CLI on a file descriptor (Claude Code) or over its stdin (Codex), never in an environment
 variable, so the commands the agent runs cannot read it.
@@ -43,19 +43,19 @@ HARNESS_TITLES: Mapping[str, str] = {"claude_code": "Claude Code", "codex": "Cod
 HARNESS_TERMS_VERSION = "2026-12-01"
 
 # Where the tools image is mounted read-only in a sandbox, and the supervisor inside it.
-HARNESS_TOOLS_DIR = "/opt/rocket-harness"
-HARNESS_SUPERVISOR = f"{HARNESS_TOOLS_DIR}/bin/rocket-harness"
-# The harness's own state (sessions, settings, skills) on the session volume. ``.rocket/`` is
+HARNESS_TOOLS_DIR = "/opt/majordome-harness"
+HARNESS_SUPERVISOR = f"{HARNESS_TOOLS_DIR}/bin/majordome-harness"
+# The harness's own state (sessions, settings, skills) on the session volume. ``.majordome/`` is
 # git-ignored globally, so no repository ever sees it. Never holds a secret.
-HARNESS_HOME_DIR = "/workspace/.rocket/harness"
+HARNESS_HOME_DIR = "/workspace/.majordome/harness"
 
 # The one MCP server the CLI is given, and the tool it calls for every permission decision.
-HARNESS_MCP_SERVER = "rocket"
+HARNESS_MCP_SERVER = "majordome"
 HARNESS_APPROVAL_TOOL = "approve"
 HARNESS_APPROVAL_TOOL_FULL = f"mcp__{HARNESS_MCP_SERVER}__{HARNESS_APPROVAL_TOOL}"
 
 # Platform tools the bridge offers the CLI: only what a CLI lacks. Its own file, shell, search
-# and web tools stay; Rocket's would duplicate them.
+# and web tools stay; Majordome's would duplicate them.
 HARNESS_PLATFORM_TOOLS: tuple[str, ...] = (
     "remember",
     "recall",

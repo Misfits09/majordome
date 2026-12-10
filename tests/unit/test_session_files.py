@@ -24,7 +24,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("given", "expected"),
     [
-        ("/workspace/.rocket/outputs/1_a.txt", ".rocket/outputs/1_a.txt"),
+        ("/workspace/.majordome/outputs/1_a.txt", ".majordome/outputs/1_a.txt"),
         ("workspace/notes/plan.md", "notes/plan.md"),
         ("./notes//plan.md", "notes/plan.md"),
         ("notes/plan.md", "notes/plan.md"),
@@ -91,10 +91,10 @@ async def test_an_offloaded_output_goes_to_the_session_store_and_starts_no_sandb
         output, "s_store", "call_1", threshold=500, driver=driver, session_files=files
     )
 
-    kept = await files.get("/workspace/.rocket/outputs/1_call_1.txt")
+    kept = await files.get("/workspace/.majordome/outputs/1_call_1.txt")
     assert kept is not None and kept.content == output
-    assert "Full output saved to /workspace/.rocket/outputs/1_call_1.txt" in excerpt
-    assert get_cached_offload("s_store", ".rocket/outputs/1_call_1.txt") is None
+    assert "Full output saved to /workspace/.majordome/outputs/1_call_1.txt" in excerpt
+    assert get_cached_offload("s_store", ".majordome/outputs/1_call_1.txt") is None
     assert await driver.get_status("s_store") == SandboxStatus.NON_EXISTENT
 
 
@@ -104,7 +104,7 @@ async def test_file_read_reads_a_stored_output_without_a_sandbox() -> None:
 
     store = InMemorySessionFileStore()
     files = BoundSessionFiles(store, "s_read", "org")
-    await files.put(".rocket/outputs/2_c.txt", "\n".join(f"item {i}" for i in range(300)))
+    await files.put(".majordome/outputs/2_c.txt", "\n".join(f"item {i}" for i in range(300)))
     registry = ToolRegistry(driver=None, session_id="s_read")
     register(registry)
     ctx = ExecutionContext(
@@ -117,7 +117,7 @@ async def test_file_read_reads_a_stored_output_without_a_sandbox() -> None:
     try:
         content = await registry.call_tool(
             "file_read",
-            {"path": "/workspace/.rocket/outputs/2_c.txt", "start_line": 10, "end_line": 12},
+            {"path": "/workspace/.majordome/outputs/2_c.txt", "start_line": 10, "end_line": 12},
         )
     finally:
         current_execution_ctx.reset(token)
@@ -128,7 +128,7 @@ async def test_file_read_reads_a_stored_output_without_a_sandbox() -> None:
 
 async def test_a_sandbox_that_starts_later_receives_the_session_files() -> None:
     store = InMemorySessionFileStore()
-    await store.put("s_late", "org", ".rocket/outputs/1_q.txt", "rows")
+    await store.put("s_late", "org", ".majordome/outputs/1_q.txt", "rows")
     await store.put("s_late", "org", "notes/plan.md", "# plan", kind="scratch")
     driver = FakeSandboxDriver()
     await driver.start_sandbox("s_late")
@@ -136,8 +136,8 @@ async def test_a_sandbox_that_starts_later_receives_the_session_files() -> None:
 
     written = await materialise_session_files(store, driver, "s_late", "org")
 
-    assert written == [".rocket/outputs/1_q.txt"]
-    assert await driver.read_file("s_late", ".rocket/outputs/1_q.txt") == "rows"
+    assert written == [".majordome/outputs/1_q.txt"]
+    assert await driver.read_file("s_late", ".majordome/outputs/1_q.txt") == "rows"
     assert await driver.read_file("s_late", "notes/plan.md") == "# newer in the sandbox"
 
 

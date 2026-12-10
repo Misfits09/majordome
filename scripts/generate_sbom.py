@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic CycloneDX SBOM generator for Rocket Chat.
+"""Deterministic CycloneDX SBOM generator for Majordome.
 
 Produces a CycloneDX 1.5 JSON document from the repository's lockfiles so an
 SBOM artifact can be generated **without** an external scanner (``syft``/
@@ -17,7 +17,7 @@ what makes the dry run in the delivery reproducible.
 
 Usage::
 
-    python3 scripts/generate_sbom.py --output sbom/rocket-chat-source.cdx.json
+    python3 scripts/generate_sbom.py --output sbom/majordome-source.cdx.json
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ PACKAGE_JSON = REPO_ROOT / "package.json"
 DOCKERFILES = sorted((REPO_ROOT / "deploy" / "docker").glob("Dockerfile.*"))
 
 # A fixed UUID namespace keeps the serialNumber stable across runs.
-SBOM_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "rocket-chat/sbom")
+SBOM_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "majordome/sbom")
 PNPM_PACKAGE_LINE = re.compile(r"^  (.+):$")
 FROM_LINE = re.compile(r"^FROM\s+(\S+)(?:\s+AS\s+\S+)?\s*$", re.IGNORECASE)
 
@@ -67,12 +67,12 @@ def _python_components() -> list[dict[str, Any]]:
             "name": name,
             "version": version,
             "purl": purl,
-            "properties": [{"name": "rocket:ecosystem", "value": "python"}],
+            "properties": [{"name": "majordome:ecosystem", "value": "python"}],
         }
         source = package.get("source", {})
         if isinstance(source, dict) and "editable" in source:
             component["properties"].append(
-                {"name": "rocket:first_party", "value": str(source["editable"])}
+                {"name": "majordome:first_party", "value": str(source["editable"])}
             )
         components.append(component)
     return components
@@ -126,7 +126,7 @@ def _npm_components() -> list[dict[str, Any]]:
                 "name": name,
                 "version": version,
                 "purl": purl,
-                "properties": [{"name": "rocket:ecosystem", "value": "npm"}],
+                "properties": [{"name": "majordome:ecosystem", "value": "npm"}],
             }
         )
     return components
@@ -159,7 +159,7 @@ def _image_components() -> list[dict[str, Any]]:
                     "version": tag,
                     "purl": purl,
                     "properties": [
-                        {"name": "rocket:source", "value": dockerfile.name},
+                        {"name": "majordome:source", "value": dockerfile.name},
                     ],
                 }
             )
@@ -176,15 +176,15 @@ def build_sbom(timestamp: str | None) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "component": {
             "type": "application",
-            "name": "rocket-chat",
+            "name": "majordome",
             "version": version,
-            "purl": f"pkg:generic/rocket-chat@{version}",
+            "purl": f"pkg:generic/majordome@{version}",
         },
         "tools": {
             "components": [
                 {
                     "type": "application",
-                    "name": "rocket-chat-sbom-generator",
+                    "name": "majordome-sbom-generator",
                     "version": "1.0.0",
                 }
             ]
@@ -237,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
             (
                 prop["value"]
                 for prop in component["properties"]
-                if prop["name"] == "rocket:ecosystem"
+                if prop["name"] == "majordome:ecosystem"
             ),
             "container",
         )

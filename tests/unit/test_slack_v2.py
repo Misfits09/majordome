@@ -91,10 +91,10 @@ def _admitted(**overrides: Any) -> _Admitted:
         is_dm=False,
         session_user_id="guest",
         session_org_id="org",
-        rocket_user_id="member",
+        majordome_user_id="member",
         org_policy=SlackOrgPolicy(),
         workspace_org="org",
-        rocket_org_id="org",
+        majordome_org_id="org",
         linked=True,
     )
     return replace(base, **overrides)
@@ -302,7 +302,7 @@ async def test_a_linked_member_publishes_in_a_shared_thread_after_approving() ->
     "overrides",
     [
         {"linked": False},
-        {"rocket_org_id": "another_org"},
+        {"majordome_org_id": "another_org"},
         {"org_policy": SlackOrgPolicy(restrict_linked_members=True)},
     ],
 )
@@ -421,7 +421,7 @@ def test_each_actions_block_of_a_question_has_its_own_block_id() -> None:
     ]
     assert len(ids) == len(set(ids)) == 2
     assert {session_of_block(i) for i in ids} == {"s_9"}
-    assert session_block_id("s_9") == "rocket-session:s_9"
+    assert session_block_id("s_9") == "majordome-session:s_9"
 
 
 async def test_a_clicked_approval_becomes_its_decision() -> None:
@@ -529,12 +529,12 @@ def test_the_summary_card_says_how_the_turn_ended() -> None:
             cost_usd=0.42,
             wait_notice=wait_notice("ci_status", "acme/api#7"),
         ),
-        link_url="https://rocket/chat/s",
+        link_url="https://majordome/chat/s",
         retry_value=None,
     )
     text = str(blocks)
     assert "Waiting for CI on acme/api#7" in text
-    assert "2m 05s" in text and "$0.42" in text and "Open in Rocket Chat" in text
+    assert "2m 05s" in text and "$0.42" in text and "Open in Majordome" in text
     assert RETRY_ACTION_ID not in text
 
 

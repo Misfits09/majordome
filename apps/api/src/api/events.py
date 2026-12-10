@@ -28,7 +28,7 @@ def _payload_validators() -> dict[object, TypeAdapter[object]]:
     return adapters
 
 
-# Contract violations seen while ``ROCKET_VALIDATE_EVENTS`` is on. They are recorded rather than
+# Contract violations seen while ``MAJORDOME_VALIDATE_EVENTS`` is on. They are recorded rather than
 # raised: a publisher failing inside a background turn would hang the test instead of
 # failing it, so the test harness asserts this list is empty after every test.
 CONTRACT_VIOLATIONS: list[str] = []
@@ -57,7 +57,7 @@ class AsyncIOEventBus(EventBusProtocol):
         self._lock = asyncio.Lock()
         # Off in production (it costs a validation per event); the test suite turns it on so
         # every published payload is checked against its contract.
-        self._validators = _payload_validators() if os.getenv("ROCKET_VALIDATE_EVENTS") else None
+        self._validators = _payload_validators() if os.getenv("MAJORDOME_VALIDATE_EVENTS") else None
 
     async def publish(self, event: SessionEvent) -> None:
         """Publish a session event to all connected subscriber queues.

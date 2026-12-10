@@ -44,7 +44,7 @@ async def test_the_members_identity_becomes_the_git_author() -> None:
     await _prefs(org, full_name="Alice Doe")
     prefs = await effective_settings(None, org, "user_preferences", "u1")
     named = await resolve_session_git_credentials("u1", org, None, None, prefs)
-    assert (named.author_name, named.author_email) == ("Alice Doe", "u1@rocket-chat.internal")
+    assert (named.author_name, named.author_email) == ("Alice Doe", "u1@majordome.internal")
 
     await _prefs(org, full_name="Alice Doe", git_author_name="Ali", git_author_email="ali@x.io")
     explicit = (await _plan(org)).policy.git

@@ -16,12 +16,12 @@ from specifications.interfaces.sandbox import SESSION_ENV_LAYERS
 
 # Persistent language caches residing on the workspace volume (Item C4).
 DEFAULT_SANDBOX_CACHE_ENV: dict[str, str] = {
-    "GOMODCACHE": "/workspace/.rocket/cache/go/pkg/mod",
-    "GOCACHE": "/workspace/.rocket/cache/go/build",
-    "UV_CACHE_DIR": "/workspace/.rocket/cache/uv",
-    "PIP_CACHE_DIR": "/workspace/.rocket/cache/pip",
-    "PNPM_HOME": "/workspace/.rocket/cache/pnpm",
-    "CARGO_HOME": "/workspace/.rocket/cache/cargo",
+    "GOMODCACHE": "/workspace/.majordome/cache/go/pkg/mod",
+    "GOCACHE": "/workspace/.majordome/cache/go/build",
+    "UV_CACHE_DIR": "/workspace/.majordome/cache/uv",
+    "PIP_CACHE_DIR": "/workspace/.majordome/cache/pip",
+    "PNPM_HOME": "/workspace/.majordome/cache/pnpm",
+    "CARGO_HOME": "/workspace/.majordome/cache/cargo",
 }
 
 

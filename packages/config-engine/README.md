@@ -1,6 +1,6 @@
 # `config-engine`
 
-Settings registry, policy resolver and credential cipher for the Rocket Chat platform.
+Settings registry, policy resolver and credential cipher for the Majordome platform.
 
 ## Overview
 - **Typed settings registry (`registry.py`):** every setting declares its kind, default, **policy** (`instance`: the operator, through the environment variables named by `env`; `org`: administrators; `org_default`: an organization default members, sessions and presets may change unless it is locked; `member`: each member), an optional `ceiling` (lower levels may only lower a number), bounds, the file that consumes it, and optionally a `label` and `deprecated` flag. `validate` rejects unknown keys, keys the writer may not set and malformed values; `validate_locked_keys` accepts only `org_default` keys.

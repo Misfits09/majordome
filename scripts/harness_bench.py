@@ -2,7 +2,7 @@
 """Measure how the agent harness performs on real tasks, through a running instance's API.
 
 The deterministic golden suite proves the harness behaves; it cannot say whether a real model
-finishes a real task quickly and cheaply. This tool does, against any running Rocket Chat
+finishes a real task quickly and cheaply. This tool does, against any running Majordome
 (the evaluation Compose stack, or your own instance), using only its public REST API:
 
 ``bench``   runs each task of ``tests/harness/live/tasks.json`` in a new session, waits until the
@@ -33,9 +33,9 @@ Both spend provider credit. Authenticate with a personal API token (Settings, AP
 
 Usage::
 
-    uv run python scripts/harness_bench.py bench --api https://rocket.example --token $TOKEN \\
+    uv run python scripts/harness_bench.py bench --api https://majordome.example --token $TOKEN \\
         --agent persona-123 --report live-report.json [--baseline tests/harness/live/baseline.json]
-    uv run python scripts/harness_bench.py replay --api https://rocket.example --token $TOKEN \\
+    uv run python scripts/harness_bench.py replay --api https://majordome.example --token $TOKEN \\
         --session session_3116245f7a
     uv run python scripts/harness_bench.py ab --api ... --a-model claude-sonnet-5-5 \\
         --b-model claude-opus-5-5 --only go-uuid-must-parse-bytes

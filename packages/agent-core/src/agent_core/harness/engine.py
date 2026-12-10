@@ -51,7 +51,7 @@ READY_TIMEOUT_SECONDS = 60.0
 # After the CLI ends a turn, its answers to our control requests (context usage) may follow.
 SETTLE_SECONDS = 2.0
 INTERRUPT_GRACE_SECONDS = 10.0
-SOCKET_DIR = "/tmp/rocket-harness"
+SOCKET_DIR = "/tmp/majordome-harness"
 # Platform tools that act on the session's cloud sandbox: off when the CLI runs on a runner.
 SANDBOX_BOUND_TOOLS = frozenset(
     {
@@ -68,7 +68,7 @@ SANDBOX_BOUND_TOOLS = frozenset(
 )
 RUNNER_NOTE = (
     "You run on the person's own machine (their runner), not in a cloud sandbox: clone and "
-    "publish with git as usual there; the rocket clone_repository, git_push and git_open_pr "
+    "publish with git as usual there; the majordome clone_repository, git_push and git_open_pr "
     "tools are not available."
 )
 
@@ -564,7 +564,7 @@ class _Run:
         adapter = adapter_type(launch, self)
         adapter.permission_mode = self.ctx.policy.permission_mode
         socket = f"{SOCKET_DIR}/{uuid.uuid4().hex[:12]}.sock"
-        supervisor = f"{launch.tools_dir}/bin/rocket-harness"
+        supervisor = f"{launch.tools_dir}/bin/majordome-harness"
         mcp_command = [supervisor, "mcp", "--socket", socket]
         files = [
             *adapter.config_files(mcp_command),

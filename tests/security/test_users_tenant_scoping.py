@@ -144,7 +144,7 @@ def client() -> Iterator[TestClient]:
 
 def _cookie(user_id: str, org_id: str) -> dict[str, str]:
     return {
-        "rocket_session": create_session_token(user_id=user_id, org_id=org_id, roles=["member"])
+        "majordome_session": create_session_token(user_id=user_id, org_id=org_id, roles=["member"])
     }
 
 

@@ -58,7 +58,7 @@ function AcceptInvite() {
         {token && !joined && (
           <>
             <p className="text-sm text-neutral-600 dark:text-neutral-400">
-              You were invited to an organization on Rocket Chat. Accepting adds it to your organizations.
+              You were invited to an organization on Majordome. Accepting adds it to your organizations.
             </p>
             <button
               type="button"

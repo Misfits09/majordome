@@ -1,4 +1,4 @@
-"""Hierarchical Configuration & Policy Engine for Rocket Chat."""
+"""Hierarchical Configuration & Policy Engine for Majordome."""
 
 from .cascading import (
     CascadingSettingsResolver,

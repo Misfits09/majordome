@@ -50,7 +50,7 @@ export const RuntimeSection: React.FC<SectionProps> = ({ draft, patch, canEdit }
             onChange={() => patch({ harness: null })}
           />
           <span>
-            <strong>Rocket</strong>: the platform&apos;s own agent loop, on the models and keys of the Model section.
+            <strong>Majordome</strong>: the platform&apos;s own agent loop, on the models and keys of the Model section.
           </span>
         </label>
         {kinds.map((kind) => (

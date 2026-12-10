@@ -172,7 +172,7 @@ async def inspect_private_key(armored: str, passphrase: str = "") -> SigningKeyI
             "--local-user",
             fingerprint,
             "--clearsign",
-            stdin=b"rocket signing test\n",
+            stdin=b"majordome signing test\n",
             passphrase_file=pass_file,
         )
         if code != 0:
@@ -222,7 +222,7 @@ def _private_keyring(passphrase: str) -> tuple[str, str]:
     Under /tmp when there is one: GnuPG keeps unix sockets in its home, and a long temporary
     directory (macOS) exceeds the socket path limit.
     """
-    home = tempfile.mkdtemp(prefix="rocket-gpg-", dir="/tmp" if os.path.isdir("/tmp") else None)
+    home = tempfile.mkdtemp(prefix="majordome-gpg-", dir="/tmp" if os.path.isdir("/tmp") else None)
     os.chmod(home, 0o700)
     pass_file = os.path.join(home, "pass")
     descriptor = os.open(pass_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

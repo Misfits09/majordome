@@ -143,7 +143,7 @@ export function getDefaultWsBaseUrl(): string {
     }
 
     // In all deployed environments (Kubernetes, production, reverse proxy):
-    // Use the current origin host (e.g. wss://rocket-chat.int-tools.fifteen.eu)
+    // Use the current origin host (e.g. wss://majordome.int-tools.fifteen.eu)
     return `${protocol}//${window.location.host}`;
   }
   return "ws://127.0.0.1:8000";

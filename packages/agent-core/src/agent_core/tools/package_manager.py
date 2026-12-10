@@ -154,10 +154,12 @@ def parse_failure(output: str) -> str:
 
 
 def _probe_command() -> str:
-    checks = " ".join(f'[ -f {name} ] && echo "__ROCKET_FILE__:{name}";' for name in _PROBE_FILES)
+    checks = " ".join(
+        f'[ -f {name} ] && echo "__MAJORDOME_FILE__:{name}";' for name in _PROBE_FILES
+    )
     return (
-        f"{checks} echo '__ROCKET_PKGJSON__'; cat package.json 2>/dev/null || true; "
-        "echo '__ROCKET_PYPROJECT__'; cat pyproject.toml 2>/dev/null || true"
+        f"{checks} echo '__MAJORDOME_PKGJSON__'; cat package.json 2>/dev/null || true; "
+        "echo '__MAJORDOME_PYPROJECT__'; cat pyproject.toml 2>/dev/null || true"
     )
 
 
@@ -167,12 +169,12 @@ def _parse_probe(stdout: str) -> tuple[set[str], str, str]:
     pyproject: list[str] = []
     section: str | None = None
     for line in stdout.splitlines():
-        if line.startswith("__ROCKET_FILE__:"):
+        if line.startswith("__MAJORDOME_FILE__:"):
             present.add(line.split(":", 1)[1])
             section = None
-        elif line == "__ROCKET_PKGJSON__":
+        elif line == "__MAJORDOME_PKGJSON__":
             section = "package_json"
-        elif line == "__ROCKET_PYPROJECT__":
+        elif line == "__MAJORDOME_PYPROJECT__":
             section = "pyproject"
         elif section == "package_json":
             package_json.append(line)
@@ -189,7 +191,7 @@ def _build_command(
 ) -> str:
     guard = (
         f"if ! command -v {manager.binary} >/dev/null 2>&1; then "
-        f"echo 'ROCKET_PKG_ERROR: {manager.binary} is not installed in the sandbox'; "
+        f"echo 'MAJORDOME_PKG_ERROR: {manager.binary} is not installed in the sandbox'; "
         "exit 127; fi; "
     )
     if action == "install":

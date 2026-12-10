@@ -1,4 +1,4 @@
-"""Settling how Rocket Chat signs in to an MCP server: endpoints, resource and client.
+"""Settling how Majordome signs in to an MCP server: endpoints, resource and client.
 
 With a server that describes itself (RFC 9728/8414) nothing is configured on either side: the
 endpoints are discovered and the client is registered (RFC 7591) or named by our metadata URL.
@@ -15,7 +15,7 @@ from config_engine.crypto import CredentialCipher
 from api.services.mcp_discovery import DiscoveryError, discover, establish_client
 
 CLIENT_METADATA_PATH = "/v1/mcp/oauth/client-metadata.json"
-CLIENT_NAME = "Rocket Chat"
+CLIENT_NAME = "Majordome"
 # A client someone created on the provider and entered by hand: never replaced.
 MANUAL_CLIENT = "manual"
 

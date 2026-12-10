@@ -39,7 +39,7 @@ TABLES_WITHOUT_RLS = {
 @pytest.fixture
 async def migrated_db() -> AsyncIterator[DatabaseSessionManager]:
     """A scratch database built only by ``alembic upgrade head``."""
-    name = f"rocket_mig_{uuid.uuid4().hex[:8]}"
+    name = f"majordome_mig_{uuid.uuid4().hex[:8]}"
     base = make_url(ADMIN_URL)
     server = DatabaseSessionManager(base.set(database="postgres").render_as_string(False))
     assert server.engine is not None
@@ -127,7 +127,7 @@ async def test_the_startup_check_accepts_head_and_rejects_anything_else(
 
 @pytest.mark.asyncio
 async def test_an_unmigrated_database_is_reported_as_such() -> None:
-    name = f"rocket_empty_{uuid.uuid4().hex[:8]}"
+    name = f"majordome_empty_{uuid.uuid4().hex[:8]}"
     base = make_url(ADMIN_URL)
     server = DatabaseSessionManager(base.set(database="postgres").render_as_string(False))
     assert server.engine is not None

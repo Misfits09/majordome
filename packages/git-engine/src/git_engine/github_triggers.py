@@ -16,7 +16,7 @@ from typing import Any
 from specifications.interfaces.automation import TriggerEvent
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-AGENT_MENTIONS = ("@rocketchat", "@bot", "/agent", "/fix", "/review")
+AGENT_MENTIONS = ("@majordome", "@bot", "/agent", "/fix", "/review")
 _PULL_REQUEST_ACTIONS = ("opened", "reopened", "synchronize", "labeled", "ready_for_review")
 
 

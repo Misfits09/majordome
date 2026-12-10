@@ -42,8 +42,8 @@ def test_the_git_panel_overrides_each_part_on_its_own() -> None:
 def test_without_a_github_account_the_profile_name_and_a_placeholder_are_used() -> None:
     identity = commit_identity({"full_name": "Octavia Cat"}, None, "u1")
     assert (identity.name, identity.name_source) == ("Octavia Cat", "profile")
-    assert identity.email == "u1@rocket-chat.internal" and identity.email_source == "default"
-    assert commit_identity({}, None, "u1").name == "Rocket Developer"
+    assert identity.email == "u1@majordome.internal" and identity.email_source == "default"
+    assert commit_identity({}, None, "u1").name == "Majordome Developer"
 
 
 def _github(routes: dict[str, tuple[int, Any]], monkeypatch: pytest.MonkeyPatch) -> list[str]:

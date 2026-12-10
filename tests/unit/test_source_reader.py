@@ -136,7 +136,7 @@ async def test_the_writer_branches_commits_and_opens_a_pull_request(
         path="a/SKILL.md",
         content="new",
         expected_blob_id="b1",
-        branch="rocket/skill-a-123456",
+        branch="majordome/skill-a-123456",
         title="Update a",
         body="why",
     )
@@ -145,7 +145,7 @@ async def test_the_writer_branches_commits_and_opens_a_pull_request(
     put = next(r for r in seen if r.method == "PUT")
     payload = json.loads(put.content)
     assert base64.b64decode(payload["content"]) == b"new"
-    assert (payload["sha"], payload["branch"]) == ("b1", "rocket/skill-a-123456")
+    assert (payload["sha"], payload["branch"]) == ("b1", "majordome/skill-a-123456")
 
 
 async def test_the_writer_refuses_when_the_file_moved_since_the_last_read(

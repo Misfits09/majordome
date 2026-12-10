@@ -5,13 +5,13 @@ description: Agents that run their turns through the official Claude Code or Cod
 
 # Claude Code and Codex agents
 
-An agent's **runtime** decides what runs each of its turns. Most agents use Rocket's own loop. An agent whose runtime is **Claude Code** or **Codex** runs the vendor's official program instead, with the agent's prompt, skills, memories and MCP servers, and everything around the turn stays the same: the conversation streams in the cockpit and in Slack, steps and diffs appear as usual, approvals and questions come to you, and you can send a message while it works.
+An agent's **runtime** decides what runs each of its turns. Most agents use Majordome's own loop. An agent whose runtime is **Claude Code** or **Codex** runs the vendor's official program instead, with the agent's prompt, skills, memories and MCP servers, and everything around the turn stays the same: the conversation streams in the cockpit and in Slack, steps and diffs appear as usual, approvals and questions come to you, and you can send a message while it works.
 
 You recognise it by its mark (Claude Code's coral spark, Codex's prompt): on the session in the sidebar, in a banner above the conversation, in the header's agent pill, and next to the agent in the agent picker and the agent list. Hover the mark for which program runs it, where, and who pays. The header's agent pill also shows, on hover, how much of your plan's current windows is used.
 
 ### Your plan's usage
 
-Claude Code and Codex report what your plan has left while they work, so Rocket shows it as of your latest turn, never live:
+Claude Code and Codex report what your plan has left while they work, so Majordome shows it as of your latest turn, never live:
 
 * the **session header**: the agent's pill names the harness; hover it for each window, when it resets and how old the report is (live while a turn runs). Once a window passes 80%, the pill shows it (`5 hours 85%`);
 * the session's **usage** panel, under **Plan usage**;
@@ -33,14 +33,14 @@ The agent's **Runtime** settings choose one of:
 
 Connecting a subscription asks you to accept this notice:
 
-> Your subscription, your responsibility. Rocket runs the official Claude Code (or Codex) program with your own sign-in, only for requests you send yourself. You must make sure your use follows your plan's terms: consumer plans (Pro, Max, Plus) are for your own use, and work for a company may require a Team or Enterprise plan or an API key. Never share this connection. Anthropic or OpenAI may limit or suspend accounts that break their terms; Rocket cannot prevent or undo that. In a sandbox, Rocket hands the token to the program so that the commands it runs cannot read it, but the program still spends your plan on your behalf.
+> Your subscription, your responsibility. Majordome runs the official Claude Code (or Codex) program with your own sign-in, only for requests you send yourself. You must make sure your use follows your plan's terms: consumer plans (Pro, Max, Plus) are for your own use, and work for a company may require a Team or Enterprise plan or an API key. Never share this connection. Anthropic or OpenAI may limit or suspend accounts that break their terms; Majordome cannot prevent or undo that. In a sandbox, Majordome hands the token to the program so that the commands it runs cannot read it, but the program still spends your plan on your behalf.
 
 You are asked again whenever the notice changes.
 
 ## Connect your Claude subscription
 
 1. On your computer, run `claude setup-token` and sign in with your Claude account. It prints a long-lived token.
-2. In Rocket Chat, open **Settings → Subscriptions & runners**, paste the token, tick the notice and **Connect**.
+2. In Majordome, open **Settings → Subscriptions & runners**, paste the token, tick the notice and **Connect**.
 
 Only a fingerprint of the token is ever shown again. Disconnect it there at any time; connecting a new token replaces the old one. The card shows what your plan has left (the 5-hour and 7-day windows) and when that was last reported.
 
@@ -48,28 +48,28 @@ A subscription runs in a sandbox only where your deployment allows it, and only 
 
 ## Run on your own machine: runners
 
-A **runner** runs your Claude Code and Codex turns on your own computer or VM, with your own sign-in. It connects out to Rocket Chat; nothing reaches into your machine.
+A **runner** runs your Claude Code and Codex turns on your own computer or VM, with your own sign-in. It connects out to Majordome; nothing reaches into your machine.
 
 1. **Settings → Subscriptions & runners → Add a runner.** Copy the three commands shown (the token appears only once).
 2. On your machine:
 
    ```bash
-   uv tool install https://<your-rocket>/v1/runners/package/rocket_runner-<version>-py3-none-any.whl
-   rocket-runner login claude        # paste the token from `claude setup-token`; kept on this machine only
-   rocket-runner connect --url https://<your-rocket> --token rcrun_...
+   uv tool install https://<your-majordome>/v1/runners/package/majordome_runner-<version>-py3-none-any.whl
+   majordome-runner login claude        # paste the token from `claude setup-token`; kept on this machine only
+   majordome-runner connect --url https://<your-majordome> --token rcrun_...
    ```
 
 3. In an agent's **Runtime**, choose **The requester's runner** (or *their runner when it is online, else the sandbox*).
 
-By default each session runs in a local container (Docker or Podman) from the same sandbox image as in the cloud, with the session's files under `~/.rocket-runner/sessions/`. `--native` runs jobs directly on your machine with your permissions, only where your organization allows it. Codex on a runner uses your own `codex login`.
+By default each session runs in a local container (Docker or Podman) from the same sandbox image as in the cloud, with the session's files under `~/.majordome-runner/sessions/`. `--native` runs jobs directly on your machine with your permissions, only where your organization allows it. Codex on a runner uses your own `codex login`.
 
 A turn needs your runner online when it starts; the runner's row shows **online** while it is connected.
 
-On a runner the work happens on your machine, so the session's **Changes** and **Git** tabs (which read a cloud sandbox) stay empty, and the agent publishes with git on your machine instead of Rocket's `git_push` and `git_open_pr` (in a container, only what you mount or configure there can push). With several API replicas, a turn finds your runner only on the replica it is connected to.
+On a runner the work happens on your machine, so the session's **Changes** and **Git** tabs (which read a cloud sandbox) stay empty, and the agent publishes with git on your machine instead of Majordome's `git_push` and `git_open_pr` (in a container, only what you mount or configure there can push). With several API replicas, a turn finds your runner only on the replica it is connected to.
 
-## What is different from Rocket's own loop
+## What is different from Majordome's own loop
 
-The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. Through Rocket it also gets:
+The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. Through Majordome it also gets:
 
 * the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, `ask_question` and `request_approval`, artifacts, change proposals and mission deliveries;
 * **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
@@ -77,7 +77,7 @@ The vendor's program runs the turn, so it brings its own tools (shell, edits, se
 * **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request;
 * your **permission mode**: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass.
 
-Not available in a harness turn: Rocket's own subagent roles and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes) are not offered: clone and publish with git on your machine.
+Not available in a harness turn: Majordome's own subagent roles and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes) are not offered: clone and publish with git on your machine.
 
 ### In missions
 
@@ -94,4 +94,4 @@ The error card says what to fix:
 | *The agent's harness could not run* | Your runner is offline, or the program could not start in the sandbox. |
 | *The harness used a model this organization does not allow* | The turn was stopped; choose an allowed model in the agent's Runtime. |
 
-An agent may also be set to run Rocket's own loop instead when its harness cannot run.
+An agent may also be set to run Majordome's own loop instead when its harness cannot run.

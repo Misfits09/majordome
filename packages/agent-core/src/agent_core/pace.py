@@ -58,7 +58,7 @@ _ENVIRONMENT_FAILURES = re.compile(
 )
 # Arguments that rewrite or imitate the remote the platform's git gateway stands behind.
 _CREDENTIAL_WORKAROUNDS = re.compile(
-    r"insteadof|git_config_(?:key|value|count)|x-rocket-git|fake-origin|git-gateway",
+    r"insteadof|git_config_(?:key|value|count)|x-majordome-git|fake-origin|git-gateway",
     re.IGNORECASE,
 )
 

@@ -118,8 +118,8 @@ class Rig:
 
         self.work = tmp / "work"
         subprocess.run(["git", "clone", "-q", str(bare), str(self.work)], check=True)
-        git(self.work, "config", "user.name", "Rocket Bot")
-        git(self.work, "config", "user.email", "bot@rocket.test")
+        git(self.work, "config", "user.name", "Majordome Bot")
+        git(self.work, "config", "user.email", "bot@majordome.test")
         # The remote reads as GitHub's address, while real git talks to the local bare repo.
         github_url = f"https://github.com/{REPOSITORY}.git"
         git(self.work, "config", "remote.origin.url", github_url)
@@ -164,7 +164,7 @@ API = PublishSpec(signing_mode=SigningMode.GITHUB_APP, installations=((7, "acme"
 
 
 async def test_new_commits_are_replayed_through_the_api_and_the_branch_follows(rig: Rig) -> None:
-    git(rig.work, "checkout", "-q", "-b", "feat/rocket-x")
+    git(rig.work, "checkout", "-q", "-b", "feat/majordome-x")
     rig.commit("a.txt", "one\n", "Add a\n\nCo-authored-by: Alice <alice@x.test>")
     (rig.work / "README.md").write_text("hello again\n")
     (rig.work / "a.txt").unlink()
@@ -174,22 +174,24 @@ async def test_new_commits_are_replayed_through_the_api_and_the_branch_follows(r
 
     result = await rig.publisher().publish("s1", API)
 
-    assert result.via == "github_api" and result.commits == 2 and result.branch == "feat/rocket-x"
-    remote = git(rig.bare, "log", "--format=%an|%s", "refs/heads/feat/rocket-x", "-3")
+    assert (
+        result.via == "github_api" and result.commits == 2 and result.branch == "feat/majordome-x"
+    )
+    remote = git(rig.bare, "log", "--format=%an|%s", "refs/heads/feat/majordome-x", "-3")
     assert remote.splitlines()[:2] == [
         "widgets-app[bot]|Change readme, drop a",
         "widgets-app[bot]|Add a",
     ]
     assert "Co-authored-by: Alice <alice@x.test>" in git(
-        rig.bare, "log", "-1", "--format=%B", "refs/heads/feat/rocket-x~1"
+        rig.bare, "log", "-1", "--format=%B", "refs/heads/feat/majordome-x~1"
     )
-    assert git(rig.bare, "show", "refs/heads/feat/rocket-x:README.md") == "hello again"
+    assert git(rig.bare, "show", "refs/heads/feat/majordome-x:README.md") == "hello again"
     assert git(rig.work, "rev-parse", "HEAD") == git(
-        rig.bare, "rev-parse", "refs/heads/feat/rocket-x"
+        rig.bare, "rev-parse", "refs/heads/feat/majordome-x"
     )
     assert (rig.work / "scratch.txt").read_text() == "uncommitted\n", "uncommitted work survives"
     assert result.head_sha == git(rig.work, "rev-parse", "HEAD")
-    published = git(rig.bare, "rev-list", "--reverse", "-2", "refs/heads/feat/rocket-x").split()
+    published = git(rig.bare, "rev-list", "--reverse", "-2", "refs/heads/feat/majordome-x").split()
     assert [new for _, new in result.rewritten] == published, "each commit's replacement"
     assert all(old != new for old, new in result.rewritten)
     told = describe_publication(result)
@@ -347,8 +349,8 @@ async def test_gpg_mode_signs_the_published_commits_with_the_members_key_on_the_
     for sha in remote:
         assert "gpgsig" in git(rig.bare, "cat-file", "commit", sha)
     assert git(rig.bare, "log", "--format=%s|%an", "refs/heads/feat/signed", "-2").splitlines() == [
-        "Second|Rocket Bot",
-        "First|Rocket Bot",
+        "Second|Majordome Bot",
+        "First|Majordome Bot",
     ], "messages and authorship are kept"
     assert git(rig.work, "rev-parse", "HEAD") == result.head_sha == remote[0]
     assert (rig.work / "dirty.txt").read_text() == "uncommitted\n"
@@ -571,8 +573,8 @@ async def test_an_empty_repository_receives_the_whole_branch_or_a_clear_refusal(
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(empty))
     work = tmp_path / "fresh"
     git(tmp_path, "init", "-q", "-b", "main", str(work))
-    git(work, "config", "user.name", "Rocket Bot")
-    git(work, "config", "user.email", "bot@rocket.test")
+    git(work, "config", "user.name", "Majordome Bot")
+    git(work, "config", "user.email", "bot@majordome.test")
     git(work, "config", "remote.origin.url", "https://github.com/acme/fresh.git")
     git(work, "config", f"url.{empty}.insteadOf", "https://github.com/acme/fresh.git")
     (work / "app.py").write_text("print('hi')\n")
@@ -615,7 +617,7 @@ def test_member_gpg_commits_as_the_member_and_publishes_with_their_key() -> None
         signing="member_gpg",
         user_name="Nathan",
         user_email="nathan@x.test",
-        bot_name="Rocket Bot",
+        bot_name="Majordome Bot",
         bot_email="bot@x.test",
         user_token="gho_member",
     )
@@ -631,7 +633,7 @@ def test_member_gpg_commits_as_the_member_and_publishes_with_their_key() -> None
 
     bot = commit_spec_for_policy("feat: something", "", None, replace(policy, signing="github"))
     assert (bot.committer_name, bot.co_authors) == (
-        "Rocket Bot",
+        "Majordome Bot",
         [CoAuthor("Nathan", "nathan@x.test")],
     )
 

@@ -1,10 +1,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-backend
+  name: {{ include "majordome.fullname" . }}-backend
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
   {{- if not .Values.backend.autoscaling.enabled }}
@@ -19,17 +19,17 @@ spec:
       maxSurge: 1
   selector:
     matchLabels:
-      {{- include "rocket-chat.backendSelectorLabels" . | nindent 6 }}
+      {{- include "majordome.backendSelectorLabels" . | nindent 6 }}
   template:
     metadata:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secrets: {{ include (print $.Template.BasePath "/secrets.yaml") . | sha256sum }}
       labels:
-        {{- include "rocket-chat.backendSelectorLabels" . | nindent 8 }}
+        {{- include "majordome.backendSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: backend
     spec:
-      serviceAccountName: {{ include "rocket-chat.serviceAccountName" . }}
+      serviceAccountName: {{ include "majordome.serviceAccountName" . }}
       # Drain grace period: the preStop hook flips /v1/ready to failing so the pod
       # leaves the Service before SIGTERM, then in-flight turns finish here.
       terminationGracePeriodSeconds: {{ .Values.backend.terminationGracePeriodSeconds | default 60 }}
@@ -43,16 +43,16 @@ spec:
           command: ["/app/deploy/docker/migrate.sh"]
           envFrom:
             - configMapRef:
-                name: {{ include "rocket-chat.fullname" . }}-config
+                name: {{ include "majordome.fullname" . }}-config
             - secretRef:
-                name: {{ include "rocket-chat.fullname" . }}-secrets
+                name: {{ include "majordome.fullname" . }}-secrets
             {{- if .Values.integrations.existingSecret }}
             - secretRef:
                 name: {{ .Values.integrations.existingSecret }}
             {{- end }}
           {{- if .Values.backend.database.existingSecret }}
           env:
-            {{- include "rocket-chat.databaseEnv" . | nindent 12 }}
+            {{- include "majordome.databaseEnv" . | nindent 12 }}
           {{- end }}
           resources:
             requests:
@@ -71,9 +71,9 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: {{ include "rocket-chat.fullname" . }}-config
+                name: {{ include "majordome.fullname" . }}-config
             - secretRef:
-                name: {{ include "rocket-chat.fullname" . }}-secrets
+                name: {{ include "majordome.fullname" . }}-secrets
             {{- if .Values.backend.extraSecretRefs }}
             {{- range .Values.backend.extraSecretRefs }}
             - secretRef:
@@ -86,12 +86,12 @@ spec:
           {{- end }}
           {{- if $hasEnv }}
           env:
-            {{- include "rocket-chat.databaseEnv" . | nindent 12 }}
+            {{- include "majordome.databaseEnv" . | nindent 12 }}
             {{- if .Values.mcpRunner.enabled }}
             - name: MCP_RUNNER_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "rocket-chat.mcpRunnerSecretName" . }}
+                  name: {{ include "majordome.mcpRunnerSecretName" . }}
                   key: {{ .Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN" }}
             {{- end }}
             {{- if and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret }}

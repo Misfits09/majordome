@@ -28,8 +28,8 @@ class GitEngineSettings:
     # or finds for a repository, without an organization's explicit mapping. Off by default -
     # with several organizations it would hand one the other's repository access.
     allow_unmapped_installations: bool = False
-    bot_author_name: str = "RocketChat Bot"
-    bot_author_email: str = "bot@rocketchat.internal"
+    bot_author_name: str = "Majordome Bot"
+    bot_author_email: str = "bot@majordome.internal"
     default_branch: str = "main"
     # Default permission scopes when generating installation tokens dynamically
     github_app_permissions: dict[str, str] | None = None
@@ -57,7 +57,7 @@ class GitEngineSettings:
             github_app_private_key=os.getenv("GITHUB_APP_PRIVATE_KEY"),
             github_webhook_secret=os.getenv("GITHUB_WEBHOOK_SECRET"),
             github_trigger_label=os.getenv("GITHUB_TRIGGER_LABEL", "ai-fix"),
-            allow_unsigned_webhooks=os.getenv("ROCKET_ALLOW_UNSIGNED_WEBHOOKS", "").lower()
+            allow_unsigned_webhooks=os.getenv("MAJORDOME_ALLOW_UNSIGNED_WEBHOOKS", "").lower()
             in ("true", "1", "yes")
             and os.getenv("ENVIRONMENT", "").lower() != "production",
             allowed_repos=tuple(
@@ -69,8 +69,8 @@ class GitEngineSettings:
                 "GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS", ""
             ).lower()
             in ("true", "1", "yes"),
-            bot_author_name=os.getenv("GIT_BOT_NAME", "RocketChat Bot"),
-            bot_author_email=os.getenv("GIT_BOT_EMAIL", "bot@rocketchat.internal"),
+            bot_author_name=os.getenv("GIT_BOT_NAME", "Majordome Bot"),
+            bot_author_email=os.getenv("GIT_BOT_EMAIL", "bot@majordome.internal"),
             default_branch=os.getenv("GIT_DEFAULT_BRANCH", "main"),
             github_app_permissions=perms_dict,
         )

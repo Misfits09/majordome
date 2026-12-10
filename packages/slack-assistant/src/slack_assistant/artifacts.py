@@ -14,7 +14,7 @@ from specifications.interfaces.agent import FileDiff
 
 logger = logging.getLogger(__name__)
 
-SCREENSHOT_PATH = re.compile(r"/workspace/\.rocket/screenshots/[\w.\-]+\.(?:png|jpe?g)")
+SCREENSHOT_PATH = re.compile(r"/workspace/\.majordome/screenshots/[\w.\-]+\.(?:png|jpe?g)")
 MAX_INLINE_DIFF_LINES = 80
 
 

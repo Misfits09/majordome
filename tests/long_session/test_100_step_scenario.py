@@ -34,7 +34,7 @@ async def test_100_step_multi_service_refactor_scenario() -> None:
     # Setup multi-repo workspace structure
     await driver.write_file(
         session_id,
-        ".rocket/PLAN.md",
+        ".majordome/PLAN.md",
         (
             "# Multi-Service Refactor Plan\n"
             "- [ ] Refactor service-a models\n"
@@ -43,7 +43,7 @@ async def test_100_step_multi_service_refactor_scenario() -> None:
         ),
     )
     await driver.write_file(
-        session_id, ".rocket/PROGRESS.md", "Beginning 100-step refactor sequence."
+        session_id, ".majordome/PROGRESS.md", "Beginning 100-step refactor sequence."
     )
 
     # Script 100 steps across 3 services

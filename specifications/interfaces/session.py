@@ -383,7 +383,7 @@ class ArtifactStoreProtocol(ABC):
 
 # Where a session's files live when the sandbox does not hold them: offloaded tool outputs and
 # the scratch files of an agent that runs without a sandbox. Paths are workspace-relative.
-SESSION_FILE_OUTPUT_DIRECTORY = ".rocket/outputs"
+SESSION_FILE_OUTPUT_DIRECTORY = ".majordome/outputs"
 
 
 @dataclass

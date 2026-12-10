@@ -7,7 +7,7 @@ itself, once per workspace, right before the first command the agent runs in a m
 (like a session-start hook). The per-directory marker of ``repo_setup.run_setup`` makes it run once,
 and again when the commands change or the workspace was released.
 
-Unlike a repository's own ``.rocket/setup.sh``, these commands are written by the organization's
+Unlike a repository's own ``.majordome/setup.sh``, these commands are written by the organization's
 administrators, so they run with the agent's own access (the git gateway included): private
 modules can be downloaded.
 """

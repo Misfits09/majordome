@@ -68,7 +68,7 @@ def test_update_file_versions_dry_run(tmp_path: Path, monkeypatch):
     chart_yaml.write_text('version: 0.1.0\nappVersion: "0.1.0"\n')
 
     readme_md = tmp_path / "README.md"
-    readme_md.write_text("helm upgrade --install rocket-chat ... --version 0.1.0 \\\n")
+    readme_md.write_text("helm upgrade --install majordome ... --version 0.1.0 \\\n")
 
     monkeypatch.setattr("scripts.release.ROOT_PKG_JSON", pkg_json)
     monkeypatch.setattr("scripts.release.HELM_CHART_YAML", chart_yaml)

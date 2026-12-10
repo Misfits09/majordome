@@ -277,17 +277,17 @@ def test_a_webhook_mission_takes_signed_calls_only(client: TestClient, monkeypat
     assert "inbound_secret" not in client.get(f"/v1/missions/{created['id']}", headers=OWNER).json()
     body = json.dumps({"alert": "latency"}).encode()
     stamp = int(time.time())
-    good = {"X-Rocket-Timestamp": str(stamp), "X-Rocket-Signature": sign(secret, stamp, body)}
+    good = {"X-Majordome-Timestamp": str(stamp), "X-Majordome-Signature": sign(secret, stamp, body)}
     assert (
         client.post(created["inbound_path"], content=body, headers=good).json()["status"]
         == "created"
     )
     assert "latency" in started[0].body
-    forged = {**good, "X-Rocket-Signature": sign("wrong", stamp, body)}
+    forged = {**good, "X-Majordome-Signature": sign("wrong", stamp, body)}
     assert client.post(created["inbound_path"], content=body, headers=forged).status_code == 401
     stale = {
-        "X-Rocket-Timestamp": str(stamp - 3600),
-        "X-Rocket-Signature": sign(secret, stamp - 3600, body),
+        "X-Majordome-Timestamp": str(stamp - 3600),
+        "X-Majordome-Signature": sign(secret, stamp - 3600, body),
     }
     assert client.post(created["inbound_path"], content=body, headers=stale).status_code == 401
     rotated = client.post(f"/v1/missions/{created['id']}/secrets/inbound", headers=OWNER).json()

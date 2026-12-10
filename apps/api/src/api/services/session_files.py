@@ -318,7 +318,7 @@ async def materialise_session_files(
 ) -> Sequence[str]:
     """Copy the session's files into a sandbox that just started; returns the paths written.
 
-    A file the agent was told is at ``/workspace/.rocket/outputs/…`` must be there for
+    A file the agent was told is at ``/workspace/.majordome/outputs/…`` must be there for
     ``rg``, ``jq`` or ``bash_exec`` once a sandbox exists, not only for ``file_read``.
     A file already in the workspace is left alone: the sandbox's copy may be newer.
     """

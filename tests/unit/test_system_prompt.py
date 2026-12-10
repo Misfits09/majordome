@@ -89,7 +89,7 @@ async def test_the_stable_prompt_carries_no_per_turn_content() -> None:
     assert "[Workspace]" in first and "[Editing and verifying]" in first
     assert "[Long-running tasks and git hygiene]" in first
     assert "Never leave a rebase" in first
-    assert "`.rocket/PLAN.md`" in first and "never re-send an" in first
+    assert "`.majordome/PLAN.md`" in first and "never re-send an" in first
     # Size budget assertion on stable platform prompt to prevent unbounded prompt inflation
     assert 2_000 < len(first) < 10_000
 

@@ -86,7 +86,7 @@ class McpToolDefinition(BaseModel):
 
 
 class McpServerDefinition(BaseModel):
-    """Complete specification of an MCP server registered in Rocket Chat."""
+    """Complete specification of an MCP server registered in Majordome."""
 
     id: str = Field(..., description="Unique identifier of the MCP server")
     name: str = Field(..., description="Human-friendly display name")

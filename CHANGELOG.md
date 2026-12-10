@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Rocket Chat** will be documented in this file.
+All notable changes to **Majordome** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+
+### Fixed
+
+### Security
+
+## [0.15.0] - 2026-12-10
+
+### Added
+
+### Changed
+- `deploy`: environment variables are `MAJORDOME_*`; images are `ghcr.io/misfits09/majordome-*` and the Helm chart is `oci://ghcr.io/misfits09/charts/majordome`.
 
 ### Fixed
 

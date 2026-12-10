@@ -5,7 +5,7 @@ import { useDismiss } from "../../lib/useDismiss";
 import { Keyboard } from "lucide-react";
 import { Kbd } from "../ui/Kbd";
 
-const SEEN_KEY = "rocket.composerHintsSeen";
+const SEEN_KEY = "majordome.composerHintsSeen";
 
 const HINTS: [string, string][] = [
   ["Enter", "Run (or send to the running agent)"],

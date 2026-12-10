@@ -1,6 +1,6 @@
 # chat-bridges
 
-Microsoft Teams and Mattermost for Rocket Chat, through one bridge (`ChatBridge`): a message
+Microsoft Teams and Mattermost for Majordome, through one bridge (`ChatBridge`): a message
 addressed to the bot becomes a turn of its thread's session, run by the platform's shared turn
 pipeline, and the turn is rendered back into the thread (progress, questions, approvals, the
 answer). Slack has its own integration (`slack-assistant`).

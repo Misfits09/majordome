@@ -1,6 +1,6 @@
 # Cloud CSIs & Storage Classes Reference
 
-In Kubernetes mode, Rocket Chat provisions a dedicated `PersistentVolumeClaim` (PVC) for every active agent session to retain workspace repositories, modified code, and git indices across turn hibernations.
+In Kubernetes mode, Majordome provisions a dedicated `PersistentVolumeClaim` (PVC) for every active agent session to retain workspace repositories, modified code, and git indices across turn hibernations.
 
 This guide provides deep architectural guidance on configuring Container Storage Interface (CSI) drivers across major cloud providers.
 
@@ -93,7 +93,7 @@ Cloud block storage (AWS EBS, Azure Disk, GCP PD) is physically attached to indi
 3. The cloud provider attaches the volume to VM `B`.
 4. Kubernetes formats and mounts the volume on `Node B`.
 
-### How Rocket Chat Bypasses the 90-Second Delay
+### How Majordome Bypasses the 90-Second Delay
 When a session hibernates (`scale-to-zero`), `K8sSandboxDriver` records the scheduled node name (`scheduled_node_name`).
 
 When the session is resumed:

@@ -120,7 +120,7 @@ def sandbox_guidance(tools: PromptTools) -> list[str]:
             "- You run WITHOUT a sandbox: there is no shell, no git and no repository checkout. "
             f"{tools.named('file_read', 'file_write', 'file_edit', 'list_dir')} work on files "
             "kept with this session (notes, plans, caches, and tool outputs saved under "
-            "`/workspace/.rocket/outputs/`); they survive the session's later turns."
+            "`/workspace/.majordome/outputs/`); they survive the session's later turns."
         )
     elif tools.has(*SANDBOX_TOOLS):
         lines.append(
@@ -311,7 +311,7 @@ def long_task_guidance(tools: PromptTools) -> str:
     if tools.has("file_write", "file_edit", "bash_exec"):
         lines.append(
             "- For work that will span several turns, keep the goal, decisions and what remains "
-            "in `.rocket/PLAN.md`: it is given back to you at the start of every turn. Update it "
+            "in `.majordome/PLAN.md`: it is given back to you at the start of every turn. Update it "
             "when a decision or milestone changes, not on every step."
         )
     if tools.can("bash_exec"):

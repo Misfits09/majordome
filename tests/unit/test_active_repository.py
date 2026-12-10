@@ -178,7 +178,7 @@ async def test_production_never_invents_a_session_for_a_turn(
 ) -> None:
     """A turn whose session is missing used to create one owned by ``dev_user`` in
     ``default_org``; outside development it is an error instead."""
-    monkeypatch.setenv("ROCKET_AUTO_PROVISION_TENANTS", "false")
+    monkeypatch.setenv("MAJORDOME_AUTO_PROVISION_TENANTS", "false")
     runner = TurnRunner(
         SimpleNamespace(store=InMemorySessionStore(), session_id="ghost", prompt="hi")
     )  # type: ignore[arg-type]

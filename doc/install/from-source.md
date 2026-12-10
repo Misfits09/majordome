@@ -1,11 +1,11 @@
 ---
 title: Run from source
-description: Run the API and the cockpit from a checkout, with hot reload, to hack on Rocket Chat or try a change.
+description: Run the API and the cockpit from a checkout, with hot reload, to hack on Majordome or try a change.
 ---
 
 # Run from source
 
-Use this to change Rocket Chat itself, or to run a branch. For using it, the [Quickstart](/quickstart) is simpler; to run it for a team, use [Docker Compose](/install/docker-compose) or [Kubernetes](/install/kubernetes).
+Use this to change Majordome itself, or to run a branch. For using it, the [Quickstart](/quickstart) is simpler; to run it for a team, use [Docker Compose](/install/docker-compose) or [Kubernetes](/install/kubernetes).
 
 ## What you need
 
@@ -20,8 +20,8 @@ Use this to change Rocket Chat itself, or to run a branch. For using it, the [Qu
 ## 1. Install
 
 ```bash
-git clone https://github.com/rocket-chat/rocket-chat.git
-cd rocket-chat
+git clone https://github.com/Misfits09/majordome.git
+cd majordome
 uv sync --dev
 pnpm install
 echo "OPENROUTER_API_KEY=sk-or-..." > .env      # any supported provider key; .env is git-ignored
@@ -57,9 +57,9 @@ Open **http://localhost:3000**. The API's interactive documentation is at **http
 | Variable | Effect |
 | :--- | :--- |
 | `DEV_AUTH_BYPASS=true` | Anonymous requests become a local administrator. Ignored in production. |
-| `ROCKET_MODEL_STUB=1` | A deterministic stand-in for the model: no provider key and no cost, for working on the interface or the plumbing. |
+| `MAJORDOME_MODEL_STUB=1` | A deterministic stand-in for the model: no provider key and no cost, for working on the interface or the plumbing. |
 | `DEFAULT_SANDBOX_DRIVER` | `docker` (real sandboxes), `k8s`, or `fake` (an in-memory sandbox, no Docker needed). |
-| `ROCKET_AUTO_CREATE_SCHEMA=true` | Create tables at start-up instead of running migrations. Development and tests only. |
+| `MAJORDOME_AUTO_CREATE_SCHEMA=true` | Create tables at start-up instead of running migrations. Development and tests only. |
 
 Every variable is in the [configuration reference](/install/configuration).
 
@@ -72,4 +72,4 @@ pnpm run docs:check      # broken links
 
 ## Contributing a change
 
-Branch from `main`, keep commits small, and run the checks (lint, types, tests, the web build and the browser suite) before you open a pull request. The rules, the commands and the architecture notes for contributors are in the repository: [CONTRIBUTING.md](https://github.com/rocket-chat/rocket-chat/blob/main/CONTRIBUTING.md) and [AGENTS.md](https://github.com/rocket-chat/rocket-chat/blob/main/AGENTS.md).
+Branch from `master`, keep commits small, and run the checks (lint, types, tests, the web build and the browser suite) before you open a pull request. The rules, the commands and the architecture notes for contributors are in the repository: [CONTRIBUTING.md](https://github.com/Misfits09/majordome/blob/master/CONTRIBUTING.md) and [AGENTS.md](https://github.com/Misfits09/majordome/blob/master/AGENTS.md).

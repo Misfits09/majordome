@@ -1,6 +1,6 @@
 # Security & Compliance
 
-Rocket Chat is built with defense-in-depth principles for enterprise compliance and secure autonomous code execution.
+Majordome is built with defense-in-depth principles for enterprise compliance and secure autonomous code execution.
 
 ---
 
@@ -17,7 +17,7 @@ Rocket Chat is built with defense-in-depth principles for enterprise compliance 
 +-----------------------------------------------------------------------------+
 | LAYER 2: TENANT ISOLATION (DATABASE)                                        |
 | - PostgreSQL 16 Row-Level Security (RLS) enforced at the database engine    |
-| - Non-superuser application connections (rocket_app) cannot bypass RLS      |
+| - Non-superuser application connections (majordome_app) cannot bypass RLS      |
 | - Transaction-local tenant context injection (SET LOCAL app.current_org_id) |
 +-----------------------------------------------------------------------------+
                                       |
@@ -51,7 +51,7 @@ When an autonomous agent runs arbitrary code (such as a developer test suite), m
 - GCP Metadata Server: `http://169.254.169.254/computeMetadata/v1/`
 - Azure Instance Metadata: `http://169.254.169.254/metadata/instance`
 
-Rocket Chat mitigates this attack vector at the Kubernetes networking layer via an automated `NetworkPolicy`:
+Majordome mitigates this attack vector at the Kubernetes networking layer via an automated `NetworkPolicy`:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -102,7 +102,7 @@ To ensure defense-in-depth against malicious workloads or container escapes exec
 
 ## 4. Unauthenticated Slack Hardening
 
-The Slack bot is intentionally reachable by **anyone in the workspace**, with no Rocket Chat account required. That reach is bounded and observable rather than trusted:
+The Slack bot is intentionally reachable by **anyone in the workspace**, with no Majordome account required. That reach is bounded and observable rather than trusted:
 
 * **Per-workspace quotas** (`slack_workspace_quotas`, migration `007`, RLS-scoped by `org_id`) cap turns per rolling hour and concurrent sessions, and the organization's *Slack workspace* spend limits cap what the workspace's guests spend. The check runs **before** any orchestrator call, so an over-limit request costs zero model tokens and never creates a session.
 * **Token-bucket rate limits** per `(team, user)` and `(team, channel)` bound bursts; the buckets live in a bounded in-process LRU so they cannot grow without bound. Rejection counters are exposed on `GET /v1/slack/status`.
@@ -184,15 +184,15 @@ the gateway.
 
 ### F. Rate limits beyond Slack
 The authenticated turn path is bounded per user and per org with token buckets
-(`ROCKET_API_RATE_LIMIT_PER_USER`, `ROCKET_API_RATE_LIMIT_PER_ORG`), matching the Slack
+(`MAJORDOME_API_RATE_LIMIT_PER_USER`, `MAJORDOME_API_RATE_LIMIT_PER_ORG`), matching the Slack
 path's per-`(team,user)`/`(team,channel)` limits. A rejection returns `429` with a
-`Retry-After` header and increments `rocket_quota_rejections_total{scope="api_user"|"api_org"}`.
+`Retry-After` header and increments `majordome_quota_rejections_total{scope="api_user"|"api_org"}`.
 
 ### G. Workspace data-egress allowlist
 The platform-wide sandbox egress default is `sandbox.networkPolicy.allowedEgressRules` in
 the Helm chart. An organisation can additionally declare `egress_allowlist` and
 `block_internal_subnets` in its `governance` settings. On Kubernetes the sandbox driver enforces that per
-sandbox: the pod is labelled `rocket.chat/egress=restricted`, excluded from the chart's namespace-wide
+sandbox: the pod is labelled `majordome.fly/egress=restricted`, excluded from the chart's namespace-wide
 egress policy, and given its own NetworkPolicy (created before the pod starts) allowing DNS plus the
 allowlisted CIDRs/IPs/hosts - or the internet minus private ranges when only `block_internal_subnets` is set.
 Host names are resolved once at sandbox start; NetworkPolicy enforcement needs a CNI that implements it.
@@ -217,7 +217,7 @@ config edit or a data migration.
 | `CREDENTIALS_ENCRYPTION_KEY` | User OAuth / PAT tokens, Fernet (`services/credentials.py`) | **Re-encryption migration required.** All stored user tokens become unreadable if rotated without re-encrypting. |
 | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Socket Mode connectivity | Safe to rotate: regenerate in the Slack app, update the secret, rolling-restart the backend; Socket Mode reconnects automatically. |
 | Provider keys (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`) | Platform-provided model access | Safe to rotate: issue a new key at the provider, update `values.yaml` (or the `existingSecret`), rolling-restart. Organization and member credentials are database rows, see §A below. |
-| `ROCKET_ATTACHMENT_SIGNING_KEY` | Signed attachment retrieval URLs | Safe to rotate: it only invalidates outstanding preview tokens. When unset, an ephemeral per-process key is used and tokens never leave the pod. |
+| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | Signed attachment retrieval URLs | Safe to rotate: it only invalidates outstanding preview tokens. When unset, an ephemeral per-process key is used and tokens never leave the pod. |
 | Auth secrets (`NEXTAUTH_SECRET`, OIDC/Google/GitHub client secrets, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`) | SSO sessions, webhook signature verification, Git automation | Rotate at the identity provider / GitHub App, then update the secret and rolling-restart. Session cookies signed with the old `NEXTAUTH_SECRET` are invalidated. |
 
 ### A. Master-key rotation for model credentials (the one that needs a migration)

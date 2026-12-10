@@ -85,7 +85,7 @@ def test_a_shell_command_that_writes_files_is_a_change() -> None:
 
 
 def test_processing_saved_tool_output_is_not_research() -> None:
-    parse = "python3 /tmp/join.py /workspace/.rocket/outputs/1_call.txt"
+    parse = "python3 /tmp/join.py /workspace/.majordome/outputs/1_call.txt"
 
     assert pace_notice(_shell_turn(*[parse] * RESEARCH_REMINDER_EVERY)) is None
 

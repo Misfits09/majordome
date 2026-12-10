@@ -80,7 +80,7 @@ test.describe("Missions", () => {
     await page.getByTestId("mission-instructions").fill("Triage the alert");
     await page.getByTestId("mission-step-deliver").click();
     await page.getByTestId("mission-delivery-toggle-webhook").click();
-    await page.getByTestId("mission-webhook-url").fill("https://hooks.example.com/rocket");
+    await page.getByTestId("mission-webhook-url").fill("https://hooks.example.com/majordome");
     // The result schema is an advanced setting.
     await expect(page.getByTestId("mission-webhook-schema")).toHaveCount(0);
     await page.getByTestId("mission-advanced").click();
@@ -100,7 +100,7 @@ test.describe("Missions", () => {
 
     const dialog = page.getByTestId("mission-secret-dialog");
     await expect(dialog.getByTestId("mission-inbound-secret")).toHaveText(saved.inbound_secret);
-    await expect(dialog.getByTestId("mission-inbound-curl")).toContainText("X-Rocket-Signature: sha256=$SIG");
+    await expect(dialog.getByTestId("mission-inbound-curl")).toContainText("X-Majordome-Signature: sha256=$SIG");
     await dialog.getByTestId("mission-secret-close").click();
     await expect(dialog).toHaveCount(0);
 
@@ -115,7 +115,7 @@ test.describe("Missions", () => {
     const timestamp = Math.floor(Date.now() / 1000);
     const signature = `sha256=${createHmac("sha256", saved.inbound_secret).update(`${timestamp}.${body}`).digest("hex")}`;
     const call = await request.post(`${API_URL}${saved.inbound_path}`, {
-      headers: { "Content-Type": "application/json", "X-Rocket-Timestamp": String(timestamp), "X-Rocket-Signature": signature },
+      headers: { "Content-Type": "application/json", "X-Majordome-Timestamp": String(timestamp), "X-Majordome-Signature": signature },
       data: body,
     });
     expect(call.status()).toBe(200);
@@ -126,7 +126,7 @@ test.describe("Missions", () => {
 
   test("a Slack delivery offers the organization's bots to every member", async ({ page }) => {
     // Without a Slack workspace in the test stack, the list of bots is fixed here.
-    await page.route("**/v1/missions/chat-bots", (route) => route.fulfill({ json: [{ id: "bot_e2e", name: "Rocket E2E bot" }] }));
+    await page.route("**/v1/missions/chat-bots", (route) => route.fulfill({ json: [{ id: "bot_e2e", name: "Majordome E2E bot" }] }));
     await page.route("**/v1/me/access", (route) =>
       route.fulfill({ json: { org_id: "default_org", org_name: "Default organization", role: "member", roles: ["member"], capabilities: [] } }),
     );
@@ -135,7 +135,7 @@ test.describe("Missions", () => {
     await page.getByTestId("mission-step-deliver").click();
     await page.getByTestId("mission-delivery-toggle-chat").click();
     const delivery = page.getByTestId("mission-delivery-chat");
-    await expect(delivery.getByLabel("Slack bot").locator("option")).toHaveText(["The organization's bot", "Rocket E2E bot"]);
+    await expect(delivery.getByLabel("Slack bot").locator("option")).toHaveText(["The organization's bot", "Majordome E2E bot"]);
   });
 
   test("a mission's form says what is missing, and saves only once every step is complete", async ({ page }) => {
@@ -270,7 +270,7 @@ test.describe("Missions", () => {
     const signature = `sha256=${createHmac("sha256", mission.inbound_secret).update(`${stamp}.${body}`).digest("hex")}`;
     const call = await request.post(`${API_URL}${mission.inbound_path}`, {
       data: body,
-      headers: { "Content-Type": "application/json", "X-Rocket-Timestamp": String(stamp), "X-Rocket-Signature": signature },
+      headers: { "Content-Type": "application/json", "X-Majordome-Timestamp": String(stamp), "X-Majordome-Signature": signature },
     });
     expect((await call.json()).status).toBe("scheduled");
 

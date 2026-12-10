@@ -28,7 +28,7 @@ GENERATED = {"api/rest.md"}
 RETIRED = (
     "repository picker",
     "repository-first",
-    "/rocket session",
+    "/majordome session",
     "mint.json",
     "getting-started/",
     "deployment-and-ops/",
@@ -111,8 +111,8 @@ def check_defaults() -> list[str]:
     from specifications.interfaces.agent import DEFAULT_MAX_TURNS
 
     expected = {
-        "ROCKET_DEFAULT_SANDBOX_IMAGE": DEFAULT_SANDBOX_IMAGE,
-        "ROCKET_GLOBAL_CONCURRENCY_LIMIT": str(DEFAULT_GLOBAL_CONCURRENCY_LIMIT),
+        "MAJORDOME_DEFAULT_SANDBOX_IMAGE": DEFAULT_SANDBOX_IMAGE,
+        "MAJORDOME_GLOBAL_CONCURRENCY_LIMIT": str(DEFAULT_GLOBAL_CONCURRENCY_LIMIT),
         "AGENT_MAX_TURNS": str(DEFAULT_MAX_TURNS),
     }
     problems = []
@@ -135,8 +135,8 @@ NOT_DEPLOYMENT_CONFIGURATION = frozenset(
         "EGRESS_ALLOW",
         "EGRESS_BLOCK_INTERNAL",
         "EGRESS_PINNED",
-        "ROCKET_STRICT_SETTINGS",
-        "ROCKET_VALIDATE_EVENTS",
+        "MAJORDOME_STRICT_SETTINGS",
+        "MAJORDOME_VALIDATE_EVENTS",
         "TEST_DATABASE_URL",
     }
 )

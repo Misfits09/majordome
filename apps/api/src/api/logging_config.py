@@ -1,4 +1,4 @@
-"""Unified logging configuration supporting LOG_LEVEL and LOG_FORMAT across Rocket Chat."""
+"""Unified logging configuration supporting LOG_LEVEL and LOG_FORMAT across Majordome."""
 
 import json
 import logging
@@ -78,7 +78,7 @@ VALID_LOG_LEVELS = {
 }
 
 
-class RocketConsoleFormatter(logging.Formatter):
+class MajordomeConsoleFormatter(logging.Formatter):
     """Clean colorized console formatter for development and production."""
 
     LEVEL_COLORS: ClassVar[dict[int, str]] = {
@@ -120,7 +120,7 @@ def setup_logging(
     if log_format == "json":
         formatter: logging.Formatter = JsonFormatter()
     else:
-        formatter = RocketConsoleFormatter()
+        formatter = MajordomeConsoleFormatter()
 
     handler.setFormatter(formatter)
     handler.addFilter(CorrelationFilter())

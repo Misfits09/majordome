@@ -287,7 +287,7 @@ class _TurnRun:
     context_note: str = ""
     base_context_note: str | None = None
     synthetic_prompt: bool = False
-    # ``.rocket/PLAN.md`` and ``PROGRESS.md`` as last read; ``None`` until read, or once a step
+    # ``.majordome/PLAN.md`` and ``PROGRESS.md`` as last read; ``None`` until read, or once a step
     # may have changed them.
     working_memory: tuple[str | None, str | None] | None = None
 
@@ -328,7 +328,7 @@ _WORKING_MEMORY_NOTE_CHARS = 12_000
 
 
 def _mentions_working_memory(call: dict[str, Any]) -> bool:
-    """Whether a tool call may have written ``.rocket/PLAN.md`` or ``PROGRESS.md``."""
+    """Whether a tool call may have written ``.majordome/PLAN.md`` or ``PROGRESS.md``."""
     name = str(call.get("name") or (call.get("function") or {}).get("name") or "")
     if name in ("update_task_checklist", "update_checklist", "checklist_update"):
         return True
@@ -345,8 +345,8 @@ def _working_memory_note(plan_md: str | None, progress_md: str | None) -> str:
     sections = [
         f"{title}:\n{text.strip()[:_WORKING_MEMORY_NOTE_CHARS]}"
         for title, text in (
-            ("Working Plan (.rocket/PLAN.md)", plan_md),
-            ("Progress (.rocket/PROGRESS.md)", progress_md),
+            ("Working Plan (.majordome/PLAN.md)", plan_md),
+            ("Progress (.majordome/PROGRESS.md)", progress_md),
         )
         if text and text.strip()
     ]
@@ -443,7 +443,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self.default_model: str = default_model
         self.max_turns: int = max_turns
         self.fallback_models: list[str] = [
-            m.strip() for m in (os.getenv("ROCKET_FALLBACK_MODELS") or "").split(",") if m.strip()
+            m.strip()
+            for m in (os.getenv("MAJORDOME_FALLBACK_MODELS") or "").split(",")
+            if m.strip()
         ]
 
         # Decomposed modular subsystems
@@ -475,7 +477,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # conversations, rehydrated from the store when a session is not resident.
         self.transcript_store: TranscriptStoreProtocol | None = transcript_store
         self.compaction_store: CompactionStoreProtocol | None = compaction_store
-        self.max_cached_sessions: int = int(os.getenv("ROCKET_MAX_CACHED_SESSIONS", "256") or 256)
+        self.max_cached_sessions: int = int(
+            os.getenv("MAJORDOME_MAX_CACHED_SESSIONS", "256") or 256
+        )
         self._session_histories: OrderedDict[str, list[ChatMessage]] = OrderedDict()
         self._session_states: dict[str, str] = {}
         self._cancel_flags: dict[str, bool] = {}
@@ -1304,14 +1308,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         plan_md, progress_md = None, None
         repo_slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
         plan_paths = (
-            [f"{repo_slug}/.rocket/PLAN.md", ".rocket/PLAN.md"]
+            [f"{repo_slug}/.majordome/PLAN.md", ".majordome/PLAN.md"]
             if repo_slug
-            else [".rocket/PLAN.md"]
+            else [".majordome/PLAN.md"]
         )
         prog_paths = (
-            [f"{repo_slug}/.rocket/PROGRESS.md", ".rocket/PROGRESS.md"]
+            [f"{repo_slug}/.majordome/PROGRESS.md", ".majordome/PROGRESS.md"]
             if repo_slug
-            else [".rocket/PROGRESS.md"]
+            else [".majordome/PROGRESS.md"]
         )
         for p in plan_paths:
             try:
@@ -2252,7 +2256,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         return None
 
     def _sync_plan_from_edit(self, run: _TurnRun, content: str) -> None:
-        """Sync task checklist when .rocket/PLAN.md is edited directly."""
+        """Sync task checklist when .majordome/PLAN.md is edited directly."""
         from agent_core.checklist import parse_plan_markdown
 
         tasks = parse_plan_markdown(content)

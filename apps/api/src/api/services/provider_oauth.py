@@ -23,7 +23,7 @@ import httpx
 from api.auth import oauth_state
 from api.services.mcp_engine import generate_pkce_pair
 
-PROVIDER_OAUTH_COOKIE = "rocket_provider_oauth"
+PROVIDER_OAUTH_COOKIE = "majordome_provider_oauth"
 EXCHANGE_TIMEOUT_SECONDS = 15.0
 
 

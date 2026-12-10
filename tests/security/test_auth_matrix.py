@@ -41,8 +41,8 @@ PROTECTED_ROUTES = [
 def locked_down(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """The app as deployed: no development bypass, no trusted proxy headers."""
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
-    monkeypatch.delenv("ROCKET_DEV_LOGIN", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_DEV_LOGIN", raising=False)
     monkeypatch.delenv("OIDC_JWKS_URL", raising=False)
     monkeypatch.delenv("OIDC_PUBLIC_KEY", raising=False)
     app.state.session_store = InMemorySessionStore()
@@ -108,7 +108,7 @@ def test_dev_login_is_disabled_without_explicit_opt_in(locked_down: TestClient) 
 def test_dev_login_never_grants_client_chosen_roles_without_bypass(
     locked_down: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ROCKET_DEV_LOGIN", "true")
+    monkeypatch.setenv("MAJORDOME_DEV_LOGIN", "true")
     response = locked_down.post(
         "/api/auth/dev-login",
         json={"username": "mallory", "org_id": "victim_org", "roles": ["admin", "owner"]},

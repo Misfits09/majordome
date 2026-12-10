@@ -1,9 +1,9 @@
 import type { StateCreator } from "zustand";
 import type { MissionStore, LayoutSlice, InspectorPreference, InspectorTab } from "./types";
 
-const PREFERENCE_KEY = "rocket.inspector.preference";
-const TAB_KEY = "rocket.inspector.tab";
-const SIDEBAR_KEY = "rocket.sidebar.open";
+const PREFERENCE_KEY = "majordome.inspector.preference";
+const TAB_KEY = "majordome.inspector.tab";
+const SIDEBAR_KEY = "majordome.sidebar.open";
 const INSPECTOR_TABS: readonly InspectorTab[] = ["changes", "git", "files", "processes", "subagents", "artifacts", "preview"];
 
 function readPreference(): InspectorPreference {

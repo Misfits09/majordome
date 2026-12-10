@@ -1,7 +1,7 @@
 [project]
 name = "agent-core"
-version = "0.14.1"
-description = "Autonomous Agent Engine and Two-Tier FastMCP Tool Server for Rocket Chat"
+version = "0.15.0"
+description = "Autonomous Agent Engine and Two-Tier FastMCP Tool Server for Majordome"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

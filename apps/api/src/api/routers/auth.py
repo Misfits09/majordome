@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
-STATE_COOKIE_NAME = "rocket_oauth_state"
+STATE_COOKIE_NAME = "majordome_oauth_state"
 
 
 class DevLoginRequest(BaseModel):
@@ -109,7 +109,7 @@ def dev_login_enabled() -> bool:
     """Developer login: explicit local opt-in only, never in production."""
     if is_production():
         return False
-    return dev_identity_enabled() or os.getenv("ROCKET_DEV_LOGIN", "").strip().lower() in (
+    return dev_identity_enabled() or os.getenv("MAJORDOME_DEV_LOGIN", "").strip().lower() in (
         "true",
         "1",
         "yes",
@@ -318,11 +318,11 @@ async def dev_login(req: DevLoginRequest, response: Response, request: Request) 
         if not req.username.startswith("usr_")
         else req.username
     )
-    # Developer login is a local-only convenience (DEV_AUTH_BYPASS / ROCKET_DEV_LOGIN, never
+    # Developer login is a local-only convenience (DEV_AUTH_BYPASS / MAJORDOME_DEV_LOGIN, never
     # in production). The org stays the development org unless the explicit bypass lets a
     # developer pick one; roles are always server-assigned unless the bypass is on.
     org_id = (req.org_id or "default_org") if dev_identity_enabled() else "default_org"
-    email = f"{req.username}@rocket-chat.internal"
+    email = f"{req.username}@majordome.internal"
     name = req.username.title()
 
     db_mgr: DatabaseSessionManager | None = getattr(request.app.state, "db_manager", None)
@@ -772,7 +772,7 @@ async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) 
         headers={
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/vnd.github+json",
-            "User-Agent": "Rocket-Chat",
+            "User-Agent": "Majordome",
         },
     )
     if user_res.status_code != 200:
@@ -806,7 +806,7 @@ async def _complete_github(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
     if not await _sso_allowed(flow.db_mgr, org_id, profile.email or ""):
         return flow.login_error("AccessDenied")
 
-    email = profile.email or f"{user_id}@rocket.internal"
+    email = profile.email or f"{user_id}@majordome.internal"
     idp = IdpIdentity("https://github.com", str(profile.user_id)) if profile.user_id else None
     user_id, roles = await _ensure_db_user_and_org(
         flow.db_mgr, user_id, org_id, email, profile.name, idp=idp

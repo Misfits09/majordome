@@ -74,7 +74,7 @@ async def _seed_tenant(
     async with admin.session() as session:
         session.add(OrganizationModel(id=org_id, name=org_id, slug=org_id.replace("_", "-")))
         session.add(
-            UserModel(id=user_id, org_id=org_id, email=f"{user_id}@rocket.chat", name=user_id)
+            UserModel(id=user_id, org_id=org_id, email=f"{user_id}@majordome.fly", name=user_id)
         )
         await session.flush()
         session.add(SessionModel(id=session_id, org_id=org_id, user_id=user_id, title=session_id))

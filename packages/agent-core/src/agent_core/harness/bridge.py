@@ -1,6 +1,6 @@
-"""The ``rocket`` MCP server a harness CLI calls: the platform's tools, served by the turn.
+"""The ``majordome`` MCP server a harness CLI calls: the platform's tools, served by the turn.
 
-The CLI starts ``rocket-harness mcp`` as an ordinary stdio MCP server; the supervisor tunnels
+The CLI starts ``majordome-harness mcp`` as an ordinary stdio MCP server; the supervisor tunnels
 its JSON-RPC here, so every call runs in the turn that is live: its execution context, tool
 registry, gates, guidance, redaction and events. Nothing is reachable over the network and no
 credential leaves the platform.

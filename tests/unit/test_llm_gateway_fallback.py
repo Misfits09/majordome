@@ -56,7 +56,7 @@ async def _drain(request: ModelRequest, gateway: LiteLLMGateway | None = None) -
 async def test_retries_and_fallbacks_delegated_to_litellm(
     capturing: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ROCKET_MODEL_MAX_RETRIES", "3")
+    monkeypatch.setenv("MAJORDOME_MODEL_MAX_RETRIES", "3")
     request = ModelRequest(
         model="openrouter/primary",
         fallback_models=["openrouter/secondary"],

@@ -190,9 +190,9 @@ def _bind_harness(
 
 
 def harness_idle_seconds() -> float:
-    """How long a session's harness CLI stays warm between turns (``ROCKET_HARNESS_IDLE_SECONDS``)."""
+    """How long a session's harness CLI stays warm between turns (``MAJORDOME_HARNESS_IDLE_SECONDS``)."""
     try:
-        return max(30.0, float(os.getenv("ROCKET_HARNESS_IDLE_SECONDS", "600")))
+        return max(30.0, float(os.getenv("MAJORDOME_HARNESS_IDLE_SECONDS", "600")))
     except ValueError:
         return 600.0
 

@@ -27,7 +27,7 @@ async def test_wait_for_tool_emits_wait_started_event() -> None:
     event_bus.publish.side_effect = mock_publish
 
     # Mock github watch callback
-    mock_watch = AsyncMock(return_value="Now following rocket-chat/platform#42.")
+    mock_watch = AsyncMock(return_value="Now following majordome/platform#42.")
 
     async def mock_wait_for(
         target: str, identifier: str, timeout_seconds: int | None, sha: str | None
@@ -66,11 +66,11 @@ async def test_wait_for_tool_emits_wait_started_event() -> None:
             "wait_for",
             {
                 "target": "ci_status",
-                "identifier": "rocket-chat/platform#42",
+                "identifier": "majordome/platform#42",
                 "timeout_seconds": 600,
             },
         )
-        assert "Waiting for ci_status on rocket-chat/platform#42" in result
+        assert "Waiting for ci_status on majordome/platform#42" in result
         assert mock_watch.await_count == 1
         assert exec_ctx.wait_registered, "the step will end the turn"
 
@@ -78,7 +78,7 @@ async def test_wait_for_tool_emits_wait_started_event() -> None:
         wait_events = [e for e in events_published if e.event_type == EventType.WAIT_STARTED]
         assert len(wait_events) == 1
         assert wait_events[0].payload["wait_type"] == "ci_status"
-        assert wait_events[0].payload["target"] == "rocket-chat/platform#42"
+        assert wait_events[0].payload["target"] == "majordome/platform#42"
     finally:
         current_execution_ctx.reset(token)
 

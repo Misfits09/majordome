@@ -57,7 +57,7 @@ export function SessionAccessPrompt({ sessionId }: { sessionId: string }) {
           <>
             <p className="text-sm text-neutral-600 dark:text-neutral-400">
               It was started in Slack by user <strong className="text-foreground">{context.slack_user_id}</strong>, whose Slack
-              account is not linked to Rocket Chat. If that is you, we can send you a link in Slack to link it and open this conversation.
+              account is not linked to Majordome. If that is you, we can send you a link in Slack to link it and open this conversation.
             </p>
             {sending !== "sent" && (
               <button

@@ -49,7 +49,7 @@
   --border: rgb(var(--border-rgb));
   --border-line: rgba(0, 0, 0, 0.08);
 
-  /* Modern Rocket Brand Accents - Stitch Design */
+  /* Modern Majordome Brand Accents - Stitch Design */
   --brand: #c2410c;
   --brand-rgb: 194 65 12;
   --brand-hover: #9a3412;
@@ -115,7 +115,7 @@
   --border: rgb(var(--border-rgb));
   --border-line: rgba(255, 255, 255, 0.08);
 
-  /* Modern Rocket Brand Accents - Stitch Design */
+  /* Modern Majordome Brand Accents - Stitch Design */
   --brand: #f2672f;
   --brand-rgb: 242 103 47;
   --brand-hover: #d8551f;
@@ -187,16 +187,16 @@ body {
   background: var(--muted);
 }
 
-/* Subtle Rocket Brand Glow */
+/* Subtle Majordome Brand Glow */
 .rocket-thrust-glow {
   box-shadow: 0 0 16px -2px rgba(249, 115, 22, 0.35);
 }
 
-.rocket-card-shadow {
+.majordome-card-shadow {
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
 }
 
-.dark .rocket-card-shadow {
+.dark .majordome-card-shadow {
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4), 0 1px 2px -1px rgba(0, 0, 0, 0.3);
 }
 

@@ -1,6 +1,6 @@
 # `agent-core`
 
-Autonomous ReAct Agent Engine, Code Editor, and Two-Tier Tool Server for the Rocket Chat platform.
+Autonomous ReAct Agent Engine, Code Editor, and Two-Tier Tool Server for the Majordome platform.
 
 ## Overview
 
@@ -16,7 +16,7 @@ This package implements the core agent execution layer as defined in `specificat
    - Context windows resolve through `ContextManager.resolve_context_limit` (override, catalogue, LiteLLM, model family, flagged default); `pace.py` holds the reminders derived from the conversation (research without change, single reads, dependency source, environment failures, credential workarounds); `tools/shell_intent.py` recognises shell commands a dedicated tool covers.
 
 2. **External harnesses (`agent_core.harness`):**
-   - `HarnessEngine` runs a turn through the official Claude Code or Codex CLI under the `rocket-harness` supervisor (in the session's sandbox or on a member's runner) and speaks the same `AgentEvent`s; the orchestrator delegates to it when `TurnPolicy.harness` is set.
+   - `HarnessEngine` runs a turn through the official Claude Code or Codex CLI under the `majordome-harness` supervisor (in the session's sandbox or on a member's runner) and speaks the same `AgentEvent`s; the orchestrator delegates to it when `TurnPolicy.harness` is set.
    - `claude.py` / `codex.py` translate each CLI's protocol; `bridge.py` serves the turn's platform tools and MCP servers to the CLI over MCP and answers its permission prompts with the registry's gates (`cli_tools.py` maps the CLIs' tools onto the platform's).
 
 3. **Resilient AST/Block Code Editor (`agent_core.editor`):**
@@ -58,5 +58,5 @@ Command tools (`bash_exec`, `run_tests`, `lint`, `typecheck`, `build`, `package_
 
 ## Environment Variables
 
-- `ROCKET_SERPAPI_API_KEY`: (Optional) Custom API key for `web_search` tool execution.
-- `ROCKET_FALLBACK_MODELS`, `ROCKET_MAX_CACHED_SESSIONS`: see `doc/install/configuration.md`. The step limit (`AGENT_MAX_TURNS`) is read by the application and passed in as `max_turns`.
+- `MAJORDOME_SERPAPI_API_KEY`: (Optional) Custom API key for `web_search` tool execution.
+- `MAJORDOME_FALLBACK_MODELS`, `MAJORDOME_MAX_CACHED_SESSIONS`: see `doc/install/configuration.md`. The step limit (`AGENT_MAX_TURNS`) is read by the application and passed in as `max_turns`.

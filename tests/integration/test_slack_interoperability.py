@@ -227,7 +227,7 @@ async def test_slack_interoperability_math_bug_fix(
         await assistant.process_incoming_request(
             channel_id=channel_id,
             thread_ts=raw_ts,
-            raw_text="<@U_ROCKETCHAT> fix the bug in math.py",
+            raw_text="<@U_MAJORDOME> fix the bug in math.py",
             say_fn=say_mock,
             status_fn=status_mock,
         )

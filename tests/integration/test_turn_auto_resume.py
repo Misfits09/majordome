@@ -199,7 +199,7 @@ async def test_the_environment_can_disable_resume(
     admin_db: DatabaseSessionManager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("ROCKET_TURN_AUTO_RESUME_ATTEMPTS", "0")
+    monkeypatch.setenv("MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS", "0")
     await tenant.interrupted_turn(admin_db)
 
     assert await _resume_all(admin_db, app_db) == []

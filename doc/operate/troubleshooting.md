@@ -1,6 +1,6 @@
 # Troubleshooting & Operations Runbook
 
-This runbook provides diagnostic workflows and remediation procedures for common operational issues in Rocket Chat.
+This runbook provides diagnostic workflows and remediation procedures for common operational issues in Majordome.
 
 ---
 
@@ -11,14 +11,14 @@ This runbook provides diagnostic workflows and remediation procedures for common
 curl -i http://localhost:8000/health
 
 # 2. Inspect active pods in control plane and sandbox namespaces
-kubectl get pods -n rocket-chat
+kubectl get pods -n majordome
 kubectl get pods -n agent-sandboxes
 
 # 3. Check persistent volume claims in the sandbox namespace
 kubectl get pvc -n agent-sandboxes
 
 # 4. View real-time logs from the backend control plane
-kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
+kubectl logs -f deployment/majordome-backend -n majordome
 ```
 
 ---
@@ -61,17 +61,17 @@ kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
 
 ---
 
-### Scenario C: PostgreSQL Permission Denied for Table (`rocket_app`)
+### Scenario C: PostgreSQL Permission Denied for Table (`majordome_app`)
 * **Symptom:** Queries fail with:
   ```text
   permission denied for table sessions
   ```
-* **Root Cause:** Tables were created under the superuser (`postgres`) without granting permissions to the non-superuser application role (`rocket_app`).
+* **Root Cause:** Tables were created under the superuser (`postgres`) without granting permissions to the non-superuser application role (`majordome_app`).
 * **Resolution:** Run the following grants as the database administrator:
   ```sql
-  GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO rocket_app;
-  GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO rocket_app;
-  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO rocket_app;
+  GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO majordome_app;
+  GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO majordome_app;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO majordome_app;
   ```
 
 ---
@@ -97,7 +97,7 @@ kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    nginx.ingress.kubernetes.io/websocket-services: "rocket-chat-backend"
+    nginx.ingress.kubernetes.io/websocket-services: "majordome-backend"
   ```
 
 ---
@@ -106,8 +106,8 @@ kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
 * **Symptom:** The MCP page shows "The MCP runner is not deployed" or "is not answering", or a command server's tools never appear.
 * **Diagnostics:**
   ```bash
-  kubectl get deploy,pods -l app.kubernetes.io/name=rocket-chat-mcp-runner
-  kubectl logs deploy/<release>-rocket-chat-mcp-runner
+  kubectl get deploy,pods -l app.kubernetes.io/name=majordome-mcp-runner
+  kubectl logs deploy/<release>-majordome-mcp-runner
   curl -s http://<runner-service>:8100/health      # from a backend pod
   ```
 * **Common Root Causes & Fixes:**
@@ -119,7 +119,7 @@ kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
 
 ### Scenario: The Agent Cannot Clone or Fetch a Repository
 * **Symptom:** `clone_repository` (or `git fetch` in the sandbox) fails with `Failed to connect to … /v1/git/…`, `Couldn't connect to server`, or `401`/`403` from the gateway.
-* **Background:** sandboxes hold no GitHub credential. Their git goes to the API's git gateway (`ROCKET_GIT_GATEWAY_URL` + `/v1/git/`), which adds the credential and talks to GitHub.
+* **Background:** sandboxes hold no GitHub credential. Their git goes to the API's git gateway (`MAJORDOME_GIT_GATEWAY_URL` + `/v1/git/`), which adds the credential and talks to GitHub.
 * **Diagnostics:**
   ```bash
   # From a sandbox (terminal or bash_exec): is the gateway reachable?
@@ -128,7 +128,7 @@ kubectl logs -f deployment/rocket-chat-backend -n rocket-chat
   kubectl -n <sandbox-namespace> get networkpolicy sandbox-default-egress -o yaml
   ```
 * **Common Root Causes & Fixes:**
-  1. **Wrong address:** `ROCKET_GIT_GATEWAY_URL` must be the API as a *sandbox* reaches it, not the public URL. The chart sets the backend Service; with Compose, the API must publish port 8000 on the host.
-  2. **NetworkPolicy (Kubernetes):** the chart allows the API pods' port from every sandbox. If you renamed the release or changed pod labels, check `ROCKET_PLATFORM_POD_LABELS`, and that the platform namespace has the standard `kubernetes.io/metadata.name` label.
+  1. **Wrong address:** `MAJORDOME_GIT_GATEWAY_URL` must be the API as a *sandbox* reaches it, not the public URL. The chart sets the backend Service; with Compose, the API must publish port 8000 on the host.
+  2. **NetworkPolicy (Kubernetes):** the chart allows the API pods' port from every sandbox. If you renamed the release or changed pod labels, check `MAJORDOME_PLATFORM_POD_LABELS`, and that the platform namespace has the standard `kubernetes.io/metadata.name` label.
   3. **Restricted Docker sandboxes:** the egress proxy allows the gateway's exact `host:port`; a proxy started before an upgrade is replaced on the next sandbox start (its policy changed).
   4. **"Repository not found" or `401` on a private repository:** the member has not linked GitHub and no GitHub App installation that can read the repository is mapped to the organization (Settings > Organization > Git & GitHub).

@@ -5,7 +5,7 @@ test watcher) either times out or is killed with the call. These helpers start a
 its own session, keep its output in a capped log, and let the agent list, read, wait for and
 stop it later - the same model modern coding harnesses use.
 
-Each process lives in ``/tmp/rocket/proc/<id>/``::
+Each process lives in ``/tmp/majordome/proc/<id>/``::
 
     cmd     the command line, for display
     meta    ``name`` and optional ``port``, one per line
@@ -29,7 +29,7 @@ from typing import Literal
 from agent_core.tools.clamp import clamp_output
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
-PROC_ROOT = "/tmp/rocket/proc"
+PROC_ROOT = "/tmp/majordome/proc"
 LOG_LIMIT_BLOCKS = 20480  # ulimit -f counts 512-byte blocks: a 10 MiB log
 MAX_WAIT_SECONDS = 300
 DEFAULT_TAIL_LINES = 100
@@ -129,7 +129,7 @@ for D in {root}/*/; do
   fi
   PORT=$(sed -n 's/^port=//p' "$D/meta" 2>/dev/null)
   NAME=$(sed -n 's/^name=//p' "$D/meta" 2>/dev/null)
-  printf 'ROCKET_PROC\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$ID" "$S" "$C" "$PORT" "$NAME" "$(head -c 300 "$D/cmd")"
+  printf 'MAJORDOME_PROC\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$ID" "$S" "$C" "$PORT" "$NAME" "$(head -c 300 "$D/cmd")"
 done
 """
 
@@ -196,7 +196,7 @@ async def get_process(
 def _parse(output: str) -> list[ProcessInfo]:
     processes: list[ProcessInfo] = []
     for line in output.splitlines():
-        if not line.startswith("ROCKET_PROC\t"):
+        if not line.startswith("MAJORDOME_PROC\t"):
             continue
         parts = line.split("\t", 6)
         if len(parts) < 7:

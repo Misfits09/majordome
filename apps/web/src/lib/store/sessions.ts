@@ -78,7 +78,7 @@ const NO_CONTEXT_USAGE = {
   contextTier3Tokens: null,
 };
 
-const SESSIONS_CACHE_KEY = "rocket_sessions_cache_v1";
+const SESSIONS_CACHE_KEY = "majordome_sessions_cache_v1";
 
 function readCachedSessions(): SessionData[] {
   if (typeof window === "undefined") return [];
@@ -129,7 +129,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       session.session_id !== "new"
     ) {
       try {
-        localStorage.setItem("rocket_last_session_id", session.session_id);
+        localStorage.setItem("majordome_last_session_id", session.session_id);
       } catch {}
     }
     const agents = get().availableAgents;
@@ -483,7 +483,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         }));
         if (typeof window !== "undefined" && newSession.session_id) {
           try {
-            localStorage.setItem("rocket_last_session_id", newSession.session_id);
+            localStorage.setItem("majordome_last_session_id", newSession.session_id);
           } catch {}
         }
         return newSession;

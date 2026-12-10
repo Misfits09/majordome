@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disaster-recovery drill helper for Rocket Chat.
+"""Disaster-recovery drill helper for Majordome.
 
 This script proves two operational claims rather than asserting them:
 
@@ -35,9 +35,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-SOURCE_DB = "rocket_chat_backup"
-RESTORE_DB = "rocket_chat_restore"
-MIGRATION_DB = "rocket_chat_drill_mig"
+SOURCE_DB = "majordome_backup"
+RESTORE_DB = "majordome_restore"
+MIGRATION_DB = "majordome_drill_mig"
 SEED_ORG_ID = "drill_org"
 SEED_ORG_SLUG = "drill-org"
 
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--dump",
-        default="/tmp/rocket_chat_drill.dump",
+        default="/tmp/majordome_drill.dump",
         help="Where to write the scratch pg_dump artifact.",
     )
     args = parser.parse_args(argv)

@@ -1,6 +1,6 @@
 # Engineering & Agent Collaboration Guidelines (`AGENTS.md`)
 
-The rules for **AI agents** and **human contributors** working on **Rocket Chat**: an agentic software-engineering platform (web cockpit + Slack assistant) that runs an autonomous agent in a per-session sandbox. Every contribution keeps the code readable, the architecture intact and the documentation true.
+The rules for **AI agents** and **human contributors** working on **Majordome**: an agentic software-engineering platform (web cockpit + Slack assistant) that runs an autonomous agent in a per-session sandbox. Every contribution keeps the code readable, the architecture intact and the documentation true.
 
 Read this file first. It points to the two places where depth lives:
 
@@ -47,7 +47,7 @@ docker compose -f deploy/docker-compose.yml up -d # whole evaluation stack (thro
 make dev-cluster / make cluster-down              # Kind + local images + Helm chart
 ```
 
-Useful switches while developing: `DEV_AUTH_BYPASS=true` (anonymous dev identity, ignored in production), `ROCKET_MODEL_STUB=1` (deterministic stub instead of a real model), `DEFAULT_SANDBOX_DRIVER=docker|k8s|fake`, `ROCKET_AUTO_CREATE_SCHEMA=true` (dev/tests only; deployments run Alembic). Every environment variable is documented in `doc/install/configuration.md`.
+Useful switches while developing: `DEV_AUTH_BYPASS=true` (anonymous dev identity, ignored in production), `MAJORDOME_MODEL_STUB=1` (deterministic stub instead of a real model), `DEFAULT_SANDBOX_DRIVER=docker|k8s|fake`, `MAJORDOME_AUTO_CREATE_SCHEMA=true` (dev/tests only; deployments run Alembic). Every environment variable is documented in `doc/install/configuration.md`.
 
 ### The gates (all must pass before a change is done)
 
@@ -63,27 +63,27 @@ pnpm run docs:check && uv run python scripts/check_docs.py
 
 ### Database tests are opt-in and use a disposable database
 
-Without `TEST_DATABASE_URL` the suite runs on in-memory stores and skips PostgreSQL tests (row-level security, migrations, pgvector). The suite deletes tenant rows and creates tables, so it **refuses to start** unless `ROCKET_TEST_DB_IS_DISPOSABLE=1` (or `CI`) is set. **Never point it, migrations or scratch scripts at a developer's working database** (the Compose Postgres on :5432 looks identical). Use a throwaway container on a spare port:
+Without `TEST_DATABASE_URL` the suite runs on in-memory stores and skips PostgreSQL tests (row-level security, migrations, pgvector). The suite deletes tenant rows and creates tables, so it **refuses to start** unless `MAJORDOME_TEST_DB_IS_DISPOSABLE=1` (or `CI`) is set. **Never point it, migrations or scratch scripts at a developer's working database** (the Compose Postgres on :5432 looks identical). Use a throwaway container on a spare port:
 
 ```bash
-docker run -d --name rocket-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 pgvector/pgvector:pg16
-docker exec rocket-test-pg psql -U postgres -c "CREATE DATABASE rocket_chat" -c "CREATE ROLE rocket_app LOGIN PASSWORD 'rocket_app'"
-docker exec rocket-test-pg psql -U postgres -d rocket_chat -c "CREATE EXTENSION vector" \
-  -c "GRANT ALL ON SCHEMA public TO rocket_app" \
-  -c "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO rocket_app"
-export ROCKET_TEST_DB_IS_DISPOSABLE=1
-export TEST_DATABASE_URL=postgresql+asyncpg://rocket_app:rocket_app@127.0.0.1:55432/rocket_chat
-export ADMIN_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55432/rocket_chat
+docker run -d --name majordome-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 pgvector/pgvector:pg16
+docker exec majordome-test-pg psql -U postgres -c "CREATE DATABASE majordome" -c "CREATE ROLE majordome_app LOGIN PASSWORD 'majordome_app'"
+docker exec majordome-test-pg psql -U postgres -d majordome -c "CREATE EXTENSION vector" \
+  -c "GRANT ALL ON SCHEMA public TO majordome_app" \
+  -c "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO majordome_app"
+export MAJORDOME_TEST_DB_IS_DISPOSABLE=1
+export TEST_DATABASE_URL=postgresql+asyncpg://majordome_app:majordome_app@127.0.0.1:55432/majordome
+export ADMIN_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55432/majordome
 uv run pytest tests/
 ```
 
 ### The end-to-end suite also runs against real PostgreSQL
 
-In-memory stores share one object between a writer and a reader; PostgreSQL does not, and some races only show there. CI job `frontend-postgres` runs Playwright against a **migrated** database with forced row-level security. Locally: create the `rocket_app` role and `vector` extension as above, `alembic upgrade head` with `DATABASE_URL`/`ADMIN_DATABASE_URL` on the throwaway database, reset the schema between runs, then run `pnpm --filter web test:e2e` with `E2E_DATABASE_URL` (the `rocket_app` role) and `E2E_ADMIN_DATABASE_URL`. To hunt a flake, loop the suite until it fails, then run the one spec with `--repeat-each=200 --workers=4` and a throwaway spec that logs the WebSocket frames and store calls.
+In-memory stores share one object between a writer and a reader; PostgreSQL does not, and some races only show there. CI job `frontend-postgres` runs Playwright against a **migrated** database with forced row-level security. Locally: create the `majordome_app` role and `vector` extension as above, `alembic upgrade head` with `DATABASE_URL`/`ADMIN_DATABASE_URL` on the throwaway database, reset the schema between runs, then run `pnpm --filter web test:e2e` with `E2E_DATABASE_URL` (the `majordome_app` role) and `E2E_ADMIN_DATABASE_URL`. To hunt a flake, loop the suite until it fails, then run the one spec with `--repeat-each=200 --workers=4` and a throwaway spec that logs the WebSocket frames and store calls.
 
 ### Live infrastructure tests
 
-`tests/integration/test_k8s_live_cluster.py` (set `ROCKET_K8S_LIVE=1` and a `KUBECONFIG` for a **throwaway** k3d/Kind cluster that has `rocket-chat-sandbox:dev` loaded; `ROCKET_K8S_LIVE_IMAGE` overrides the image) and the Docker interoperability tests exercise real drivers. Create a dedicated cluster with its own kubeconfig file (`--kubeconfig-update-default=false --kubeconfig-switch-context=false`), run, and delete it. Never run them against a shared cluster or switch the user's current kube context. `RUN_LIVE_LLM_TESTS` enables the tests that call a real provider.
+`tests/integration/test_k8s_live_cluster.py` (set `MAJORDOME_K8S_LIVE=1` and a `KUBECONFIG` for a **throwaway** k3d/Kind cluster that has `majordome-sandbox:dev` loaded; `MAJORDOME_K8S_LIVE_IMAGE` overrides the image) and the Docker interoperability tests exercise real drivers. Create a dedicated cluster with its own kubeconfig file (`--kubeconfig-update-default=false --kubeconfig-switch-context=false`), run, and delete it. Never run them against a shared cluster or switch the user's current kube context. `RUN_LIVE_LLM_TESTS` enables the tests that call a real provider.
 
 ---
 
@@ -130,7 +130,7 @@ Tools never emit unbounded output into the session: results are clamped head-and
 * **The connect snapshot loses nothing:** the live queue is opened *before* the session record is read; the turn's closing event is `status_changed` with `final: true`, published after the answer is stored. Do not add a slow step between reading the record, the gates and `last_seq` (see `dev/architecture.md` §5).
 * **Nothing a person sends is held only in memory.** A message sent during a turn is stored (`session_queued_messages`) before any turn takes it; a restart or another replica must lose none.
 * **A wait ends the turn only when something will wake it.** A wait that settles at once is a result the agent acts on in the same turn, and a CI wait is about the commit that was pushed, never the pull request's previous head.
-* **Every event payload has a type** in `specifications/interfaces/event_payloads.py`; adding a key means changing the type, the handler, the client and the WebSocket documentation in one change. Tests run with `ROCKET_VALIDATE_EVENTS=1` and fail on a violation.
+* **Every event payload has a type** in `specifications/interfaces/event_payloads.py`; adding a key means changing the type, the handler, the client and the WebSocket documentation in one change. Tests run with `MAJORDOME_VALIDATE_EVENTS=1` and fail on a violation.
 
 ### F. Security and tenancy invariants
 Summarised here, specified in `dev/security-and-tenancy.md`: new tables get a migration, `FORCE` row-level security and an RLS test; code outside an HTTP request binds the tenant context before using the database; secrets enter encrypted, leave as fingerprints and never reach the model or the logs; server-side fetches the agent can influence use the SSRF-safe client; enforcement lives in the tool registry, database or driver, never only in a prompt; sessions always start **blank** (the agent clones what it needs).
@@ -148,10 +148,10 @@ Make each step cheaper and better informed instead: a lean request, context that
 ### Backend (Python 3.12+)
 * Dependencies and environments with **`uv`**; formatting and linting with **`ruff`** (`ruff check --fix`, `ruff format`).
 * Routes have docstrings and Pydantic response models: they generate the OpenAPI spec and `doc/api/rest.md`.
-* The schema changes only through Alembic migrations (`migrations/`); the API refuses to start against an old schema. Migrations run as the schema owner (`ADMIN_DATABASE_URL`), the app as `rocket_app`.
+* The schema changes only through Alembic migrations (`migrations/`); the API refuses to start against an old schema. Migrations run as the schema owner (`ADMIN_DATABASE_URL`), the app as `majordome_app`.
 
 ### Frontend (Next.js 15, React 19, TypeScript, Tailwind)
-* A modern dark/light pair-programming cockpit with real-time streaming, collapsed-by-default tool steps, `[Tab ⇥]` completion of probable next prompts and system-matching themes. "Rocket" is a visual brand, not the domain of the agent: the default agent is a versatile senior software engineer with a terminal, surgical edits, patches, web lookups and a task checklist.
+* A modern dark/light pair-programming cockpit with real-time streaming, collapsed-by-default tool steps, `[Tab ⇥]` completion of probable next prompts and system-matching themes. "Majordome" is a visual brand, not the domain of the agent: the default agent is a versatile senior software engineer with a terminal, surgical edits, patches, web lookups and a task checklist.
 * Tailwind and **lucide-react**; atomic, composable, accessible components. Every form control is labelled through the shared `components/ui/Field.tsx` (`Field`, `Input`, `Select`, `Textarea`). Client state is Zustand, split into slices under `lib/store/`.
 * WCAG 2.1 AA is a test (`e2e/accessibility.spec.ts`, light and dark).
 
@@ -211,15 +211,15 @@ Also required: a `README.md` in every package and application (what it does, ins
   python3 scripts/release.py check                                          # versions consistent everywhere
   python3 scripts/release.py notes <version> [--output <file>]              # notes for the GitHub release
   ```
-  It covers `package.json`, `apps/web/package.json`, the Helm `Chart.yaml`/`values.yaml`, every `pyproject.toml`, `apps/api/src/api/main.py`, and the version references in the docs. Flow: branch `chore/release-vX.Y.Z` from `main` → `prepare` → PR → merge → tag `vX.Y.Z` → the release workflow publishes.
+  It covers `package.json`, `apps/web/package.json`, the Helm `Chart.yaml`/`values.yaml`, every `pyproject.toml`, `apps/api/src/api/main.py`, and the version references in the docs. Flow: branch `chore/release-vX.Y.Z` from `master` → `prepare` → PR → merge → tag `vX.Y.Z` → the release workflow publishes.
 * **Operations** helpers: `scripts/rotate_master_key.py` (re-seal secrets after rotating `ENCRYPTION_MASTER_KEY`), `scripts/dr_drill.py` (backup/restore drill), `scripts/generate_sbom.py`.
 
 ---
 
 ## 9. Git hygiene
 
-* Trunk-based: branch from `main`, small atomic commits, **Conventional Commits** (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`), a linear history (rebase or squash; no merge commits).
-* Open a pull request against `main`; it merges only when every gate is green. Update `CHANGELOG.md` in the same pull request.
+* Trunk-based: branch from `master`, small atomic commits, **Conventional Commits** (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`), a linear history (rebase or squash; no merge commits).
+* Open a pull request against `master`; it merges only when every gate is green. Update `CHANGELOG.md` in the same pull request.
 * Security issues are reported privately to `contact@nathp.fr`, not in public issues. Contributions are licensed GPL-3.0 (see `CONTRIBUTING.md`).
 
 ---

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { use, useEffect, useState } from "react";
-import { RocketChatLogo } from "../../../components/RocketChatLogo";
+import { MajordomeLogo } from "../../../components/MajordomeLogo";
 import { MarkdownRenderer } from "../../../components/MarkdownRenderer";
 
 interface SharedStep {
@@ -68,7 +68,7 @@ export default function SharedConversationPage({ params }: { params: Promise<{ t
   return (
     <main className="mx-auto min-h-dvh w-full max-w-3xl px-4 py-6 sm:px-6">
       <header className="mb-6 flex items-center gap-3 border-b border-surface-border pb-4">
-        <RocketChatLogo className="h-6 w-6" />
+        <MajordomeLogo className="h-6 w-6" />
         <div className="min-w-0">
           <h1 data-testid="shared-title" className="truncate text-base font-semibold text-foreground">
             {conversation?.title ?? "Shared conversation"}

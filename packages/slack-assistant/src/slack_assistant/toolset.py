@@ -276,7 +276,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if not user_id:
             return "unknown"
         if self.bot_user_id and user_id == self.bot_user_id:
-            return "Rocket"
+            return "Majordome"
         user = await self._fetch_slack_user(user_id)
         profile = user.get("profile") if isinstance(user, dict) else None
         if isinstance(profile, dict):
@@ -508,7 +508,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         target = user.strip()
         if policy == "paired" and not self._is_paired(target):
             return (
-                "Blocked: direct messages are limited to Slack users linked to a Rocket "
+                "Blocked: direct messages are limited to Slack users linked to a Majordome "
                 "account (dm=PAIRED ONLY)."
             )
         if not self._slack_api_ready:

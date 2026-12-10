@@ -19,7 +19,8 @@ from api.services.memberships import ensure_membership
 
 logger = logging.getLogger(__name__)
 
-# Fallback development key ensuring zero-config local operation
+# Fallback development key ensuring zero-config local operation. Its text predates the rename on
+# purpose: a new one would strand the credentials development deployments sealed.
 _DEV_KEY_SOURCE = "rocket-chat-development-symmetric-encryption-seed-2026"
 # Without a database (development and tests): (org, user, provider) -> the sealed credential.
 # Per organization, as the table is: a person who belongs to several keeps them apart.

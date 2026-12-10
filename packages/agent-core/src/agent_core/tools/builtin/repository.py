@@ -254,7 +254,7 @@ def _register_github_reads(registry: ToolRegistry) -> None:
 
 
 async def _repository_roles(driver: SandboxDriverProtocol, session_id: str, folder: str) -> str:
-    """Make the subagent roles the repository defines (``.rocket/agents/*.md``) delegable."""
+    """Make the subagent roles the repository defines (``.majordome/agents/*.md``) delegable."""
     ctx = current_execution_ctx.get()
     if ctx is None:
         return ""

@@ -3,7 +3,7 @@
 # present, and a real MCP server can be started through its WebSocket and used by the client.
 set -eu
 
-IMAGE="${1:-rocket-chat-mcp-runner:dev}"
+IMAGE="${1:-majordome-mcp-runner:dev}"
 PORT="${2:-18100}"
 TOKEN="smoke-token-0123456789abcdef"
 NAME="mcp-runner-smoke-$$"

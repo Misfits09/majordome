@@ -16,7 +16,7 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 MAX_REPORTED_FILES = 20
 _ROOT = "@root "
-_FILE = "@@rocket-file "
+_FILE = "@@majordome-file "
 _SNAPSHOT = (
     'top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; cd "$top" || exit 0; '
     'echo "@root $top"; '

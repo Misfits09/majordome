@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
-  "name": "Rocket Chat",
+  "name": "Majordome",
   "colors": {
     "primary": "#fe5825",
     "light": "#ff7448",
@@ -13,7 +13,7 @@
       {
         "tab": "Install",
         "groups": [
-          { "group": "Welcome", "pages": ["index", "quickstart", "why-rocket-chat", "compare"] },
+          { "group": "Welcome", "pages": ["index", "quickstart", "why-majordome", "compare"] },
           {
             "group": "Install",
             "pages": [
@@ -32,7 +32,7 @@
         "tab": "Use",
         "groups": [
           {
-            "group": "Use Rocket Chat",
+            "group": "Use Majordome",
             "pages": [
               "use/index",
               "use/sessions",

@@ -30,7 +30,7 @@ from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, Stre
 @pytest.fixture(autouse=True)
 def _isolated_attachment_store(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> None:
     """Keep blob writes inside the test's temporary directory, never the shared /tmp."""
-    monkeypatch.setenv("ROCKET_ATTACHMENTS_DIR", str(tmp_path))
+    monkeypatch.setenv("MAJORDOME_ATTACHMENTS_DIR", str(tmp_path))
 
 
 # A 1x1 transparent PNG; the exact pixels do not matter, only that the bytes are binary.
@@ -206,7 +206,7 @@ async def test_database_persistence_round_trip(
         async with manager.session() as session:
             session.add(OrganizationModel(id=org_id, name=org_id, slug=f"org-attach-{suffix}"))
             session.add(
-                UserModel(id=user_id, org_id=org_id, email=f"{user_id}@rocket.chat", name=user_id)
+                UserModel(id=user_id, org_id=org_id, email=f"{user_id}@majordome.fly", name=user_id)
             )
             await session.flush()
             session.add(

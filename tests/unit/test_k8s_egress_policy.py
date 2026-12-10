@@ -261,10 +261,10 @@ def test_a_restricted_sandbox_can_still_reach_the_platforms_git_gateway(
 ) -> None:
     from sandbox_driver.egress import PlatformPeer
 
-    monkeypatch.setenv("ROCKET_PLATFORM_NAMESPACE", "rocket")
+    monkeypatch.setenv("MAJORDOME_PLATFORM_NAMESPACE", "majordome")
     monkeypatch.setenv(
-        "ROCKET_PLATFORM_POD_LABELS",
-        "app.kubernetes.io/name=rocket-chat-backend,app.kubernetes.io/instance=prod",
+        "MAJORDOME_PLATFORM_POD_LABELS",
+        "app.kubernetes.io/name=majordome-backend,app.kubernetes.io/instance=prod",
     )
     peer = PlatformPeer.from_env()
     assert peer is not None
@@ -275,9 +275,9 @@ def test_a_restricted_sandbox_can_still_reach_the_platforms_git_gateway(
 
     rule = policy.spec.egress[1]
     target = rule.to[0]
-    assert target.namespace_selector.match_labels == {"kubernetes.io/metadata.name": "rocket"}
+    assert target.namespace_selector.match_labels == {"kubernetes.io/metadata.name": "majordome"}
     assert target.pod_selector.match_labels == {
-        "app.kubernetes.io/name": "rocket-chat-backend",
+        "app.kubernetes.io/name": "majordome-backend",
         "app.kubernetes.io/instance": "prod",
     }
     assert [(p.protocol, p.port) for p in rule.ports] == [("TCP", 8000)]
@@ -287,5 +287,5 @@ def test_a_restricted_sandbox_can_still_reach_the_platforms_git_gateway(
 def test_without_platform_settings_there_is_no_peer(monkeypatch: pytest.MonkeyPatch) -> None:
     from sandbox_driver.egress import PlatformPeer
 
-    monkeypatch.delenv("ROCKET_PLATFORM_NAMESPACE", raising=False)
+    monkeypatch.delenv("MAJORDOME_PLATFORM_NAMESPACE", raising=False)
     assert PlatformPeer.from_env() is None

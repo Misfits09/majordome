@@ -1,8 +1,8 @@
 # Connect Slack
 
-Rocket Chat works inside Slack: mention a bot in a channel, message it directly, or start work with its slash command. This page connects it and sets the policy; what people see and do is described in [Slack for users](/use/slack).
+Majordome works inside Slack: mention a bot in a channel, message it directly, or start work with its slash command. This page connects it and sets the policy; what people see and do is described in [Slack for users](/use/slack).
 
-The connection is **Socket Mode**: Rocket Chat opens an outbound WebSocket to Slack. You need no public URL, no inbound firewall rule and no request signing secret.
+The connection is **Socket Mode**: Majordome opens an outbound WebSocket to Slack. You need no public URL, no inbound firewall rule and no request signing secret.
 
 ---
 
@@ -13,7 +13,7 @@ The connection is **Socket Mode**: Rocket Chat opens an outbound WebSocket to Sl
 
 ```yaml
 display_information:
-  name: Rocket Chat
+  name: Majordome
   description: A coding agent with its own sandbox, in your Slack
 features:
   app_home:
@@ -21,16 +21,16 @@ features:
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: Rocket
+    display_name: Majordome
     always_online: true
   shortcuts:
-    - name: Ask Rocket
+    - name: Ask Majordome
       type: message
-      callback_id: ask_rocket
-      description: Work on this message with Rocket
+      callback_id: ask_majordome
+      description: Work on this message with Majordome
   slash_commands:
-    - command: /rocket # the generated manifest names it after the bot's handle, e.g. /triage
-      description: Start, check or stop work with Rocket
+    - command: /majordome # the generated manifest names it after the bot's handle, e.g. /triage
+      description: Start, check or stop work with Majordome
       usage_hint: "new <task> | status | stop | pair | help"
       should_escape: false
 oauth_config:
@@ -73,19 +73,19 @@ settings:
   token_rotation_enabled: false
 ```
 
-3. **Basic Information → App-Level Tokens → Generate Token and Scopes**: name it `rocket-socket`, add the `connections:write` scope and copy the `xapp-…` token. This is `SLACK_APP_TOKEN`.
+3. **Basic Information → App-Level Tokens → Generate Token and Scopes**: name it `majordome-socket`, add the `connections:write` scope and copy the `xapp-…` token. This is `SLACK_APP_TOKEN`.
 4. **Install App → Install to Workspace**, then copy the **Bot User OAuth Token** (`xoxb-…`). This is `SLACK_BOT_TOKEN`.
 
 ### What each permission is for
 
-| Permission | Why Rocket needs it |
+| Permission | Why Majordome needs it |
 | :--- | :--- |
 | `app_mentions:read`, `message.*` events, `*:history` | Answer when mentioned, in direct messages, and read the thread it was asked in (full context, not just the triggering message). |
 | `chat:write` | Post answers (streamed with their steps) and approval buttons. |
 | `assistant:write` | Show the "working on…" status and suggested prompts in Slack's assistant panel. |
 | `commands` | The bot's slash command (`new`, `status`, `stop`, `pair`). |
 | `files:read` / `files:write` | Read files you attach (logs, screenshots); attach long answers, large diffs and screenshots. |
-| `users:read`, `users:read.email` | Know **who** is speaking; link Slack accounts to Rocket Chat accounts; let the agent look people up (name, title, timezone, status; never their e-mail). |
+| `users:read`, `users:read.email` | Know **who** is speaking; link Slack accounts to Majordome accounts; let the agent look people up (name, title, timezone, status; never their e-mail). |
 | `usergroups:read` | Let the agent list user groups (`@backend`, `@oncall`), their members, and mention them. |
 | `channels:read`, `groups:read`, `im:read`, `mpim:read`, `im:write` | List conversations and their members, and open DMs, for the agent's Slack tools (limited by your policy, below). |
 | `reactions:write` | Let the agent react to a message when asked to. |
@@ -95,20 +95,20 @@ settings:
 
 ---
 
-## 2. Configure bots in Rocket Chat (Settings → Slack)
+## 2. Configure bots in Majordome (Settings → Slack)
 
 Bots are configured in the cockpit under **Settings → Slack**, by administrators (members see the page's personal settings only):
 
 1. Click **New bot**.
 2. Enter a display name, paste the **Bot User OAuth Token** (`xoxb-…`) and **App-Level Token** (`xapp-…`). Tokens enter write-only and are sealed with `CredentialCipher` in the database.
 3. Click **Test connection** to verify the credentials and read the bot's name and workspace from Slack. Run it again after renaming the app in its manifest: the bot follows its new display name.
-4. Download or copy the generated **Slack app manifest** from the Connection tab if you want Rocket Chat to compute scopes and events automatically based on your triggers.
+4. Download or copy the generated **Slack app manifest** from the Connection tab if you want Majordome to compute scopes and events automatically based on your triggers.
 
 > **Upgrading from 0.3.0:** the `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` deployment variables are ignored (start-up logs a warning while they are set). Add the same Slack app as a bot here: paste its two tokens, and its existing threads start new sessions under the bot. The first bot binds its Slack workspace to your organization; a workspace bound to another organization is refused.
 
 ### Multiple bots in one workspace
 
-An organization can run several bots in the same Slack workspace (e.g. `@RocketDev`, `@RocketSecurity`). Each bot is an independent Slack app with its own tokens and connection. Two bots mentioned in the same thread maintain separate sessions and contexts.
+An organization can run several bots in the same Slack workspace (e.g. `@MajordomeDev`, `@MajordomeSecurity`). Each bot is an independent Slack app with its own tokens and connection. Two bots mentioned in the same thread maintain separate sessions and contexts.
 
 ### Response modes per bot
 
@@ -132,13 +132,13 @@ These are the organization's Slack policy. Each bot can choose its own DM policy
 
 | Setting | What it does |
 | :--- | :--- |
-| `allowed_channel_types` | Where Rocket answers: public channels, private channels, direct messages, group DMs. |
+| `allowed_channel_types` | Where Majordome answers: public channels, private channels, direct messages, group DMs. |
 | `dm_policy` | Who the agent may direct-message: nobody, linked members only, or everyone. |
 | `outbound_channels` | Channels the agent may post in or react in. Empty limits it to the conversation it was invoked from. `*` allows every channel the bot has been invited to (never direct messages): invite it with `/invite @<bot>` and remove it to take that away, no channel ids to list. Missions may only deliver to these. |
 | `allowed_tools` | Which tools the Slack path may use. `*` means every tool, including the tools of the MCP servers the agent can reach, except the deployment's blocked list (`SLACK_BLOCKED_TOOLS`). A list names the tools exactly, so MCP tools must be listed by name (`mcp__<server>__<tool>`). |
 | `restrict_linked_members` | Off by default: a member who linked their Slack account uses their own access in DMs and private requests, as in the web app. On: the deployment's blocked tools (`SLACK_BLOCKED_TOOLS`) apply to them too. Shared channel threads and unlinked users are always restricted. |
 | `auto_link_by_verified_email` | Link Slack users to members by their verified e-mail. |
-| `web_base_url` | The public address of Rocket Chat, for "Open in Rocket Chat" links (falls back to `ROCKET_PUBLIC_URL`). |
+| `web_base_url` | The public address of Majordome, for "Open in Majordome" links (falls back to `MAJORDOME_PUBLIC_URL`). |
 | `live_progress` | Show the step the turn is on in a progress message (one card, updated in place); when the turn ends the progress message is removed and the answer is posted as a new reply, so Slack notifies the thread. Switched off, only Slack's status line shows progress and the answer is posted when the turn ends. Either way, the person who asked can stop a turn with Slack's stop button under the thread (the app must subscribe to `agent_session_stopped`), the bot's command (`/<command> stop`), or a message that only says `stop` (`arrête`, `annule`, `cancel`, `!stop`). A stop also withdraws the messages queued behind the turn and closes its waits, so nothing restarts the work. |
 | `long_output_to_file`, `long_output_chars` | Attach long answers and large diffs as files, and the length that counts as long. |
 | `thread_follow_ups` | What the bot does with a reply that does not mention it, in a channel thread where it already works. `mention` (default): nothing, only a mention starts a turn. `auto`: it answers a reply that reads like a request (keywords, small talk ignored). `classifier`: a classifier model reads the thread's recent messages and the reply and decides whether the reply asks the bot for something or is meant for the other people (a summary of its answer, a discussion); an undecided or failed classification answers nothing. Its decisions are logged under the bot's **Activity** tab as `respond` or `ignore`, and billed like the router's. In every mode, a private session is never continued from the public thread without a mention. |
@@ -181,13 +181,13 @@ What a Slack workspace's guests may spend (unlinked Slack users and shared chann
 
 ## 4. Missions that deliver to Slack
 
-A mission (**Missions**) can deliver its result to a **Slack channel** through one of the organization's bots (the first running one when it names none). When a run finishes, Rocket posts the result there with a link to the session. If the organization restricts `outbound_channels`, the channel must be one of them.
+A mission (**Missions**) can deliver its result to a **Slack channel** through one of the organization's bots (the first running one when it names none). When a run finishes, Majordome posts the result there with a link to the session. If the organization restricts `outbound_channels`, the channel must be one of them.
 
 ---
 
 ## 5. Reliability
 
-* **Redelivered events are dropped.** Slack resends an event whose acknowledgement came late; Rocket remembers recent event ids and handles each once.
+* **Redelivered events are dropped.** Slack resends an event whose acknowledgement came late; Majordome remembers recent event ids and handles each once.
 * **A silent socket is repaired.** A watchdog checks the connection every `SLACK_HEALTH_CHECK_SECONDS` (30) and reconnects after two failed checks in a row.
 * **Observability.** `GET /v1/slack/status` reports connection state, rate-limit and quota counters, reconnects, dropped redeliveries and the age of the last event.
 
@@ -195,7 +195,7 @@ A mission (**Missions**) can deliver its result to a **Slack channel** through o
 
 | Symptom | Likely cause |
 | :--- | :--- |
-| No reply at all | The bot is not in the channel (`/invite @Rocket`), or `message.channels` / `message.groups` events are missing. Check **Settings → Slack → Test socket**. |
+| No reply at all | The bot is not in the channel (`/invite @Majordome`), or `message.channels` / `message.groups` events are missing. Check **Settings → Slack → Test socket**. |
 | Replies only to the mention, ignores thread context | `channels:history` / `groups:history` scopes are missing. |
 | No steps in the reply, only a spinner | `chat:write` is missing, **live progress** is switched off, or the turn used no tool. |
 | Long answers arrive as many messages | `files:write` is missing. |

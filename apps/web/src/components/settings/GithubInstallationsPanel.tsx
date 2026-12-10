@@ -9,7 +9,7 @@ interface InstallationList {
   installations: { installation_id: number; account_login: string }[];
 }
 
-/** GitHub accounts this organization has installed the Rocket Chat GitHub App on. */
+/** GitHub accounts this organization has installed the Majordome GitHub App on. */
 export const GithubInstallationsPanel: React.FC = () => {
   const [data, setData] = useState<InstallationList | null>(null);
   const [error, setError] = useState<string | null>(null);

@@ -12,7 +12,7 @@ import { TelemetryFrame } from "../types/mission";
  * keyed by session id: a tab can hold several sessions over its lifetime and each
  * carries its own sequence.
  */
-const STORAGE_PREFIX = "rocket_ws_cursor:";
+const STORAGE_PREFIX = "majordome_ws_cursor:";
 
 const memoryCursors = new Map<string, number>();
 

@@ -1,11 +1,11 @@
-"""rocket-harness: the supervisor that runs an external harness CLI for Rocket Chat.
+"""majordome-harness: the supervisor that runs an external harness CLI for Majordome.
 
 It runs inside a session's sandbox (from the read-only harness tools image) or on a member's
 runner, and talks to the platform over its own stdin and stdout in newline-delimited JSON
 frames (``SupervisorFrame`` in ``specifications/interfaces/harness.py``):
 
 * the CLI's protocol (stream-json for Claude Code, JSON-RPC for Codex), one line per frame;
-* the MCP tunnel: the CLI starts ``rocket-harness mcp --socket <path>`` as its MCP server, which
+* the MCP tunnel: the CLI starts ``majordome-harness mcp --socket <path>`` as its MCP server, which
   connects back here, and each connection's JSON-RPC lines travel as ``mcp`` frames;
 * control: the credential, start, signals, close.
 
@@ -326,7 +326,7 @@ async def serve() -> int:
 
 
 async def mcp_client(socket_path: str) -> int:
-    """Relay the CLI's MCP stdio to the supervisor's socket (``rocket-harness mcp``)."""
+    """Relay the CLI's MCP stdio to the supervisor's socket (``majordome-harness mcp``)."""
     reader, writer = await asyncio.open_unix_connection(socket_path, limit=MAX_LINE)
     stdin = await _stdin_reader()
     stdout = sys.stdout.buffer
@@ -357,7 +357,7 @@ async def mcp_client(socket_path: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="rocket-harness")
+    parser = argparse.ArgumentParser(prog="majordome-harness")
     parser.add_argument("--version", action="store_true")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve")

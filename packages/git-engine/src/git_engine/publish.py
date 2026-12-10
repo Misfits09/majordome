@@ -168,7 +168,7 @@ class _Sandbox:
         return False
 
     async def bundle(self, base: str) -> bytes:
-        path = f"/tmp/rocket-publish-{uuid.uuid4().hex}.bundle"
+        path = f"/tmp/majordome-publish-{uuid.uuid4().hex}.bundle"
         try:
             exclude = f" ^{shlex.quote(base)}" if base else ""
             await self.git(f"git bundle create --quiet {path} HEAD{exclude}")
@@ -507,7 +507,7 @@ class BranchPublisher:
             # first, which causes GitHub to observe head == base (0 commits) and auto-close the PR!
             # Replay onto an ephemeral staging branch instead, then atomically update the real
             # branch ref to the final new head.
-            staging_branch = f"rocket-staging/{branch}-{uuid.uuid4().hex[:8]}"
+            staging_branch = f"majordome-staging/{branch}-{uuid.uuid4().hex[:8]}"
             await self._rest(
                 "POST",
                 f"/repos/{repository}/git/refs",
@@ -656,7 +656,7 @@ class BranchPublisher:
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Rocket-Chat",
+            "User-Agent": "Majordome",
         }
 
     async def _rest(

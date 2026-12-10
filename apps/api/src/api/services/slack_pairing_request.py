@@ -63,8 +63,8 @@ async def pairing_target(
 
 def _message(link: str, requester: str, title: str) -> str:
     return (
-        ":link: *Link your Rocket Chat account*\n"
-        f"{requester} is trying to open this conversation (“{title}”) in Rocket Chat. It was "
+        ":link: *Link your Majordome account*\n"
+        f"{requester} is trying to open this conversation (“{title}”) in Majordome. It was "
         "started here before your Slack account was linked, so only you can open it.\n"
         f"<{link}|Link your account and open it> (valid 10 minutes, single use). "
         "If this was not you or someone you know, ignore this message."

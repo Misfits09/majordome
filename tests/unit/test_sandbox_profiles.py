@@ -20,7 +20,7 @@ GPU = {
         "tolerations": [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}],
         "runtimeClassName": "gvisor",
         "priorityClassName": "sandbox-high",
-        "labels": {"team": "ml", "rocket-chat.io/session": "forged"},
+        "labels": {"team": "ml", "majordome.fly/session": "forged"},
         "annotations": {"karpenter.sh/do-not-disrupt": "true"},
         "storageClassName": "fast-ssd",
         "resources": {"requests": {"cpu": "2"}, "limits": {"cpu": "8", "memory": "32Gi"}},

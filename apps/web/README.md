@@ -1,6 +1,6 @@
 # `web` (Agent Mission Control & Cockpit)
 
-Next.js 15 Web Application implementing the **Cosmic Telemetry & Avionics** design system for the Rocket Chat autonomous pair-programming platform.
+Next.js 15 Web Application implementing the **Cosmic Telemetry & Avionics** design system for the Majordome autonomous pair-programming platform.
 
 ## Overview
 
@@ -18,7 +18,7 @@ This application serves as the primary Mission Control cockpit for developers. R
    - Write-in custom steering instructions.
 4. **The Ignition Console (`IgnitionConsole.tsx`):**
    - Bottom-docked launch deck with hotkey trigger `⌘⏎` / `Ctrl+Enter` and hyper-orange `[IGNITE MISSION]` button.
-   - The first message of a session lifts the brand's rocket out of the Run button (`LaunchRocket.tsx`): `launchRocket(origin)` asks, `LaunchRocketHost` in the root layout draws the flight, so it outlives the page change that sending the message causes. Nothing is drawn for reduced motion.
+   - The first message of a session lifts the brand's rocket out of the Run button (`LaunchAnimation.tsx`): `launchAnimation(origin)` asks, `LaunchAnimationHost` in the root layout draws the flight, so it outlives the page change that sending the message causes. Nothing is drawn for reduced motion.
 5. **Monaco DiffEditor Panel (`MonacoDiffViewer.tsx`):**
    - Read-only side-by-side or inline code diff viewer with word-level highlight and file switcher tabs.
 6. **Streaming Terminal Panel (`StreamingTerminal.tsx`):**

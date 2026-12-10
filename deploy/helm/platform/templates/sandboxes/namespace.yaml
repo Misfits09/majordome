@@ -3,5 +3,5 @@ kind: Namespace
 metadata:
   name: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: sandbox-runtime

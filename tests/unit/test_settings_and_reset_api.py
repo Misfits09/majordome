@@ -152,7 +152,7 @@ def test_reset_user_settings(client: TestClient) -> None:
     res = client.delete("/v1/settings/user_preferences", headers=headers)
     assert res.status_code == 200
     data = res.json()
-    assert data["effective"]["git_branch_prefix"] == "rocket/"
+    assert data["effective"]["git_branch_prefix"] == "majordome/"
     assert data["provenance"]["git_branch_prefix"]["source"] == "platform"
 
 

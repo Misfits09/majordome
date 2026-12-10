@@ -20,7 +20,7 @@ from specifications.interfaces.agent import TurnCallbacks
 from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk
 from specifications.interfaces.sandbox import WorkspaceSpec
 
-IMAGE = "rocket-chat-sandbox:dev"
+IMAGE = "majordome-sandbox:dev"
 
 
 def _image_available() -> bool:

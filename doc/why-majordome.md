@@ -1,9 +1,9 @@
 ---
-title: Why Rocket Chat
+title: Why Majordome
 description: What problem it solves, what it is best at, and when something else is the better tool.
 ---
 
-# Why Rocket Chat
+# Why Majordome
 
 ## The gap
 
@@ -15,7 +15,7 @@ Coding agents have become good enough to hand real work to. What changed less is
 | **A vendor's hosted agent** | Devin, Cursor's cloud agents, GitHub Copilot's coding agent, the cloud modes of Claude Code and Codex | Turnkey: no servers, a managed environment | Your code, prompts and credentials run on the vendor's infrastructure, with the vendor's models and billing. |
 | **An open-source agent platform** | OpenHands | You can host it | The team features (multiple users and roles, Slack and Jira, audit) can sit in a separate commercial tier. |
 
-Rocket Chat exists for the team that wants the fourth option: **a platform of agents your whole team shares, that you run yourself, with everything a team needs in the open-source edition.**
+Majordome exists for the team that wants the fourth option: **a platform of agents your whole team shares, that you run yourself, with everything a team needs in the open-source edition.**
 
 ## What it is
 
@@ -37,7 +37,7 @@ This is the heart of it. Each conversation gets its **own isolated environment**
 
 ### 2. A team of agents, shaped to your work
 
-Rocket Chat ships with a general software engineer, a backend specialist and a read-only security auditor, and each can be edited for your organization. Define your own for a narrow job: a reviewer limited to read-only tools, a migration specialist, a release manager. An agent is its own instructions, model, allowed tools, skills, knowledge bases, reasoning effort, step budget and sandbox. Agents hand focused work to parallel subagents. Members pick the agent for a conversation, and each Slack bot can be mapped to one. [Agents](/use/extend#agents-personas).
+Majordome ships with a general software engineer, a backend specialist and a read-only security auditor, and each can be edited for your organization. Define your own for a narrow job: a reviewer limited to read-only tools, a migration specialist, a release manager. An agent is its own instructions, model, allowed tools, skills, knowledge bases, reasoning effort, step budget and sandbox. Agents hand focused work to parallel subagents. Members pick the agent for a conversation, and each Slack bot can be mapped to one. [Agents](/use/extend#agents-personas).
 
 ### 3. A team's platform, not a personal tool
 
@@ -51,7 +51,7 @@ On your machine, in your cluster, behind your network policies. The agent's code
 
 Not a notification bot: your agents, in your channels.
 
-* **Several bots**, each mapped to an agent or a router (`@RocketDev`, `@RocketOps`, `@RocketTriage`), each with its own slash command.
+* **Several bots**, each mapped to an agent or a router (`@MajordomeDev`, `@MajordomeOps`, `@MajordomeTriage`), each with its own slash command.
 * **Thread mode** shows the step it is on, then a one-line summary and the answer, with a link to open the session in the browser; **private mode** keeps the work to you and lets you share the result when you choose.
 * **Questions and approvals are buttons** in the thread, answerable only by the person who asked, and they survive a restart.
 * **Slack-aware.** The agent can read the thread or channel it was asked in, find people and user groups, link a message and, under your policy, post, message or react. Logs, screenshots and CSVs you attach are read. Long answers and diffs are attached as files.
@@ -72,7 +72,7 @@ Not a notification bot: your agents, in your channels.
 
 Connect the systems your agents need through the Model Context Protocol: an issue tracker, a database, an internal API. Remote servers work over HTTP/SSE with OAuth; about twenty popular ones are one click to start.
 
-**Command-line (stdio) servers are a strength, not an afterthought.** A command server (`npx`, `uvx`, or a binary you install) is dangerous to run anywhere an agent can reach, so Rocket Chat runs it on a **dedicated MCP runner**: a separate, locked-down pod, never next to the API (which holds the database credentials) and never inside the agent's sandbox (where its code could read the server's credentials). Administrators can give a server an **install script** for programs that are not packages, set its environment, and let each member supply **their own** API key so no one borrows someone else's. A server starts when a turn needs it and stops when the turn ends. [MCP servers](/use/extend#mcp-servers).
+**Command-line (stdio) servers are a strength, not an afterthought.** A command server (`npx`, `uvx`, or a binary you install) is dangerous to run anywhere an agent can reach, so Majordome runs it on a **dedicated MCP runner**: a separate, locked-down pod, never next to the API (which holds the database credentials) and never inside the agent's sandbox (where its code could read the server's credentials). Administrators can give a server an **install script** for programs that are not packages, set its environment, and let each member supply **their own** API key so no one borrows someone else's. A server starts when a turn needs it and stops when the turn ends. [MCP servers](/use/extend#mcp-servers).
 
 ### 8. You decide how much to trust it
 
@@ -105,10 +105,10 @@ A large built-in toolset: files, search and patches, a shell, tests, lint and bu
 
 Being clear about this is part of the pitch.
 
-* **You want inline completions and agent help inside your editor.** Rocket Chat is a cockpit and a Slack bot, not an IDE plugin. Cursor, Copilot and the editor modes of the terminal agents are built for that.
-* **You are one developer working on your own machine.** A local terminal agent is lighter: nothing to host, and it sees your working tree directly. Rocket Chat is worth it when more than one person needs it, or when you want its sandbox and governance.
-* **You do not want to operate anything.** Rocket Chat needs a database and a container host, and someone to keep them healthy. A hosted agent trades control for convenience.
-* **You need a certified managed service.** Rocket Chat is software you run; compliance of your deployment is yours to establish.
+* **You want inline completions and agent help inside your editor.** Majordome is a cockpit and a Slack bot, not an IDE plugin. Cursor, Copilot and the editor modes of the terminal agents are built for that.
+* **You are one developer working on your own machine.** A local terminal agent is lighter: nothing to host, and it sees your working tree directly. Majordome is worth it when more than one person needs it, or when you want its sandbox and governance.
+* **You do not want to operate anything.** Majordome needs a database and a container host, and someone to keep them healthy. A hosted agent trades control for convenience.
+* **You need a certified managed service.** Majordome is software you run; compliance of your deployment is yours to establish.
 
 One security note belongs here, not in a footnote: the Docker sandbox driver needs the host's Docker socket, which is equivalent to root on that machine for whoever controls the backend. Use Docker Compose for a single trusted team, and the Kubernetes driver for multi-user or internet-facing installs.
 

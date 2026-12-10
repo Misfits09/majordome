@@ -25,11 +25,11 @@ class FakeDriver:
 
 
 def _probe(files: tuple[str, ...] = (), package_json: str = "", pyproject: str = "") -> ExecResult:
-    lines = [f"__ROCKET_FILE__:{name}" for name in files]
-    lines.append("__ROCKET_PKGJSON__")
+    lines = [f"__MAJORDOME_FILE__:{name}" for name in files]
+    lines.append("__MAJORDOME_PKGJSON__")
     if package_json:
         lines.extend(package_json.splitlines())
-    lines.append("__ROCKET_PYPROJECT__")
+    lines.append("__MAJORDOME_PYPROJECT__")
     if pyproject:
         lines.extend(pyproject.splitlines())
     return ExecResult(exit_code=0, stdout="\n".join(lines) + "\n", stderr="", duration_ms=1)

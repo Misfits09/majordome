@@ -2,7 +2,7 @@
 
 This guide details how to configure **Single Sign-On (SSO)** across the **Frontend Web Cockpit** (via NextAuth) and the **Backend Control Plane** (via FastAPI RS256 JWT middleware).
 
-Rocket Chat supports industry-standard **OpenID Connect (OIDC)** and OAuth2 providers, including:
+Majordome supports industry-standard **OpenID Connect (OIDC)** and OAuth2 providers, including:
 - **Okta**
 - **Microsoft Entra ID (Azure AD)**
 - **Auth0**
@@ -25,7 +25,7 @@ flowchart TD
     Web -->|7. Query /api/auth/me| API
 ```
 
-1. **Unified Backend Authentication (`apps/api`):** The FastAPI Control Plane manages the entire OAuth 2.0 and OIDC lifecycle (`/api/auth/*`), issues secure signed HTTP-only session cookies (`rocket_session`), and automatically persists user accounts in PostgreSQL.
+1. **Unified Backend Authentication (`apps/api`):** The FastAPI Control Plane manages the entire OAuth 2.0 and OIDC lifecycle (`/api/auth/*`), issues secure signed HTTP-only session cookies (`majordome_session`), and automatically persists user accounts in PostgreSQL.
 2. **One identity, a membership per organization:** a person signing in through SSO is one account (keyed by the identity provider's issuer and subject), created at first sign-in, with a membership (and a role) in the organization the sign-in maps to. The organization is created if it does not exist yet. See [Several organizations](#several-organizations).
 3. **Frontend Integration (`apps/web`):** The Next.js frontend acts as a clean, lightweight client using the `useAuth()` hook to consume `/api/auth/me`.
 
@@ -41,9 +41,9 @@ Create an OpenID Connect application in your IdP console with the following sett
 | :--- | :--- |
 | **Application Type** | Web Application |
 | **Grant Types** | Authorization Code with PKCE |
-| **Redirect URI (Callback)** | `https://<your-rocket-domain>/api/auth/oidc/callback` |
+| **Redirect URI (Callback)** | `https://<your-majordome-domain>/api/auth/oidc/callback` |
 | **Scopes** | `openid`, `email`, `profile` |
-| **Token Claims (Custom)** | Add `org_id` to ID/Access tokens; `roles` only matters for bearer tokens sent to the API (see section 5); a signed-in member's role is their membership's, set in Rocket Chat |
+| **Token Claims (Custom)** | Add `org_id` to ID/Access tokens; `roles` only matters for bearer tokens sent to the API (see section 5); a signed-in member's role is their membership's, set in Majordome |
 
 ---
 
@@ -64,7 +64,7 @@ OIDC_CLIENT_SECRET="your-client-secret"
 ```bash
 # OIDC Token Verification
 OIDC_ISSUER="https://auth.company.com"
-OIDC_AUDIENCE="your-client-id"                          # Or custom audience like "rocket-chat"
+OIDC_AUDIENCE="your-client-id"                          # Or custom audience like "majordome"
 OIDC_JWKS_URL="https://auth.company.com/.well-known/jwks.json"
 
 # Production Mode (Disables local developer mock bypass)
@@ -75,20 +75,20 @@ DEV_AUTH_BYPASS="false"
 
 ## 3. Setting Up Google Workspace SSO & Domain Restriction
 
-Rocket Chat supports native Google Workspace authentication with domain verification directly configurable from the UI.
+Majordome supports native Google Workspace authentication with domain verification directly configurable from the UI.
 
 ### Step 1: Create OAuth Credentials in Google Cloud Console
 1. Navigate to **Google Cloud Console** > **APIs & Services** > **OAuth consent screen**.
 2. Select **User Type: Internal** (this ensures only accounts within your Google Workspace organization can authenticate).
 3. Under **Credentials** > **Create Credentials** > **OAuth client ID**:
    - **Application type:** `Web application`
-   - **Authorized redirect URI:** `https://<your-rocket-domain>/api/auth/callback/google`
+   - **Authorized redirect URI:** `https://<your-majordome-domain>/api/auth/callback/google`
 4. Copy the generated **Client ID** and **Client Secret**.
 
 ### Step 2: Configure Environment Variables
 ```bash
 # Frontend (apps/web)
-NEXTAUTH_URL="https://rocket.company.com"
+NEXTAUTH_URL="https://majordome.company.com"
 NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
 GOOGLE_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
 GOOGLE_CLIENT_SECRET="<your-client-secret>"
@@ -118,14 +118,14 @@ If your organization standardizes on GitHub Organization memberships:
 
 ### Step 1: Create GitHub OAuth App
 1. Navigate to **GitHub Organization Settings** > **Developer settings** > **OAuth Apps** > **New OAuth App**.
-2. **Application name:** `Rocket Chat Cockpit`
-3. **Homepage URL:** `https://rocket.company.com`
-4. **Authorization callback URL:** `https://rocket.company.com/api/auth/callback/github`
+2. **Application name:** `Majordome Cockpit`
+3. **Homepage URL:** `https://majordome.company.com`
+4. **Authorization callback URL:** `https://majordome.company.com/api/auth/callback/github`
 
 ### Step 2: Configure Variables
 ```bash
 # Frontend
-NEXTAUTH_URL="https://rocket.company.com"
+NEXTAUTH_URL="https://majordome.company.com"
 NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
 GITHUB_CLIENT_ID="gh-client-id"
 GITHUB_CLIENT_SECRET="gh-client-secret"
@@ -142,12 +142,12 @@ In production Kubernetes deployments, configure SSO directly in your Helm values
 
 ```yaml
 global:
-  domain: "rocket.company.com"
+  domain: "majordome.company.com"
 
 frontend:
   auth:
     provider: "oidc" # or "github"
-    nextauthUrl: "https://rocket.company.com"
+    nextauthUrl: "https://majordome.company.com"
     existingSecret: "corporate-sso-secrets"
     secretKey: "NEXTAUTH_SECRET"
     clientIdKey: "OIDC_CLIENT_ID"
@@ -157,7 +157,7 @@ backend:
   auth:
     devAuthBypass: false
     oidcIssuer: "https://auth.company.com"
-    oidcAudience: "rocket-chat"
+    oidcAudience: "majordome"
     oidcJwksUrl: "https://auth.company.com/.well-known/jwks.json"
 ```
 
@@ -167,7 +167,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: corporate-sso-secrets
-  namespace: rocket-chat
+  namespace: majordome
 type: Opaque
 stringData:
   NEXTAUTH_SECRET: "strong-random-32-characters"
@@ -195,7 +195,7 @@ Administrators (`admin` or `owner`) may:
 - Manage the organization's credentials, agents (and who may use them) and, with `manage_spend_limits`, the spend limits.
 
 ### Initial Administrator Bootstrapping
-When launching Rocket Chat for the first time, administrators can be bootstrapped seamlessly through two mechanisms:
+When launching Majordome for the first time, administrators can be bootstrapped seamlessly through two mechanisms:
 
 1. **Zero-Configuration First User Rule:**
    If an organization has no members yet, the first person who signs in to it (via Google, GitHub, or OIDC) is automatically provisioned as its **Administrator** (a membership with role `admin`, acting as `admin` and `member`). Members of other organizations do not count.
@@ -209,7 +209,7 @@ When launching Rocket Chat for the first time, administrators can be bootstrappe
 
 ### Several organizations
 
-A person is one identity (keyed by the identity provider's issuer and subject, so a changed e-mail address still finds them) with a membership, and a role, in each organization they belong to. SSO creates a membership in the organization the sign-in maps to (`org_id` claim, `ROCKET_SSO_ORG_MODE`), and never moves anyone out of another: a member of two organizations switches between them from the organization menu (`POST /v1/auth/switch-org`, which checks the membership). Administrators can also invite people to their organization with a link for their e-mail address (**Settings → Members & teams**); see [Organization settings](/administer/organization).
+A person is one identity (keyed by the identity provider's issuer and subject, so a changed e-mail address still finds them) with a membership, and a role, in each organization they belong to. SSO creates a membership in the organization the sign-in maps to (`org_id` claim, `MAJORDOME_SSO_ORG_MODE`), and never moves anyone out of another: a member of two organizations switches between them from the organization menu (`POST /v1/auth/switch-org`, which checks the membership). Administrators can also invite people to their organization with a link for their e-mail address (**Settings → Members & teams**); see [Organization settings](/administer/organization).
 
 ---
 
@@ -217,7 +217,7 @@ A person is one identity (keyed by the identity provider's issuer and subject, s
 
 For local development or air-gapped environments without an active identity provider:
 1. Leave `OIDC_ISSUER`, `GITHUB_CLIENT_ID`, and `OIDC_JWKS_URL` unset.
-2. Set `DEV_AUTH_BYPASS="true"` (anonymous admin, honours tenant headers) or just `ROCKET_DEV_LOGIN="true"` (login form only, server-assigned roles) in the backend environment. Neither works when `ENVIRONMENT=production`.
+2. Set `DEV_AUTH_BYPASS="true"` (anonymous admin, honours tenant headers) or just `MAJORDOME_DEV_LOGIN="true"` (login form only, server-assigned roles) in the backend environment. Neither works when `ENVIRONMENT=production`.
 3. Access the Cockpit at `http://localhost:3000/login` and use the **Local Developer Access** credentials form (e.g. Username: `developer`, Org: `default_org`).
 
 ---

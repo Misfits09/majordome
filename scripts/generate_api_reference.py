@@ -23,7 +23,7 @@ METHOD_ORDER = {"get": 0, "post": 1, "put": 2, "patch": 3, "delete": 4}
 _INTRO = """\
 ---
 title: REST API
-description: Every endpoint the Rocket Chat API serves, generated from its OpenAPI schema.
+description: Every endpoint the Majordome API serves, generated from its OpenAPI schema.
 ---
 
 # REST API

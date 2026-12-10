@@ -1,6 +1,6 @@
-# Rocket Chat Deployment & Packaging
+# Majordome Deployment & Packaging
 
-This directory contains the production and local deployment assets for the **Rocket Chat** platform.
+This directory contains the production and local deployment assets for the **Majordome** platform.
 
 ## Directory Structure
 
@@ -60,8 +60,8 @@ helm lint deploy/helm/platform
 helm template test-release deploy/helm/platform
 
 # Install onto cluster
-helm install rocket-chat deploy/helm/platform \
-  --namespace rocket-chat \
+helm install majordome deploy/helm/platform \
+  --namespace majordome \
   --create-namespace \
   --set sandbox.storageClass="gp3"
 ```

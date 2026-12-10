@@ -65,7 +65,7 @@ def _bridge(script: Any, **overrides: Any) -> tuple[ChatBridge, _Platform, dict[
         "stored_answer": AsyncMock(return_value="All fixed."),
         "event_bus": bus,
         "org_id": "org",
-        "web_base_url": "https://rocket.example",
+        "web_base_url": "https://majordome.example",
     }
     callbacks = BridgeCallbacks(**{**fields, **overrides})
     platform = _Platform()
@@ -94,7 +94,8 @@ async def test_a_turn_runs_as_the_guest_without_publishing_and_its_answer_replac
     assert platform.replies[0] == "Working on it…"
     assert "bash exec" in platform.edits[0]
     assert (
-        platform.edits[-1].startswith("All fixed.") and "rocket.example/chat/" in platform.edits[-1]
+        platform.edits[-1].startswith("All fixed.")
+        and "majordome.example/chat/" in platform.edits[-1]
     )
     assert seen["turn"]["author_user_id"] == "mattermost:t:u1"
     assert seen["turn"]["overlay"].denied_tools == DENIED_TOOLS
@@ -166,7 +167,7 @@ def test_long_answers_are_split_at_line_ends() -> None:
 
 def test_mattermost_takes_direct_messages_mentions_and_its_threads_only() -> None:
     platform = MattermostPlatform("https://mm.example", "t", client=AsyncMock())
-    platform.bot_user_id, platform.bot_username = "bot", "rocket"
+    platform.bot_user_id, platform.bot_username = "bot", "majordome"
 
     def event(
         message: str, channel_type: str = "O", root: str = "", user: str = "u1"
@@ -185,11 +186,11 @@ def test_mattermost_takes_direct_messages_mentions_and_its_threads_only() -> Non
 
     never = lambda *_: False  # noqa: E731
     assert platform.message_of(event("hello"), never) is None
-    mention = platform.message_of(event("@rocket fix it"), never)
+    mention = platform.message_of(event("@majordome fix it"), never)
     assert mention is not None and mention.text == "fix it" and mention.thread_id == "p9"
     assert platform.message_of(event("hi", channel_type="D"), never) is not None
     assert platform.message_of(event("more", root="r1"), lambda c, r: r == "r1") is not None
-    assert platform.message_of(event("@rocket loop", user="bot"), never) is None
+    assert platform.message_of(event("@majordome loop", user="bot"), never) is None
 
 
 def test_teams_replies_only_to_bot_framework_hosts() -> None:
@@ -203,8 +204,8 @@ def test_teams_replies_only_to_bot_framework_hosts() -> None:
         "conversation": {"id": "c"},
     }
     assert platform.message_of(activity) is None
-    good = {**activity, "serviceUrl": "https://smba.trafficmanager.net/emea/", "id": "a1", "text": "<at>Rocket</at> help",
-            "entities": [{"type": "mention", "text": "<at>Rocket</at>"}], "from": {"aadObjectId": "u", "name": "Ada"}}  # fmt: skip
+    good = {**activity, "serviceUrl": "https://smba.trafficmanager.net/emea/", "id": "a1", "text": "<at>Majordome</at> help",
+            "entities": [{"type": "mention", "text": "<at>Majordome</at>"}], "from": {"aadObjectId": "u", "name": "Ada"}}  # fmt: skip
     message = platform.message_of(good)
     assert message is not None and message.text == "help" and message.thread_id == "a1"
 

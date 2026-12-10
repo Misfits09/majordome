@@ -401,9 +401,9 @@ class SlackTurnStreamMixin(SlackAssistantState):
             return
         artifact_id = str(payload.get("id") or "")
         link = (
-            f"<{view.link_url}?artifact={artifact_id}|open it in Rocket Chat>"
+            f"<{view.link_url}?artifact={artifact_id}|open it in Majordome>"
             if view.link_url and artifact_id
-            else "open the session in Rocket Chat to read it"
+            else "open the session in Majordome to read it"
         )
         await view.say_fn(
             text=f"{heading}: `{filename}` — *{title}*; {link}.", thread_ts=view.thread_ts

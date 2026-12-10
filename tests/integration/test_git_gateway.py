@@ -170,7 +170,7 @@ class Rig:
 @pytest.fixture
 async def rig(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Rig]:
     port = _free_port()
-    monkeypatch.setenv("ROCKET_GIT_GATEWAY_URL", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", f"http://127.0.0.1:{port}")
     github = FakeGitHub(tmp_path / "github")
     store = InMemorySessionStore()
     await store.create_session(
@@ -325,7 +325,7 @@ async def test_a_capability_that_just_expired_still_works_for_a_session_with_a_t
         working = await client.get(base, headers=headers)
         forged = await client.get(base, headers={CAPABILITY_HEADER: just_expired + "x"})
 
-    assert idle.status_code == 401 and idle.headers["x-rocket-git-error"] == "capability_expired"
+    assert idle.status_code == 401 and idle.headers["x-majordome-git-error"] == "capability_expired"
     assert working.status_code == 200
     assert forged.status_code == 401, "a bad signature gets no grace"
 
@@ -333,7 +333,7 @@ async def test_a_capability_that_just_expired_still_works_for_a_session_with_a_t
 def test_the_gateway_file_points_every_github_url_at_the_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setenv("ROCKET_GIT_GATEWAY_URL", "http://gw.internal:8000/")
+    monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", "http://gw.internal:8000/")
     path = tmp_path / "gateway.conf"
     path.write_text(sandbox_git_config("CAP", "https://ghe.acme.io/api/v3"))
 

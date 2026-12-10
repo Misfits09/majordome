@@ -24,12 +24,12 @@ def _driver() -> K8sSandboxDriver:
 
 def test_the_argv_carries_no_environment_value() -> None:
     driver = _driver()
-    driver.set_session_env("s1", {"GIT_CONFIG_VALUE_3": f"X-Rocket-Git-Capability: {SECRET}"})
+    driver.set_session_env("s1", {"GIT_CONFIG_VALUE_3": f"X-Majordome-Git-Capability: {SECRET}"})
 
     argv, stdin = driver._shell_command("s1", "git fetch", "/workspace/app", 60, {"EXTRA": "v"})
 
     assert SECRET not in " ".join(argv) and "EXTRA=v" not in " ".join(argv)
-    assert stdin is not None and stdin.endswith(b"__ROCKET_ENV_END__\n")
+    assert stdin is not None and stdin.endswith(b"__MAJORDOME_ENV_END__\n")
 
 
 def test_without_an_environment_nothing_is_sent_on_stdin() -> None:
@@ -89,7 +89,7 @@ async def test_the_environment_is_written_to_the_exec_stdin_channel() -> None:
 
     kwargs = ws.connect_get_namespaced_pod_exec.call_args.kwargs
     assert kwargs["stdin"] is True and SECRET not in " ".join(kwargs["command"])
-    assert len(sent) == 1 and sent[0][:1] == b"\x00" and b"__ROCKET_ENV_END__" in sent[0]
+    assert len(sent) == 1 and sent[0][:1] == b"\x00" and b"__MAJORDOME_ENV_END__" in sent[0]
 
 
 async def test_a_terminal_loads_the_environment_from_a_private_file_not_its_argv() -> None:
@@ -123,6 +123,6 @@ async def test_a_terminal_loads_the_environment_from_a_private_file_not_its_argv
 
     argv = ws.connect_get_namespaced_pod_exec.call_args.kwargs["command"]
     assert SECRET not in " ".join(argv)
-    assert commands and commands[0].startswith("umask 077 && export -p > /tmp/.rocket-env-")
+    assert commands and commands[0].startswith("umask 077 && export -p > /tmp/.majordome-env-")
     path = commands[0].rsplit(" ", 1)[-1]
     assert f". {path}" in argv[-1] and f"rm -f {path}" in argv[-1]

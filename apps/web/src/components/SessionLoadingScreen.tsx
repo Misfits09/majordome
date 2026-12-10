@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { RocketLoader } from "./RocketLoader";
+import { MajordomeLoader } from "./MajordomeLoader";
 
 interface SessionLoadingScreenProps {
   statusMessage?: string;
@@ -29,9 +29,9 @@ export const SessionLoadingScreen: React.FC<SessionLoadingScreenProps> = ({
           className="pointer-events-none absolute -inset-5 rounded-full border border-primary/20 dark:border-primary/30 animate-ping [animation-duration:3s] motion-reduce:hidden"
         />
 
-        {/* Scaled propulsion ship reusing RocketLoader */}
+        {/* Scaled propulsion ship reusing MajordomeLoader */}
         <div className="relative h-20 w-20 flex items-center justify-center">
-          <RocketLoader size="hero" className="drop-shadow-[0_4px_16px_rgba(254,88,37,0.45)]" />
+          <MajordomeLoader size="hero" className="drop-shadow-[0_4px_16px_rgba(254,88,37,0.45)]" />
         </div>
       </div>
 

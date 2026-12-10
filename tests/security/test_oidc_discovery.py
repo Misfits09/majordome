@@ -17,7 +17,7 @@ from api.auth.oidc import OidcConfig, OidcError, begin_login, complete_login
 from fake_oidc_provider import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeProvider, forge_hs256_token
 from joserfc.jwk import RSAKey
 
-REDIRECT = "https://rocket.example/api/auth/oidc/callback"
+REDIRECT = "https://majordome.example/api/auth/oidc/callback"
 CONFIG = OidcConfig(issuer=ISSUER, client_id=CLIENT_ID, client_secret=CLIENT_SECRET)
 
 

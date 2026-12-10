@@ -56,7 +56,7 @@ def trust_proxy_headers() -> bool:
 
     Only safe when every request arrives through a proxy that strips and re-sets them.
     """
-    return _flag("ROCKET_TRUST_PROXY_HEADERS")
+    return _flag("MAJORDOME_TRUST_PROXY_HEADERS")
 
 
 def oidc_configured() -> bool:
@@ -108,7 +108,7 @@ def _dev_context(conn: HTTPConnection) -> RequestContext | None:
     raw_role = conn.headers.get("X-User-Role")
     roles = expand_roles([r.strip() for r in raw_role.split(",")] if raw_role else _DEV_ROLES)
     return RequestContext(
-        user_id="dev_user", org_id=org_id, email="dev@rocket-chat.internal", roles=roles
+        user_id="dev_user", org_id=org_id, email="dev@majordome.internal", roles=roles
     )
 
 

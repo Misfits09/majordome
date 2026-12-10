@@ -29,22 +29,22 @@ jobs:
     needs: version
     uses: ./.github/workflows/image.yml
     with:
-      image: backend
+      image: majordome-backend
       file: deploy/docker/Dockerfile.backend
       tags: ${{ inputs.tag || 'dev' }}
-      build-args: ROCKET_VERSION=${{ needs.version.outputs.version }}
+      build-args: MAJORDOME_VERSION=${{ needs.version.outputs.version }}
 
   frontend:
     uses: ./.github/workflows/image.yml
     with:
-      image: frontend
+      image: majordome-frontend
       file: deploy/docker/Dockerfile.frontend
       tags: ${{ inputs.tag || 'dev' }}
 
   mcp-runner:
     uses: ./.github/workflows/image.yml
     with:
-      image: mcp-runner
+      image: majordome-mcp-runner
       file: deploy/docker/Dockerfile.mcp-runner
       tags: ${{ inputs.tag || 'dev' }}
 
@@ -52,7 +52,7 @@ jobs:
   sandbox:
     uses: ./.github/workflows/image.yml
     with:
-      image: sandbox
+      image: majordome-sandbox
       file: deploy/docker/Dockerfile.sandbox
       tags: ${{ inputs.tag || 'dev' }}
 
@@ -60,6 +60,6 @@ jobs:
   harness-tools:
     uses: ./.github/workflows/image.yml
     with:
-      image: harness-tools
+      image: majordome-harness-tools
       file: deploy/docker/Dockerfile.harness-tools
       tags: ${{ inputs.tag || 'dev' }}

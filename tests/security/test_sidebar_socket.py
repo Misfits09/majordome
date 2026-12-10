@@ -15,8 +15,8 @@ from starlette.websockets import WebSocketDisconnect
 def locked_down(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """The app as deployed: no development bypass, no trusted proxy headers."""
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
-    monkeypatch.delenv("ROCKET_DEV_LOGIN", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_DEV_LOGIN", raising=False)
     monkeypatch.delenv("OIDC_JWKS_URL", raising=False)
     monkeypatch.delenv("OIDC_PUBLIC_KEY", raising=False)
     app.state.session_store = InMemorySessionStore()

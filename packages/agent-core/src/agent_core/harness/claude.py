@@ -75,10 +75,14 @@ class ClaudeCodeAdapter(CliAdapter):
             settings["availableModels"] = list(launch.allowed_models)
         mcp = {
             "mcpServers": {
-                "rocket": {"type": "stdio", "command": mcp_command[0], "args": mcp_command[1:]}
+                "majordome": {"type": "stdio", "command": mcp_command[0], "args": mcp_command[1:]}
             }
         }
-        plugin = {"name": "rocket", "version": "1.0.0", "description": "Rocket Chat session skills"}
+        plugin = {
+            "name": "majordome",
+            "version": "1.0.0",
+            "description": "Majordome session skills",
+        }
         return [
             HarnessFile(f"{self._dir}/settings.json", json.dumps(settings, indent=2)),
             HarnessFile(f"{self._dir}/mcp.json", json.dumps(mcp, indent=2)),
@@ -173,7 +177,7 @@ class ClaudeCodeAdapter(CliAdapter):
         )
 
     async def _control(self, subtype: str) -> None:
-        request_id = f"rocket-{subtype}-{uuid.uuid4().hex[:8]}"
+        request_id = f"majordome-{subtype}-{uuid.uuid4().hex[:8]}"
         self.awaiting_controls.add(request_id)
         await self.sink.send(
             json.dumps(
@@ -368,7 +372,7 @@ class ClaudeCodeAdapter(CliAdapter):
         request_id = str(response.get("request_id") or "")
         self.awaiting_controls.discard(request_id)
         body = response.get("response")
-        if request_id.startswith("rocket-get_context_usage") and isinstance(body, dict):
+        if request_id.startswith("majordome-get_context_usage") and isinstance(body, dict):
             await self.sink.emit("harness_context", context_breakdown(body))
 
     async def _result(self, event: dict[str, Any]) -> TurnEnd:

@@ -7,7 +7,7 @@ description: Use the organization's sandboxes, git and GitHub tools from Claude 
 
 The sandbox MCP lets an agent that runs elsewhere (Claude Code, Cursor, Codex, an agent of your own) work in your organization's sandboxes. It gets the same image, variables, network rules and git access as the platform's own agent, and the same pause and resume.
 
-It is a set of tools, not an agent: no model of the platform's is ever called, so it uses none of your organization's model budget. Your agent does the thinking; Rocket Chat runs its commands.
+It is a set of tools, not an agent: no model of the platform's is ever called, so it uses none of your organization's model budget. Your agent does the thinking; Majordome runs its commands.
 
 An administrator turns it on under **Settings → Sandboxes** (`mcp_enabled`, off by default).
 
@@ -18,34 +18,34 @@ An administrator turns it on under **Settings → Sandboxes** (`mcp_enabled`, of
    - URL: `https://<host>/v1/sandbox-mcp/`
    - Header: `Authorization: Bearer <token>`
 
-The token acts as you: the sandbox types you may open, and the GitHub account your pushes use, are yours. Keep it in an environment variable rather than in a file you share. In the examples below it is `ROCKET_TOKEN`.
+The token acts as you: the sandbox types you may open, and the GitHub account your pushes use, are yours. Keep it in an environment variable rather than in a file you share. In the examples below it is `MAJORDOME_TOKEN`.
 
 **Claude Code**
 
 ```bash
-claude mcp add --transport http rocket-sandboxes https://<host>/v1/sandbox-mcp/ \
-  --header "Authorization: Bearer $ROCKET_TOKEN"
+claude mcp add --transport http majordome-sandboxes https://<host>/v1/sandbox-mcp/ \
+  --header "Authorization: Bearer $MAJORDOME_TOKEN"
 ```
 
 **Codex** (`~/.codex/config.toml`; Codex reads the token from the named variable when it starts)
 
 ```toml
-[mcp_servers.rocket-sandboxes]
+[mcp_servers.majordome-sandboxes]
 url = "https://<host>/v1/sandbox-mcp/"
-bearer_token_env_var = "ROCKET_TOKEN"
+bearer_token_env_var = "MAJORDOME_TOKEN"
 ```
 
 **Pi** (`pi mcp add`, or `url` and `headers` in `~/.pi/agent/mcp.json`)
 
 ```bash
-pi mcp add rocket-sandboxes --url https://<host>/v1/sandbox-mcp/ --bearer-token-env-var ROCKET_TOKEN
+pi mcp add majordome-sandboxes --url https://<host>/v1/sandbox-mcp/ --bearer-token-env-var MAJORDOME_TOKEN
 ```
 
 **OpenCode**
 
 ```bash
-opencode mcp add rocket-sandboxes --url https://<host>/v1/sandbox-mcp/ \
-  --header "Authorization=Bearer $ROCKET_TOKEN"
+opencode mcp add majordome-sandboxes --url https://<host>/v1/sandbox-mcp/ \
+  --header "Authorization=Bearer $MAJORDOME_TOKEN"
 ```
 
 **Cursor, VS Code and other clients:** a remote server with `url` and a `headers` entry for `Authorization`.

@@ -50,7 +50,7 @@ class Workspace:
         self.driver.home = self.home
         git(self.home, "init", "-q")  # any repository, only to run `git config --global`
         (self.home / ".gitconfig").write_text(
-            "[user]\n\tname = Rocket Test\n\temail = test@rocket.test\n"
+            "[user]\n\tname = Majordome Test\n\temail = test@majordome.test\n"
             f'[url "{self.remotes}/acme/"]\n\tinsteadOf = https://github.com/acme/\n'
         )
 

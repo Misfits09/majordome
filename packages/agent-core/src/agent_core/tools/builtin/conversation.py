@@ -286,10 +286,10 @@ def _register_checklist_tools(registry: ToolRegistry) -> None:
 
                 plan_md = tasks_to_plan_markdown(tasks)
                 await registry._ensure_sandbox(s_id)
-                ws_path = registry.workspace_file(".rocket/PLAN.md")
+                ws_path = registry.workspace_file(".majordome/PLAN.md")
                 await tier2.file_write(registry._driver, s_id, ws_path, plan_md, overwrite=True)
             except Exception as e:
-                logger.debug("Failed to sync checklist to .rocket/PLAN.md: %s", e)
+                logger.debug("Failed to sync checklist to .majordome/PLAN.md: %s", e)
         return f"Task checklist updated: {completed}/{len(tasks)} tasks completed."
 
 

@@ -99,7 +99,7 @@ def test_jwt_validator_missing_org_claim(rsa_key_pair):
 
 def test_auth_middleware_flow(rsa_key_pair, monkeypatch):
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     private_pem, public_pem = rsa_key_pair
     validator = JWTValidator(public_key=public_pem)
 

@@ -2,10 +2,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-mcp-runner
+  name: {{ include "majordome.fullname" . }}-mcp-runner
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: mcp-runner
 spec:
   replicas: 1
@@ -14,11 +14,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "rocket-chat.mcpRunnerSelectorLabels" . | nindent 6 }}
+      {{- include "majordome.mcpRunnerSelectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "rocket-chat.mcpRunnerSelectorLabels" . | nindent 8 }}
+        {{- include "majordome.mcpRunnerSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: mcp-runner
     spec:
       automountServiceAccountToken: false
@@ -43,7 +43,7 @@ spec:
             - name: MCP_RUNNER_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "rocket-chat.mcpRunnerSecretName" . }}
+                  name: {{ include "majordome.mcpRunnerSecretName" . }}
                   key: {{ .Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN" }}
             - name: MCP_RUNNER_MAX_PROCESSES
               value: {{ .Values.mcpRunner.maxProcesses | default 32 | quote }}
@@ -81,7 +81,7 @@ spec:
         - name: cache
           {{- if .Values.mcpRunner.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ .Values.mcpRunner.persistence.existingClaim | default (printf "%s-mcp-runner-cache" (include "rocket-chat.fullname" .)) }}
+            claimName: {{ .Values.mcpRunner.persistence.existingClaim | default (printf "%s-mcp-runner-cache" (include "majordome.fullname" .)) }}
           {{- else }}
           emptyDir: {}
           {{- end }}

@@ -369,7 +369,7 @@ def test_markdown_table_with_inline_code_does_not_leak_placeholders() -> None:
         "| **`file_read`** | Lire un fichier |\n"
     )
     output = markdown_to_slack_mrkdwn(table)
-    assert "@@ROCKET" not in output
+    assert "@@MAJORDOME" not in output
     assert "bash_exec" in output
     assert "file_read" in output
     # Emphasis markers are stripped because Slack does not render them in code blocks.

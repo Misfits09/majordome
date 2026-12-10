@@ -71,8 +71,8 @@ export const OutboundWebhooksPanel: React.FC = () => {
           Outbound webhooks
         </h2>
         <p className="text-xs text-muted-foreground">
-          Each report is a JSON POST signed with the webhook&apos;s secret: <code>X-Rocket-Signature: sha256=HMAC(secret, timestamp + &quot;.&quot; + body)</code>{" "}
-          with <code>X-Rocket-Timestamp</code>. Failed deliveries are retried for about three hours.
+          Each report is a JSON POST signed with the webhook&apos;s secret: <code>X-Majordome-Signature: sha256=HMAC(secret, timestamp + &quot;.&quot; + body)</code>{" "}
+          with <code>X-Majordome-Timestamp</code>. Failed deliveries are retried for about three hours.
         </p>
       </div>
       {secret && (
@@ -105,7 +105,7 @@ export const OutboundWebhooksPanel: React.FC = () => {
       )}
       <form onSubmit={add} className="space-y-3">
         <Field label="URL" hint="https only; it must be reachable from the internet.">
-          {(control) => <Input {...control} required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/rocket" data-testid="webhook-url" />}
+          {(control) => <Input {...control} required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/majordome" data-testid="webhook-url" />}
         </Field>
         <fieldset className="space-y-1">
           <legend className="text-xs font-medium text-neutral-600 dark:text-neutral-300">Events</legend>

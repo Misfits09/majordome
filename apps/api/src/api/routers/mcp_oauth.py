@@ -187,7 +187,7 @@ def _set_mcp_oauth_cookie(response: Response, authorization: OAuthAuthorization)
 
 @router.get(CLIENT_METADATA_PATH.removeprefix("/v1"))
 async def mcp_oauth_client_metadata(request: Request) -> dict[str, Any]:
-    """Rocket Chat's OAuth client metadata, for authorization servers that accept a URL as the
+    """Majordome's OAuth client metadata, for authorization servers that accept a URL as the
     client ID (no registration on the provider's side). Public: it holds no secret."""
     return client_metadata_document(public_origin(request), mcp_oauth_callback_url(request))
 

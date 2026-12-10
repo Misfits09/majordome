@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { RocketChatLogo } from "../../components/RocketChatLogo";
+import { MajordomeLogo } from "../../components/MajordomeLogo";
 import { KeyRound, ShieldAlert, ArrowRight, Loader2 } from "lucide-react";
 
 interface AvailableProviders {
@@ -122,10 +122,10 @@ function LoginForm() {
     <div className="w-full max-w-md p-8 rounded-2xl bg-surface-card border border-surface-border shadow-2xl space-y-6">
       <div className="text-center space-y-2">
         <div className="flex justify-center mb-2">
-          <RocketChatLogo size="lg" showWordmark={false} />
+          <MajordomeLogo size="lg" showWordmark={false} />
         </div>
         <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">
-          Rocket Chat Cockpit
+          Majordome Cockpit
         </h1>
         <p className="text-xs text-neutral-500 dark:text-neutral-400">
           Enterprise Autonomous AI Engineering Platform

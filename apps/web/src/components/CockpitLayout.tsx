@@ -111,7 +111,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   const { user } = useAuth();
   const token = user?.accessToken || "";
   useSessionStatusPolling(token);
-  useTurnAttention(session?.title ? `${session.title} · Rocket Chat` : "Rocket Chat");
+  useTurnAttention(session?.title ? `${session.title} · Majordome` : "Majordome");
   const activeSessionId = sessionId || session?.session_id;
   const isDraft = !activeSessionId || activeSessionId === "draft" || activeSessionId === "new" || session?.is_draft;
 
@@ -278,7 +278,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
               )}
             </div>
           ) : (
-            <PanelGroup direction="horizontal" autoSaveId="rocket-cockpit-panels" className="h-full w-full">
+            <PanelGroup direction="horizontal" autoSaveId="majordome-cockpit-panels" className="h-full w-full">
               {/* Center Panel: Continuous Flight Stream & Ignition Console */}
               <Panel
                 id="flight-stream-panel"

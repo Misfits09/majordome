@@ -26,7 +26,7 @@ SKILL_RUNNER = """\
 import importlib.util, json, sys, traceback
 
 module_path, function_name, args_path = sys.argv[1:4]
-spec = importlib.util.spec_from_file_location("rocket_skill", module_path)
+spec = importlib.util.spec_from_file_location("majordome_skill", module_path)
 module = importlib.util.module_from_spec(spec)
 try:
     spec.loader.exec_module(module)
@@ -42,7 +42,7 @@ except Exception:
     sys.exit(1)
 """
 
-SKILL_DIR = "/workspace/.rocket/skills"
+SKILL_DIR = "/workspace/.majordome/skills"
 NO_SANDBOX_MESSAGE = "Skills run only inside a sandbox; none is available for this session."
 
 

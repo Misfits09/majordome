@@ -3,7 +3,7 @@
 An organization can restrict where its sandboxes may connect (``governance.egress``). Kubernetes
 NetworkPolicies are *additive*, so a restricted sandbox must not also match the namespace-wide
 policy that lets sandboxes reach the internet: the chart's namespace policy excludes pods labelled
-``rocket.chat/egress=restricted``, and the driver gives each such pod its own policy that allows
+``majordome.fly/egress=restricted``, and the driver gives each such pod its own policy that allows
 DNS plus the allowlisted destinations only.
 
 Entries may be CIDR blocks, single IPs or host names. Host names are resolved once, when the
@@ -27,7 +27,7 @@ from specifications.interfaces.sandbox import WorkspaceSpec
 
 logger = logging.getLogger(__name__)
 
-EGRESS_LABEL = "rocket.chat/egress"
+EGRESS_LABEL = "majordome.fly/egress"
 EGRESS_RESTRICTED = "restricted"
 DNS_PORT = 53
 
@@ -77,12 +77,12 @@ class PlatformPeer:
 
     @classmethod
     def from_env(cls) -> PlatformPeer | None:
-        namespace = os.getenv("ROCKET_PLATFORM_NAMESPACE", "").strip()
-        raw_labels = os.getenv("ROCKET_PLATFORM_POD_LABELS", "")
+        namespace = os.getenv("MAJORDOME_PLATFORM_NAMESPACE", "").strip()
+        raw_labels = os.getenv("MAJORDOME_PLATFORM_POD_LABELS", "")
         labels = dict(
             pair.split("=", 1) for pair in raw_labels.split(",") if "=" in pair and pair.strip()
         )
-        port = os.getenv("ROCKET_PLATFORM_POD_PORT", "8000").strip()
+        port = os.getenv("MAJORDOME_PLATFORM_POD_PORT", "8000").strip()
         if not namespace or not labels or not port.isdigit():
             return None
         return cls(namespace, {k.strip(): v.strip() for k, v in labels.items()}, int(port))

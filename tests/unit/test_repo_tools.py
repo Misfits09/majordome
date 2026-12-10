@@ -153,8 +153,8 @@ async def test_git_diff_staged_scope_and_stat() -> None:
 async def test_run_tests_parses_pass_and_fail() -> None:
     driver = FakeDriver(
         [
-            ExecResult(0, "__ROCKET_FRAMEWORK__:pytest\n3 passed in 0.42s\n", "", 1),
-            ExecResult(1, "__ROCKET_FRAMEWORK__:pytest\n1 failed, 2 passed\n", "", 1),
+            ExecResult(0, "__MAJORDOME_FRAMEWORK__:pytest\n3 passed in 0.42s\n", "", 1),
+            ExecResult(1, "__MAJORDOME_FRAMEWORK__:pytest\n1 failed, 2 passed\n", "", 1),
         ]
     )
     passed = await tier2.run_tests(driver, "s1")

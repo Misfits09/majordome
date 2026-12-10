@@ -7,7 +7,7 @@ import { useAccess } from "./access";
 import { useTeams } from "./teams";
 import { filterTeams, parseOwnerFilter, teamIdOf, type OwnerFilter } from "./ownership";
 
-const STORAGE_PREFIX = "rocket.settings.owner";
+const STORAGE_PREFIX = "majordome.settings.owner";
 
 function remember(key: string, value: OwnerFilter): void {
   try {

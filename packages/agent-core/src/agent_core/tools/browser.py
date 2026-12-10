@@ -1,6 +1,6 @@
 """``browser_inspect``: look at a page the way a person would.
 
-Runs ``rocket-browser`` (headless Chromium, baked into the browser variant of the devbox
+Runs ``majordome-browser`` (headless Chromium, baked into the browser variant of the devbox
 image) *inside the sandbox*, so the browser reaches exactly what the sandbox can reach and the
 platform's own network is never involved.
 """
@@ -15,7 +15,7 @@ import time
 from agent_core.tools.clamp import clamp_output
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
-SCREENSHOT_DIR = "/workspace/.rocket/screenshots"
+SCREENSHOT_DIR = "/workspace/.majordome/screenshots"
 _URL = re.compile(r"^https?://[^\s'\"`$\\]+$")
 BROWSER_TIMEOUT_SECONDS = 90
 NO_BROWSER_HINT = (
@@ -36,13 +36,13 @@ async def browser_inspect(
     if not _URL.match(target):
         return "Error: give a full http:// or https:// URL, for example http://localhost:3000/."
     wait = max(0, min(int(wait_ms), 10_000))
-    command = f"rocket-browser {shlex.quote(target)} --wait {wait}"
+    command = f"majordome-browser {shlex.quote(target)} --wait {wait}"
     shot_path = ""
     if screenshot:
         shot_path = f"{SCREENSHOT_DIR}/shot-{int(time.time())}.png"
         command = f"mkdir -p {SCREENSHOT_DIR} && {command} --screenshot {shlex.quote(shot_path)}"
     result = await driver.exec_command(session_id, command, timeout_seconds=BROWSER_TIMEOUT_SECONDS)
-    if result.exit_code == 127 or "rocket-browser: not found" in result.stderr:
+    if result.exit_code == 127 or "majordome-browser: not found" in result.stderr:
         return f"Error: {NO_BROWSER_HINT}"
     try:
         report = json.loads((result.stdout or "").strip().splitlines()[-1])
@@ -71,7 +71,7 @@ async def browser_inspect(
     return clamp_output("\n".join(lines))
 
 
-# ``browser_session``: a browser that keeps its state between calls (``rocket-browser-session``
+# ``browser_session``: a browser that keeps its state between calls (``majordome-browser-session``
 # in the browser sandbox image). Each call sends a few actions; screenshots are named here, so
 # the agent never chooses a path the browser writes to.
 MAX_SESSION_ACTIONS = 20
@@ -118,11 +118,11 @@ async def browser_session(
             return f"Error: {checked}."
         prepared.append(checked)
     command = (
-        f"mkdir -p {SCREENSHOT_DIR} && rocket-browser-session act "
+        f"mkdir -p {SCREENSHOT_DIR} && majordome-browser-session act "
         f"{shlex.quote(json.dumps(prepared))}"
     )
     result = await driver.exec_command(session_id, command, timeout_seconds=BROWSER_TIMEOUT_SECONDS)
-    if result.exit_code == 127 or "rocket-browser-session: not found" in result.stderr:
+    if result.exit_code == 127 or "majordome-browser-session: not found" in result.stderr:
         return f"Error: {NO_BROWSER_HINT}"
     try:
         report = json.loads((result.stdout or "").strip().splitlines()[-1])

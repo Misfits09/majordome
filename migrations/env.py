@@ -1,4 +1,4 @@
-"""Alembic async environment configuration for Rocket Chat database migrations."""
+"""Alembic async environment configuration for Majordome database migrations."""
 
 import asyncio
 import os
@@ -25,7 +25,7 @@ target_metadata = Base.metadata
 
 default_db_url = os.getenv(
     "DATABASE_URL",
-    "postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat",
+    "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
 )
 config.set_main_option("sqlalchemy.url", default_db_url)
 

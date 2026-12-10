@@ -2,13 +2,13 @@ import React, { useId } from "react";
 import Link from "next/link";
 import { cn } from "./ui/cn";
 
-interface RocketChatLogoProps {
+interface MajordomeLogoProps {
   className?: string;
   size?: "sm" | "md" | "lg";
   showWordmark?: boolean;
 }
 
-export const RocketChatIcon: React.FC<{
+export const MajordomeIcon: React.FC<{
   className?: string;
   size?: number;
   alt?: string;
@@ -138,9 +138,9 @@ export const BrandLink: React.FC<{
   labelClassName?: string;
   iconClassName?: string;
   className?: string;
-}> = ({ label = "Rocket Chat", labelClassName, iconClassName = "h-8 w-8", className }) => (
+}> = ({ label = "Majordome", labelClassName, iconClassName = "h-8 w-8", className }) => (
   <Link href="/" className={cn("group flex items-center gap-2", className)}>
-    <RocketChatIcon
+    <MajordomeIcon
       size={32}
       className={cn(
         "rounded-[22%] ring-1 ring-transparent transition-shadow duration-200 group-hover:ring-brand/50",
@@ -153,7 +153,7 @@ export const BrandLink: React.FC<{
   </Link>
 );
 
-export const RocketChatLogo: React.FC<RocketChatLogoProps> = ({
+export const MajordomeLogo: React.FC<MajordomeLogoProps> = ({
   className = "",
   size = "md",
   showWordmark = true,
@@ -179,14 +179,14 @@ export const RocketChatLogo: React.FC<RocketChatLogoProps> = ({
   return (
     <div className={`flex items-center gap-2.5 select-none ${className}`}>
       <div className="relative flex items-center justify-center">
-        <RocketChatIcon className={iconSizes[size]} alt={showWordmark ? "" : "Rocket Chat"} />
+        <MajordomeIcon className={iconSizes[size]} alt={showWordmark ? "" : "Majordome"} />
       </div>
 
       {showWordmark && (
         <div className="flex items-center gap-2">
           <div className="flex items-baseline">
             <span className={`font-display font-extrabold tracking-wide text-foreground ${titleSizes[size]}`}>
-              ROCKET
+              MAJORDOME
             </span>
             <span className={`font-display font-extrabold tracking-wide text-flame ml-1 ${titleSizes[size]}`}>
               CHAT

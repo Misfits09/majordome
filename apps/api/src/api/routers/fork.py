@@ -280,8 +280,8 @@ async def _revert_workspace_git(driver: Any, session_id: str, target_turn: int) 
                     (
                         c
                         for c in checkpoints
-                        if c.name == f"rocket-checkpoint-{target_turn}"
-                        or c.name.startswith(f"rocket-checkpoint-{target_turn}-")
+                        if c.name == f"majordome-checkpoint-{target_turn}"
+                        or c.name.startswith(f"majordome-checkpoint-{target_turn}-")
                     ),
                     None,
                 )

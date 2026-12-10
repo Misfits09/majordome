@@ -17,7 +17,7 @@ def access_denied_text(payload: Mapping[str, object]) -> str:
     name = str(payload.get("agent_name") or payload.get("agent_id") or "this agent")
     return (
         f":lock: *You don't have access to {name}.* Ask an administrator for access, or "
-        "continue this conversation in Rocket Chat with another agent."
+        "continue this conversation in Majordome with another agent."
     )
 
 
@@ -26,7 +26,7 @@ def failure_notice(error: str | None, *, shared: bool) -> str:
     if shared or not error:
         return (
             "⚠️ Something went wrong while I was working on this. Retry, or open the session "
-            "in Rocket Chat for the details."
+            "in Majordome for the details."
         )
     detail = " ".join(error.split())
     return f"⚠️ Something went wrong while I was working on this: {detail[:300]}"

@@ -21,20 +21,20 @@ jobs:
     timeout-minutes: 120
     env:
       PGPASSWORD: postgres
-      DATABASE_URL: postgresql+asyncpg://rocket_app:rocket_app@localhost:5432/rocket_chat
-      ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/rocket_chat
+      DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
+      ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/majordome
       DEV_AUTH_BYPASS: "true"
       DEFAULT_SANDBOX_DRIVER: docker
-      ROCKET_DEFAULT_SANDBOX_IMAGE: rocket-chat-sandbox:bench
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: majordome-sandbox:bench
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-backend
       - name: Build the sandbox image
-        run: docker build -f deploy/docker/Dockerfile.sandbox -t rocket-chat-sandbox:bench .
+        run: docker build -f deploy/docker/Dockerfile.sandbox -t majordome-sandbox:bench .
       - name: Start and migrate PostgreSQL
         run: |
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=rocket_chat \
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=majordome \
             --health-cmd pg_isready --health-interval 2s --health-retries 30 pgvector/pgvector:pg16
           until [ "$(docker inspect -f '{{.State.Health.Status}}' pg)" = healthy ]; do sleep 1; done
           scripts/ci/provision_postgres.sh

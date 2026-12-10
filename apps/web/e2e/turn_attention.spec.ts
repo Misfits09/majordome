@@ -37,7 +37,7 @@ test("the tab title and a notification say when a background turn needs you or i
     await expect(page).toHaveTitle(/^✓ Done/);
 
     const shown = await page.evaluate(() => (window as unknown as { shownNotifications: string[] }).shownNotifications);
-    expect(shown).toEqual(["Rocket Chat needs you", "Rocket Chat is done"]);
+    expect(shown).toEqual(["Majordome needs you", "Majordome is done"]);
   } finally {
     await request.delete(`${API_URL}/v1/settings/user_preferences/turn_notifications`);
   }

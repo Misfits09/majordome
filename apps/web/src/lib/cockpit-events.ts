@@ -8,7 +8,7 @@ import { useEffect } from "react";
  */
 type CockpitRequest = "open-transcript-search";
 
-const EVENT = "rocket:cockpit-request";
+const EVENT = "majordome:cockpit-request";
 
 export function requestCockpit(request: CockpitRequest): void {
   window.dispatchEvent(new CustomEvent<CockpitRequest>(EVENT, { detail: request }));
@@ -24,7 +24,7 @@ export function useCockpitRequest(request: CockpitRequest, handler: () => void):
   }, [request, handler]);
 }
 
-const SEND_EVENT = "rocket:cockpit-send";
+const SEND_EVENT = "majordome:cockpit-send";
 
 /** Send ``text`` to the open conversation as the person (a review from the Changes tab, say):
  * it steers the running turn, or starts one. */

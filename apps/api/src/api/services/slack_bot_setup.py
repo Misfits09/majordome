@@ -1,6 +1,6 @@
 """Setting a bot up in Slack: checking its tokens and generating its app manifest.
 
-Slack apps can't be created without a configuration token, so Rocket Chat generates the
+Slack apps can't be created without a configuration token, so Majordome generates the
 manifest, the administrator creates and installs the app at api.slack.com, then pastes the two
 tokens back. ``auth.test`` then says which workspace and bot user they belong to.
 """
@@ -108,7 +108,7 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
     """The Slack app manifest for this bot: its name, scopes and events from its behaviour."""
     events = list(_BASE_EVENTS)
     handle = (record.handle or record.name).lower().replace(" ", "-")[:80]
-    description = f"Rocket Chat agent: {record.name}"
+    description = f"Majordome agent: {record.name}"
     body: dict[str, Any] = {
         "display_information": {"name": record.name[:35], "description": description[:140]},
         "features": {
@@ -129,9 +129,9 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
             ],
             "shortcuts": [
                 {
-                    "name": "Ask Rocket",
+                    "name": "Ask Majordome",
                     "type": "message",
-                    "callback_id": "ask_rocket",
+                    "callback_id": "ask_majordome",
                     "description": "Ask the agent about this message",
                 }
             ],
@@ -147,7 +147,7 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
     }
     if web_url:
         body["display_information"]["long_description"] = (
-            f"{description}. Sessions open in Rocket Chat at {web_url}. Mention the bot in a "
+            f"{description}. Sessions open in Majordome at {web_url}. Mention the bot in a "
             "channel, or message it directly, to start work in a thread."
         )
     return body

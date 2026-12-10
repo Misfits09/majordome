@@ -1,6 +1,6 @@
 # WebSocket Streaming Protocol
 
-For real-time telemetry, low-latency log streaming, and immediate decision gate interaction, Rocket Chat provides a bidirectional WebSocket protocol.
+For real-time telemetry, low-latency log streaming, and immediate decision gate interaction, Majordome provides a bidirectional WebSocket protocol.
 
 ---
 

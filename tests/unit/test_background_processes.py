@@ -109,6 +109,6 @@ async def test_ids_and_inputs_are_validated(shell: _LocalShell) -> None:
 
 
 def test_the_parser_ignores_noise_and_unknown_states() -> None:
-    output = "login banner\nROCKET_PROC\tp0a1b2c\tweird\t\t\tname\tcmd\nROCKET_PROC\tshort\n"
+    output = "login banner\nMAJORDOME_PROC\tp0a1b2c\tweird\t\t\tname\tcmd\nMAJORDOME_PROC\tshort\n"
     parsed = processes._parse(output)
     assert [(p.id, p.state) for p in parsed] == [("p0a1b2c", "lost")]

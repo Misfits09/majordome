@@ -29,8 +29,8 @@ class _Engine:
     def __init__(self) -> None:
         self.settings = SimpleNamespace(
             github_api_url="https://api.github.com",
-            bot_author_name="RocketChat Bot",
-            bot_author_email="bot@rocketchat.internal",
+            bot_author_name="Majordome Bot",
+            bot_author_email="bot@majordome.internal",
         )
         self.requests: list[dict[str, Any]] = []
 
@@ -123,7 +123,7 @@ async def test_a_member_with_nothing_linked_still_reads_with_the_deployments_tok
     )
 
     assert bundle.mode == "app" and bundle.token == "ghs_app_readonly"
-    assert bundle.author_name == "RocketChat Bot" and bundle.user_token is None
+    assert bundle.author_name == "Majordome Bot" and bundle.user_token is None
 
 
 def _remote_and_work(tmp: pathlib.Path) -> pathlib.Path:
@@ -167,7 +167,7 @@ async def test_a_raw_git_push_is_refused_with_the_way_forward_and_the_publisher_
     assert refused.exit_code != 0 and "git_push tool" in refused.stderr
     # No variable the agent can set lifts the refusal (publishing happens on the platform).
     still = await driver.exec_command(
-        "s1", "git push origin HEAD:refs/heads/x", env={"ROCKET_PUBLISH": "1"}
+        "s1", "git push origin HEAD:refs/heads/x", env={"MAJORDOME_PUBLISH": "1"}
     )
     assert still.exit_code != 0
     assert "ghs_app_readonly" not in str(driver.session_env), "the sandbox holds no token"

@@ -1,13 +1,13 @@
 ---
-title: Rocket Chat
+title: Majordome
 description: "Agents that engineer for your team, in the browser and in Slack, each in its own ready-made sandbox, on your infrastructure."
 ---
 
-# Rocket Chat
+# Majordome
 
-Rocket Chat is a platform of **software-engineering agents** your team talks to in the browser or in Slack. Every conversation gets its own **sandbox**, a disposable machine that already has the tools the work needs, where the agent reads code, runs commands and tests, edits files, starts the apps it builds and publishes signed commits and pull requests, while you watch, steer and approve. You run it on your own Docker host or Kubernetes cluster, with your own models.
+Majordome is a platform of **software-engineering agents** your team talks to in the browser or in Slack. Every conversation gets its own **sandbox**, a disposable machine that already has the tools the work needs, where the agent reads code, runs commands and tests, edits files, starts the apps it builds and publishes signed commits and pull requests, while you watch, steer and approve. You run it on your own Docker host or Kubernetes cluster, with your own models.
 
-![Rocket Chat working on a request](assets/demo.gif)
+![Majordome working on a request](assets/demo.gif)
 
 ## Your first task in three steps
 
@@ -46,7 +46,7 @@ Rocket Chat is a platform of **software-engineering agents** your team talks to 
   </Card>
 </CardGroup>
 
-Not sure it fits? Read [why it exists](/why-rocket-chat) and [how it compares](/compare) with Claude Code, Codex, Cursor, Devin and others.
+Not sure it fits? Read [why it exists](/why-majordome) and [how it compares](/compare) with Claude Code, Codex, Cursor, Devin and others.
 
 ## Key ideas in one minute
 
@@ -69,4 +69,4 @@ Not sure it fits? Read [why it exists](/why-rocket-chat) and [how it compares](/
 * **Your internal tools, safely.** Connect MCP servers, remote or command-line (stdio). Command servers run on a dedicated, locked-down runner, away from the API and from the agent's sandbox, with install scripts and per-member credentials.
 * **Your models, your rules.** Bring your own provider keys or a self-hosted model; organization policy controls models, tools, spend, data handling and sandboxes.
 
-Developers extending Rocket Chat itself should read the [developer documentation](https://github.com/rocket-chat/rocket-chat/tree/main/dev) in the repository; this site is for people who install, use and run it.
+Developers extending Majordome itself should read the [developer documentation](https://github.com/Misfits09/majordome/tree/master/dev) in the repository; this site is for people who install, use and run it.

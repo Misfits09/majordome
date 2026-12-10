@@ -205,7 +205,7 @@ async def render_transcript(
         if not text:
             continue
         if message.is_bot:
-            speaker = names.get(message.user, "Rocket") + " (bot)"
+            speaker = names.get(message.user, "Majordome") + " (bot)"
         else:
             speaker = names.get(message.user, message.user or "unknown")
         lines.append(f"- {speaker}: {text}")

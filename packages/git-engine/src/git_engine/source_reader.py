@@ -51,7 +51,7 @@ class _GitHubClient:
         headers = {
             "Accept": accept,
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Rocket-Chat",
+            "User-Agent": "Majordome",
         }
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"

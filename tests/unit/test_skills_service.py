@@ -52,10 +52,10 @@ async def test_skill_runs_in_the_sandbox_with_code_and_args_passed_as_files() ->
     )
     assert len(driver.exec_calls) == 1
     command = driver.exec_calls[0][1]
-    assert command.startswith("python3 /workspace/.rocket/skills/_runner.py")
+    assert command.startswith("python3 /workspace/.majordome/skills/_runner.py")
     assert "touch /tmp/pwned" not in command and "import os" not in command
     files = driver.file_snapshot("s1")
-    skill_files = {k: v for k, v in files.items() if ".rocket/skills/" in k}
+    skill_files = {k: v for k, v in files.items() if ".majordome/skills/" in k}
     written_code = next(
         v for k, v in skill_files.items() if k.endswith(".py") and "_runner" not in k
     )

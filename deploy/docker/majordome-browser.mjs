@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// rocket-browser <url> [--screenshot <path>] [--wait <ms>]
+// majordome-browser <url> [--screenshot <path>] [--wait <ms>]
 //
 // Loads a page in headless Chromium and prints ONE JSON object describing what a person would
 // see: status, title, visible text, an accessibility snapshot, console errors and failed
@@ -14,7 +14,7 @@ const option = (name, fallback) => {
   return at >= 0 && args[at + 1] ? args[at + 1] : fallback;
 };
 if (!url || !/^https?:\/\//.test(url)) {
-  console.log(JSON.stringify({ error: "Usage: rocket-browser <http(s) url> [--screenshot path] [--wait ms]" }));
+  console.log(JSON.stringify({ error: "Usage: majordome-browser <http(s) url> [--screenshot path] [--wait ms]" }));
   process.exit(2);
 }
 

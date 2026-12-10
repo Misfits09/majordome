@@ -50,7 +50,7 @@ class SlackBotResponse(BaseModel):
     app_id: str | None = None
     handle: str | None = None
     slash_command: str | None = Field(None, description="The command the bot chose, if any")
-    command: str = Field("/rocket", description="The slash command the bot answers")
+    command: str = Field("/majordome", description="The slash command the bot answers")
     agent_id: str | None = None
     response_mode: str = "thread"
     respond_in_dms: bool = True
@@ -145,7 +145,7 @@ async def _claim_workspace(
     except ValueError as err:
         raise HTTPException(
             status_code=403,
-            detail="This Slack workspace belongs to another organization in Rocket Chat",
+            detail="This Slack workspace belongs to another organization in Majordome",
         ) from err
 
 
@@ -333,7 +333,7 @@ async def get_bot_manifest(bot_id: str, request: Request) -> dict[str, Any]:
     record = await _get_store(request).get(org_id, bot_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Slack bot not found")
-    web_url = os.getenv("ROCKET_PUBLIC_URL", str(request.base_url).rstrip("/"))
+    web_url = os.getenv("MAJORDOME_PUBLIC_URL", str(request.base_url).rstrip("/"))
     return manifest(record, web_url=web_url)
 
 

@@ -1,7 +1,7 @@
 [project]
 name = "api"
-version = "0.14.1"
-description = "Rocket Chat FastAPI Control Plane & Service Host"
+version = "0.15.0"
+description = "Majordome FastAPI Control Plane & Service Host"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

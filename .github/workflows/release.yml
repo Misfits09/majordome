@@ -20,6 +20,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       tags: ${{ steps.plan.outputs.tags }}
       primary: ${{ steps.plan.outputs.primary }}
+      owner: ${{ steps.plan.outputs.owner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,6 +46,7 @@ jobs:
           {
             echo "version=$version"
             echo "primary=$version"
+            echo "owner=${GITHUB_REPOSITORY_OWNER,,}"
             echo "tags<<EOF"
             echo "$tags"
             echo "EOF"
@@ -56,16 +58,16 @@ jobs:
     needs: verify
     uses: ./.github/workflows/image.yml
     with:
-      image: backend
+      image: majordome-backend
       file: deploy/docker/Dockerfile.backend
       tags: ${{ needs.verify.outputs.tags }}
-      build-args: ROCKET_VERSION=${{ needs.verify.outputs.version }}
+      build-args: MAJORDOME_VERSION=${{ needs.verify.outputs.version }}
 
   frontend:
     needs: verify
     uses: ./.github/workflows/image.yml
     with:
-      image: frontend
+      image: majordome-frontend
       file: deploy/docker/Dockerfile.frontend
       tags: ${{ needs.verify.outputs.tags }}
 
@@ -73,7 +75,7 @@ jobs:
     needs: verify
     uses: ./.github/workflows/image.yml
     with:
-      image: mcp-runner
+      image: majordome-mcp-runner
       file: deploy/docker/Dockerfile.mcp-runner
       tags: ${{ needs.verify.outputs.tags }}
 
@@ -83,7 +85,7 @@ jobs:
     needs: verify
     uses: ./.github/workflows/image.yml
     with:
-      image: sandbox
+      image: majordome-sandbox
       file: deploy/docker/Dockerfile.sandbox
       tags: ${{ needs.verify.outputs.tags }}
 
@@ -91,25 +93,25 @@ jobs:
     needs: [verify, sandbox]
     uses: ./.github/workflows/image.yml
     with:
-      image: sandbox-browser
+      image: majordome-sandbox-browser
       file: deploy/docker/Dockerfile.sandbox-browser
       tags: ${{ needs.verify.outputs.tags }}
-      build-args: BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/sandbox:${{ needs.verify.outputs.primary }}
+      build-args: BASE_IMAGE=ghcr.io/${{ needs.verify.outputs.owner }}/majordome-sandbox:${{ needs.verify.outputs.primary }}
 
   sandbox-polyglot:
     needs: [verify, sandbox]
     uses: ./.github/workflows/image.yml
     with:
-      image: sandbox-polyglot
+      image: majordome-sandbox-polyglot
       file: deploy/docker/Dockerfile.sandbox-polyglot
       tags: ${{ needs.verify.outputs.tags }}
-      build-args: BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/sandbox:${{ needs.verify.outputs.primary }}
+      build-args: BASE_IMAGE=ghcr.io/${{ needs.verify.outputs.owner }}/majordome-sandbox:${{ needs.verify.outputs.primary }}
 
   harness-tools:
     needs: verify
     uses: ./.github/workflows/image.yml
     with:
-      image: harness-tools
+      image: majordome-harness-tools
       file: deploy/docker/Dockerfile.harness-tools
       tags: ${{ needs.verify.outputs.tags }}
 
@@ -128,7 +130,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.verify.outputs.owner }}
         run: |
           helm package deploy/helm/platform --version "$VERSION" --app-version "$VERSION" \
             --destination .cr-release-packages
@@ -137,10 +139,10 @@ jobs:
       - name: Push Artifact Hub metadata (verified publisher)
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.verify.outputs.owner }}
         run: |
           echo "$REGISTRY_TOKEN" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
-          oras push "ghcr.io/$OWNER/charts/rocket-chat:artifacthub.io" \
+          oras push "ghcr.io/$OWNER/charts/majordome:artifacthub.io" \
             --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
             artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
 
@@ -157,18 +159,18 @@ jobs:
       # The lockfile SBOM is the authoritative, deterministic artifact: it needs no external
       # scanner, so a green release never depends on a third-party tool.
       - name: Lockfile SBOM (CycloneDX)
-        run: python3 scripts/generate_sbom.py --output sbom/rocket-chat-source.cdx.json
+        run: python3 scripts/generate_sbom.py --output sbom/majordome-source.cdx.json
       # Best-effort OS-package layer of each published image; a registry hiccup must not block the
       # release because the lockfile SBOM already satisfies the supply-chain requirement.
       - name: Image SBOMs
         continue-on-error: true
         env:
           TAG: ${{ needs.verify.outputs.primary }}
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.verify.outputs.owner }}
         run: |
           curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b "$RUNNER_TEMP/bin"
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for image in backend frontend mcp-runner sandbox sandbox-browser sandbox-polyglot harness-tools; do
+          for image in majordome-backend majordome-frontend majordome-mcp-runner majordome-sandbox majordome-sandbox-browser majordome-sandbox-polyglot majordome-harness-tools; do
             "$RUNNER_TEMP/bin/syft" "ghcr.io/$OWNER/$image:$TAG" -o spdx-json="sbom/$image-image.spdx.json" &
           done
           wait
@@ -195,7 +197,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
       - name: The runner package (members may also install it from their deployment)
-        run: uv build --wheel --package rocket-runner --out-dir dist
+        run: uv build --wheel --package majordome-runner --out-dir dist
       - name: Release notes from the changelog
         run: python3 scripts/release.py notes "${GITHUB_REF_NAME#v}" --output "$RUNNER_TEMP/RELEASE_NOTES.md"
       - uses: softprops/action-gh-release@v2
@@ -205,5 +207,5 @@ jobs:
           files: |
             deploy/docker-compose.prod.yml
             sbom/*.json
-            dist/rocket_runner-*.whl
+            dist/majordome_runner-*.whl
           generate_release_notes: false

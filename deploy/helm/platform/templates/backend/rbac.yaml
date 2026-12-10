@@ -2,10 +2,10 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-sandbox-controller
+  name: {{ include "majordome.fullname" . }}-sandbox-controller
   namespace: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -28,16 +28,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-sandbox-controller-binding
+  name: {{ include "majordome.fullname" . }}-sandbox-controller-binding
   namespace: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "rocket-chat.serviceAccountName" . }}
+    name: {{ include "majordome.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "rocket-chat.fullname" . }}-sandbox-controller
+  name: {{ include "majordome.fullname" . }}-sandbox-controller
 {{- end }}

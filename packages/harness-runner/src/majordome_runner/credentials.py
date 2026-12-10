@@ -1,4 +1,4 @@
-"""The member's own sign-ins, kept on this machine only (``~/.rocket-runner/credentials.json``)."""
+"""The member's own sign-ins, kept on this machine only (``~/.majordome-runner/credentials.json``)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-HOME = Path(os.environ.get("ROCKET_RUNNER_HOME") or Path.home() / ".rocket-runner")
+HOME = Path(os.environ.get("MAJORDOME_RUNNER_HOME") or Path.home() / ".majordome-runner")
 _FILE = HOME / "credentials.json"
 
 

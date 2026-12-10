@@ -526,7 +526,7 @@ class GitEngine(GitEngineProtocol):
         )
 
 
-_COMMENT_TRIGGERS = ("@rocketchat", "@bot", "/agent", "/fix")
+_COMMENT_TRIGGERS = ("@majordome", "@bot", "/agent", "/fix")
 
 
 def _github_trigger(

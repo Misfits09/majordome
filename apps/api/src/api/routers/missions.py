@@ -617,11 +617,11 @@ async def inbound_webhook(
     org_id: str,
     mission_id: str,
     request: Request,
-    x_rocket_timestamp: str = Header(default="", alias="X-Rocket-Timestamp"),
-    x_rocket_signature: str = Header(default="", alias="X-Rocket-Signature"),
+    x_majordome_timestamp: str = Header(default="", alias="X-Majordome-Timestamp"),
+    x_majordome_signature: str = Header(default="", alias="X-Majordome-Signature"),
 ) -> RunResult:
-    """A mission's own webhook: ``X-Rocket-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
-    with the mission's inbound secret and ``X-Rocket-Timestamp`` within five minutes. The JSON
+    """A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
+    with the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON
     body is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers
     ``scheduled`` and starts the run once the delay is over."""
     raw = await request.body()
@@ -637,7 +637,7 @@ async def inbound_webhook(
     finally:
         current_tenant_org_id.reset(token)
     if not sealed or not _signed(
-        _cipher.decrypt(sealed), x_rocket_timestamp, raw, x_rocket_signature
+        _cipher.decrypt(sealed), x_majordome_timestamp, raw, x_majordome_signature
     ):
         raise HTTPException(status_code=401, detail="Invalid or expired signature")
     if not mission.enabled:
@@ -648,7 +648,7 @@ async def inbound_webhook(
         raise HTTPException(status_code=422, detail="The body is not JSON.") from err
     event = TriggerEvent(
         source="webhook",
-        delivery_id=x_rocket_signature[-32:],
+        delivery_id=x_majordome_signature[-32:],
         title=mission.name,
         body=f"The mission's webhook was called with:\n```json\n{text}\n```",
         actor="webhook",

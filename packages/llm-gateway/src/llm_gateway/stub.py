@@ -1,6 +1,6 @@
 """Deterministic, network-free LLM gateway used by tests, CI and E2E runs.
 
-Enabled with ``ROCKET_MODEL_STUB=deterministic``. It implements the same
+Enabled with ``MAJORDOME_MODEL_STUB=deterministic``. It implements the same
 ``LLMGatewayProtocol`` as ``LiteLLMGateway``, so the production dispatch path is
 never aware of it (no conditional inside the real gateway, and therefore no way
 for stub behaviour to leak into production).
@@ -34,7 +34,7 @@ from specifications.interfaces.llm import (
     current_model_scope,
 )
 
-STUB_ENV_FLAG = "ROCKET_MODEL_STUB"
+STUB_ENV_FLAG = "MAJORDOME_MODEL_STUB"
 STUB_MODE = "deterministic"
 _TRUTHY = {"1", "true", "yes", "on", STUB_MODE}
 

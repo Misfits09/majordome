@@ -2,7 +2,7 @@
 its own, or a sandbox of its own whose changes return as that same kind of branch.
 
 Every isolated child ends with a ``subagent/<id>`` branch in the parent's repository and a base
-ref ``refs/rocket/subagent-base/<id>``: the diff between the two is exactly what the child did
+ref ``refs/majordome/subagent-base/<id>``: the diff between the two is exactly what the child did
 (the parent's uncommitted and untracked files at the start are in the base, not in the diff).
 Merging applies that diff to the parent's working tree, so the merge works whatever the parent
 has done since, and nothing is committed on the parent's behalf.
@@ -18,8 +18,8 @@ from sandbox_driver.seeding import seed_workspace_from
 
 from specifications.interfaces.sandbox import SandboxDriverProtocol, WorkspaceSpec
 
-WORKTREES_DIR = "/workspace/.rocket/worktrees"
-_GIT_IDENTITY = "-c user.name='Rocket subagent' -c user.email=subagent@rocket.invalid"
+WORKTREES_DIR = "/workspace/.majordome/worktrees"
+_GIT_IDENTITY = "-c user.name='Majordome subagent' -c user.email=subagent@majordome.invalid"
 SETUP_TIMEOUT_SECONDS = 60
 DIFF_STAT_CHARS = 4_000
 MERGE_DIFF_CHARS = 60_000
@@ -43,7 +43,7 @@ def branch_of(subagent_id: str) -> str:
 
 
 def base_ref_of(subagent_id: str) -> str:
-    return f"refs/rocket/subagent-base/{subagent_id}"
+    return f"refs/majordome/subagent-base/{subagent_id}"
 
 
 def _setup_command(repository: str, directory: str, branch: str, base_ref: str) -> str:
@@ -157,7 +157,7 @@ async def apply_branch(
 ) -> tuple[bool, str]:
     """Apply the child's change to the parent's working tree; (applied, what git said)."""
     repo = shlex.quote(repository)
-    patch = shlex.quote(f"/tmp/rocket-{subagent_id}.patch")
+    patch = shlex.quote(f"/tmp/majordome-{subagent_id}.patch")
     span = f"{shlex.quote(base_ref_of(subagent_id))} {shlex.quote(branch_of(subagent_id))}"
     result = await driver.exec_command(
         session_id,
@@ -229,7 +229,7 @@ async def bring_back_branch(
         child_id, f"git -C {repo} diff --binary {span}", timeout_seconds=SETUP_TIMEOUT_SECONDS
     )
     worktree = await setup_worktree(driver, session_id, repository, subagent_id)
-    patch_path = f"/workspace/.rocket/subagent-{subagent_id}.patch"
+    patch_path = f"/workspace/.majordome/subagent-{subagent_id}.patch"
     await driver.write_file(session_id, patch_path, diff.stdout or "")
     tree = shlex.quote(worktree.directory)
     applied = await driver.exec_command(

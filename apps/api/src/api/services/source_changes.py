@@ -81,7 +81,7 @@ async def propose_skill_change(
             path=path,
             content=rewrite_document(document, current, wanted),
             expected_blob_id=link.document_id,
-            branch=f"rocket/skill-{wanted.name}-{uuid.uuid4().hex[:6]}",
+            branch=f"majordome/skill-{wanted.name}-{uuid.uuid4().hex[:6]}",
             title=summary.strip() or f"Update the {wanted.name} skill",
             body=_pull_request_body(rationale),
         )
@@ -99,7 +99,7 @@ async def propose_skill_change(
 
 def _pull_request_body(rationale: str) -> str:
     # The pull request is the member's own (their account opened it): it names no platform id.
-    lines = ["Proposed from Rocket Chat."]
+    lines = ["Proposed from Majordome."]
     if rationale.strip():
         lines += ["", rationale.strip()]
     lines += ["", "The skill follows this repository: once merged, it is updated on the platform."]

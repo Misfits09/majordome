@@ -18,7 +18,7 @@ from .context import RequestContext
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_NEXTAUTH_SECRET = "rocket-chat-development-nextauth-secret-key-32-chars-min"
+DEFAULT_NEXTAUTH_SECRET = "majordome-development-nextauth-secret-key-32-chars-min"
 
 
 def _b64url_decode(s: str) -> bytes:

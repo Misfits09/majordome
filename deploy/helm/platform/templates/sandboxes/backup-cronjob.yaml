@@ -4,18 +4,18 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+  name: {{ include "majordome.fullname" . }}-workspace-backup
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+  name: {{ include "majordome.fullname" . }}-workspace-backup
   namespace: {{ $ns }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
@@ -27,28 +27,28 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+  name: {{ include "majordome.fullname" . }}-workspace-backup
   namespace: {{ $ns }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+    name: {{ include "majordome.fullname" . }}-workspace-backup
     namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+  name: {{ include "majordome.fullname" . }}-workspace-backup
 ---
 # Snapshots every session workspace volume, then keeps the newest `keep` backups of each. It runs
 # in the release namespace: the sandbox namespace's egress policy keeps its pods off the API server.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "rocket-chat.fullname" . }}-workspace-backup
+  name: {{ include "majordome.fullname" . }}-workspace-backup
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "rocket-chat.labels" . | nindent 4 }}
+    {{- include "majordome.labels" . | nindent 4 }}
 spec:
   schedule: {{ $backup.schedule | quote }}
   concurrencyPolicy: Forbid
@@ -60,7 +60,7 @@ spec:
       activeDeadlineSeconds: 3600
       template:
         spec:
-          serviceAccountName: {{ include "rocket-chat.fullname" . }}-workspace-backup
+          serviceAccountName: {{ include "majordome.fullname" . }}-workspace-backup
           restartPolicy: Never
           securityContext:
             runAsNonRoot: true
@@ -79,7 +79,7 @@ spec:
               args:
                 - |
                   stamp=$(date -u +%Y%m%d%H%M)
-                  for pvc in $(kubectl -n "$NS" get pvc -l app.kubernetes.io/managed-by=rocket-chat -o jsonpath='{.items[*].metadata.name}'); do
+                  for pvc in $(kubectl -n "$NS" get pvc -l app.kubernetes.io/managed-by=majordome -o jsonpath='{.items[*].metadata.name}'); do
                     class=""
                     [ -n "$SNAPSHOT_CLASS" ] && class="volumeSnapshotClassName: $SNAPSHOT_CLASS"
                     cat <<SNAP | kubectl -n "$NS" apply -f -
@@ -87,12 +87,12 @@ spec:
                   kind: VolumeSnapshot
                   metadata:
                     name: backup-${pvc}-${stamp}
-                    labels: {rocket-chat/backup-of: "${pvc}", app.kubernetes.io/managed-by: rocket-chat}
+                    labels: {majordome/backup-of: "${pvc}", app.kubernetes.io/managed-by: majordome}
                   spec:
                     ${class}
                     source: {persistentVolumeClaimName: "${pvc}"}
                   SNAP
-                    kubectl -n "$NS" get volumesnapshot -l rocket-chat/backup-of="${pvc}" --sort-by=.metadata.creationTimestamp -o name \
+                    kubectl -n "$NS" get volumesnapshot -l majordome/backup-of="${pvc}" --sort-by=.metadata.creationTimestamp -o name \
                       | head -n -"${KEEP}" | xargs -r kubectl -n "$NS" delete
                   done
               resources:

@@ -1,6 +1,6 @@
 # Production Docker Compose
 
-For single-node servers, internal departmental tools, and staging instances, Rocket Chat provides a complete, turnkey Docker Compose deployment in `deploy/docker-compose.prod.yml`.
+For single-node servers, internal departmental tools, and staging instances, Majordome provides a complete, turnkey Docker Compose deployment in `deploy/docker-compose.prod.yml`.
 
 ---
 
@@ -16,10 +16,10 @@ flowchart TD
         Vol[("Docker Volume\npostgres_data")]
     end
 
-    subgraph ComposeStack ["Docker Compose Network (rocket-chat_default)"]
-        PG["Container: rocket_postgres\n(pgvector/pgvector:pg16)\n- Runs init-rls.sh (least-privilege rocket_app role)\n- Healthcheck: pg_isready"]
-        Backend["Container: rocket_backend\n(FastAPI ASGI Control Plane)\n- Waits for PG healthy\n- Runs alembic upgrade head\n- Healthcheck: curl /health"]
-        Frontend["Container: rocket_frontend\n(Next.js 15 Standalone)\n- Waits for Backend healthy\n- Healthcheck: wget /"]
+    subgraph ComposeStack ["Docker Compose Network (majordome_default)"]
+        PG["Container: majordome_postgres\n(pgvector/pgvector:pg16)\n- Runs init-rls.sh (least-privilege majordome_app role)\n- Healthcheck: pg_isready"]
+        Backend["Container: majordome_backend\n(FastAPI ASGI Control Plane)\n- Waits for PG healthy\n- Runs alembic upgrade head\n- Healthcheck: curl /health"]
+        Frontend["Container: majordome_frontend\n(Next.js 15 Standalone)\n- Waits for Backend healthy\n- Healthcheck: wget /"]
     end
 
     Ports --> Frontend
@@ -38,7 +38,7 @@ The stack **refuses to start without real secrets** and runs the API with `ENVIR
 no developer login, no anonymous identity, no trusted proxy headers, secrets and sign-in required.
 
 ```bash
-cd rocket-chat
+cd majordome
 
 # 1. Create your settings: every REQUIRED value, plus one sign-in method (OIDC, GitHub or Google)
 cp deploy/.env.example deploy/.env
@@ -59,13 +59,13 @@ Put a TLS-terminating reverse proxy in front of ports 3000 and 8000 and set `NEX
 ```bash
 docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml ps
 ```
-All services (`rocket_postgres`, `rocket_backend`, `rocket_frontend`) must report healthy status.
+All services (`majordome_postgres`, `majordome_backend`, `majordome_frontend`) must report healthy status.
 
 ---
 
 ## 3. Automated Database Initialization & Migrations
 
-1. **RLS User Provisioning (`init-rls.sh`):** On first boot the Postgres container creates the non-superuser `rocket_app` role with the password from `ROCKET_APP_DB_PASSWORD`. The role can read and write rows but cannot create or alter tables; it is the role PostgreSQL's row-level security actually binds.
+1. **RLS User Provisioning (`init-rls.sh`):** On first boot the Postgres container creates the non-superuser `majordome_app` role with the password from `MAJORDOME_APP_DB_PASSWORD`. The role can read and write rows but cannot create or alter tables; it is the role PostgreSQL's row-level security actually binds.
 2. **Schema Migration Entrypoint (`entrypoint.backend.sh` -> `migrate.sh`):** When the backend starts, its entrypoint applies `alembic upgrade head` as the schema owner (`ADMIN_DATABASE_URL`), so all tables, indexes and Row-Level Security policies exist before traffic is served. The API itself only verifies the schema version.
 
 ---

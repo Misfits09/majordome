@@ -83,7 +83,9 @@ async def request_loopback(
         raise LoopbackError("The request body is too large for a preview request.")
     method_arg = "-I" if method == "HEAD" else f"-X {method}"
     tag = uuid.uuid4().hex[:12]
-    head_file, body_file, in_file = (f"/tmp/rocket-http-{tag}.{x}" for x in ("head", "body", "in"))
+    head_file, body_file, in_file = (
+        f"/tmp/majordome-http-{tag}.{x}" for x in ("head", "body", "in")
+    )
     header_args = ""
     for name, value in (headers or {}).items():
         if not _HEADER_NAME.match(name) or "\n" in value or "\r" in value:

@@ -5,13 +5,13 @@ The **Git Engine** governs all repository interactions, branch management, commi
 ---
 
 ## 1. Features
-* **Co-Author Attribution:** Automatically appends standard Git trailers (`Co-authored-by: Name <email>`) honoring human engineers and the RocketChat Bot.
+* **Co-Author Attribution:** Automatically appends standard Git trailers (`Co-authored-by: Name <email>`) honoring human engineers and the Majordome Bot.
 * **Cryptographic Commit Signing:**
   * **GitHub App API Mode:** Uses GitHub App installation credentials for official GitHub **Verified** badges.
   * **GPG Key Mode:** Injects and configures GPG signing inside the isolated sandbox (`git commit -S`).
 * **GitHub Webhook Ingestion:**
   * Validates HMAC SHA-256 signatures with constant-time equality check.
-  * Listens to `issues.labeled` (`ai-fix`) and `issue_comment.created` (`@RocketChat`).
+  * Listens to `issues.labeled` (`ai-fix`) and `issue_comment.created` (`@Majordome`).
   * Automated Session Resume: Wakes hibernated sandbox containers, mounts persistent volumes, and triggers agent turns without duplicating resources.
 * **Push events:** `GitEngine.parse_push_event` reports the branch a signed `push` webhook moved (tags and deleted branches are ignored), for the external sources that follow it.
 * **Repository sources:** `source_reader.GitHubSourceReader` lists a commit's tree and reads blobs over the REST API with a token the caller resolved (no clone, no sandbox); `GitHubSourceWriter` proposes a change to one file as a member: a branch, a commit and a pull request, refused when the file changed since it was read.
@@ -39,5 +39,5 @@ uv run pytest tests/integration/test_git_and_webhook_interoperability.py -v
 * `GITHUB_APP_PRIVATE_KEY`: (Optional) PEM private key string or path.
 * `GITHUB_WEBHOOK_SECRET`: (Optional) HMAC secret for webhook signature verification.
 * `GITHUB_TRIGGER_LABEL`: (Optional) Label triggering automated issue fix (defaults to `ai-fix`).
-* `GIT_BOT_NAME`: (Optional) Bot committer name (defaults to `RocketChat Bot`).
-* `GIT_BOT_EMAIL`: (Optional) Bot committer email (defaults to `bot@rocketchat.internal`).
+* `GIT_BOT_NAME`: (Optional) Bot committer name (defaults to `Majordome Bot`).
+* `GIT_BOT_EMAIL`: (Optional) Bot committer email (defaults to `bot@majordome.internal`).

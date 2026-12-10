@@ -13,7 +13,7 @@ A **sandbox** is the container a session runs in. You decide which ones your org
 
 Each entry has a **name**, an **image**, a **description**, optional **capabilities** and exactly one is the **default**.
 
-* The first time your organization is used, the catalogue is created with one entry: the deployment's default image (`ROCKET_DEFAULT_SANDBOX_IMAGE`; the development image with git, GitHub CLI, Python with `uv`, Node and build tools), plus any images an older install had allowed.
+* The first time your organization is used, the catalogue is created with one entry: the deployment's default image (`MAJORDOME_DEFAULT_SANDBOX_IMAGE`; the development image with git, GitHub CLI, Python with `uv`, Node and build tools), plus any images an older install had allowed.
 * Members choose a sandbox when they start a session (a picker appears once there are two or more); a session keeps the one it started with. Starting a session with an image that is not in the catalogue is refused.
 * An agent can name the sandbox its sessions start in (**Settings → Agents**, the agent's *Sandbox* section), for example a high-CPU type for a backend agent. It is used when the person starting the session leaves the picker on its first option, which then reads, for example, **Agent's: High CPU**; a sandbox picked there wins. An agent whose type was removed uses the default.
 * You cannot remove the default or the last entry; make another entry the default first.
@@ -34,20 +34,20 @@ Each entry can also set, under **Runtime**:
 An entry can set **environment variables** that every command of its sessions receives (shell commands, tests, builds, background processes), for example `GOPRIVATE=github.com/acme/*` so Go fetches private modules directly instead of through the public proxy. Tick **Secret** for a credential: its value is stored encrypted, never shown again (leave the field empty when editing to keep it) and never given to the model, which only learns the variable's name. Members do not see a type's variables.
 
 * Names are letters, digits and `_`; at most 50 variables of up to 8,192 characters each.
-* Variables the platform owns cannot be set: `PATH`, `HOME`, `SHELL`, `USER`, `PWD`, `HOSTNAME` and anything starting with `GIT_`, `ROCKET_` or `LD_`. The platform's own credentials (such as the GitHub token) always win over a type's variables.
+* Variables the platform owns cannot be set: `PATH`, `HOME`, `SHELL`, `USER`, `PWD`, `HOSTNAME` and anything starting with `GIT_`, `MAJORDOME_` or `LD_`. The platform's own credentials (such as the GitHub token) always win over a type's variables.
 * A change applies from the session's next turn.
 
 The agent can set its own variables for a session with `env_set` (they last for the rest of the session, over the type's), remove them with `env_unset` and list them with `env_list`.
 
 The settings menu marks these pages **ADMIN**: what you change applies to every member.
 
-**Agents outside Rocket Chat.** With **`mcp_enabled`** on, members open sandboxes from their own agents through the [sandbox MCP](/use/sandbox-mcp), with a personal API token; **`mcp_max_open_sandboxes`** (10 by default) caps how many each keeps open. Those agents run commands with a type's variables like the platform's agent does, so they can read a secret's value: offer a type with secrets only to the teams allowed to hold them. No model of the platform's is called for them.
+**Agents outside Majordome.** With **`mcp_enabled`** on, members open sandboxes from their own agents through the [sandbox MCP](/use/sandbox-mcp), with a personal API token; **`mcp_max_open_sandboxes`** (10 by default) caps how many each keeps open. Those agents run commands with a type's variables like the platform's agent does, so they can read a secret's value: offer a type with secrets only to the teams allowed to hold them. No model of the platform's is called for them.
 
 ## Capabilities
 
 | Capability | What it enables | What the image must contain |
 | :--- | :--- | :--- |
-| **Browser tools** | The agent can open a page it built and read its text, console errors and failed requests, optionally with a screenshot (`browser_inspect`), and use a browser step by step that keeps its cookies and page between calls: navigate, click, type, take screenshots and record a video of what it did (`browser_session`). The browser runs in the sandbox, so it follows the sandbox's network egress. | Chromium and Playwright. The `rocket-chat-sandbox-browser` image (built from `deploy/docker/Dockerfile.sandbox-browser`) has both. |
+| **Browser tools** | The agent can open a page it built and read its text, console errors and failed requests, optionally with a screenshot (`browser_inspect`), and use a browser step by step that keeps its cookies and page between calls: navigate, click, type, take screenshots and record a video of what it did (`browser_session`). The browser runs in the sandbox, so it follows the sandbox's network egress. | Chromium and Playwright. The `majordome-sandbox-browser` image (built from `deploy/docker/Dockerfile.sandbox-browser`) has both. |
 
 Capabilities are an explicit promise: ticking *Browser tools* on an image that lacks Chromium makes the tool fail, and an entry without it never offers the tool. **Looking at images** is not a sandbox capability: the agent can open any image in the workspace (`view_image`), and whether it can see it depends on the model.
 
@@ -61,13 +61,13 @@ Under **Sandbox runtime** on the same page:
 | Maximum running sandboxes | Per organization; at the cap, an idle sandbox is put to sleep to make room. `0` means no limit. |
 | Require non-root | Refuse images that run as root. |
 | Allow terminal | Let members open an interactive shell in their sandbox. |
-| Run repository setup | Run `.rocket/setup.sh` / dev container hooks after the agent clones a repository. |
+| Run repository setup | Run `.majordome/setup.sh` / dev container hooks after the agent clones a repository. |
 | Maximum background processes | Servers and watchers one session may run at once (default 5). |
 | Process keep-awake (minutes) | How long a sandbox with a running process is kept out of idle sleep. |
 
 ### Parallel write subagents
 
-When an agent delegates work concurrently using parallel subagents (`delegate_subagents_parallel`), each write-capable subagent operates in its own isolated git worktree (`.rocket/worktrees/<id>`). To prevent memory exhaustion and compiler out-of-memory errors during concurrent builds, parallel write subagents require a sandbox profile with **at least 2 CPU cores and 4 GiB RAM**. If a sandbox has smaller resource limits, delegations are automatically serialized one-by-one.
+When an agent delegates work concurrently using parallel subagents (`delegate_subagents_parallel`), each write-capable subagent operates in its own isolated git worktree (`.majordome/worktrees/<id>`). To prevent memory exhaustion and compiler out-of-memory errors during concurrent builds, parallel write subagents require a sandbox profile with **at least 2 CPU cores and 4 GiB RAM**. If a sandbox has smaller resource limits, delegations are automatically serialized one-by-one.
 
 ## Network egress
 
@@ -83,7 +83,7 @@ A kept volume still costs storage. After **`workspace_release_days`** (Settings 
 
 ## Files kept with a session
 
-A tool result too long for the conversation (over `general.output_offload_threshold`, 6,000 characters by default) reaches the agent as its beginning and its end, and is saved whole as `/workspace/.rocket/outputs/<turn>_<call>.txt`, which the agent reads a range at a time with `file_read`. The file is kept with the session in the database, not only in the sandbox: it is there for a tool that needs no sandbox (an MCP server's large answer), after a restart and on every replica, and it is copied into the workspace when a sandbox starts later, so `grep_search` or a command finds it too. An agent that [runs without a sandbox](/use/extend#agent-switches) keeps its notes and plans the same way.
+A tool result too long for the conversation (over `general.output_offload_threshold`, 6,000 characters by default) reaches the agent as its beginning and its end, and is saved whole as `/workspace/.majordome/outputs/<turn>_<call>.txt`, which the agent reads a range at a time with `file_read`. The file is kept with the session in the database, not only in the sandbox: it is there for a tool that needs no sandbox (an MCP server's large answer), after a restart and on every replica, and it is copied into the workspace when a sandbox starts later, so `grep_search` or a command finds it too. An agent that [runs without a sandbox](/use/extend#agent-switches) keeps its notes and plans the same way.
 
 * **`general.session_files_max_mb`** (64 MB by default) bounds what one session keeps: past it, its least recently written files are removed. One file keeps at most a sixteenth of that, up to 4 MB; a longer one keeps its beginning and its end, and says what was cut.
 * **`governance.session_file_retention_days`** (empty by default) removes files not written for that many days; otherwise they go with their session.
@@ -98,4 +98,4 @@ When the agent clones a repository whose `.devcontainer/devcontainer.json` names
 
 ## Shipped sandbox types
 
-Every organization's catalogue starts with **Devbox** (the default), **Polyglot** (the devbox plus Go, Rust and Java 21, for polyglot repositories and heavier builds) and **Browser** (the devbox plus a headless Chromium, with the `browser` capability). Their images are pinned to the platform's release; operators point them at a mirror with `ROCKET_DEFAULT_SANDBOX_IMAGE`, `ROCKET_POLYGLOT_SANDBOX_IMAGE` and `ROCKET_BROWSER_SANDBOX_IMAGE`. A workspace's disk is its type's, else **Workspace disk** (`sandboxes.disk_size`, 30Gi). A subagent role with its own sandbox gets one of the session's type, with the same egress rules.
+Every organization's catalogue starts with **Devbox** (the default), **Polyglot** (the devbox plus Go, Rust and Java 21, for polyglot repositories and heavier builds) and **Browser** (the devbox plus a headless Chromium, with the `browser` capability). Their images are pinned to the platform's release; operators point them at a mirror with `MAJORDOME_DEFAULT_SANDBOX_IMAGE`, `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` and `MAJORDOME_BROWSER_SANDBOX_IMAGE`. A workspace's disk is its type's, else **Workspace disk** (`sandboxes.disk_size`, 30Gi). A subagent role with its own sandbox gets one of the session's type, with the same egress rules.

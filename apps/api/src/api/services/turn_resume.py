@@ -6,7 +6,7 @@ durable, and the sandbox outlives the API process, so the task can simply contin
 replica that finds the interrupted turn claims it atomically and runs one more turn that tells
 the agent what happened.
 
-Bounded on purpose: a task is resumed at most ``ROCKET_TURN_AUTO_RESUME_ATTEMPTS`` times
+Bounded on purpose: a task is resumed at most ``MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS`` times
 (a turn that keeps killing its process stops looping), only soon after the interruption, never
 when the user has since written something else, and never when the organization has turned
 ``governance.auto_resume_turns`` off.
@@ -40,7 +40,7 @@ ResumeTurn = Callable[[ResumableTurn], Awaitable[None]]
 
 
 def auto_resume_attempts() -> int:
-    raw = os.getenv("ROCKET_TURN_AUTO_RESUME_ATTEMPTS", "").strip()
+    raw = os.getenv("MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS", "").strip()
     return int(raw) if raw.isdigit() else DEFAULT_AUTO_RESUME_ATTEMPTS
 
 

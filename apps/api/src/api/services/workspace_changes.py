@@ -4,7 +4,7 @@ A change is measured against a base, not replayed from events: the diffs the age
 report describe one edit each (the last one, for a file edited twice), while the person
 reviewing wants the file as it stands against where it started. The base is either the snapshot
 the platform takes before a turn first changes the workspace (``turn``) or where the session's
-work started (``session``): what was cloned (``refs/rocket/session-base``), else the point the
+work started (``session``): what was cloned (``refs/majordome/session-base``), else the point the
 work branched from the repository's default branch. Everything is read with git in the
 sandbox, so it is correct after a reload, a restart or a second tab.
 """
@@ -340,7 +340,7 @@ async def revert_hunk(
     if not 0 <= index < len(hunks) or not header:
         raise ChangesError("That change is no longer in the file; reload the changes.")
     patch = "\n".join([*header, *hunks[index]]) + "\n"
-    target = f"/tmp/rocket-hunk-{session_id[-12:]}-{index}.patch"
+    target = f"/tmp/majordome-hunk-{session_id[-12:]}-{index}.patch"
     await driver.write_file(session_id, target, patch)
     code, _ = await _git(
         driver,

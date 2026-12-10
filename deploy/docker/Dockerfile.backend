@@ -1,4 +1,4 @@
-# Multi-stage production Dockerfile for Rocket Chat FastAPI Backend Control Plane
+# Multi-stage production Dockerfile for Majordome FastAPI Backend Control Plane
 # Stage 1: Build virtual environment and compile bytecode using uv
 FROM python:3.12-slim-bookworm AS builder
 
@@ -43,7 +43,7 @@ COPY deploy/docker/entrypoint.backend.sh deploy/docker/migrate.sh deploy/docker/
 # Final sync to install workspace packages into the virtual environment
 RUN uv sync --frozen --no-dev
 # The runner package members install on their machines, served by /v1/runners/package.
-RUN uv build --wheel --package rocket-runner --out-dir /app/runner
+RUN uv build --wheel --package majordome-runner --out-dir /app/runner
 
 
 # Stage 2: Minimal runtime image
@@ -66,8 +66,8 @@ WORKDIR /app
 # Copy virtualenv and application artifacts from builder
 COPY --from=builder /app /app
 
-ARG ROCKET_VERSION=""
-ENV ROCKET_VERSION=${ROCKET_VERSION}
+ARG MAJORDOME_VERSION=""
+ENV MAJORDOME_VERSION=${MAJORDOME_VERSION}
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app:/app/apps/api/src" \

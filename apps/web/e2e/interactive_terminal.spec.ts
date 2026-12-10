@@ -17,7 +17,7 @@ test.describe("Interactive terminal (Shell tab)", () => {
   test("types into a shell and shows what comes back", async ({ page }) => {
     const received: string[] = [];
     await page.routeWebSocket(/\/v1\/sessions\/[^/]+\/terminal/, (ws) => {
-      ws.send(Buffer.from("rocket$ "));
+      ws.send(Buffer.from("majordome$ "));
       ws.onMessage((message) => {
         if (typeof message === "string") return; // resize control frames
         received.push(Buffer.from(message).toString());
@@ -28,7 +28,7 @@ test.describe("Interactive terminal (Shell tab)", () => {
     await openShellTab(page);
 
     const terminal = page.getByTestId("interactive-terminal");
-    await expect(terminal.locator(".xterm-rows")).toContainText("rocket$", { timeout: 10000 });
+    await expect(terminal.locator(".xterm-rows")).toContainText("majordome$", { timeout: 10000 });
 
     await terminal.locator(".xterm").click();
     await page.keyboard.type("ls -la");

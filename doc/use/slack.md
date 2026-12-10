@@ -1,6 +1,6 @@
 ---
 title: Slack
-description: "Work with Rocket Chat from Slack: mentions, direct messages, slash commands and streamed replies."
+description: "Work with Majordome from Slack: mentions, direct messages, slash commands and streamed replies."
 ---
 
 # Slack
@@ -10,10 +10,10 @@ If your administrator has [connected Slack](/administer/slack), you can use the 
 ## What you see
 
 **Response modes: Thread vs Private session.** Your administrator can configure bots and routes to respond in one of two modes:
-- **Thread mode (public):** while Slack's status line shows the bot is working, a progress message in the thread shows the step it is on and the agent's checklist (each item with its status). When the turn ends, that message is removed and the answer is posted as a new reply, so you get Slack's usual notification. It closes with a small line: Done, Waiting or Failed · time · what changed · cost · pull request · **Open in Rocket Chat**. A turn that only answers posts the answer directly. To stop a turn you asked for, click Slack's stop button under the thread, reply `stop` in the thread (`@<bot> stop`, `arrête`, `annule` and `cancel` work too), or use the bot's command: `/<command> stop`. A stop is never queued as a request: it stops the turn, drops the messages waiting behind it and cancels what the turn was waiting for. Only the person who asked can stop it. In the web app, a session that came from Slack shows the Slack icon in the sidebar, a banner above the conversation saying it is bound to a Slack thread, and **Open in Slack** links to the thread.
+- **Thread mode (public):** while Slack's status line shows the bot is working, a progress message in the thread shows the step it is on and the agent's checklist (each item with its status). When the turn ends, that message is removed and the answer is posted as a new reply, so you get Slack's usual notification. It closes with a small line: Done, Waiting or Failed · time · what changed · cost · pull request · **Open in Majordome**. A turn that only answers posts the answer directly. To stop a turn you asked for, click Slack's stop button under the thread, reply `stop` in the thread (`@<bot> stop`, `arrête`, `annule` and `cancel` work too), or use the bot's command: `/<command> stop`. A stop is never queued as a request: it stops the turn, drops the messages waiting behind it and cancels what the turn was waiting for. Only the person who asked can stop it. In the web app, a session that came from Slack shows the Slack icon in the sidebar, a banner above the conversation saying it is bound to a Slack thread, and **Open in Slack** links to the thread.
 
-**Who can open a thread's session.** Anyone in your organization who has the **Open in Rocket Chat** link can read a public thread's session, without it filling everyone's sidebar. It appears in your own list, and you can write in it from the web app, once you take part in the thread with a linked account. Direct messages and private requests stay with the person who asked. A direct message to a bot that has no agent of its own runs with your [default agent](/use/personal-settings).
-- **Private mode:** When invoked, the bot marks your message with an acknowledgement reaction (default :white_check_mark:), and that is all the channel sees. The work happens in a thread of your **direct messages** with the bot, which starts with a link to your request and its first words. That thread works like any other: the step it is on, Slack's status and stop button, questions and approvals, and the answer with **Open in Rocket Chat** and **Share in thread** (which posts the answer in the channel thread when you choose). Reply in the DM thread to continue, or `stop` to stop the work. A later mention of the bot in the channel thread continues the same private session in the same DM thread. If the bot cannot message you (its Messages tab is turned off), it tells you so and does not run the request.
+**Who can open a thread's session.** Anyone in your organization who has the **Open in Majordome** link can read a public thread's session, without it filling everyone's sidebar. It appears in your own list, and you can write in it from the web app, once you take part in the thread with a linked account. Direct messages and private requests stay with the person who asked. A direct message to a bot that has no agent of its own runs with your [default agent](/use/personal-settings).
+- **Private mode:** When invoked, the bot marks your message with an acknowledgement reaction (default :white_check_mark:), and that is all the channel sees. The work happens in a thread of your **direct messages** with the bot, which starts with a link to your request and its first words. That thread works like any other: the step it is on, Slack's status and stop button, questions and approvals, and the answer with **Open in Majordome** and **Share in thread** (which posts the answer in the channel thread when you choose). Reply in the DM thread to continue, or `stop` to stop the work. A later mention of the bot in the channel thread continues the same private session in the same DM thread. If the bot cannot message you (its Messages tab is turned off), it tells you so and does not run the request.
 
 **Follow-ups and mentions.** By default the bot answers in a thread only when it is mentioned: replies between people are theirs. Your administrator can let it take replies without a mention, either those that read like a request, or those a classifier model judges to be addressed to the bot (reading the thread, it tells "fix this too" from a summary of the bot's answer). In the channel thread, a private session continues only with a mention; in its DM thread, every reply continues it. Editing your latest request while the agent works on it tells the agent what changed, and it keeps the work that is still valid; once the turn has ended, the edit runs the request again with the new text. Deleting the request while the turn runs stops the turn.
 
@@ -31,7 +31,7 @@ If your administrator has [connected Slack](/administer/slack), you can use the 
 
 **Long output is attached, not split.** An answer longer than a few thousand characters is summarised in the thread and attached in full as `answer.md`. A large change is listed in the thread and attached as `changes.diff`. Screenshots the agent takes are uploaded as images.
 
-**Files you attach are read.** Logs, screenshots and CSVs attached to a message that mentions Rocket are downloaded into the sandbox and shown to the model.
+**Files you attach are read.** Logs, screenshots and CSVs attached to a message that mentions Majordome are downloaded into the sandbox and shown to the model.
 
 ## What the agent can do in Slack
 
@@ -52,17 +52,17 @@ An agent whose tool list includes Slack tools has them in every session, not onl
 
 ## Ways to start
 
-Your organization may connect multiple bots (e.g. `@RocketDev`, `@RocketOps`, `@RocketTriage`), each mapped to its own agent or to a router that picks one. Mentioning a bot routes your request directly to it.
+Your organization may connect multiple bots (e.g. `@MajordomeDev`, `@MajordomeOps`, `@MajordomeTriage`), each mapped to its own agent or to a router that picks one. Mentioning a bot routes your request directly to it.
 
 | You do | What happens |
 | :--- | :--- |
 | `@<bot> <task>` in a channel | Answers in that message's thread (or privately, if configured). Mention it again in the thread to continue the same conversation. |
-| Message the bot directly | A private conversation under your own Rocket Chat account (once linked). A new message within an hour of the last continues the same session (your administrator sets the window). |
+| Message the bot directly | A private conversation under your own Majordome account (once linked). A new message within an hour of the last continues the same session (your administrator sets the window). |
 | `/<command> new <task>` | Posts "you asked *the bot*: …" (by its name) and works in a new thread. Each bot has its own command, named after it (`/triage` for `@triage`); `help` lists them. |
 | `/<command> status` | Lists your recent Slack threads and which are running (only you see it). |
 | `/<command> stop` | Stops what you have running with that bot in this channel. |
 | `stop` in a thread | Stops your turn in that thread (also `@<bot> stop`, `arrête`, `annule`, `cancel`). |
-| **Ask Rocket** in a message's ⋮ menu | Works on that message, in its thread. |
+| **Ask Majordome** in a message's ⋮ menu | Works on that message, in its thread. |
 | Open the app's **Home** tab | Who you are linked as, your recent threads and these tips. |
 
 **Shortcuts** in a message are taken out of it and applied to that request: `!fast` (less reasoning) and `!deep` (more), `!agent <name>` (answer with that agent, if you may use it), `!repo <owner/name>` or `!repo <owner/name>@<branch>` (work on that repository). They go through the same rules as the web app, so a locked setting stays locked. A message that starts with `(aside)` is not for the bot.
@@ -75,14 +75,14 @@ Your organization may connect multiple bots (e.g. `@RocketDev`, `@RocketOps`, `@
 
 **Publishing from a shared channel.** In a channel thread, the agent cannot push, open pull requests or revert for an unlinked person. For a linked member of the organization, it can, under that member's own GitHub identity, after the member approves each publication with the button the agent posts (unless the administrator turned on *restrict linked members*).
 
-Without a link, your direct messages belong to a **guest** member made for your Slack account (it cannot sign in, has no credentials of its own, and an administrator can see its sessions), and a channel conversation belongs to the workspace's guest (no one's personal credentials are ever used in a shared thread). Linking connects you to your own Rocket Chat account for direct messages: your GitHub access, your model keys, your spend limits and the agents you may use. When you link, the sessions your guest started become yours.
+Without a link, your direct messages belong to a **guest** member made for your Slack account (it cannot sign in, has no credentials of its own, and an administrator can see its sessions), and a channel conversation belongs to the workspace's guest (no one's personal credentials are ever used in a shared thread). Linking connects you to your own Majordome account for direct messages: your GitHub access, your model keys, your spend limits and the agents you may use. When you link, the sessions your guest started become yours.
 
-1. In Slack run the bot's command with `pair` (for example `/rocky pair`). Rocket replies privately with a link, valid for 10 minutes and usable once (and the 8-character code it carries, for the manual way below).
-2. Open the link while signed in to Rocket Chat. The page names the Slack user it links to your account; confirm, and you are linked.
+1. In Slack run the bot's command with `pair` (for example `/rocky pair`). Majordome replies privately with a link, valid for 10 minutes and usable once (and the 8-character code it carries, for the manual way below).
+2. Open the link while signed in to Majordome. The page names the Slack user it links to your account; confirm, and you are linked.
 
 If the link does not open for you, open **Settings → Slack** (see [your settings](/use/personal-settings#slack)) and enter the code instead.
 
-**Opening a conversation you started before linking.** A direct message you had with the bot before linking belongs to your guest, so a colleague, or you when you are not linked yet, cannot open it in Rocket Chat. Open its address anyway: Rocket Chat says the conversation was started in Slack by that Slack user and offers **Send me a link in Slack**. The bot then sends the link to that Slack user, in the direct message itself, saying who asked. Whoever opens it and confirms links *their own* account to that Slack user, and the conversation opens. Nobody else can read it meanwhile: nothing is shared, and a link is sent at most once a minute per Slack user. Ignore a message you did not expect. Your account must not already be linked to another Slack user, and administrators can always open any conversation.
+**Opening a conversation you started before linking.** A direct message you had with the bot before linking belongs to your guest, so a colleague, or you when you are not linked yet, cannot open it in Majordome. Open its address anyway: Majordome says the conversation was started in Slack by that Slack user and offers **Send me a link in Slack**. The bot then sends the link to that Slack user, in the direct message itself, saying who asked. Whoever opens it and confirms links *their own* account to that Slack user, and the conversation opens. Nobody else can read it meanwhile: nothing is shared, and a link is sent at most once a minute per Slack user. Ignore a message you did not expect. Your account must not already be linked to another Slack user, and administrators can always open any conversation.
 
 Administrators can also turn on **auto link by verified e-mail** (see [Administrator settings](/administer/slack#3-administrator-settings-settings-slack)), which matches the Slack profile e-mail against members of the workspace's own organization.
 

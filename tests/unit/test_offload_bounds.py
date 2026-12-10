@@ -68,7 +68,7 @@ async def test_very_long_lines_do_not_defeat_the_excerpt() -> None:
     shown = await offload.offload_tool_output(blob, "s", "c1", threshold=6_000)
 
     assert len(shown) <= 6_000 * offload.EXCERPT_SLACK + 500
-    assert "Full output saved to /workspace/.rocket/outputs/1_c1.txt" in shown
+    assert "Full output saved to /workspace/.majordome/outputs/1_c1.txt" in shown
 
 
 async def test_a_normal_output_keeps_its_head_and_tail_lines() -> None:
@@ -88,7 +88,7 @@ async def test_old_outputs_are_removed_once_per_session() -> None:
     for call in ("a", "b"):
         await offload.offload_tool_output("y" * 7_000, "s9", call, threshold=1_000, driver=driver)
 
-    cleanups = [c for _, c in driver.exec_calls if ".rocket/outputs" in c and "-delete" in c]
+    cleanups = [c for _, c in driver.exec_calls if ".majordome/outputs" in c and "-delete" in c]
     assert len(cleanups) == 1
 
 

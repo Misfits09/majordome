@@ -61,7 +61,7 @@ async def test_p1_goals_api_get_and_cancel() -> None:
         id="goal-123",
         session_id="test-session-1",
         tenant_org_id="default_org",
-        description="Build rocket feature",
+        description="Build majordome feature",
         status=GoalStatus.ACTIVE,
         max_wall_time_seconds=3600,
         max_total_tokens=100_000,

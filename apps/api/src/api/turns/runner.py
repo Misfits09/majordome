@@ -182,14 +182,14 @@ class TurnRunner:
         if plan_md := meta.get("plan_md"):
             try:
                 await driver.write_file(
-                    session_id, ".rocket/PLAN.md", str(plan_md), overwrite=False
+                    session_id, ".majordome/PLAN.md", str(plan_md), overwrite=False
                 )
             except Exception:
                 pass
         if progress_md := meta.get("progress_md"):
             try:
                 await driver.write_file(
-                    session_id, ".rocket/PROGRESS.md", str(progress_md), overwrite=False
+                    session_id, ".majordome/PROGRESS.md", str(progress_md), overwrite=False
                 )
             except Exception:
                 pass
@@ -202,14 +202,14 @@ class TurnRunner:
         active_repo = active_repository_of(ctx.session)
         repo_slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
         plan_paths = (
-            [f"{repo_slug}/.rocket/PLAN.md", ".rocket/PLAN.md"]
+            [f"{repo_slug}/.majordome/PLAN.md", ".majordome/PLAN.md"]
             if repo_slug
-            else [".rocket/PLAN.md"]
+            else [".majordome/PLAN.md"]
         )
         prog_paths = (
-            [f"{repo_slug}/.rocket/PROGRESS.md", ".rocket/PROGRESS.md"]
+            [f"{repo_slug}/.majordome/PROGRESS.md", ".majordome/PROGRESS.md"]
             if repo_slug
-            else [".rocket/PROGRESS.md"]
+            else [".majordome/PROGRESS.md"]
         )
         found_plan: str | None = None
         for p in plan_paths:

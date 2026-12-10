@@ -36,10 +36,10 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
 
-ATTACHMENTS_DIR_ENV = "ROCKET_ATTACHMENTS_DIR"
-MAX_BYTES_ENV = "ROCKET_ATTACHMENT_MAX_BYTES"
-INLINE_BYTES_ENV = "ROCKET_ATTACHMENT_INLINE_BYTES"
-SIGNING_KEY_ENV = "ROCKET_ATTACHMENT_SIGNING_KEY"
+ATTACHMENTS_DIR_ENV = "MAJORDOME_ATTACHMENTS_DIR"
+MAX_BYTES_ENV = "MAJORDOME_ATTACHMENT_MAX_BYTES"
+INLINE_BYTES_ENV = "MAJORDOME_ATTACHMENT_INLINE_BYTES"
+SIGNING_KEY_ENV = "MAJORDOME_ATTACHMENT_SIGNING_KEY"
 
 DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 DEFAULT_INLINE_BYTES = 64 * 1024
@@ -116,7 +116,7 @@ def _attachments_root() -> Path:
     configured = os.getenv(ATTACHMENTS_DIR_ENV)
     if configured:
         return Path(configured)
-    return Path(os.path.join(os.path.sep, "tmp", "rocket_chat_attachments"))
+    return Path(os.path.join(os.path.sep, "tmp", "majordome_attachments"))
 
 
 def _safe_name(name: str) -> str:

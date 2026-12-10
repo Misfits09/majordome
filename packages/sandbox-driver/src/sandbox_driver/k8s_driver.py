@@ -81,10 +81,10 @@ PVC_GONE_TIMEOUT_SECONDS = 120.0
 # The exec stdin channel (first byte of a frame), and the prelude that turns the base64
 # ``KEY=VALUE`` lines sent on it into the command's environment (see ``_shell_command``).
 _STDIN_FRAME = b"\x00"
-_ENV_END = "__ROCKET_ENV_END__"
+_ENV_END = "__MAJORDOME_ENV_END__"
 _ENV_PRELUDE = (
-    'while IFS= read -r __rocket_kv && [ "$__rocket_kv" != "' + _ENV_END + '" ]; do '
-    'export "$(printf %s "$__rocket_kv" | base64 -d)"; done;'
+    'while IFS= read -r __majordome_kv && [ "$__majordome_kv" != "' + _ENV_END + '" ]; do '
+    'export "$(printf %s "$__majordome_kv" | base64 -d)"; done;'
 )
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -420,7 +420,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             "agent.session.id": _sanitize_label_value(spec.session_id),
             "tenant.org.id": _sanitize_label_value(spec.tenant_org_id),
             "tenant.user.id": _sanitize_label_value(spec.tenant_user_id),
-            "app.kubernetes.io/managed-by": "rocket-chat",
+            "app.kubernetes.io/managed-by": "majordome",
         }
         if is_restricted(spec):
             # Excluded from the namespace-wide internet policy; the per-sandbox one governs it.
@@ -769,7 +769,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 "name": name,
                 "labels": {
                     "agent.session.id": _sanitize_label_value(session_id),
-                    "app.kubernetes.io/managed-by": "rocket-chat",
+                    "app.kubernetes.io/managed-by": "majordome",
                 },
             },
             "spec": {
@@ -977,9 +977,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 "annotations": {
                     CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "false" if protected else "true",
                     KARPENTER_DO_NOT_DISRUPT: "true" if protected else "false",
-                    "rocket.chat/hold-until": str(int(held_until)),
-                    "rocket.io/protected-until": str(int(held_until)),
-                    "rocket.chat/active-execs": str(active_execs),
+                    "majordome.fly/hold-until": str(int(held_until)),
+                    "majordome.fly/protected-until": str(int(held_until)),
+                    "majordome.fly/active-execs": str(active_execs),
                 }
             }
         }
@@ -1207,7 +1207,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         """
         if not self._env_store().get(session_id):
             return ""
-        path = f"/tmp/.rocket-env-{uuid.uuid4().hex}"
+        path = f"/tmp/.majordome-env-{uuid.uuid4().hex}"
         written = await self.exec_command(
             session_id, f"umask 077 && export -p > {path}", timeout_seconds=30
         )
@@ -1325,8 +1325,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                     name=pod_name,
                     namespace=self.namespace,
                     labels={
-                        "rocket.sandbox.pool": "warm",
-                        "app.kubernetes.io/managed-by": "rocket-chat",
+                        "majordome.sandbox.pool": "warm",
+                        "app.kubernetes.io/managed-by": "majordome",
                     },
                     annotations={
                         CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "true",
@@ -1398,7 +1398,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         is paused or purged before one full threshold has passed.
         """
         core_v1, _ = await self._ensure_clients()
-        selector = "app.kubernetes.io/managed-by=rocket-chat"
+        selector = "app.kubernetes.io/managed-by=majordome"
         pods = await core_v1.list_namespaced_pod(namespace=self.namespace, label_selector=selector)
         claims = await core_v1.list_namespaced_persistent_volume_claim(
             namespace=self.namespace, label_selector=selector
@@ -1423,9 +1423,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 return True
             if ann.get(KARPENTER_DO_NOT_DISRUPT) == "true":
                 return True
-            if float(ann.get("rocket.chat/hold-until", 0)) > now:
+            if float(ann.get("majordome.fly/hold-until", 0)) > now:
                 return True
-            if int(ann.get("rocket.chat/active-execs", 0)) > 0:
+            if int(ann.get("majordome.fly/active-execs", 0)) > 0:
                 return True
         except Exception:
             pass
@@ -1584,10 +1584,10 @@ def parse_storage_bytes(quantity: str) -> int | None:
 
 
 # External-harness tools: copied from their image into an emptyDir by an init container (it works
-# on every cluster; the node caches the image), mounted read-only at /opt/rocket-harness.
+# on every cluster; the node caches the image), mounted read-only at /opt/majordome-harness.
 EXEC_HEARTBEAT_SECONDS = 30.0
-HARNESS_TOOLS_MOUNT = "/opt/rocket-harness"
-HARNESS_TOOLS_ANNOTATION = "rocket.chat/harness-tools"
+HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
+HARNESS_TOOLS_ANNOTATION = "majordome.fly/harness-tools"
 _HARNESS_TOOLS_VOLUME = "harness-tools"
 
 

@@ -12,7 +12,7 @@ def _resolve_table_cell(cell: str, inline_codes: list[str] | None) -> str:
 
     Slack never renders markdown emphasis or inline-code styling inside a fenced
     code block, so a converted table must contain plain text. Otherwise the
-    ``@@ROCKET_INLINE_CODE_n@@`` sentinels would leak verbatim into the message
+    ``@@MAJORDOME_INLINE_CODE_n@@`` sentinels would leak verbatim into the message
     whenever a cell contains inline code.
     """
     if not cell:
@@ -25,7 +25,7 @@ def _resolve_table_cell(cell: str, inline_codes: list[str] | None) -> str:
                 return inline_codes[idx].strip("`")
             return match.group(0)
 
-        cell = re.sub(r"@@ROCKET_INLINE_CODE_(\d+)@@", _sub, cell)
+        cell = re.sub(r"@@MAJORDOME_INLINE_CODE_(\d+)@@", _sub, cell)
     cell = cell.replace("**", "").replace("__", "")
     return cell.strip()
 
@@ -100,7 +100,7 @@ def _convert_tables_to_code_blocks(
                     formatted_table = _format_ascii_table(table_lines, inline_codes)
                     idx = len(code_blocks)
                     code_blocks.append(formatted_table)
-                    output_lines.append(f"@@ROCKET_CODE_BLOCK_{idx}@@")
+                    output_lines.append(f"@@MAJORDOME_CODE_BLOCK_{idx}@@")
                     continue
         output_lines.append(line)
         i += 1
@@ -123,7 +123,7 @@ def markdown_to_slack_mrkdwn(text: str) -> str:
             code_blocks.append(f"```\n{code}\n```")
         else:
             code_blocks.append(f"```{code}```")
-        return f"@@ROCKET_CODE_BLOCK_{idx}@@"
+        return f"@@MAJORDOME_CODE_BLOCK_{idx}@@"
 
     text = re.sub(r"```([a-zA-Z0-9_-]*)\n?(.*?)```", _save_code_block, text, flags=re.DOTALL)
 
@@ -133,7 +133,7 @@ def markdown_to_slack_mrkdwn(text: str) -> str:
     def _save_inline_code(match: re.Match[str]) -> str:
         idx = len(inline_codes)
         inline_codes.append(match.group(0))
-        return f"@@ROCKET_INLINE_CODE_{idx}@@"
+        return f"@@MAJORDOME_INLINE_CODE_{idx}@@"
 
     text = re.sub(r"`[^`\n]+`", _save_inline_code, text)
 
@@ -167,11 +167,11 @@ def markdown_to_slack_mrkdwn(text: str) -> str:
     # remaining inline codes. Restoring in this order guarantees no sentinel can
     # ever survive into the rendered message.
     for idx, block in enumerate(code_blocks):
-        text = text.replace(f"@@ROCKET_CODE_BLOCK_{idx}@@", block)
+        text = text.replace(f"@@MAJORDOME_CODE_BLOCK_{idx}@@", block)
 
     # Restore inline codes
     for idx, code in enumerate(inline_codes):
-        text = text.replace(f"@@ROCKET_INLINE_CODE_{idx}@@", code)
+        text = text.replace(f"@@MAJORDOME_INLINE_CODE_{idx}@@", code)
 
     return text
 
@@ -434,11 +434,11 @@ def pull_request_links(urls: Sequence[str]) -> str | None:
     return f"PRs: {', '.join(links)}" if links else None
 
 
-def open_in_rocket_context(
+def open_in_majordome_context(
     link_url: str | None, detail: str | None = None
 ) -> dict[str, Any] | None:
     """A context line under an answer: the session link and what the turn did."""
-    parts = [f":rocket: <{link_url}|Open in Rocket Chat>"] if link_url else []
+    parts = [f":rocket: <{link_url}|Open in Majordome>"] if link_url else []
     if detail:
         parts.append(detail)
     if not parts:
@@ -451,10 +451,10 @@ def build_home_view(
     linked_as: str | None,
     sessions: list[tuple[str, str, str | None]],
     web_url: str | None,
-    command: str = "/rocket",
-    bot_name: str = "Rocket",
+    command: str = "/majordome",
+    bot_name: str = "Majordome",
 ) -> dict[str, Any]:
-    """The App Home tab: who you are in Rocket Chat, your recent threads and how to start one.
+    """The App Home tab: who you are in Majordome, your recent threads and how to start one.
 
     ``sessions`` holds (title, state, link) for the viewer's recent Slack work.
     """
@@ -462,11 +462,11 @@ def build_home_view(
         {"type": "header", "text": {"type": "plain_text", "text": bot_name[:150]}},
     ]
     if linked_as:
-        who = f":white_check_mark: Linked to *{linked_as}* in Rocket Chat."
+        who = f":white_check_mark: Linked to *{linked_as}* in Majordome."
     else:
         who = (
             f":link: Your Slack account is not linked yet. Run `{command} pair` and enter the "
-            "code in Rocket Chat under *Settings → Slack*."
+            "code in Majordome under *Settings → Slack*."
         )
     blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": who}})
     blocks.append({"type": "divider"})
@@ -491,14 +491,14 @@ def build_home_view(
                     "the thread to follow up\n"
                     f"• `{command} new <task>` starts a thread; `{command} status` and "
                     f"`{command} stop` manage your running work\n"
-                    "• *Ask Rocket* in a message's ⋮ menu to work on that message\n"
+                    "• *Ask Majordome* in a message's ⋮ menu to work on that message\n"
                     "• Shortcuts in a message: `!fast`, `!deep`, `!agent <name>`, "
                     "`!repo <owner/name>`; start with `(aside)` for a message I should ignore"
                 ),
             },
         }
     )
-    link = open_in_rocket_context(web_url)
+    link = open_in_majordome_context(web_url)
     if link is not None:
         blocks.append(link)
     return {"type": "home", "blocks": blocks}
@@ -506,7 +506,7 @@ def build_home_view(
 
 # The block id of a gate's buttons sent by direct message: a click there cannot name the
 # session through its channel and thread, so the buttons carry it.
-SESSION_BLOCK_PREFIX = "rocket-session:"
+SESSION_BLOCK_PREFIX = "majordome-session:"
 
 
 def with_session(blocks: list[dict[str, Any]], session_id: str) -> list[dict[str, Any]]:

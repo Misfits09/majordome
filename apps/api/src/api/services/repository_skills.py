@@ -1,4 +1,4 @@
-"""Skills a repository brings: ``.rocket/skills/<name>/SKILL.md`` (and ``.claude/skills/`` for
+"""Skills a repository brings: ``.majordome/skills/<name>/SKILL.md`` (and ``.claude/skills/`` for
 repositories written for Claude Code), found when the agent clones it.
 
 Only their names and one-line descriptions enter the conversation (in the clone's result); the
@@ -19,7 +19,7 @@ from agent_core.tools.project_instructions import clamp_instructions
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord
 
-SKILL_DIRECTORIES = (".rocket/skills", ".claude/skills")
+SKILL_DIRECTORIES = (".majordome/skills", ".claude/skills")
 SKILL_FILE = "SKILL.md"
 REPOSITORY_SKILLS_KEY = "repository_skills"
 MAX_SKILLS = 20
@@ -49,7 +49,7 @@ def _first_line(text: str) -> str:
 async def discover(
     driver: SandboxDriverProtocol, session_id: str, folder: str
 ) -> dict[str, dict[str, str]]:
-    """``{name: {path, description}}`` of the repository's skills (``.rocket`` wins a clash)."""
+    """``{name: {path, description}}`` of the repository's skills (``.majordome`` wins a clash)."""
     directories = " ".join(shlex.quote(posixpath.join(folder, d)) for d in SKILL_DIRECTORIES)
     command = (
         f'for d in {directories}; do [ -d "$d" ] && '

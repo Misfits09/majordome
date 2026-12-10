@@ -359,7 +359,7 @@ class _SlackCallbacks:
     async def resolve_user(
         self, slack_user_id: str, email: str | None, org_id: str
     ) -> tuple[str, str] | None:
-        """The Rocket member linked to a Slack user, within the workspace's own org."""
+        """The Majordome member linked to a Slack user, within the workspace's own org."""
         try:
             return await find_member(self._core.db_manager, slack_user_id, org_id, email)
         except Exception as err:

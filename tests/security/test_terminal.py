@@ -131,7 +131,9 @@ def test_unauthenticated_callers_are_refused(
 
     from api.main import app as application
 
-    saved = {k: os.environ.pop(k, None) for k in ("DEV_AUTH_BYPASS", "ROCKET_TRUST_PROXY_HEADERS")}
+    saved = {
+        k: os.environ.pop(k, None) for k in ("DEV_AUTH_BYPASS", "MAJORDOME_TRUST_PROXY_HEADERS")
+    }
     try:
         with pytest.raises(WebSocketDisconnect):
             with TestClient(application).websocket_connect(f"/v1/sessions/{session_id}/terminal"):
@@ -217,7 +219,7 @@ def test_idle_terminals_are_closed(
     stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, driver, session_id = stack
-    monkeypatch.setenv("ROCKET_TERMINAL_IDLE_SECONDS", "0.2")
+    monkeypatch.setenv("MAJORDOME_TERMINAL_IDLE_SECONDS", "0.2")
 
     with client.websocket_connect(f"/v1/sessions/{session_id}/terminal", headers=OWNER) as ws:
         ws.receive_bytes()

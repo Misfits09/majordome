@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 async def run_repository_setup(
     driver: SandboxDriverProtocol, session_id: str, folder: str, event_bus: EventBusProtocol
 ) -> str | None:
-    """Run the cloned repository's own setup (``.rocket/setup.sh`` / devcontainer hooks), once.
+    """Run the cloned repository's own setup (``.majordome/setup.sh`` / devcontainer hooks), once.
 
     Returns a note for the agent: what ran and whether it worked, or None when the
     repository declares no setup.
@@ -186,14 +186,14 @@ async def provision_session_sandbox(
             if plan_md := meta.get("plan_md"):
                 try:
                     await driver.write_file(
-                        session_id, ".rocket/PLAN.md", str(plan_md), overwrite=False
+                        session_id, ".majordome/PLAN.md", str(plan_md), overwrite=False
                     )
                 except Exception:
                     pass
             if progress_md := meta.get("progress_md"):
                 try:
                     await driver.write_file(
-                        session_id, ".rocket/PROGRESS.md", str(progress_md), overwrite=False
+                        session_id, ".majordome/PROGRESS.md", str(progress_md), overwrite=False
                     )
                 except Exception:
                     pass

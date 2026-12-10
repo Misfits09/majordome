@@ -102,8 +102,8 @@ def test_verification_summary_extraction() -> None:
 async def test_run_check_reports_runner_and_verdict() -> None:
     driver = FakeDriver(
         [
-            ExecResult(0, "__ROCKET_TOOL__:ruff\nAll checks passed!\n", "", 1),
-            ExecResult(1, "__ROCKET_TOOL__:ruff\nFound 2 errors\n", "", 1),
+            ExecResult(0, "__MAJORDOME_TOOL__:ruff\nAll checks passed!\n", "", 1),
+            ExecResult(1, "__MAJORDOME_TOOL__:ruff\nFound 2 errors\n", "", 1),
         ]
     )
     passed = await verification.run_check(driver, "s1", "lint")
@@ -189,17 +189,17 @@ async def test_git_checkpoint_and_revert_modes() -> None:
         ]
     )
     out = await git_tools.git_checkpoint(driver, "s1", label="before refactor!")
-    assert "rocket-checkpoint-2-before-refactor" in out
+    assert "majordome-checkpoint-2-before-refactor" in out
     snapshot = driver.commands[1]
     assert "write-tree" in snapshot and "commit-tree" in snapshot
     assert "GIT_INDEX_FILE" in snapshot, "the real index must never be touched"
-    assert "git tag -f 'rocket-checkpoint-2-before-refactor'" in snapshot
+    assert "git tag -f 'majordome-checkpoint-2-before-refactor'" in snapshot
 
-    await git_tools.git_revert(driver, "s1", "rocket-checkpoint-2", mode="files")
-    assert "checkout 'rocket-checkpoint-2' -- ." in driver.commands[-1]
+    await git_tools.git_revert(driver, "s1", "majordome-checkpoint-2", mode="files")
+    assert "checkout 'majordome-checkpoint-2' -- ." in driver.commands[-1]
 
-    await git_tools.git_revert(driver, "s1", "rocket-checkpoint-2", mode="hard")
-    assert "reset --hard 'rocket-checkpoint-2'" in driver.commands[-1]
+    await git_tools.git_revert(driver, "s1", "majordome-checkpoint-2", mode="hard")
+    assert "reset --hard 'majordome-checkpoint-2'" in driver.commands[-1]
 
 
 @pytest.mark.asyncio
@@ -222,7 +222,7 @@ async def test_git_open_pr_from_the_base_branch_is_refused_before_anything_is_pu
     )
     on_named_base = FakeDriver([ExecResult(0, "release\n", "", 1)])
     on_feature = FakeDriver(
-        [ExecResult(0, "rocket/fix\n", "", 1), ExecResult(0, "origin/master\n", "", 1)]
+        [ExecResult(0, "majordome/fix\n", "", 1), ExecResult(0, "origin/master\n", "", 1)]
     )
 
     refused = await git_tools.git_open_pr(on_default, "s1", "t", "b", git_engine=engine)
@@ -408,8 +408,8 @@ async def test_checkpoints_are_listed_newest_first_and_garbage_is_ignored() -> N
         [
             ExecResult(
                 0,
-                "rocket-checkpoint-2-x\tbbb2222\t1700000200\n"
-                "rocket-checkpoint-1\taaa1111\t1700000100\n"
+                "majordome-checkpoint-2-x\tbbb2222\t1700000200\n"
+                "majordome-checkpoint-1\taaa1111\t1700000100\n"
                 "not a checkpoint line\n",
                 "",
                 1,
@@ -418,8 +418,8 @@ async def test_checkpoints_are_listed_newest_first_and_garbage_is_ignored() -> N
     )
     listed = await git_tools.list_checkpoints(driver, "s1")
     assert [(c.name, c.sha, c.created_at) for c in listed] == [
-        ("rocket-checkpoint-2-x", "bbb2222", 1700000200),
-        ("rocket-checkpoint-1", "aaa1111", 1700000100),
+        ("majordome-checkpoint-2-x", "bbb2222", 1700000200),
+        ("majordome-checkpoint-1", "aaa1111", 1700000100),
     ]
 
 

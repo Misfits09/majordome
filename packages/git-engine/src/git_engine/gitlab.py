@@ -33,7 +33,7 @@ _PIPELINE_STATES = {
     "pending": "pending",
     "created": "pending",
 }
-AGENT_MENTIONS = ("@rocketchat", "@bot", "/agent", "/fix", "/review")
+AGENT_MENTIONS = ("@majordome", "@bot", "/agent", "/fix", "/review")
 _MERGE_REQUEST_URL = re.compile(r"https://[^\s]+?/(.+?)/-/merge_requests/(\d+)")
 
 

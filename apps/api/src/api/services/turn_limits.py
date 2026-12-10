@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 def deployment_max_turns() -> int:
     """The deployment's default step limit: ``AGENT_MAX_TURNS``, else the platform default."""
-    env_max = env_value("AGENT_MAX_TURNS", "ROCKET_MAX_TURNS", "MAX_TURNS")
+    env_max = env_value("AGENT_MAX_TURNS", "MAX_TURNS")
     return int(env_max) if env_max and env_max.isdigit() else DEFAULT_MAX_TURNS
 
 

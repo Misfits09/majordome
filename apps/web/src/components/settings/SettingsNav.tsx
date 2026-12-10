@@ -138,7 +138,7 @@ export const SettingsNav: React.FC = () => {
         </div>
 
         <div className="p-3 border-t border-surface-border bg-surface-sidebar/50 text-[12px] text-neutral-500 dark:text-neutral-400">
-          Rocket Chat <AppVersion />
+          Majordome <AppVersion />
         </div>
       </aside>
     </>

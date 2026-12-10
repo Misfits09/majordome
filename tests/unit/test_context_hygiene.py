@@ -98,7 +98,7 @@ async def test_tier3_anchor_compaction_preserves_goals_and_checklists() -> None:
     cm = ContextManager(recent_turns_to_preserve=1)
 
     messages = [
-        ChatMessage(role="system", content="You are Rocket Chat Engineer."),
+        ChatMessage(role="system", content="You are Majordome Engineer."),
         ChatMessage(role="user", content="Goal: Build autonomous payment gateway."),
         ChatMessage(
             role="assistant",
@@ -125,7 +125,7 @@ async def test_tier3_anchor_compaction_preserves_goals_and_checklists() -> None:
 
     # Invariant 1: System prompt anchored
     assert compacted[0].role == "system"
-    assert "Rocket Chat Engineer" in (compacted[0].content or "")
+    assert "Majordome Engineer" in (compacted[0].content or "")
 
     # Invariant 2: the request being worked on (the latest one) is anchored verbatim
     assert compacted[1].role == "user"
@@ -234,7 +234,7 @@ def test_a_pruned_result_names_the_tool_and_where_its_full_output_is() -> None:
     saved = (
         "head\n"
         * 60
-        + "... [10 lines omitted. Full output saved to /workspace/.rocket/outputs/2_c1.txt. "
+        + "... [10 lines omitted. Full output saved to /workspace/.majordome/outputs/2_c1.txt. "
         "Use file_read to inspect middle sections.] ...\n"
     )
     messages = [
@@ -249,7 +249,7 @@ def test_a_pruned_result_names_the_tool_and_where_its_full_output_is() -> None:
     pruned = cm.prune_tool_payloads(messages)
 
     assert "Tool result of run_tests" in (pruned[2].content or "")
-    assert "full output: /workspace/.rocket/outputs/2_c1.txt" in (pruned[2].content or "")
+    assert "full output: /workspace/.majordome/outputs/2_c1.txt" in (pruned[2].content or "")
     assert "Tool result of bash_exec" in (pruned[4].content or "")
     assert "full output" not in (pruned[4].content or "")
 

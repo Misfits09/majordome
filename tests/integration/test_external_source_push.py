@@ -64,7 +64,7 @@ def _stores(client: TestClient) -> Iterator[tuple[ExternalSourceStoreProtocol, A
 def org(monkeypatch: pytest.MonkeyPatch) -> str:
     org = f"push_{uuid.uuid4().hex[:8]}"
     # An installation that is not mapped falls back to this organization (as deployments do).
-    monkeypatch.setenv("ROCKET_WEBHOOK_ORG_ID", org)
+    monkeypatch.setenv("MAJORDOME_WEBHOOK_ORG_ID", org)
     return org
 
 

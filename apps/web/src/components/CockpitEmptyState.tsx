@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BookMarked, Bug, FileSearch, FlaskConical, GitPullRequest } from "lucide-react";
 import { useMissionStore } from "../lib/store";
-import { RocketChatIcon } from "./RocketChatLogo";
+import { MajordomeIcon } from "./MajordomeLogo";
 import { Kbd } from "./ui/Kbd";
 
 interface TemplateSummary {
@@ -65,7 +65,7 @@ export const CockpitEmptyState: React.FC = () => {
     <div data-testid="cockpit-empty-state" className="mx-auto my-auto flex w-full max-w-2xl flex-col gap-8 py-10">
       <div className="space-y-3 text-center">
         <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-brand/30 bg-brand/10 text-brand">
-          <RocketChatIcon className="h-6 w-6" />
+          <MajordomeIcon className="h-6 w-6" />
         </div>
         <h2 className="font-display text-2xl font-semibold tracking-tight text-foreground">What should we work on?</h2>
         <p className="text-sm text-neutral-600 dark:text-neutral-400">

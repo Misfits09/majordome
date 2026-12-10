@@ -80,7 +80,7 @@ def _client(user: str, org: str, roles: list[str]) -> TestClient:
 
 def test_pairing_requires_authentication_and_a_valid_code(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     app.state.slack_pairing_codes = PairingCodes()
     assert TestClient(app).post("/v1/slack/pair", json={"code": "ABCD2345"}).status_code == 401
     member = _client("member", "org_a", ["developer"])
@@ -90,7 +90,7 @@ def test_pairing_requires_authentication_and_a_valid_code(monkeypatch: pytest.Mo
 
 def test_admin_binds_the_connected_workspace_to_their_org(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     reset_memory_workspaces()
 
     class _Bot:
@@ -170,7 +170,7 @@ def test_a_member_outside_the_signed_in_organization_is_told_so(
     from api.routers import slack_admin
 
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
-    monkeypatch.delenv("ROCKET_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     reset_memory_workspaces()
 
     class _Codes:
@@ -184,7 +184,7 @@ def test_a_member_outside_the_signed_in_organization_is_told_so(
         return False
 
     app.state.slack_pairing_codes = _Codes()
-    monkeypatch.setenv("ROCKET_AUTO_PROVISION_TENANTS", "false")
+    monkeypatch.setenv("MAJORDOME_AUTO_PROVISION_TENANTS", "false")
     monkeypatch.setattr(app.state, "db_manager", object(), raising=False)
 
     async def bound_here(*_: Any) -> str:

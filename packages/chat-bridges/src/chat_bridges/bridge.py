@@ -287,7 +287,7 @@ class ChatBridge:
             ).strip() or "Done."
         base = self.callbacks.web_base_url.rstrip("/")
         if base:
-            text += f"\n\n[Open in Rocket Chat]({base}/chat/{turn.session_id})"
+            text += f"\n\n[Open in Majordome]({base}/chat/{turn.session_id})"
         first, *rest = _split(text, self.platform.max_message_chars)
         await self._safely_edit(turn, first)
         for part in rest:

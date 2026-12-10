@@ -1,6 +1,6 @@
 """A real Docker sandbox clones through the git gateway on the Docker host, with no token.
 
-Runs only where Docker and the sandbox image (``rocket-chat-sandbox:dev``) are available. The
+Runs only where Docker and the sandbox image (``majordome-sandbox:dev``) are available. The
 gateway listens on the host; its upstream is the local fake GitHub of ``test_git_gateway``, so
 nothing depends on the internet. The restricted case goes through the egress proxy, which must
 let the gateway through although it blocks internal addresses.
@@ -30,7 +30,7 @@ from specifications.interfaces.sandbox import WorkspaceSpec
 from specifications.interfaces.session import SessionRecord
 from tests.integration.test_git_gateway import FakeGitHub, _free_port, _Server
 
-IMAGE = "rocket-chat-sandbox:dev"
+IMAGE = "majordome-sandbox:dev"
 ORG, USER = "org_gw_docker", "u_gw_docker"
 
 
@@ -49,7 +49,7 @@ async def gateway(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[FakeGitHub, InMemorySessionStore]]:
     port = _free_port()
-    monkeypatch.setenv("ROCKET_GIT_GATEWAY_URL", f"http://host.docker.internal:{port}")
+    monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", f"http://host.docker.internal:{port}")
     github = FakeGitHub(tmp_path / "github")
     github.repository("acme/widgets")
     github.private.add("acme/widgets")
@@ -106,7 +106,7 @@ async def test_a_docker_sandbox_clones_a_private_repository_through_the_gateway(
         cloned = await driver.exec_command(
             session_id,
             "git clone -q --filter=blob:none https://github.com/acme/widgets /workspace/widgets "
-            "&& cat /workspace/widgets/README.md && env && stat -c %a ~/.rocket/git-gateway.conf",
+            "&& cat /workspace/widgets/README.md && env && stat -c %a ~/.majordome/git-gateway.conf",
             timeout_seconds=120,
         )
 
@@ -114,7 +114,7 @@ async def test_a_docker_sandbox_clones_a_private_repository_through_the_gateway(
         assert "# acme/widgets" in cloned.stdout
         assert "ghs_" not in cloned.stdout, "the sandbox never sees the GitHub credential"
         assert github.authorizations, "the clone went through the gateway"
-        assert "X-Rocket-Git-Capability" not in cloned.stdout, "not in the environment"
+        assert "X-Majordome-Git-Capability" not in cloned.stdout, "not in the environment"
         assert cloned.stdout.rstrip().endswith("600"), "readable by the sandbox user only"
     finally:
         await driver.destroy_workspace(session_id)

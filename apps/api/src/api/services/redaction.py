@@ -52,10 +52,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github_token", re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}\b")),
     ("openai_key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     # Anthropic keys and subscription tokens (``claude setup-token``), OpenAI project and
-    # service keys, Rocket runner tokens: hyphenated, so the plain ``sk-`` form misses them.
+    # service keys, Majordome runner tokens: hyphenated, so the plain ``sk-`` form misses them.
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}")),
     ("openai_project_key", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}")),
-    ("rocket_runner_token", re.compile(r"\brcrun_[A-Za-z0-9_.-]{20,}")),
+    ("majordome_runner_token", re.compile(r"\brcrun_[A-Za-z0-9_.-]{20,}")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     (
         "jwt",

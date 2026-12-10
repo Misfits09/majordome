@@ -24,7 +24,7 @@ _STATUS_SUFFIX_PATTERN = re.compile(r"\s*[\(\[](in[- ]progress|failed)[\)\]]", f
 
 
 def tasks_to_plan_markdown(tasks: Sequence[Mapping[str, Any]]) -> str:
-    """Format checklist tasks into standard markdown checkboxes for .rocket/PLAN.md."""
+    """Format checklist tasks into standard markdown checkboxes for .majordome/PLAN.md."""
     lines = ["# Task Plan", ""]
     for task in tasks:
         title = task.get("title") or task.get("id") or "Untitled task"
@@ -40,7 +40,7 @@ def tasks_to_plan_markdown(tasks: Sequence[Mapping[str, Any]]) -> str:
 
 
 def parse_plan_markdown(markdown_text: str) -> list[dict[str, Any]]:
-    """Parse markdown checkbox items from .rocket/PLAN.md into checklist tasks."""
+    """Parse markdown checkbox items from .majordome/PLAN.md into checklist tasks."""
     tasks: list[dict[str, Any]] = []
     idx = 1
     for match in _CHECKBOX_PATTERN.finditer(markdown_text):

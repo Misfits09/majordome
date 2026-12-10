@@ -30,7 +30,7 @@ from specifications.interfaces.events import EventType, SessionEvent
 
 logger = logging.getLogger(__name__)
 
-CHANNEL = "rocket_events"
+CHANNEL = "majordome_events"
 # NOTIFY payloads are capped at 8000 bytes; stay well under it and chunk anything larger.
 MAX_CHUNK_CHARS = 6000
 CHUNK_REASSEMBLY_TTL_SECONDS = 30.0

@@ -66,7 +66,7 @@ def test_the_channel_must_be_allowed_when_the_organization_restricts_posting(
 
 def _assistant(policy: SlackOrgPolicy | None = None) -> SlackAssistant:
     async def resolve(_org: str) -> SlackOrgPolicy:
-        return policy or SlackOrgPolicy(web_base_url="https://rocket.example")
+        return policy or SlackOrgPolicy(web_base_url="https://majordome.example")
 
     assistant = SlackAssistant(
         orchestrator=SimpleNamespace(),  # type: ignore[arg-type]
@@ -94,7 +94,7 @@ async def test_a_finished_run_is_posted_with_a_link_to_its_session() -> None:
     sent = assistant.app.client.chat_postMessage.call_args.kwargs  # type: ignore[attr-defined]
     assert sent["channel"] == "C1" and "Nightly audit" in sent["text"]
     assert "3 findings" in str(sent["blocks"])
-    assert "https://rocket.example/chat/session_abc" in str(sent["blocks"])
+    assert "https://majordome.example/chat/session_abc" in str(sent["blocks"])
 
 
 async def test_a_long_report_is_attached_in_full() -> None:

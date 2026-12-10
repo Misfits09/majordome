@@ -21,7 +21,7 @@ from tests.unit.test_github_work_tools import FakeGitHub
 
 class _Engine:
     settings = SimpleNamespace(
-        github_api_url="https://api.github.com", bot_author_name="Rocket", bot_author_email="r@x"
+        github_api_url="https://api.github.com", bot_author_name="Majordome", bot_author_email="r@x"
     )
 
     async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
