@@ -31,7 +31,7 @@ def _general(client: TestClient, headers: dict[str, str] = MEMBER) -> dict[str, 
 def _edit(**changes: Any) -> dict[str, Any]:
     return {
         "id": "persona-general",
-        "name": "General Software Engineer",
+        "name": "Rocky",
         "role_title": "Senior Autonomous Engineer",
         "system_prompt": "Always answer in French.",
         "whitelisted_tools": ["*"],

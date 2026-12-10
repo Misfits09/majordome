@@ -31,7 +31,7 @@ test.describe("default agent", () => {
     let own: string | null = null;
     await serveDefault(page, () =>
       own
-        ? defaultAgent({ agent_id: own, agent_name: "General Software Engineer", source: "member", skipped: [] }, SECURITY, own)
+        ? defaultAgent({ agent_id: own, agent_name: "Rocky", source: "member", skipped: [] }, SECURITY, own)
         : defaultAgent(SECURITY, SECURITY, null),
     );
     const saved: unknown[] = [];

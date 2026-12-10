@@ -1,17 +1,17 @@
 <p align="center">
-  <img src="doc/assets/banner.svg" alt="Majordome: engineering agents for your team, on your infrastructure. Self-hosted, a sandbox per conversation, browser, Slack and GitHub." width="100%">
+  <img src="doc/assets/banner.svg" alt="Majordome: your engineering butler. Software-engineering agents for your team, each with its own sandbox, on your infrastructure." width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/Misfits09/majordome/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-ff5722?style=flat-square" alt="Self-hosted on Docker or Kubernetes">
+  <img src="https://img.shields.io/badge/self--hosted-Docker%20%7C%20Kubernetes-c2410c?style=flat-square" alt="Self-hosted on Docker or Kubernetes">
   <a href="https://artifacthub.io/packages/helm/majordome/majordome"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fartifacthub.io%2Fbadge%2Frepository%2Fmajordome&style=flat-square" alt="Artifact Hub"></a>
 </p>
 
 <h3 align="center">Software-engineering agents for your team, each with its own sandbox, on your infrastructure.</h3>
 
 <p align="center">
-  <a href="https://majordome.mintlify.site/"><img src="https://img.shields.io/badge/Read_the_docs-ff5722?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Read the docs"></a>
+  <a href="https://majordome.mintlify.site/"><img src="https://img.shields.io/badge/Read_the_docs-c2410c?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Read the docs"></a>
   <a href="doc/quickstart.md"><img src="https://img.shields.io/badge/Quickstart-5_minutes-1f2937?style=for-the-badge&logo=docker&logoColor=white" alt="Quickstart in five minutes"></a>
   <a href="doc/install/kubernetes.md"><img src="https://img.shields.io/badge/Kubernetes-Helm_chart-326ce5?style=for-the-badge&logo=helm&logoColor=white" alt="Kubernetes with the Helm chart"></a>
   <a href="doc/compare.md"><img src="https://img.shields.io/badge/How_it_compares-6b7280?style=for-the-badge" alt="How it compares"></a>
@@ -149,11 +149,11 @@ Every setting, environment variable and Helm value is in the [configuration refe
 Organised by what you are doing, on **[the documentation site](https://majordome.mintlify.site/)**:
 
 <p align="center">
-  <a href="doc/install/index.md"><img src="https://img.shields.io/badge/Install-ff5722?style=for-the-badge" alt="Install"></a>
-  <a href="doc/use/index.md"><img src="https://img.shields.io/badge/Use-ff5722?style=for-the-badge" alt="Use"></a>
-  <a href="doc/administer/index.md"><img src="https://img.shields.io/badge/Administer-ff5722?style=for-the-badge" alt="Administer"></a>
-  <a href="doc/operate/index.md"><img src="https://img.shields.io/badge/Operate-ff5722?style=for-the-badge" alt="Operate"></a>
-  <a href="doc/api/index.md"><img src="https://img.shields.io/badge/API-ff5722?style=for-the-badge" alt="API"></a>
+  <a href="doc/install/index.md"><img src="https://img.shields.io/badge/Install-c2410c?style=for-the-badge" alt="Install"></a>
+  <a href="doc/use/index.md"><img src="https://img.shields.io/badge/Use-c2410c?style=for-the-badge" alt="Use"></a>
+  <a href="doc/administer/index.md"><img src="https://img.shields.io/badge/Administer-c2410c?style=for-the-badge" alt="Administer"></a>
+  <a href="doc/operate/index.md"><img src="https://img.shields.io/badge/Operate-c2410c?style=for-the-badge" alt="Operate"></a>
+  <a href="doc/api/index.md"><img src="https://img.shields.io/badge/API-c2410c?style=for-the-badge" alt="API"></a>
 </p>
 
 ## Contributing and security

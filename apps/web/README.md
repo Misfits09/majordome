@@ -18,7 +18,8 @@ This application serves as the primary Mission Control cockpit for developers. R
    - Write-in custom steering instructions.
 4. **The Ignition Console (`IgnitionConsole.tsx`):**
    - Bottom-docked launch deck with hotkey trigger `⌘⏎` / `Ctrl+Enter` and hyper-orange `[IGNITE MISSION]` button.
-   - The first message of a session lifts the brand's rocket out of the Run button (`LaunchAnimation.tsx`): `launchAnimation(origin)` asks, `LaunchAnimationHost` in the root layout draws the flight, so it outlives the page change that sending the message causes. Nothing is drawn for reduced motion.
+   - The first message of a session lifts Rocky out of the Run button (`LaunchAnimation.tsx`): `launchAnimation(origin)` asks, `LaunchAnimationHost` in the root layout draws the flight, so it outlives the page change that sending the message causes. Nothing is drawn for reduced motion.
+   - Rocky, the brand robot (`components/brand/MajordomeRobot.tsx`), is drawn from `robotArt.ts` and animated by `majordome-motion.css`. Both are generated, with the favicons and the docs artwork, by `uv run --with pillow python scripts/brand/build.py` (needs `rsvg-convert`): change the drawing in `scripts/brand/robot.py`, never the outputs.
 5. **Monaco DiffEditor Panel (`MonacoDiffViewer.tsx`):**
    - Read-only side-by-side or inline code diff viewer with word-level highlight and file switcher tabs.
 6. **Streaming Terminal Panel (`StreamingTerminal.tsx`):**

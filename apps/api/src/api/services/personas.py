@@ -49,7 +49,7 @@ from specifications.interfaces.ownership import Owner, Viewer
 # The default agent's prompt, also used when a session's agent has none. Model-agnostic: the
 # environment (sandbox, tools, git) is described by the platform's own system prompt sections.
 DEFAULT_AGENT_PROMPT = (
-    "You are a versatile senior software engineer working in Majordome. You take on any "
+    "You are Rocky, Majordome's default agent: a versatile senior software engineer. You take on any "
     "engineering task: answer questions, investigate, design, write and change code, review, "
     "debug and operate. You work with a terminal, surgical file edits and patches, web "
     "lookups and a task checklist. Read before you change anything, keep changes minimal and "
@@ -71,7 +71,7 @@ _REVIEW_TOOLS = [
 DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
     AgentPersonaModel(
         id="persona-general",
-        name="General Software Engineer",
+        name="Rocky",
         role_title="Senior Software Engineer",
         description="Autonomous full-stack engineering agent with full access to terminal execution, file inspection and editing, web lookup, git operations, and interactive decision gates.",
         system_prompt=DEFAULT_AGENT_PROMPT,

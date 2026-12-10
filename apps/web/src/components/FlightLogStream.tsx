@@ -475,8 +475,8 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="flex items-center gap-2 font-medium text-neutral-700 dark:text-neutral-200">
-              <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md border border-brand/25 bg-brand/10 text-brand">
-                <MajordomeIcon className="h-3 w-3" />
+              <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
+                <MajordomeIcon className="h-5 w-5" />
               </span>
               <AnsweredBy
                 binding={item.entry.answeredBy ?? (item.entry.isPersisted ? null : turnBinding)}

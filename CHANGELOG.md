@@ -27,8 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.15.0] - 2026-12-10
 
 ### Added
+- `web`: Rocky, the Majordome robot, draws the logo, the loaders, the session states in the sidebar and the flight from the Run button. His poses are generated with the favicons, the docs logo and the README banner by `scripts/brand/build.py`.
 
 ### Changed
+- `web`, `doc`: a new theme: linen and navy surfaces with brass and orange accents, Fraunces for headings and Inter for the interface, for the cockpit and the documentation site. Screenshots and the demo are re-recorded.
+- `api`: the default agent is named **Rocky** (same id, `persona-general`); an organization that edited it keeps its own name.
 - `deploy`: environment variables are `MAJORDOME_*`; images are `ghcr.io/misfits09/majordome-*` and the Helm chart is `oci://ghcr.io/misfits09/charts/majordome`.
 
 ### Fixed

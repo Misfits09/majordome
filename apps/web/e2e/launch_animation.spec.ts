@@ -1,12 +1,12 @@
 import { test, expect } from "@playwright/test";
 
 /**
- * The first message of a session lifts the brand's rocket out of the Run button. The flight is
+ * The first message of a session lifts Rocky out of the Run button. The flight is
  * drawn by a host in the root layout, because sending the message replaces the new-conversation
  * page (and its composer) with the session's: it must outlive that navigation.
  */
 test.describe("Launch animation", () => {
-  test("the first message launches a rocket that outlives the page change and then lands", async ({ page }) => {
+  test("the first message launches Rocky, who outlives the page change and then lands", async ({ page }) => {
     await page.goto("/chat/draft");
     await page.getByTestId("instruction-input").fill("Say hello");
     await page.getByTestId("ignite-button").click();

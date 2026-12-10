@@ -1,0 +1,91 @@
+/* Majordome 4B motion: loaders (mjx-serve, -flip, -wave, -spin, -seq) and states. Every loader starts and ends in the rest pose, so they chain in any order. */
+/* A part placed with a transform attribute keeps view-box: fill-box would move its pivot (the duster and the raised arm broke on it). */
+.mj [transform]{transform-box:view-box}
+.mj-spark{opacity:0}
+.mj-f-flip{opacity:0}
+.mj-spark.mjx-shown{opacity:1}
+
+.mjx-serve .mj-lid{transform-origin:0% 100%;animation:mjx-lid 2.4s ease-in-out infinite}
+.mjx-serve .mj-spark{transform-origin:50% 50%;animation:mjx-spark 2.4s ease-in-out infinite}
+.mjx-wave .mj-arm-l{transform-origin:50% 8%;animation:mjx-wave 1.6s ease-in-out infinite}
+.mjx-wave .mj-head{transform-origin:50% 100%;animation:mj-nudge 1.6s ease-in-out infinite}
+.mjx-spin .mj-trayset{transform-origin:50% 100%;animation:mjx-spin 1.8s ease-in-out infinite}
+
+.mjx-search .mj-lens,.mjx-search .mj-pupils{animation:mjx-scan 2.4s ease-in-out infinite}
+.mjx-wait .mj-watch{transform-origin:50% 0;animation:mjx-swing 1.6s ease-in-out infinite}
+.mjx-hail .mj-arm-l{transform-origin:50% 8%;animation:mjx-hail .9s ease-in-out infinite}
+.mjx-dust .mj-duster{transform-origin:100% 100%;animation:mjx-dust .7s ease-in-out infinite alternate}
+.mjx-joy .mj-all{animation:mjx-joy 1.4s ease-out infinite}
+.mjx-joy .mj-spark{transform-origin:50% 50%;animation:mjx-twinkle 1.4s ease-in-out infinite}
+.mjx-fail .mj-flame{animation:mjx-sputter 1.4s steps(1) infinite}
+.mjx-sleep .mj-z{opacity:0;animation:mjx-z 2.4s ease-in infinite}
+.mjx-sleep .mj-flame{animation-duration:1.8s}
+
+/* Backflip: the robot crouches, launches, flips round its torso while the tray stays level and the lid somersaults, then lands with a squash. */
+.mjx-flip .mj-jump,.mjx-seq .mj-jump{transform-origin:50% 100%}
+.mjx-flip .mj-all,.mjx-seq .mj-all{transform-origin:40% 61%}
+.mjx-flip .mj-trayset,.mjx-seq .mj-trayset{transform-origin:50% 50%}
+.mjx-flip .mj-flame,.mjx-seq .mj-flame{transform-origin:50% 0}
+.mjx-flip .mj-ground,.mjx-seq .mj-ground,.mjx-flip .mj-land,.mjx-seq .mj-land{transform-origin:50% 50%}
+.mjx-flip .mj-lid{transform-origin:50% 100%}
+.mjx-seq .mj-lid{transform-origin:0% 100%}
+.mjx-flip .mj-arm-l,.mjx-seq .mj-arm-l{transform-origin:50% 8%}
+.mj-land{opacity:0}
+.mjx-flip .mj-jump{animation:mjx-jump 2.6s ease-in-out infinite}
+.mjx-flip .mj-all{animation:mjx-roll 2.6s cubic-bezier(.5,0,.3,1) infinite}
+.mjx-flip .mj-trayset{animation:mjx-level 2.6s cubic-bezier(.5,0,.3,1) infinite}
+.mjx-flip .mj-lid{animation:mjx-lidhop 2.6s ease-in-out infinite}
+.mjx-flip .mj-f-normal{animation:mjx-face-a 2.6s steps(1) infinite}
+.mjx-flip .mj-f-flip{animation:mjx-face-b 2.6s steps(1) infinite}
+.mjx-flip .mj-flame{animation:mjx-burst 2.6s ease-in-out infinite}
+.mjx-flip .mj-ground{animation:mjx-ground 2.6s ease-in-out infinite}
+.mjx-flip .mj-land{animation:mjx-land 2.6s ease-out infinite}
+.mjx-flip .mj-arm-l{animation:mjx-armup 2.6s ease-in-out infinite}
+.mjx-seq .mj-jump{animation:mjx-s-jump 6.6s ease-in-out infinite}
+.mjx-seq .mj-all{animation:mjx-s-roll 6.6s ease-in-out infinite}
+.mjx-seq .mj-trayset{animation:mjx-s-level 6.6s ease-in-out infinite}
+.mjx-seq .mj-lid{animation:mjx-s-lid 6.6s ease-in-out infinite}
+.mjx-seq .mj-spark{transform-origin:50% 50%;animation:mjx-s-spark 6.6s ease-in-out infinite}
+.mjx-seq .mj-f-normal{animation:mjx-s-face-a 6.6s steps(1) infinite}
+.mjx-seq .mj-f-flip{animation:mjx-s-face-b 6.6s steps(1) infinite}
+.mjx-seq .mj-flame{animation:mjx-s-burst 6.6s ease-in-out infinite}
+.mjx-seq .mj-ground{animation:mjx-s-ground 6.6s ease-in-out infinite}
+.mjx-seq .mj-land{animation:mjx-s-land 6.6s ease-out infinite}
+.mjx-seq .mj-arm-l{animation:mjx-s-arm 6.6s ease-in-out infinite}
+
+@keyframes mjx-jump{0%,8%,100%{transform:translateY(0) scale(1,1)}18%{transform:translateY(0) scale(1.1,.84)}26%{transform:translateY(-14%) scale(.92,1.12)}50%{transform:translateY(-40%) scale(1,1)}72%{transform:translateY(-8%) scale(.95,1.06)}78%{transform:translateY(0) scale(1.14,.82)}86%{transform:translateY(-3%) scale(.97,1.04)}93%{transform:translateY(0) scale(1.02,.98)}}
+@keyframes mjx-roll{0%,22%{transform:rotate(0)}74%,100%{transform:rotate(-360deg)}}
+@keyframes mjx-level{0%,22%{transform:rotate(0)}74%,100%{transform:rotate(360deg)}}
+@keyframes mjx-lidhop{0%,24%{transform:translateY(0) rotate(0)}50%{transform:translateY(-150%) rotate(180deg)}76%,100%{transform:translateY(0) rotate(360deg)}}
+@keyframes mjx-face-a{0%{opacity:1}22%{opacity:0}78%{opacity:1}}
+@keyframes mjx-face-b{0%{opacity:0}22%{opacity:1}78%{opacity:0}}
+@keyframes mjx-burst{0%,8%{transform:scale(1,1)}18%{transform:scale(.7,.5)}26%{transform:scale(1.3,2)}50%{transform:scale(1.1,1.3)}78%{transform:scale(1.2,1.4)}90%,100%{transform:scale(1,1)}}
+@keyframes mjx-ground{0%,8%,86%,100%{transform:scaleX(1);opacity:.2}50%{transform:scaleX(.45);opacity:.06}}
+@keyframes mjx-land{0%,76%{opacity:0;transform:scale(.4)}80%{opacity:.7}96%,100%{opacity:0;transform:scale(1.5)}}
+@keyframes mjx-armup{0%,14%,86%,100%{transform:rotate(0)}26%,70%{transform:rotate(160deg)}}
+@keyframes mjx-s-jump{0%,35.6%,100%{transform:translateY(0) scale(1,1)}38.9%{transform:translateY(0) scale(1.1,.84)}41.6%{transform:translateY(-14%) scale(.92,1.12)}49.5%{transform:translateY(-40%) scale(1,1)}56.8%{transform:translateY(-8%) scale(.95,1.06)}58.7%{transform:translateY(0) scale(1.14,.82)}61.4%{transform:translateY(-3%) scale(.97,1.04)}63.7%{transform:translateY(0) scale(1.02,.98)}66%{transform:translateY(0) scale(1,1)}}
+@keyframes mjx-s-roll{0%,40.3%{transform:rotate(0)}57.4%,100%{transform:rotate(-360deg)}}
+@keyframes mjx-s-level{0%,40.3%{transform:rotate(0)}57.4%,100%{transform:rotate(360deg)}}
+@keyframes mjx-s-lid{0%,4%{transform:translate(0,0) rotate(0)}10%,22%{transform:translate(-10%,-55%) rotate(-28deg)}28%,40.9%{transform:translate(0,0) rotate(0)}49.5%{transform:translate(0,-150%) rotate(180deg)}58.1%,100%{transform:translate(0,0) rotate(360deg)}}
+@keyframes mjx-s-spark{0%,7%,25%,100%{opacity:0;transform:scale(.3)}12%,20%{opacity:1;transform:scale(1)}}
+@keyframes mjx-s-face-a{0%{opacity:1}40.3%{opacity:0}58.7%{opacity:1}}
+@keyframes mjx-s-face-b{0%{opacity:0}40.3%{opacity:1}58.7%{opacity:0}}
+@keyframes mjx-s-burst{0%,35.6%,62.7%,100%{transform:scale(1,1)}38.9%{transform:scale(.7,.5)}41.6%{transform:scale(1.3,2)}49.5%{transform:scale(1.1,1.3)}58.7%{transform:scale(1.2,1.4)}}
+@keyframes mjx-s-ground{0%,35.6%,61.4%,100%{transform:scaleX(1);opacity:.2}49.5%{transform:scaleX(.45);opacity:.06}}
+@keyframes mjx-s-land{0%,58.1%{opacity:0;transform:scale(.4)}59.4%{opacity:.7}64.7%,100%{opacity:0;transform:scale(1.5)}}
+@keyframes mjx-s-arm{0%,37.6%{transform:rotate(0)}41.6%,56.1%{transform:rotate(160deg)}61.4%,68%{transform:rotate(0)}74%,84%,94%{transform:rotate(150deg)}79%,89%{transform:rotate(122deg)}100%{transform:rotate(0)}}
+
+@keyframes mjx-lid{0%,15%,85%,100%{transform:translate(0,0) rotate(0)}35%,65%{transform:translate(-10%,-55%) rotate(-28deg)}}
+@keyframes mjx-spark{0%,25%,75%,100%{opacity:0;transform:scale(.3)}40%,60%{opacity:1;transform:scale(1)}}
+@keyframes mjx-wave{0%,100%{transform:rotate(0)}20%,50%,80%{transform:rotate(150deg)}35%,65%{transform:rotate(122deg)}}
+@keyframes mjx-spin{0%,100%{transform:translateY(0) scaleX(1)}25%{transform:translateY(-30%) scaleX(.1)}50%{transform:translateY(-45%) scaleX(-1)}75%{transform:translateY(-30%) scaleX(.1)}}
+@keyframes mjx-scan{0%,100%{transform:translateX(0)}30%{transform:translateX(-18%)}70%{transform:translateX(18%)}}
+@keyframes mjx-swing{0%,100%{transform:rotate(-14deg)}50%{transform:rotate(14deg)}}
+@keyframes mjx-hail{0%,100%{transform:rotate(-12deg)}50%{transform:rotate(12deg)}}
+@keyframes mjx-dust{from{transform:rotate(-16deg)}to{transform:rotate(16deg)}}
+@keyframes mjx-joy{0%,45%,100%{transform:translateY(0)}15%{transform:translateY(-12%)}28%{transform:translateY(0)}36%{transform:translateY(-5%)}}
+@keyframes mjx-twinkle{0%,100%{transform:scale(.7);opacity:.6}50%{transform:scale(1.15);opacity:1}}
+@keyframes mjx-sputter{0%{opacity:1}20%{opacity:.25}35%{opacity:.9}55%{opacity:0}80%{opacity:.6}}
+@keyframes mjx-z{0%{opacity:0;transform:translate(0,0) scale(.6)}30%{opacity:1}100%{opacity:0;transform:translate(-60%,-120%) scale(1.1)}}
+
+@media (prefers-reduced-motion:reduce){.mj *{animation:none!important}}

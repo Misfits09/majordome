@@ -3,9 +3,28 @@
   "theme": "mint",
   "name": "Majordome",
   "colors": {
-    "primary": "#fe5825",
-    "light": "#ff7448",
-    "dark": "#d94212"
+    "primary": "#C2410C",
+    "light": "#FF7A4D",
+    "dark": "#9A3412"
+  },
+  "background": {
+    "color": {
+      "light": "#FAF7F0",
+      "dark": "#111528"
+    }
+  },
+  "fonts": {
+    "heading": {
+      "family": "Fraunces"
+    },
+    "body": {
+      "family": "Inter"
+    }
+  },
+  "logo": {
+    "light": "/assets/logo.svg",
+    "dark": "/assets/logo-dark.svg",
+    "href": "https://github.com/Misfits09/majordome"
   },
   "favicon": "/assets/icon.svg",
   "navigation": {

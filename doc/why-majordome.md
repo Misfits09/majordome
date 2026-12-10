@@ -37,7 +37,7 @@ This is the heart of it. Each conversation gets its **own isolated environment**
 
 ### 2. A team of agents, shaped to your work
 
-Majordome ships with a general software engineer, a backend specialist and a read-only security auditor, and each can be edited for your organization. Define your own for a narrow job: a reviewer limited to read-only tools, a migration specialist, a release manager. An agent is its own instructions, model, allowed tools, skills, knowledge bases, reasoning effort, step budget and sandbox. Agents hand focused work to parallel subagents. Members pick the agent for a conversation, and each Slack bot can be mapped to one. [Agents](/use/extend#agents-personas).
+Majordome ships with Rocky, a general software engineer and the robot in its logo, a backend specialist and a read-only security auditor, and each can be edited for your organization. Define your own for a narrow job: a reviewer limited to read-only tools, a migration specialist, a release manager. An agent is its own instructions, model, allowed tools, skills, knowledge bases, reasoning effort, step budget and sandbox. Agents hand focused work to parallel subagents. Members pick the agent for a conversation, and each Slack bot can be mapped to one. [Agents](/use/extend#agents-personas).
 
 ### 3. A team's platform, not a personal tool
 

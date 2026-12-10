@@ -45,8 +45,8 @@ test("a thought still being written looks different from a finished one", async 
   // Live: marked, titled "Thinking…", open on its text without a click.
   await expect(live).toContainText("Thinking…");
   await expect(live).toContainText("Checking the retry path.");
-  // A rocket-flavoured filler line sits above the step message at the bottom loader (not in the
-  // group header), with the rocket's plume; both are hidden from assistive tech.
+  // A butler-flavoured filler line sits above the step message at the bottom loader (not in the
+  // group header), with Rocky's loader; both are hidden from assistive tech.
   const indicator = page.getByTestId("processing-indicator");
   const quip = indicator.getByTestId("loading-quip");
   await expect(quip).toBeVisible();

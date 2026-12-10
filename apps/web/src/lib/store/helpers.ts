@@ -8,7 +8,7 @@ import type { IncomingUserMessage, OwnUserMessage } from "./types";
 export const DEFAULT_AGENTS: AgentPersonaConfig[] = [
   {
     id: "persona-general",
-    name: "General Software Engineer",
+    name: "Rocky",
     role_title: "Senior Autonomous Engineer",
     description:
       "Autonomous full-stack engineering agent with full access to terminal execution, file inspection and editing, web lookup, git operations, and interactive decision gates.",

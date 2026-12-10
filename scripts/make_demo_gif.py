@@ -24,8 +24,8 @@ OUTPUT = ROOT / "doc" / "assets" / "demo.gif"
 FPS = 20
 WIDTH = 960
 CAPTION_HEIGHT = 60
-ORANGE = (254, 88, 37)
-INK = (24, 24, 27)
+ORANGE = (255, 107, 61)
+INK = (22, 27, 51)
 HOLD_AT_END_SECONDS = 0.4
 
 
@@ -52,7 +52,7 @@ def _captioned(
             height + 3 + (CAPTION_HEIGHT - 3 - (box[3] - box[1])) / 2 - box[1],
         ),
         caption,
-        fill=(250, 250, 250),
+        fill=(246, 241, 231),
         font=font,
     )
     return canvas

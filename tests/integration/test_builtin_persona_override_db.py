@@ -58,7 +58,7 @@ def test_an_edit_is_stored_once_per_organization_and_reset_removes_it() -> None:
             assert client.post("/v1/agents", json=BODY, headers=ADMIN).status_code == 200
         assert _general(client, ADMIN)["name"] == "Edited engineer"
         assert _general(client, ADMIN)["customized"] is True
-        assert _general(client, OTHER)["name"] == "General Software Engineer"
+        assert _general(client, OTHER)["name"] == "Rocky"
         assert client.portal.call(rows, "test_org") == 1, "the second save updates the row"
         assert client.portal.call(rows, "usage_org") == 0, "row-level security isolates tenants"
 

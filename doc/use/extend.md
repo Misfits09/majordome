@@ -72,7 +72,7 @@ Upload documents (architecture notes, runbooks, API docs) and the agent searches
 
 An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with three built-in agents:
 
-* **General Software Engineer (`persona-general`)**: versatile full-stack autonomous engineer with access to all runtime tools.
+* **Rocky (`persona-general`)**: the default agent, a versatile full-stack engineer with access to all runtime tools. Rocky is also the name of the robot in the logo.
 * **Backend Developer (`persona-backend`)**: optimized for complex, long-running backend engineering tasks (APIs, microservices, databases, durable waits, and subagent worktrees) keeping background processes and `git_diff` active beside the core tools, `medium` reasoning effort, and a 100-step turn budget.
 * **Security & Penetration Auditor (`persona-security`)**: focused read-only code auditor checking for OWASP vulnerabilities, RLS leaks, and secret exposure.
 

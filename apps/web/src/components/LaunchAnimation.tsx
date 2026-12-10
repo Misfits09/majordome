@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MajordomeIcon } from "./MajordomeLogo";
+import { MajordomeRobot } from "./brand/MajordomeRobot";
 
 /** Where the flight starts: the middle of the Run button. */
 export interface LaunchOrigin {
@@ -14,19 +14,15 @@ const LAUNCH_EVENT = "majordome:launch";
 const SIZE = 56;
 const CHARGE_MS = 190;
 const FLIGHT_MS = 780;
-// The artwork's nose points to the upper right: 45 degrees above the horizontal.
-const NOSE_DEGREES = -45;
+// Rocky flies upright on his thruster and only leans into the turn, up to this many degrees.
+const MAX_LEAN = 22;
 const PUFF_EVERY_MS = 20;
 const FLARE_MS = 420;
 const PUFF_KEYFRAMES: Keyframe[] = [
   { transform: "translate(-50%, -50%) scale(0.6)", opacity: 1 },
   { transform: "translate(-50%, -50%) scale(2)", opacity: 0 },
 ];
-// The ship is mostly white: a thin dark edge keeps it readable on the light theme, and the
-// glow reads as its engine on the dark one.
-const SHIP_FILTER =
-  "drop-shadow(1px 0 0 #07090E) drop-shadow(-1px 0 0 #07090E) drop-shadow(0 1px 0 #07090E) " +
-  "drop-shadow(0 -1px 0 #07090E) drop-shadow(0 2px 10px rgba(249,115,22,0.6))";
+const SHIP_FILTER = "drop-shadow(0 3px 8px rgba(255,107,61,0.45))";
 const FLARE_KEYFRAMES: Keyframe[] = [
   { transform: "translate(-50%, -50%) scale(0.3)", opacity: 0.9 },
   { transform: "translate(-50%, -50%) scale(2.6)", opacity: 0 },
@@ -37,6 +33,8 @@ type Point = { x: number; y: number };
 const easeOut = (k: number) => 1 - (1 - k) ** 3;
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2);
 const degrees = (radians: number) => (radians * 180) / Math.PI;
+/** How far Rocky leans for a heading: toward the side he is moving to, never upside down. */
+const lean = (heading: number) => Math.cos((heading * Math.PI) / 180) * MAX_LEAN;
 
 /**
  * Starts a flight from ``origin`` (the Run button's centre). The flight is not drawn by the
@@ -74,7 +72,7 @@ export const LaunchAnimationHost: React.FC = () => {
   );
 };
 
-/** The "Working" indicator's rocket, if the conversation has drawn it: where the flight lands. */
+/** The "Working" indicator's robot, if the conversation has drawn it: where the flight lands. */
 function loaderCenter(): Point | null {
   const loader = document.querySelector('[data-testid="majordome-loader"]');
   if (!loader) return null;
@@ -88,9 +86,9 @@ function fallbackTarget(): Point {
 }
 
 /**
- * One flight: the brand's rocket lifts out of the Run button after a beat of charging, climbs,
- * curves toward the loader that takes over while the agent works (its nose following the path,
- * leaving a trail of exhaust) and settles into it: one rocket from the click to the work. The
+ * One flight: Rocky lifts out of the Run button after a beat of charging, climbs, curves toward
+ * the loader that takes over while the agent works (leaning into the turn, leaving a trail of
+ * exhaust) and settles into it: one robot from the click to the work. The
  * target is read on every frame because the conversation moves under it as it fills in. People
  * who ask for reduced motion get no flight.
  */
@@ -165,14 +163,14 @@ const Flight: React.FC<{ origin: LaunchOrigin; onDone: () => void }> = ({ origin
         return;
       }
       const path = curve(loaderCenter() ?? fallbackTarget());
-      const startTurn = path.heading(0) - NOSE_DEGREES;
+      const startTurn = lean(path.heading(0));
       let center: Point;
       let turn: number;
       let scale: number;
       let opacity: number;
 
       if (elapsed < CHARGE_MS) {
-        // It appears in the button, crouches a little and lines its nose up with the climb.
+        // It appears in the button, crouches a little and leans toward the climb.
         const k = elapsed / CHARGE_MS;
         center = { x: origin.x - 3 * k, y: origin.y + 4 * k };
         turn = startTurn * easeOut(k);
@@ -184,12 +182,13 @@ const Flight: React.FC<{ origin: LaunchOrigin; onDone: () => void }> = ({ origin
         const s = easeInOut(k);
         const heading = path.heading(s);
         center = path.at(s);
-        turn = heading - NOSE_DEGREES;
+        turn = lean(heading);
         scale = s < 0.7 ? 0.9 + 0.12 * Math.sin((Math.PI * s) / 0.7) : 0.9 - 0.4 * ((s - 0.7) / 0.3);
         opacity = s < 0.82 ? 1 : 1 - (s - 0.82) / 0.18;
         if (now - lastPuff >= PUFF_EVERY_MS) {
           lastPuff = now;
-          puff(center, heading, scale);
+          // The exhaust leaves the thruster under his feet, whatever the direction of travel.
+          puff(center, turn - 90, scale);
         }
       }
       ship.style.opacity = String(opacity);
@@ -213,7 +212,7 @@ const Flight: React.FC<{ origin: LaunchOrigin; onDone: () => void }> = ({ origin
         className="absolute opacity-0"
         style={{ left: origin.x - SIZE / 2, top: origin.y - SIZE / 2, width: SIZE, height: SIZE, willChange: "transform, opacity", filter: SHIP_FILTER }}
       >
-        <MajordomeIcon bare size={SIZE} className="h-full w-full" />
+        <MajordomeRobot pose="idle" size={SIZE} className="h-full w-full" />
       </div>
     </div>,
     document.body,

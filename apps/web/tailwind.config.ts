@@ -10,6 +10,22 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        // Tailwind's neutral greys, retinted: linen at the light end, navy at the dark end. Each
+        // shade keeps the luminance of the grey it replaces, so every contrast ratio is unchanged.
+        neutral: {
+          50: "#fefaf1",
+          100: "#f9f5ec",
+          200: "#e8e5dd",
+          300: "#d7d4cc",
+          400: "#9fa2b5",
+          500: "#707280",
+          600: "#4c506c",
+          700: "#3b3f54",
+          800: "#202441",
+          900: "#141627",
+          950: "#090a11",
+        },
+        brass: "var(--brass)",
         brand: {
           // Channels, so opacity modifiers (bg-brand/10) apply: on a plain var() they render nothing.
           DEFAULT: "rgb(var(--brand-rgb) / <alpha-value>)",
@@ -71,8 +87,8 @@ const config: Config = {
       },
       fontFamily: {
         sans: [
-          "var(--font-hanken)",
-          "Hanken Grotesk",
+          "var(--font-inter)",
+          "Inter",
           "-apple-system",
           "BlinkMacSystemFont",
           "Segoe UI",
@@ -82,9 +98,10 @@ const config: Config = {
           "sans-serif",
         ],
         display: [
-          "var(--font-hanken)",
-          "Hanken Grotesk",
-          "sans-serif",
+          "var(--font-fraunces)",
+          "Fraunces",
+          "Georgia",
+          "serif",
         ],
         mono: [
           "var(--font-jetbrains)",
@@ -98,7 +115,6 @@ const config: Config = {
         ],
       },
       animation: {
-        "rocket-launch": "rocket-launch 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards",
         "thrust-pulse": "thrust-pulse 0.2s ease-in-out",
         "spin-slow": "spin 3s linear infinite",
       },

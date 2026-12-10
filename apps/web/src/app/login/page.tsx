@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { MajordomeLogo } from "../../components/MajordomeLogo";
+import { MajordomeRobot } from "../../components/brand/MajordomeRobot";
 import { KeyRound, ShieldAlert, ArrowRight, Loader2 } from "lucide-react";
 
 interface AvailableProviders {
@@ -122,13 +122,13 @@ function LoginForm() {
     <div className="w-full max-w-md p-8 rounded-2xl bg-surface-card border border-surface-border shadow-2xl space-y-6">
       <div className="text-center space-y-2">
         <div className="flex justify-center mb-2">
-          <MajordomeLogo size="lg" showWordmark={false} />
+          <MajordomeRobot pose="idle" size={88} title="Rocky, the Majordome robot" />
         </div>
-        <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">
-          Majordome Cockpit
+        <h1 className="text-3xl font-display font-semibold text-foreground tracking-tight">
+          majordome<span className="text-brand">.</span>
         </h1>
-        <p className="text-xs text-neutral-500 dark:text-neutral-400">
-          Enterprise Autonomous AI Engineering Platform
+        <p className="text-sm text-neutral-500 dark:text-neutral-400">
+          Rocky, your engineering butler, is ready to serve.
         </p>
       </div>
 

@@ -26,7 +26,7 @@ Majordome is a platform of **software-engineering agents** your team talks to in
 ## Where to go next
 
 <CardGroup cols={2}>
-  <Card title="Try it" icon="rocket" href="/quickstart">
+  <Card title="Try it" icon="bell-concierge" href="/quickstart">
     Your first finished task in about five minutes, on your own machine.
   </Card>
   <Card title="Use it" icon="message" href="/use/index">

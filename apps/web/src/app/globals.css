@@ -8,48 +8,48 @@
 :root {
   color-scheme: light;
 
-  /* Modern Neutral Palette - Light Mode
+  /* Light theme: linen surfaces, ink text
      Every color below also has a "-rgb" (space-separated R G B channels, no rgb() wrapper) twin.
      Tailwind's colour-opacity modifiers (e.g. bg-surface-elevated/60) only work on a colour whose
      theme value is itself a channel expression (rgb(var(--x-rgb) / <alpha-value>)) — a plain
      var(--x) reference can't be sliced by "/60", so Tailwind silently drops the whole utility and
      the element falls back to its CSS default (border-color: the browser/Tailwind-preflight
      gray-200, a bright line that stays bright in dark mode). Keep both in sync when editing. */
-  --background-rgb: 248 250 252;
+  --background-rgb: 250 247 240;
   --background: rgb(var(--background-rgb));
-  --foreground-rgb: 15 23 42;
+  --foreground-rgb: 22 27 51;
   --foreground: rgb(var(--foreground-rgb));
-  --surface-rgb: 255 255 255;
+  --surface-rgb: 255 253 248;
   --surface: rgb(var(--surface-rgb));
-  --surface-base-rgb: 248 250 252;
+  --surface-base-rgb: 250 247 240;
   --surface-base: rgb(var(--surface-base-rgb));
-  --surface-sidebar-rgb: 241 245 249;
+  --surface-sidebar-rgb: 243 238 227;
   --surface-sidebar: rgb(var(--surface-sidebar-rgb));
-  --surface-card-rgb: 255 255 255;
+  --surface-card-rgb: 255 253 248;
   --surface-card: rgb(var(--surface-card-rgb));
-  --surface-elevated-rgb: 226 232 240;
+  --surface-elevated-rgb: 236 230 216;
   --surface-elevated: rgb(var(--surface-elevated-rgb));
-  --surface-highlight-rgb: 203 213 225;
+  --surface-highlight-rgb: 222 213 194;
   --surface-highlight: rgb(var(--surface-highlight-rgb));
-  --surface-subnav-rgb: 241 245 249;
+  --surface-subnav-rgb: 243 238 227;
   --surface-subnav: rgb(var(--surface-subnav-rgb));
-  --surface-border-rgb: 226 232 240;
+  --surface-border-rgb: 229 221 205;
   --surface-border: rgb(var(--surface-border-rgb));
-  --surface-border-subtle-rgb: 241 245 249;
+  --surface-border-subtle-rgb: 240 234 222;
   --surface-border-subtle: rgb(var(--surface-border-subtle-rgb));
-  --elevated-rgb: 241 245 249;
+  --elevated-rgb: 243 238 227;
   --elevated: rgb(var(--elevated-rgb));
-  --overlay-rgb: 226 232 240;
+  --overlay-rgb: 229 221 205;
   --overlay: rgb(var(--overlay-rgb));
-  --muted-rgb: 100 116 139;
+  --muted-rgb: 104 108 130;
   --muted: rgb(var(--muted-rgb));
-  --muted-foreground-rgb: 71 85 105;
+  --muted-foreground-rgb: 72 77 102;
   --muted-foreground: rgb(var(--muted-foreground-rgb));
-  --border-rgb: 226 232 240;
+  --border-rgb: 229 221 205;
   --border: rgb(var(--border-rgb));
   --border-line: rgba(0, 0, 0, 0.08);
 
-  /* Modern Majordome Brand Accents - Stitch Design */
+  /* Brand: ignition orange (darkened for text contrast on linen), brass, and the robot's paint. */
   --brand: #c2410c;
   --brand-rgb: 194 65 12;
   --brand-hover: #9a3412;
@@ -57,10 +57,15 @@
   --primary-hover: #9a3412;
   --primary-rgb: 194 65 12;
   --primary-hover-rgb: 154 52 18;
-  --primary-dim: rgba(254, 88, 37, 0.12);
+  --primary-dim: rgba(194, 65, 12, 0.12);
   --cyan-rgb: 3 105 161;
   --cyan: rgb(var(--cyan-rgb));
   --accent: #c2410c;
+  --brass: #a9843f;
+  --mj-body: #161b33;
+  --mj-face: #f6f1e7;
+  --mj-eye: #161b33;
+  --mj-muted: #a3a9c2;
 
   /* Diff & Status */
   --diff-add-rgb: 22 163 74;
@@ -77,56 +82,58 @@
 
 .dark {
   color-scheme: dark;
-  /* Modern Neutral Palette - Dark Mode (Stitch Flat AI Theme)
-     Background lifted a few points off true black and the foreground/brand pulled back from
-     their most saturated extremes: at full brightness/saturation both read as glare rather
-     than contrast on long reading passes (chat transcripts, settings pages). */
-  --background-rgb: 18 21 28;
+  /* Dark theme: navy surfaces, linen text. */
+  --background-rgb: 17 21 40;
   --background: rgb(var(--background-rgb));
-  --foreground-rgb: 232 232 234;
+  --foreground-rgb: 246 241 231;
   --foreground: rgb(var(--foreground-rgb));
-  --surface-rgb: 19 23 34;
+  --surface-rgb: 22 27 51;
   --surface: rgb(var(--surface-rgb));
-  --surface-base-rgb: 18 21 28;
+  --surface-base-rgb: 17 21 40;
   --surface-base: rgb(var(--surface-base-rgb));
-  --surface-sidebar-rgb: 13 15 22;
+  --surface-sidebar-rgb: 13 16 32;
   --surface-sidebar: rgb(var(--surface-sidebar-rgb));
-  --surface-card-rgb: 19 23 34;
+  --surface-card-rgb: 22 27 51;
   --surface-card: rgb(var(--surface-card-rgb));
-  --surface-elevated-rgb: 24 29 42;
+  --surface-elevated-rgb: 29 35 64;
   --surface-elevated: rgb(var(--surface-elevated-rgb));
-  --surface-highlight-rgb: 30 36 52;
+  --surface-highlight-rgb: 38 45 79;
   --surface-highlight: rgb(var(--surface-highlight-rgb));
-  --surface-subnav-rgb: 16 20 31;
+  --surface-subnav-rgb: 19 23 44;
   --surface-subnav: rgb(var(--surface-subnav-rgb));
-  --surface-border-rgb: 32 37 52;
+  --surface-border-rgb: 40 47 80;
   --surface-border: rgb(var(--surface-border-rgb));
-  --surface-border-subtle-rgb: 24 29 40;
+  --surface-border-subtle-rgb: 29 35 62;
   --surface-border-subtle: rgb(var(--surface-border-subtle-rgb));
-  --elevated-rgb: 24 29 42;
+  --elevated-rgb: 29 35 64;
   --elevated: rgb(var(--elevated-rgb));
-  --overlay-rgb: 32 37 52;
+  --overlay-rgb: 40 47 80;
   --overlay: rgb(var(--overlay-rgb));
-  --muted-rgb: 113 113 122;
+  --muted-rgb: 124 129 156;
   --muted: rgb(var(--muted-rgb));
-  --muted-foreground-rgb: 168 173 183;
+  --muted-foreground-rgb: 181 184 204;
   --muted-foreground: rgb(var(--muted-foreground-rgb));
-  --border-rgb: 32 37 52;
+  --border-rgb: 40 47 80;
   --border: rgb(var(--border-rgb));
   --border-line: rgba(255, 255, 255, 0.08);
 
-  /* Modern Majordome Brand Accents - Stitch Design */
-  --brand: #f2672f;
-  --brand-rgb: 242 103 47;
-  --brand-hover: #d8551f;
-  --primary: #f2672f;
-  --primary-hover: #d8551f;
-  --primary-rgb: 242 103 47;
-  --primary-hover-rgb: 216 85 31;
-  --primary-dim: rgba(242, 103, 47, 0.12);
+  /* Brand: ignition orange, brass, and the robot's paint (linen body on navy). */
+  --brand: #ff7a4d;
+  --brand-rgb: 255 122 77;
+  --brand-hover: #ff6b3d;
+  --primary: #ff7a4d;
+  --primary-hover: #ff6b3d;
+  --primary-rgb: 255 122 77;
+  --primary-hover-rgb: 255 107 61;
+  --primary-dim: rgba(255, 122, 77, 0.12);
   --cyan-rgb: 56 189 248;
   --cyan: rgb(var(--cyan-rgb));
-  --accent: #f2672f;
+  --accent: #ff7a4d;
+  --brass: #c8a15a;
+  --mj-body: #f6f1e7;
+  --mj-face: #161b33;
+  --mj-eye: #f6f1e7;
+  --mj-muted: #6b7194;
 
   /* Diff & Status */
   --diff-add-rgb: 16 185 129;
@@ -187,8 +194,8 @@ body {
   background: var(--muted);
 }
 
-/* Subtle Majordome Brand Glow */
-.rocket-thrust-glow {
+/* A soft orange glow under the brand's primary actions. */
+.brand-glow {
   box-shadow: 0 0 16px -2px rgba(249, 115, 22, 0.35);
 }
 
@@ -200,36 +207,6 @@ body {
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4), 0 1px 2px -1px rgba(0, 0, 0, 0.3);
 }
 
-/* Keyframe Animations */
-@keyframes rocket-launch {
-  0% {
-    transform: translateY(0) scale(1);
-    opacity: 1;
-  }
-  30% {
-    transform: translateY(-8px) scale(1.08);
-  }
-  100% {
-    transform: translateY(-64px) scale(0.5);
-    opacity: 0;
-  }
-}
-
-@keyframes rocket-exhaust {
-  0% {
-    transform: scale(0.6);
-    opacity: 0.8;
-  }
-  50% {
-    transform: scale(1.4);
-    opacity: 0.4;
-  }
-  100% {
-    transform: scale(2);
-    opacity: 0;
-  }
-}
-
 @keyframes thrust-pulse {
   0%, 100% {
     transform: scale(1);
@@ -239,120 +216,8 @@ body {
   }
 }
 
-/* Logo icon: idles in place, then every 5 minutes (one full 300s loop) launches along the
-   nose's own heading until it shrinks out of sight, holds off-screen, and re-enters from the
-   opposite (bottom-left) corner — an ambient easter egg, not a hover effect. The whole launch
-   (identical to the old 2.6s hover version) is squeezed into the last ~2.6s of the cycle;
-   everything before that is just two identical "home" keyframes holding the resting pose. */
-@keyframes rocket-idle-launch {
-  0%, 99.1333% {
-    transform: translate(0, 0) scale(1);
-    opacity: 1;
-    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
-  }
-  99.324% {
-    /* Still fully visible this far out: the fade starts late, not from frame one. */
-    transform: translate(340px, -340px) scale(0.75);
-    opacity: 1;
-  }
-  99.4627% {
-    transform: translate(620px, -620px) scale(0.6);
-    opacity: 0;
-  }
-  99.6013% {
-    /* Held off-screen, top-right, out of sight. */
-    transform: translate(620px, -620px) scale(0.6);
-    opacity: 0;
-  }
-  99.61% {
-    /* Instant reposition to the opposite corner — invisible, so no jump is seen. */
-    transform: translate(-620px, 620px) scale(0.6);
-    opacity: 0;
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  100% {
-    transform: translate(0, 0) scale(1);
-    opacity: 1;
-  }
-}
-
-.animate-rocket-launch {
-  animation: rocket-launch 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
 .animate-thrust-pulse {
   animation: thrust-pulse 0.2s ease-in-out;
-}
-
-.animate-rocket-idle-launch {
-  animation: rocket-idle-launch 300s infinite;
-}
-
-@keyframes rocket-hover {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-1px); }
-}
-
-@keyframes rocket-flight {
-  0% { transform: translate(0, 0) rotate(0deg); }
-  25% { transform: translate(0.8px, -1.2px) rotate(0.8deg); }
-  50% { transform: translate(-0.4px, -0.6px) rotate(-0.4deg); }
-  75% { transform: translate(0.6px, -1.6px) rotate(0.5deg); }
-  100% { transform: translate(0, 0) rotate(0deg); }
-}
-
-@keyframes thruster-flare {
-  0%, 100% { opacity: 0.85; transform: scale(1); }
-  50% { opacity: 1; transform: scale(1.4); }
-}
-
-@keyframes rocket-exhaust {
-  0% { opacity: 0.95; transform: translate(0, 0) scale(1); background-color: #fbbf24; }
-  60% { background-color: #fe5825; }
-  100% {
-    opacity: 0;
-    transform: translate(calc(var(--d, 10px) * -1 + var(--s, 0px)), calc(var(--d, 10px) + var(--s, 0px))) scale(0.3);
-    background-color: #a3a3a3;
-  }
-}
-
-@keyframes rocket-exhaust-spark {
-  0% {
-    opacity: 1;
-    transform: translate(0, 0) scale(1);
-    background-color: #fef08a;
-    box-shadow: 0 0 6px 2px rgba(254, 88, 37, 0.9);
-  }
-  40% {
-    background-color: #fe5825;
-    box-shadow: 0 0 4px 1px rgba(254, 88, 37, 0.7);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(calc(var(--d, 12px) * -1 + var(--s, 0px)), calc(var(--d, 12px) + var(--s, 0px))) scale(0.2);
-    background-color: #64748b;
-    box-shadow: none;
-  }
-}
-
-.animate-rocket-hover {
-  animation: rocket-hover 0.9s ease-in-out infinite;
-}
-
-.animate-rocket-flight {
-  animation: rocket-flight 1.1s ease-in-out infinite;
-}
-
-.animate-thruster-flare {
-  animation: thruster-flare 0.25s ease-in-out infinite;
-}
-
-.animate-rocket-exhaust {
-  animation: rocket-exhaust 1.2s ease-out infinite;
-}
-
-.animate-rocket-exhaust-spark {
-  animation: rocket-exhaust-spark 1.1s ease-out infinite;
 }
 
 @keyframes shimmer {
@@ -365,16 +230,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-rocket-hover,
-  .animate-rocket-flight,
-  .animate-thruster-flare,
-  .animate-rocket-exhaust,
-  .animate-rocket-exhaust-spark,
   .animate-shimmer {
-    animation: none;
-  }
-
-  .animate-rocket-idle-launch {
     animation: none;
   }
 }

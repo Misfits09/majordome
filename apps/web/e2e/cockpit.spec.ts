@@ -75,7 +75,7 @@ test.describe("Agent Cockpit E2E Verification", () => {
     await page.getByRole("navigation", { name: "Build" }).getByRole("link", { name: /^Agents/ }).click();
     await expect(page).toHaveURL(/\/settings\/agents/);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-    await expect(page.getByText("General Software Engineer").first()).toBeVisible();
+    await expect(page.getByText("Rocky").first()).toBeVisible();
 
     // Navigate to MCP tab
     await page.getByRole("link", { name: "MCP servers", exact: true }).click();
@@ -104,7 +104,7 @@ test.describe("Agent Cockpit E2E Verification", () => {
 
   test("renders login cockpit with enterprise portal and identity form", async ({ page }) => {
     await page.goto("/login");
-    await expect(page.getByRole("heading", { name: "Majordome Cockpit" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "majordome." })).toBeVisible();
     await expect(page.getByPlaceholder("e.g. jdoe")).toBeVisible();
     await expect(page.getByRole("button", { name: /Enter Flight Deck/i })).toBeVisible();
   });

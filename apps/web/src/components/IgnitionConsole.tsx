@@ -9,7 +9,7 @@ import { useMissionStore } from "../lib/store";
 import { newMessageId } from "../lib/message-id";
 import { loadDraft, saveDraft } from "../lib/draft";
 import { useAuth } from "./AuthProvider";
-import { AlertTriangle, Book, Bot, Brain, Bug, Check, ChevronDown, Compass, FileText, GitBranch, ListPlus, MessageSquarePlus, Paperclip, Rocket, Search, SearchCheck, Shield, Square, X, Zap } from "lucide-react";
+import { AlertTriangle, Book, Bot, Brain, Bug, Check, ChevronDown, Compass, ConciergeBell, FileText, GitBranch, ListPlus, MessageSquarePlus, Paperclip, Search, SearchCheck, Shield, Square, X, Zap } from "lucide-react";
 import { AgentPersonaConfig, ModelOption } from "../types/mission";
 import { PermissionModePicker } from "./PermissionModePicker";
 import { SandboxPicker } from "./SandboxPicker";
@@ -285,7 +285,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     // While a turn runs, the message goes to it at its next step (the server starts it as the
     // next turn when it cannot): the running turn's state is left as it is.
     if (!isExecuting) {
-      // Trigger cool rocket lift-off on the first user message of a session
+      // Rocky flies from the Run button to the conversation on its first message
       const hasUserMessages = flightLog.some((e) => e.role === "USER");
       if (!hasUserMessages) {
         const run = document.querySelector('[data-testid="ignite-button"]')?.getBoundingClientRect();
@@ -869,11 +869,11 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                 } ${
                   !prompt.trim() && pendingAttachments.length === 0
                     ? "border border-border bg-surface text-muted-foreground cursor-not-allowed"
-                    : "bg-primary hover:bg-primary-hover text-white cursor-pointer rocket-thrust-glow"
+                    : "bg-primary hover:bg-primary-hover text-white cursor-pointer brand-glow"
                 }`}
               >
-                <Rocket
-                  className={`w-3.5 h-3.5 -rotate-45 transition-transform ${
+                <ConciergeBell
+                  className={`w-3.5 h-3.5 transition-transform ${
                     isThrustPulsing ? "translate-x-0.5 -translate-y-0.5 scale-110" : ""
                   }`}
                 />

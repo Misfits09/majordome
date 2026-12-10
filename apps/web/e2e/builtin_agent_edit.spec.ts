@@ -8,7 +8,7 @@ test("an administrator edits the built-in agent in place and resets it", async (
   try {
     await page.goto("/settings/agents");
     await page.getByTestId("agent-item-persona-general").click();
-    await expect(page.getByTestId("agent-editor-title")).toHaveText("General Software Engineer");
+    await expect(page.getByTestId("agent-editor-title")).toHaveText("Rocky");
     await expect(page.getByTestId("agent-editor")).toContainText("persona-general");
 
     await page.getByLabel("Description").fill("Edited by the e2e administrator");

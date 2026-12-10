@@ -13,6 +13,7 @@ import { useMissionStore } from "../../lib/store";
 import { SessionData } from "../../types/mission";
 import type { SessionsView } from "../../lib/store/types";
 import { BrandLink } from "../MajordomeLogo";
+import { MajordomeRobot, type RobotPose } from "../brand/MajordomeRobot";
 import { OrgSwitcher } from "../OrgSwitcher";
 import { ThemeToggle } from "../Theme/ThemeToggle";
 import { IconButton } from "../ui/IconButton";
@@ -34,7 +35,6 @@ import {
   History,
   Building2,
   Users,
-  Loader2,
   Search,
   PanelLeftOpen,
   Plus,
@@ -533,21 +533,20 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
   );
 };
 
-const DOT: Record<SessionStatus, string> = {
-  needs_you: "bg-amber-500 animate-pulse",
-  working: "",
-  waiting: "bg-sky-500",
-  failed: "bg-rose-500",
-  idle: "",
+// Rocky's pose for each state; an idle conversation shows none.
+const POSE: Record<Exclude<SessionStatus, "idle">, RobotPose> = {
+  needs_you: "needs_you",
+  working: "working",
+  waiting: "waiting",
+  failed: "failed",
 };
 
-/** Where a conversation stands: a spinner while it works, a coloured dot when it needs a look. */
 const StatusDot: React.FC<{ status: SessionStatus }> = ({ status }) => {
   if (status === "idle") return null;
   const label = STATUS_LABEL[status];
   return (
-    <span data-testid="session-status" data-status={status} title={label} className="mr-1.5 flex shrink-0 items-center">
-      {status === "working" ? <Loader2 className="h-3 w-3 animate-spin text-brand" aria-hidden="true" /> : <span className={`h-2 w-2 rounded-full ${DOT[status]}`} aria-hidden="true" />}
+    <span data-testid="session-status" data-status={status} title={label} className="mr-1 flex shrink-0 items-center">
+      <MajordomeRobot pose={POSE[status]} size={18} />
       <span className="sr-only">{label}</span>
     </span>
   );

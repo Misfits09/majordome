@@ -73,7 +73,7 @@ def test_an_edit_of_a_built_in_persona_never_reaches_another_organization(
         return next(a["name"] for a in agents if a["id"] == "persona-general")
 
     assert named(ADMIN_A) == "Our engineer" and named(MEMBER_A) == "Our engineer"
-    assert named(ADMIN_B) == "General Software Engineer"
+    assert named(ADMIN_B) == "Rocky"
     client.delete("/v1/agents/persona-general", headers=ADMIN_A)
 
 

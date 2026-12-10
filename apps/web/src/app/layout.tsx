@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
-import { Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
+import { Fraunces, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import "../components/brand/majordome-motion.css";
 
 export const metadata: Metadata = {
-  title: "Majordome | AI Agent Cockpit",
-  description: "Next-Generation Autonomous AI Agent Platform",
+  title: "Majordome",
+  description: "Your engineering butler: software-engineering agents, each in its own sandbox.",
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
@@ -23,7 +24,8 @@ import { ViewportSync } from "../components/ViewportSync";
 
 // next/font downloads the font files at build time and serves them from this app, so the
 // cockpit makes no request to Google at runtime (it must work with no internet access).
-const sans = Hanken_Grotesk({ subsets: ["latin"], variable: "--font-hanken", display: "swap" });
+const sans = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+const display = Fraunces({ subsets: ["latin"], variable: "--font-fraunces", display: "swap" });
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", display: "swap" });
 
 export default function RootLayout({
@@ -35,7 +37,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${sans.variable} ${mono.variable}`}
+      className={`${sans.variable} ${display.variable} ${mono.variable}`}
     >
       <head>
         <link rel="icon" href="/favicon.ico" sizes="any" />

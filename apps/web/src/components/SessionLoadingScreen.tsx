@@ -15,45 +15,28 @@ export const SessionLoadingScreen: React.FC<SessionLoadingScreenProps> = ({
       data-testid="session-loading-screen"
       className="flex min-h-[460px] flex-1 flex-col items-center justify-center p-6 text-foreground select-none animate-in fade-in duration-300"
     >
-      {/* Central Rocket Propulsion Hub */}
-      <div className="relative mb-8 flex items-center justify-center">
-        {/* Ambient atmospheric aura */}
+      <div className="relative mb-6 flex items-center justify-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-8 rounded-full bg-gradient-to-tr from-brand/25 via-amber-500/15 to-cyan-500/10 blur-2xl animate-pulse motion-reduce:hidden"
+          className="pointer-events-none absolute -inset-6 rounded-full bg-gradient-to-tr from-brand/20 via-brass/15 to-transparent blur-2xl motion-reduce:hidden"
         />
-
-        {/* Orbit radar ring */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -inset-5 rounded-full border border-primary/20 dark:border-primary/30 animate-ping [animation-duration:3s] motion-reduce:hidden"
-        />
-
-        {/* Scaled propulsion ship reusing MajordomeLoader */}
-        <div className="relative h-20 w-20 flex items-center justify-center">
-          <MajordomeLoader size="hero" className="drop-shadow-[0_4px_16px_rgba(254,88,37,0.45)]" />
-        </div>
+        <MajordomeLoader size="hero" className="relative" />
       </div>
 
-      {/* Telemetry Status HUD */}
       <div className="flex flex-col items-center text-center max-w-sm space-y-3">
-        {/* Pill Badge */}
         <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 font-mono text-[12px] font-semibold text-primary uppercase tracking-wider shadow-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-primary animate-ping" />
           <span>Connecting</span>
         </div>
 
-        {/* Title */}
-        <h3 className="font-sans text-base font-medium tracking-tight text-foreground sm:text-lg">
-          Opening the conversation
+        <h3 className="font-display text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+          Rocky is opening the conversation
         </h3>
 
-        {/* Status text */}
         <p className="font-mono text-xs text-neutral-500 dark:text-neutral-400">
           {statusMessage}
         </p>
 
-        {/* High-tech scanning line */}
         <div
           aria-hidden="true"
           className="relative h-1 w-44 overflow-hidden rounded-full bg-surface-elevated/80 mt-2"
@@ -62,7 +45,6 @@ export const SessionLoadingScreen: React.FC<SessionLoadingScreenProps> = ({
         </div>
       </div>
 
-      {/* Ghost stream placeholder outlines (hints at conversation loading) */}
       <div
         aria-hidden="true"
         className="mt-10 w-full max-w-md space-y-3 opacity-30 pointer-events-none motion-reduce:hidden"
