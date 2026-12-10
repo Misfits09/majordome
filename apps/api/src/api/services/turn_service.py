@@ -16,6 +16,7 @@ from fnmatch import fnmatch
 from types import EllipsisType
 from typing import Any
 
+from agent_core.permissions import SLACK_READ_TOOLS, SLACK_READ_TOOLSET
 from agent_core.tool_loading import current_tool_names
 from agent_core.tools.switches import switched_on_tools
 from config_engine import Preset
@@ -261,11 +262,27 @@ _TOOLSET_PREFIXES = {"slack": "slack_"}
 
 def toolsets_listed(tools: Sequence[str] | None) -> frozenset[str]:
     """The toolsets an agent's tool list asks for: an agent given Slack tools uses them in
-    every session, not only in the sessions a Slack bot started."""
-    return frozenset(
+    every session, not only in the sessions a Slack bot started. A listed Slack tool that only
+    reads asks for ``slack_read``, the toolset a channel grant enables; any other asks for
+    ``slack``, so an agent listing reads alone never gets the outbound tools.
+    """
+    listed = [str(tool) for tool in tools or ()]
+    toolsets = {
         toolset
         for toolset, prefix in _TOOLSET_PREFIXES.items()
-        if any(str(tool).startswith(prefix) for tool in tools or ())
+        if any(tool.startswith(prefix) and tool not in SLACK_READ_TOOLS for tool in listed)
+    }
+    if any(tool in SLACK_READ_TOOLS for tool in listed):
+        toolsets.add(SLACK_READ_TOOLSET)
+    return frozenset(toolsets)
+
+
+def _slack_channels_of(agent: Any) -> frozenset[str]:
+    """The Slack channels an agent may read outside a Slack thread (its grants)."""
+    return frozenset(
+        str(channel).strip()
+        for channel in getattr(agent, "slack_channels", None) or ()
+        if str(channel).strip()
     )
 
 
@@ -423,6 +440,7 @@ class TurnService:
         """
         requester = requester_user_id or user_id
         agent = await self._resolve_agent(db_mgr, org_id, requester, agent_id)
+        grants = _slack_channels_of(agent)
         if agent_id and agent is None:
             raise AgentAccessDenied(agent_id, "")
         if agent is not None and getattr(agent, "enabled", True) is False:
@@ -472,7 +490,10 @@ class TurnService:
             model=model,
             max_turns=await step_limit_for(db_mgr, org_id, agent),
             enabled_toolsets=(enabled_toolsets or frozenset())
-            | toolsets_listed(agent.whitelisted_tools if agent else None),
+            | toolsets_listed(agent.whitelisted_tools if agent else None)
+            # A grant opens the read tools alone: sending stays behind a Slack thread or the
+            # agent's own tool list.
+            | ({SLACK_READ_TOOLSET} if grants else frozenset()),
             model_router=router,
             routing_reason=reason,
             policy=policy,
@@ -572,6 +593,8 @@ class TurnService:
             reads_agent_sessions=bool(getattr(agent, "reads_agent_sessions", False)),
             proposes_changes=bool(getattr(agent, "proposes_changes", False)),
             harness=_harness_of(agent),
+            slack_channels=_slack_channels_of(agent),
+            slack_bot_id=str(getattr(agent, "slack_bot_id", "") or ""),
         )
 
     async def stream_turn(

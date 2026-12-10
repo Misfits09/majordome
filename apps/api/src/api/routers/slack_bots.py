@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from api.auth.access import _require_admin
+from api.auth.access import _get_request_identity, _require_admin
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
 from api.services.slack_bot_setup import check_tokens, manifest
 from api.services.slack_bots import (
@@ -33,6 +33,8 @@ from specifications.interfaces.llm import LLMGatewayProtocol
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/admin/slack", tags=["Slack"])
+# What any member may read of the bots: the editor offers them as an agent's bot.
+member_router = APIRouter(prefix="/v1/slack", tags=["Slack"])
 
 
 class SlackBotResponse(BaseModel):
@@ -126,6 +128,15 @@ class BotTestResponse(BaseModel):
     handle: str
 
 
+class SlackBotChoice(BaseModel):
+    """A bot any member may pick as an agent's bot: no tokens, no policy."""
+
+    id: str
+    name: str
+    command: str
+    created_at: int
+
+
 def _get_store(request: Request) -> SlackBotStore:
     store = getattr(request.app.state, "slack_bot_store", None)
     if store is None:
@@ -189,6 +200,27 @@ async def _apply_to_running_bots(request: Request) -> None:
 def _default_model(request: Request) -> str:
     orchestrator = getattr(request.app.state, "orchestrator", None)
     return str(getattr(orchestrator, "default_model", "") or "")
+
+
+@member_router.get("/bots/available", response_model=list[SlackBotChoice])
+async def list_available_bots(request: Request) -> list[SlackBotChoice]:
+    """The organization's enabled bots, for the agent editor's Slack bot choice.
+
+    Any member may read it (a team administrator edits a team's agents, and the full list is an
+    administrator's): a bot's id and handle are not secrets, and its tokens stay where they are.
+    """
+    org_id, _, _ = _get_request_identity(request)
+    records = await _get_store(request).list(org_id)
+    return [
+        SlackBotChoice(
+            id=record.id,
+            name=record.name,
+            command=slash_command_of(record),
+            created_at=record.created_at,
+        )
+        for record in records
+        if record.enabled
+    ]
 
 
 @router.get("/bots", response_model=list[SlackBotResponse])

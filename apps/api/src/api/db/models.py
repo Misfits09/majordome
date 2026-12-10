@@ -782,6 +782,12 @@ class AgentPersonaEntityModel(Base):
     knowledge_base_ids: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
+    # The Slack channel ids the agent may read outside a Slack thread (``[]``: nothing), and
+    # the bot that carries its Slack calls there (``""``: the organization's global bot).
+    slack_channels: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=list
+    )
+    slack_bot_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     icon: Mapped[str] = mapped_column(String(50), default="bot")
     # The sandbox type (``sandbox_catalogue``) the agent runs in; the type holds the image,
     # CPU and memory, so an agent never sets resources of its own.

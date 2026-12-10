@@ -167,6 +167,7 @@ def runtime_bot(record: SlackBotRecord, tokens: SlackTokens) -> SlackBot:
         private_reaction=record.private_reaction,
         policy=dict(record.policy),
         command=slash_command_of(record),
+        created_at=record.created_at,
     )
 
 

@@ -110,6 +110,10 @@ Bots are configured in the cockpit under **Settings → Slack**, by administrato
 
 An organization can run several bots in the same Slack workspace (e.g. `@MajordomeDev`, `@MajordomeSecurity`). Each bot is an independent Slack app with its own tokens and connection. Two bots mentioned in the same thread maintain separate sessions and contexts.
 
+**The organization's global bot is its oldest enabled bot.** Slack tool calls made outside a Slack thread (from the cockpit, a mission or a trigger) run on the bot the agent names in its Slack settings, and on the global bot when the agent names none or names a bot that is not running. A Slack thread always answers on the bot that started it. Deleting or disabling the global bot passes the role to the next oldest enabled bot. No bot running: the tools answer that Slack is not connected.
+
+**Slack read grants, per agent.** For a session that did not start from a Slack message, the channels an agent may read are the ones it was granted; a channel it was not granted is refused before any Slack call. A grant is read-only: it opens the read tools and not sending, direct messages or reactions. Grant a channel where it lives, in Slack, with `/majordome grant <agent id>` (`/majordome` is the bot's own command, e.g. `/triage`). The command needs an account linked to Majordome and the right to change that agent (its owner, the team's administrators, an organization administrator), and the bot must be a member of the channel. Removing a grant is done in Majordome, on the agent's **Slack** tab, with the remove control beside the channel; the grant stays in place when the channel is deleted or the bot is removed from it, until someone removes it.
+
 ### Response modes per bot
 
 * **Thread mode:** The bot responds publicly in the Slack thread, streaming each step into its reply, then the answer, where everyone in the channel can see them.

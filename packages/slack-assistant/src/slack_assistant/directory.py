@@ -258,15 +258,31 @@ class SlackDirectoryMixin(SlackAssistantState):
         return "\n".join(lines)
 
     async def _readable_channel(self, channel: str) -> bool:
-        """Whether the agent may read ``channel`` from the conversation it is working in."""
+        """Whether the agent may read ``channel`` from the conversation it is working in.
+
+        Outside a Slack thread the agent's grants are the boundary: a channel it was not
+        granted is refused, however public it is. Inside a Slack thread the rules stay: its own
+        conversation, an allowlisted channel, or a public one.
+        """
         current = self._current_slack_context()
-        if current is not None and channel == current[0]:
+        if current is None:
+            return channel in self._granted_channels()
+        if channel == current[0]:
             return True
         if await self._outbound_channel_allowed(channel):
             return True
         info = (_data(await self.app.client.conversations_info(channel=channel))).get("channel")
         info = info if isinstance(info, dict) else {}
         return bool(info.get("is_channel")) and not info.get("is_private")
+
+    def _read_refusal(self, channel: str) -> str:
+        """Why a read of ``channel`` was refused, said in terms of the rule that refused it."""
+        if self._current_slack_context() is None:
+            return (
+                f"Blocked: {channel} is not granted to this agent. Grant it where it lives, "
+                f"with `{self.command} grant <agent id>` in that channel."
+            )
+        return f"Blocked: {channel} is private and not the conversation you are in."
 
     async def _tool_list_channel_members(self, channel: str = "") -> str:
         if not self._slack_api_ready:
@@ -276,7 +292,7 @@ class SlackDirectoryMixin(SlackAssistantState):
             return "Error: give the channel id."
         try:
             if not await self._readable_channel(target):
-                return f"Blocked: {target} is private and not the conversation you are in."
+                return self._read_refusal(target)
             members = await self._paged("conversations_members", "members", channel=target)
             names = [
                 f"- {user_id} — {await self._resolve_slack_user_name(user_id)}"
@@ -295,7 +311,7 @@ class SlackDirectoryMixin(SlackAssistantState):
             return "Error: Slack API client is not connected."
         try:
             if not await self._readable_channel(channel):
-                return f"Blocked: {channel} is private and not the conversation you are in."
+                return self._read_refusal(channel)
             data = _data(await self.app.client.chat_getPermalink(channel=channel, message_ts=ts))
         except Exception as err:
             logger.warning("slack_get_permalink failed: %s", err)

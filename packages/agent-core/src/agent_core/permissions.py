@@ -43,6 +43,9 @@ SLACK_READ_TOOLS: frozenset[str] = frozenset(
         "slack_get_permalink",
     }
 )
+# The toolset those tools carry. A channel grant enables it alone, so a granted agent reads and
+# cannot post; every other Slack tool carries the ``slack`` toolset, which a Slack thread enables.
+SLACK_READ_TOOLSET = "slack_read"
 
 # Calls that cannot change the workspace, the repository or the outside world.
 READ_TOOLS: frozenset[str] = frozenset(

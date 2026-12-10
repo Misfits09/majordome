@@ -116,6 +116,8 @@ persona carries the stored id, which can differ from the proposed one.
 | whitelisted_tools | list of string | no | List of allowed tool names |
 | skill_ids | list of string | no | Attached custom skill IDs |
 | knowledge_base_ids | list of string | no | Attached knowledge base IDs |
+| slack_channels | list of string | no | Slack channel ids this agent may read outside a Slack thread (granted with `/majordome grant <agent id>` in the channel, or removed here); they enable the read tools only, never sending |
+| slack_bot_id | string | no | The Slack bot that carries this agent's Slack calls when the session did not start from a Slack message; empty uses the organization's global bot (its oldest enabled one), and a bot that is not running also falls back to it |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | user_id | string | no | Owner user ID for personal agents |
 | team_id | string | no | Owning team for team objects |
@@ -3542,6 +3544,15 @@ Bind the currently connected Slack workspace to the administrator's organization
 ### `DELETE /v1/admin/slack/workspace`
 
 Unbind Connected Workspace
+
+**Responses:** `200`
+
+### `GET /v1/slack/bots/available`
+
+The organization's enabled bots, for the agent editor's Slack bot choice.
+
+Any member may read it (a team administrator edits a team's agents, and the full list is an
+administrator's): a bot's id and handle are not secrets, and its tokens stay where they are.
 
 **Responses:** `200`
 

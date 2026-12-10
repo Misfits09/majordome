@@ -304,6 +304,20 @@
             "title": "Skill Ids",
             "type": "array"
           },
+          "slack_bot_id": {
+            "default": "",
+            "description": "The Slack bot that carries this agent's Slack calls when the session did not start from a Slack message; empty uses the organization's global bot (its oldest enabled one), and a bot that is not running also falls back to it",
+            "title": "Slack Bot Id",
+            "type": "string"
+          },
+          "slack_channels": {
+            "description": "Slack channel ids this agent may read outside a Slack thread (granted with `/majordome grant <agent id>` in the channel, or removed here); they enable the read tools only, never sending",
+            "items": {
+              "type": "string"
+            },
+            "title": "Slack Channels",
+            "type": "array"
+          },
           "strict_binding": {
             "default": false,
             "description": "Refuse calls on any provider the agent has no binding for",
@@ -9150,6 +9164,35 @@
           "reason"
         ],
         "title": "SkippedSkillFileResponse",
+        "type": "object"
+      },
+      "SlackBotChoice": {
+        "description": "A bot any member may pick as an agent's bot: no tokens, no policy.",
+        "properties": {
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "command",
+          "created_at"
+        ],
+        "title": "SlackBotChoice",
         "type": "object"
       },
       "SlackBotCreateRequest": {
@@ -22993,6 +23036,32 @@
         "summary": "Test Custom Skill",
         "tags": [
           "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/slack/bots/available": {
+      "get": {
+        "description": "The organization's enabled bots, for the agent editor's Slack bot choice.\n\nAny member may read it (a team administrator edits a team's agents, and the full list is an\nadministrator's): a bot's id and handle are not secrets, and its tokens stay where they are.",
+        "operationId": "list_available_bots_v1_slack_bots_available_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SlackBotChoice"
+                  },
+                  "title": "Response List Available Bots V1 Slack Bots Available Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Available Bots",
+        "tags": [
+          "Slack"
         ]
       }
     },

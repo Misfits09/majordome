@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from agent_core.context import current_execution_ctx
+from agent_core.permissions import SLACK_READ_TOOLS, SLACK_READ_TOOLSET
 
 from slack_assistant.directory import MAX_MATCHES, SlackDirectoryMixin, _data, person_line
 from slack_assistant.policy import INVITED_CHANNELS
@@ -27,6 +28,12 @@ NOT_CONNECTED = (
 )
 
 
+def _toolset_of(name: str) -> str:
+    """The toolset a Slack tool carries: a read tool ``slack_read`` (what a channel grant
+    enables alone), any other ``slack`` (what a Slack thread enables)."""
+    return SLACK_READ_TOOLSET if name in SLACK_READ_TOOLS else "slack"
+
+
 class SlackToolsetMixin(SlackDirectoryMixin):
     """The Slack toolset: thread/channel reads, discovery and policy-gated outbound actions."""
 
@@ -38,13 +45,20 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if self.bot is not None and _LIVE_BOTS.get(self.bot.session_key) is self:
             del _LIVE_BOTS[self.bot.session_key]
 
+    def _granted_channels(self) -> frozenset[str]:
+        """The Slack channels the turn's agent was granted (the turn policy carries them)."""
+        ctx = current_execution_ctx.get()
+        policy = ctx.policy if ctx is not None else None
+        return frozenset(getattr(policy, "slack_channels", None) or ())
+
     def _session_owner(self) -> "SlackToolsetMixin | None":
         """The assistant whose bot owns the executing session; an assistant without a bot (a
         single embedded one, or tests) owns every session.
 
-        A session no bot started (the web cockpit, a trigger) whose agent lists Slack tools
-        uses its organization's bot, the first by id when it runs several, so the choice is the
-        same on every call and every replica.
+        A session no bot started (the web cockpit, a mission, a trigger) runs on the bot its
+        agent names, and on the organization's global bot otherwise: its oldest enabled bot, so
+        the choice is the same on every call and every replica and does not move when another
+        bot is added. A bot that names no running bot answers that Slack is not connected.
         """
         ctx = current_execution_ctx.get()
         session_id = ctx.session_id if ctx is not None else ""
@@ -60,7 +74,17 @@ class SlackToolsetMixin(SlackDirectoryMixin):
             for assistant in _LIVE_BOTS.values()
             if assistant.bot is not None and assistant.bot.org_id == ctx.tenant_org_id
         ]
-        return min(organization, key=lambda a: a.bot.id if a.bot else "", default=None)
+        named = str(getattr(ctx.policy, "slack_bot_id", "") or "")
+        if named:
+            for assistant in organization:
+                if assistant.bot is not None and assistant.bot.id == named:
+                    return assistant
+        # The oldest enabled bot; the id breaks a tie (bots made before ``created_at``).
+        return min(
+            organization,
+            key=lambda a: (a.bot.created_at if a.bot else 0, a.bot.id if a.bot else ""),
+            default=None,
+        )
 
     def _dispatching(self, handler: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
         """``handler`` run on the session's own assistant (same signature, for the schema)."""
@@ -116,7 +140,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
                 },
             ),
             self._dispatching(self._tool_read_thread),
-            toolset="slack",
+            toolset=SLACK_READ_TOOLSET,
         )
         self.tool_registry.register_dynamic_tool(
             ToolDefinition(
@@ -144,17 +168,17 @@ class SlackToolsetMixin(SlackDirectoryMixin):
                 },
             ),
             self._dispatching(self._tool_read_channel_history),
-            toolset="slack",
+            toolset=SLACK_READ_TOOLSET,
         )
 
-        # Outbound and discovery tools, all part of the same session-scoped "slack"
-        # toolset: a session that enables the toolset gets them for every turn (web
-        # included), and they are policy-gated before any Slack API call.
+        # Outbound and discovery tools. A read tool is tagged ``slack_read`` (what a channel
+        # grant enables alone), the rest ``slack``: a session that enables the toolset gets
+        # them for every turn (web included), and they are policy-gated before any Slack call.
         for name, description, schema, handler in self._slack_tool_specs():
             self.tool_registry.register_dynamic_tool(
                 ToolDefinition(name=name, description=description, parameters_json_schema=schema),
                 self._dispatching(handler),
-                toolset="slack",
+                toolset=_toolset_of(name),
             )
 
     def _slack_tool_specs(self) -> list[tuple[str, str, dict[str, Any], Any]]:
@@ -318,7 +342,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if not channel:
             return current if current else "Error: no active Slack thread context is available."
         if not await self._readable_channel(channel):
-            return f"Blocked: {channel} is private and not the conversation you are in."
+            return self._read_refusal(channel)
         return channel, thread_ts or ""
 
     async def _tool_read_thread(
@@ -451,6 +475,11 @@ class SlackToolsetMixin(SlackDirectoryMixin):
                 types=",".join(requested) or "public_channel", limit=min(max(limit, 1), 200)
             )
             channels: list[Any] = list(raw.get("channels") or [])
+            if self._current_slack_context() is None:
+                # Outside a Slack thread the grants are the boundary: listing a channel the
+                # agent may not read only invites it to try.
+                granted = self._granted_channels()
+                channels = [c for c in channels if str(c.get("id")) in granted]
             if not channels:
                 return "No conversations returned."
             lines = [f"- {c.get('id')} #{c.get('name') or c.get('user') or 'dm'}" for c in channels]

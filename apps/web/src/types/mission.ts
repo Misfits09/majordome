@@ -674,6 +674,11 @@ export interface AgentPersonaConfig {
   proposes_changes?: boolean;
   /** Run the agent's turns through an external harness (Claude Code, Codex); null: the platform's loop. */
   harness?: HarnessSpec | null;
+  /** Slack channel ids this agent may read outside a Slack thread (granted in the channel);
+   * they open the read tools only. */
+  slack_channels?: string[];
+  /** The bot that carries its Slack calls outside a Slack thread; empty: the oldest enabled bot. */
+  slack_bot_id?: string;
 }
 
 export type HarnessKind = "claude_code" | "codex";

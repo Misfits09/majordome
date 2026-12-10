@@ -1014,6 +1014,10 @@ class TurnPolicy:
     # The turn runs through an external harness (the Claude Code or Codex CLI) instead of the
     # platform's ReAct loop. ``None``: the native loop.
     harness: HarnessSpec | None = None
+    # The Slack channel ids the turn's agent may read outside a Slack thread, and the bot that
+    # carries its Slack calls there (``""``: the organization's global bot).
+    slack_channels: frozenset[str] = frozenset()
+    slack_bot_id: str = ""
 
 
 @dataclass(frozen=True)
