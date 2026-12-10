@@ -13,6 +13,7 @@ import { ModelSection } from "./sections/ModelSection";
 import { RuntimeSection } from "./sections/RuntimeSection";
 import { ToolsSection } from "./sections/ToolsSection";
 import { SandboxSection } from "./sections/SandboxSection";
+import { SlackSection } from "./sections/SlackSection";
 import { AccessSection } from "./sections/AccessSection";
 import { LimitsSection } from "./sections/LimitsSection";
 import { TestRunButton } from "./TestRunButton";
@@ -23,6 +24,7 @@ const SECTIONS = [
   { key: "runtime", label: "Runtime", Component: RuntimeSection, agentOnly: true },
   { key: "tools", label: "Tools & knowledge", Component: ToolsSection },
   { key: "sandbox", label: "Sandbox", Component: SandboxSection, agentOnly: true },
+  { key: "slack", label: "Slack", Component: SlackSection, agentOnly: true },
   { key: "access", label: "Access", Component: AccessSection, sharedAgentOnly: true },
   { key: "limits", label: "Limits", Component: LimitsSection },
 ] as const;

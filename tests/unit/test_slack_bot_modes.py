@@ -433,6 +433,8 @@ async def test_a_web_session_uses_its_organizations_bot_for_slack_tools() -> Non
 
     from agent_core.context import ExecutionContext, current_execution_ctx
 
+    from specifications.interfaces.agent import TurnPolicy
+
     tools: dict[str, Any] = {}
     registry = MagicMock()
     registry._dynamic_tools = tools
@@ -454,7 +456,12 @@ async def test_a_web_session_uses_its_organizations_bot_for_slack_tools() -> Non
 
     async def list_from(session: str, org: str) -> str:
         ctx = ExecutionContext(
-            session_id=session, event_queue=asyncio.Queue(), parent_model="m", tenant_org_id=org
+            session_id=session,
+            event_queue=asyncio.Queue(),
+            parent_model="m",
+            tenant_org_id=org,
+            # A channel grant, so the listing outside Slack shows the bot's channels.
+            policy=TurnPolicy(slack_channels=frozenset({"C1"})),
         )
         token = current_execution_ctx.set(ctx)
         try:
@@ -532,3 +539,73 @@ async def test_a_gate_in_a_dm_thread_names_its_session() -> None:
     session_id, _, _, clicker = assistant._gate_context(click)
 
     assert (session_id, clicker) == ("session-private-1", "U1")
+
+
+async def test_a_web_session_runs_on_the_bot_its_agent_names_and_on_the_oldest_otherwise() -> None:
+    import asyncio
+
+    from agent_core.context import ExecutionContext, current_execution_ctx
+
+    from specifications.interfaces.agent import TurnPolicy
+
+    tools: dict[str, Any] = {}
+    registry = MagicMock()
+    registry._dynamic_tools = tools
+    registry.register_dynamic_tool = MagicMock(
+        side_effect=lambda definition, handler, **_: tools.setdefault(definition.name, handler)
+    )
+    org = "org_pinned"
+    # Created in this order: the pinned bot is the newest, so "oldest" must not pick it.
+    oldest = make_slack(
+        _Answering(),
+        tool_registry=registry,
+        bot=_bot(id="bbbbbbbb1111", org_id=org, created_at=100),
+    )
+    newer = make_slack(
+        _Answering(),
+        tool_registry=registry,
+        bot=_bot(id="aaaaaaaa2222", org_id=org, created_at=200),
+    )
+    pinned = make_slack(
+        _Answering(),
+        tool_registry=registry,
+        bot=_bot(id="cccccccc3333", org_id=org, created_at=300),
+    )
+    for assistant in (oldest, newer, pinned):
+        assistant._slack_api_ready = True
+        assistant.app = MagicMock()
+        assistant.app.client.conversations_list = AsyncMock(
+            return_value={"channels": [{"id": "C1", "name": assistant.bot.id}]}  # type: ignore[union-attr]
+        )
+
+    async def listed_by(policy: TurnPolicy, session: str = "session_web") -> str:
+        ctx = ExecutionContext(
+            session_id=session,
+            event_queue=asyncio.Queue(),
+            parent_model="m",
+            tenant_org_id=org,
+            policy=policy,
+        )
+        token = current_execution_ctx.set(ctx)
+        try:
+            return str(await tools["slack_list_conversations"]())
+        finally:
+            current_execution_ctx.reset(token)
+
+    grants = frozenset({"C1"})
+    assert "bbbbbbbb1111" in await listed_by(TurnPolicy(slack_channels=grants)), "the oldest"
+    assert "cccccccc3333" in await listed_by(
+        TurnPolicy(slack_channels=grants, slack_bot_id="cccccccc3333")
+    ), "the agent's own bot"
+    # A Slack thread keeps the bot that started it, whatever its agent names.
+    thread = pinned.get_session_id("C9", "5.5")
+    assert "cccccccc3333" in await listed_by(
+        TurnPolicy(slack_channels=grants, slack_bot_id="bbbbbbbb1111"), session=thread
+    )
+
+    await pinned.stop_socket_mode()
+    assert "bbbbbbbb1111" in await listed_by(
+        TurnPolicy(slack_channels=grants, slack_bot_id="cccccccc3333")
+    ), "a named bot that is not running falls back to the global one"
+    await oldest.stop_socket_mode()
+    await newer.stop_socket_mode()

@@ -39,7 +39,7 @@ Besides your workspace tools, the agent has Slack's own:
 
 | Tool | What it does |
 | :--- | :--- |
-| `slack_read_thread`, `slack_read_channel_history` | Read the thread or channel it was asked in, or another thread or channel that is public or allowlisted. |
+| `slack_read_thread`, `slack_read_channel_history` | Read the thread or channel it was asked in, or another thread or channel that is granted, public or allowlisted. |
 | `slack_list_conversations`, `slack_list_channel_members` | Find channels, and who is in one. |
 | `slack_resolve_user`, `slack_get_user` | Find someone by name, handle or e-mail; see their title, timezone, status and user groups. Their e-mail is never shown. |
 | `slack_list_user_groups`, `slack_get_user_group_members` | List user groups (`@backend`, `@oncall`…) and their members, and how to mention a group (`<!subteam^ID>`). |
@@ -48,7 +48,7 @@ Besides your workspace tools, the agent has Slack's own:
 
 Reading never needs approval, even in *Plan* mode. A private channel or another person's direct messages are only readable from inside that conversation.
 
-An agent whose tool list includes Slack tools has them in every session, not only in the ones a Slack bot started: from the web cockpit or a trigger it reads, finds people and posts through your organization's Slack bot (the first by id if you run several), under the same policy. Outside a Slack thread there is no current thread, so it names the channel or thread it means. If no bot of your organization is running, the tools say Slack is not connected.
+**Reading outside Slack is per agent, and read-only.** An agent holds the Slack channels it may read from the cockpit, a mission or a trigger. A grant is made where the channel lives: in that channel, run `/<command> grant <agent id>`. The agent's id is on its page under **Settings → Agents**. The command needs your account linked to Majordome and the right to change that agent (its owner, the team's administrators, an organization administrator), and the bot must be in the channel, so invite it first. A channel that was not granted is refused before any Slack call, and listing conversations shows the granted channels only. A grant opens the read tools alone: the agent reads those channels, and it sends, messages someone or reacts only in a thread a Slack message started. Remove a grant on the agent's **Slack** tab, which also names the bot that carries the calls. The bot applies only outside Slack, where the organization's global bot is used when the agent names none; a Slack thread always answers on the bot that started it. If no bot of your organization is running, the tools say Slack is not connected.
 
 ## Ways to start
 
@@ -61,6 +61,7 @@ Your organization may connect multiple bots (e.g. `@MajordomeDev`, `@MajordomeOp
 | `/<command> new <task>` | Posts "you asked *the bot*: …" (by its name) and works in a new thread. Each bot has its own command, named after it (`/triage` for `@triage`); `help` lists them. |
 | `/<command> status` | Lists your recent Slack threads and which are running (only you see it). |
 | `/<command> stop` | Stops what you have running with that bot in this channel. |
+| `/<command> grant <agent id>` | Lets that agent read this channel from the cockpit, a mission or a trigger (read-only; only you see the reply). |
 | `stop` in a thread | Stops your turn in that thread (also `@<bot> stop`, `arrête`, `annule`, `cancel`). |
 | **Ask Majordome** in a message's ⋮ menu | Works on that message, in its thread. |
 | Open the app's **Home** tab | Who you are linked as, your recent threads and these tips. |

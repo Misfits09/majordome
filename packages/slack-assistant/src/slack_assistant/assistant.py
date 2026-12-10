@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from agent_core.permissions import SLACK_READ_TOOLSET
 from agent_core.tools.registry import ToolRegistry
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp, AsyncAssistant
@@ -190,6 +191,7 @@ class SlackAssistant(
         member_name_fn: Callable[[str, str], Awaitable[str]] | None = None,
         resolve_agent_fn: Callable[[str, str, str], Awaitable[str | None]] | None = None,
         begin_pairing_fn: Callable[[str, str], Awaitable[str | None]] | None = None,
+        grant_slack_channel_fn: Callable[[str, str, str, str], Awaitable[str]] | None = None,
         resolve_slack_policy_fn: Callable[[str], Awaitable[SlackOrgPolicy]] | None = None,
         audit_fn: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         read_file_bytes_fn: Callable[[str, str], Awaitable[bytes]] | None = None,
@@ -242,7 +244,12 @@ class SlackAssistant(
         self._hold_message_fn = hold_message_fn
         self._bind_tenant_fn = bind_tenant_fn
         self._resolve_workspace_org_fn = resolve_workspace_org_fn
-        self._begin_pairing_fn = begin_pairing_fn
+        # Both are the API layer's, which owns their rules: pairing starts a link; a grant opens
+        # a channel to an agent (who may change it, the stored grant and its audit entry).
+        self._begin_pairing_fn, self._grant_slack_channel_fn = (
+            begin_pairing_fn,
+            grant_slack_channel_fn,
+        )
         # Who may answer each pending question/approval: (session id, requesting Slack user).
         self._gate_owners: dict[str, tuple[str, str | None]] = {}
         self._background: set[asyncio.Task[Any]] = set()
@@ -1406,7 +1413,7 @@ class SlackAssistant(
         return TurnOverlay(
             stable_suffix=stable,
             dynamic=dynamic,
-            enabled_toolsets=frozenset({"slack"}),
+            enabled_toolsets=frozenset({"slack", SLACK_READ_TOOLSET}),
             attachments=attachments,
             default_agent_id=self._agent_for(org_policy, profile),
             tool_scope=lambda base: self._slack_whitelisted_tools(
@@ -1553,8 +1560,9 @@ def _new_session_record(
             "slack_private": admitted.private,
             # A placeholder: the AI titler names the session after the first answer.
             "title_source": "auto",
-            # Slack tools stay available for every later turn of this session.
-            "toolsets": ["slack"],
+            # Slack tools stay available for every later turn of this session: the reads
+            # (``slack_read``) and the outbound tools (``slack``).
+            "toolsets": ["slack", SLACK_READ_TOOLSET],
         },
     )
 

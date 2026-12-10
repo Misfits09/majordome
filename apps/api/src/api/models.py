@@ -66,6 +66,22 @@ class AgentPersonaModel(BaseModel):
     knowledge_base_ids: list[str] = Field(
         default_factory=list, description="Attached knowledge base IDs"
     )
+    slack_channels: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Slack channel ids this agent may read outside a Slack thread (granted with "
+            "`/majordome grant <agent id>` in the channel, or removed here); they enable the read "
+            "tools only, never sending"
+        ),
+    )
+    slack_bot_id: str = Field(
+        default="",
+        description=(
+            "The Slack bot that carries this agent's Slack calls when the session did not start "
+            "from a Slack message; empty uses the organization's global bot (its oldest enabled "
+            "one), and a bot that is not running also falls back to it"
+        ),
+    )
     scope: str = Field(default="org", description="Owner: 'org', 'team' or 'user'")
     user_id: str | None = Field(default=None, description="Owner user ID for personal agents")
     team_id: str | None = Field(default=None, description="Owning team for team objects")

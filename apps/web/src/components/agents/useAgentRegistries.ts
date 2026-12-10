@@ -15,6 +15,14 @@ export interface CatalogTool {
   core: boolean;
 }
 
+/** A bot a member may pick as an agent's Slack bot (no tokens: the editor needs a choice). */
+export interface SlackBotChoice {
+  id: string;
+  name: string;
+  command: string;
+  created_at: number;
+}
+
 export interface SandboxType {
   id: string;
   name: string;
@@ -29,6 +37,8 @@ export interface AgentRegistries {
   skills: CustomSkillConfig[];
   knowledgeBases: KnowledgeBaseConfig[];
   sandboxes: SandboxType[];
+  /** The organization's enabled bots, oldest first (the first is its global bot). */
+  slackBots: SlackBotChoice[];
   orgMaxTurns: number | null;
   /** Credentials this person may bind: the organization's and shared ones (admins), or their own. */
   credentials: Credential[];
@@ -40,6 +50,7 @@ const EMPTY: AgentRegistries = {
   skills: [],
   knowledgeBases: [],
   sandboxes: [],
+  slackBots: [],
   orgMaxTurns: null,
   credentials: [],
 };
@@ -59,13 +70,14 @@ export function useAgentRegistries(isAdmin: boolean): AgentRegistries {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [mcp, skills, kbs, tools, limits, sandboxes, mine, org] = await Promise.all([
+      const [mcp, skills, kbs, tools, limits, sandboxes, slackBots, mine, org] = await Promise.all([
         json<McpServerConfig[]>("/v1/mcp/servers", []),
         json<CustomSkillConfig[]>("/v1/skills", []),
         json<KnowledgeBaseConfig[]>("/v1/knowledge/bases", []),
         json<{ tools?: CatalogTool[] }>("/v1/tools", {}),
         json<{ max_turns?: number }>("/v1/agents/limits", {}),
         json<{ sandboxes?: SandboxType[] }>("/v1/sandboxes", {}),
+        json<SlackBotChoice[]>("/v1/slack/bots/available", []),
         json<Credential[]>("/v1/user/credentials", []),
         isAdmin
           ? json<{ credentials?: Credential[]; shared_by_members?: Credential[] }>("/v1/admin/credentials", {})
@@ -79,6 +91,7 @@ export function useAgentRegistries(isAdmin: boolean): AgentRegistries {
         tools: tools.tools ?? [],
         orgMaxTurns: typeof limits.max_turns === "number" ? limits.max_turns : null,
         sandboxes: sandboxes.sandboxes ?? [],
+        slackBots: Array.isArray(slackBots) ? slackBots : [],
         credentials: [...(org.credentials ?? []), ...(org.shared_by_members ?? []), ...(Array.isArray(mine) ? mine : [])],
       });
     })();

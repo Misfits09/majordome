@@ -12,7 +12,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -194,7 +194,7 @@ async def test_a_slack_thread_is_a_persisted_cockpit_visible_session() -> None:
     record = await stack.store.get_session(SESSION_ID)
     assert record is not None
     assert record.source == SessionSource.SLACK
-    assert record.metadata["toolsets"] == ["slack"]
+    assert record.metadata["toolsets"] == ["slack", "slack_read"]
     # A shared channel thread belongs to the workspace, never to the member who spoke first,
     # so no member's credentials are used in it.
     assert record.tenant_user_id == "slack_global"
@@ -545,3 +545,66 @@ async def test_stopping_withdraws_the_queued_messages_and_closes_the_waits() -> 
     assert await QueuedMessageStore(None).pending(org, SESSION_ID) == []
     assert await waits.list_active_waits(SESSION_ID, org) == []
     assert "Stopped by <@U1>" in stack.posted()
+
+
+SUPPORT = "C_SUPPORT"
+
+
+def grant_ready(linked_as: str | None = "bob") -> tuple[Stack, AsyncMock]:
+    """A stack whose assistant can run the grant command: a linked (or unlinked) runner, a
+    channel the bot was invited to, and the platform's own grant callback."""
+    from test_slack_settings_wiring import _callbacks
+
+    stack = Stack(ScriptedModel())
+    assistant = stack.assistant
+    assistant._slack_api_ready = True
+    assistant.bot_user_id = "UBOT"
+    client = MagicMock()
+    client.conversations_info = AsyncMock(
+        return_value={"channel": {"id": SUPPORT, "is_channel": True, "is_member": True}}
+    )
+    assistant.app = MagicMock()
+    assistant.app.client = client
+    assistant.resolve_user_fn = AsyncMock(
+        return_value=(linked_as, "default_org") if linked_as else None
+    )
+    assistant._grant_slack_channel_fn = AsyncMock(side_effect=_callbacks().grant_slack_channel)
+    return stack, AsyncMock()
+
+
+async def grant(
+    stack: Stack, respond: AsyncMock, text: str = "grant agent-mine", channel: str = SUPPORT
+) -> str:
+    await stack.assistant._majordome_command(
+        {"text": text, "channel_id": channel, "user_id": "U1", "team_id": "T1"}, respond
+    )
+    return str(respond.await_args.kwargs["text"])
+
+
+@pytest.mark.asyncio
+async def test_the_owner_grants_a_channel_to_their_agent_and_a_second_grant_changes_nothing() -> (
+    None
+):
+    from api.models import AgentPersonaModel
+    from api.services.personas import _memory, save_persona
+
+    mine = AgentPersonaModel(
+        id="agent-mine",
+        name="Helper",
+        role_title="x",
+        system_prompt="HELPER",
+        scope="user",
+        user_id="bob",
+    )
+    await save_persona(None, "default_org", "bob", False, mine)
+    stack, respond = grant_ready("bob")
+
+    answer = await grant(stack, respond)
+
+    assert SUPPORT in answer and "Helper" in answer, "the reply names both"
+    assert _memory["default_org"]["agent-mine"].slack_channels == [SUPPORT]
+    assert respond.await_args.kwargs["response_type"] == "ephemeral"
+
+    repeated = await grant(stack, respond)
+    assert "already granted" in repeated
+    assert _memory["default_org"]["agent-mine"].slack_channels == [SUPPORT], "one copy"

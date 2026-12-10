@@ -19,6 +19,7 @@ from agent_core.tools.registry import ToolRegistry
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.config import SlackAssistantSettings
 
+from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.llm import (
     LLMGatewayProtocol,
     ModelRequest,
@@ -98,6 +99,9 @@ def _ctx(**overrides: Any) -> ExecutionContext:
     }
     base.update(overrides)
     return ExecutionContext(**base)
+
+
+GRANTS = TurnPolicy(slack_channels=frozenset({"C_GRANTED"}))
 
 
 def test_toolset_tools_are_invisible_until_enabled() -> None:
@@ -290,3 +294,104 @@ async def test_a_mission_reports_to_an_invited_channel_under_a_star() -> None:
     assert await assistant._mission_channel_allowed(frozenset({"*"}), "C_OTHER") is False
     assert await assistant._mission_channel_allowed(frozenset({"C1"}), "C_IN") is False
     assert await assistant._mission_channel_allowed(frozenset(), "C_ANY") is True
+
+
+GRANTED = {"C_GRANTED": {"id": "C_GRANTED", "is_channel": True, "is_member": True}}
+PUBLIC = {"C_PUBLIC": {"id": "C_PUBLIC", "is_channel": True, "is_member": True}}
+PRIVATE = {"G_PRIVATE": {"id": "G_PRIVATE", "is_group": True, "is_member": True}}
+
+
+@pytest.mark.asyncio
+async def test_a_granted_channel_is_readable_from_a_session_a_slack_message_did_not_start() -> None:
+    assistant = _assistant()
+    asked = _invited_to(assistant, {**GRANTED, **PUBLIC, **PRIVATE})
+    token = current_execution_ctx.set(_ctx(policy=GRANTS))
+    try:
+        assert await assistant._readable_channel("C_GRANTED") is True
+        assert await assistant._readable_channel("C_PUBLIC") is False, "not granted"
+        assert await assistant._readable_channel("G_PRIVATE") is False
+        assert asked == [], "a channel outside the grants is refused before any Slack call"
+    finally:
+        current_execution_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_read_outside_slack_says_how_to_grant_the_channel() -> None:
+    assistant = _assistant()
+    asked = _invited_to(assistant, PUBLIC)
+    token = current_execution_ctx.set(_ctx(policy=GRANTS))
+    try:
+        refused = await assistant._tool_read_channel_history(channel="C_PUBLIC")
+        assert refused.startswith("Blocked:") and "/majordome grant" in refused
+        members = await assistant._tool_list_channel_members("C_PUBLIC")
+        assert members.startswith("Blocked:")
+        assert asked == []
+    finally:
+        current_execution_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_slack_thread_keeps_its_own_read_rules() -> None:
+    assistant = _assistant()
+    asked = _invited_to(assistant, {**PUBLIC, **PRIVATE})
+    token = current_execution_ctx.set(_ctx(policy=GRANTS))
+    try:
+        assistant._session_meta["s1"] = ("C_CALLER", "1.1")
+        assert await assistant._readable_channel("C_CALLER") is True, "its own conversation"
+        assert await assistant._readable_channel("C_PUBLIC") is True
+        assert await assistant._readable_channel("G_PRIVATE") is False
+        assistant._session_policy["s1"] = ("none", {"G_PRIVATE"})
+        assert await assistant._readable_channel("G_PRIVATE") is True, "allowlisted"
+        assert asked == ["C_PUBLIC", "G_PRIVATE"], "asked of Slack when the policy is silent"
+    finally:
+        current_execution_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_channel_listing_outside_slack_shows_the_grants_only() -> None:
+    assistant = _assistant()
+    _invited_to(assistant, GRANTED)
+    listed = [{"id": "C_GRANTED", "name": "support"}, {"id": "C_PUBLIC", "name": "general"}]
+
+    async def conversations_list(**_: Any) -> dict[str, Any]:
+        return {"channels": listed}
+
+    assistant.app.client.conversations_list = conversations_list
+    token = current_execution_ctx.set(_ctx(policy=GRANTS))
+    try:
+        assert "C_GRANTED" in await assistant._tool_list_conversations()
+        assert "C_PUBLIC" not in await assistant._tool_list_conversations()
+        # Inside a Slack thread the listing is what the bot sees.
+        assistant._session_meta["s1"] = ("C_CALLER", "1.1")
+        assert "C_PUBLIC" in await assistant._tool_list_conversations()
+    finally:
+        current_execution_ctx.reset(token)
+
+
+def test_a_grant_offers_the_read_tools_and_never_the_outbound_ones() -> None:
+    registry = ToolRegistry()
+    _assistant_with(registry)
+
+    def visible() -> set[str]:
+        return {d.name for d in registry.get_tool_definitions()}
+
+    token = current_execution_ctx.set(_ctx(enabled_toolsets=frozenset({"slack_read"})))
+    try:
+        granted = visible()
+        assert {
+            "slack_read_thread",
+            "slack_read_channel_history",
+            "slack_list_conversations",
+            "slack_resolve_user",
+        } <= granted
+        assert not {"slack_send_message", "slack_send_dm", "slack_add_reaction"} & granted
+    finally:
+        current_execution_ctx.reset(token)
+
+
+def _assistant_with(registry: ToolRegistry) -> SlackAssistant:
+    return SlackAssistant(
+        orchestrator=MagicMock(),
+        settings=SlackAssistantSettings(),
+        tool_registry=registry,
+    )

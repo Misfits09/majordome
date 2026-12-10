@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from agent_core.permissions import permission_class
+from agent_core.permissions import SLACK_READ_TOOLSET, permission_class
 from agent_core.tool_loading import ALWAYS_LOADED, MCP_PREFIX, deferred_names, sent_count
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -22,6 +22,8 @@ from specifications.interfaces.agent import ACTIVE_TOOLS_WARNING, CORE_TOOLS
 from specifications.interfaces.llm import ToolDefinition
 
 router = APIRouter(prefix="/v1", tags=["Tools"])
+# Toolsets shown under one group in the editor's catalog.
+_GROUPED_TOOLSETS = {"slack": "Slack", SLACK_READ_TOOLSET: "Slack"}
 
 
 class ToolCatalogEntry(BaseModel):
@@ -47,7 +49,8 @@ class ToolCatalogResponse(BaseModel):
 
 def _category(name: str, domain: str | None, toolset: str | None) -> str:
     if toolset:
-        return toolset.capitalize()
+        # ``slack`` and ``slack_read`` are one group in the agent editor: an agent's Slack tools.
+        return _GROUPED_TOOLSETS.get(toolset, toolset.capitalize())
     if domain:
         return domain
     if name.startswith(MCP_PREFIX):

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `slack`: Slack read grants per agent, granted by `/majordome grant`; read-only outside Slack [#SVC-22463]
 - `orchestrator`:
 - `sandboxes`:
 - `api`:

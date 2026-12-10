@@ -23,13 +23,20 @@ from slack_assistant.state import ClassifyFn
 
 from api.bootstrap.core import CoreServices
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.services.agent_access import principal_for
 from api.services.audit import AuditService
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
 from api.services.default_agent import resolve_default_agent
 from api.services.memberships import member_display_name
-from api.services.personas import list_personas
+from api.services.personas import (
+    PersonaError,
+    _check_may_write,
+    find_agent,
+    list_personas,
+    save_persona,
+)
 from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
 from api.services.quota import SlackWorkspaceQuotaService
 from api.services.settings import resolve_settings
@@ -257,6 +264,7 @@ def _build_assistant(
         member_name_fn=callbacks.member_name,
         resolve_agent_fn=callbacks.resolve_agent,
         begin_pairing_fn=callbacks.begin_pairing,
+        grant_slack_channel_fn=callbacks.grant_slack_channel,
         # Unauthenticated Slack is bounded before any turn starts and ingests files
         # through the same attachment pipeline as the web cockpit.
         quota_gate=SlackWorkspaceQuotaService(
@@ -382,6 +390,53 @@ class _SlackCallbacks:
         if not self._core.db_manager:
             return None
         return await self.pairing_codes.begin(slack_user_id, team_id)
+
+    async def grant_slack_channel(
+        self, org_id: str, member_id: str, channel_id: str, agent_id: str
+    ) -> str:
+        """Grant a Slack channel to an agent, on behalf of the person who ran the command:
+        the rules are the ones the agent editor already enforces, and the grant is read-only."""
+        db_mgr = self._core.db_manager
+        principal = await principal_for(db_mgr, org_id, member_id)
+        agent = await find_agent(db_mgr, org_id, principal.viewer, agent_id)
+        if agent is None:
+            return (
+                f"I found no agent `{agent_id}` in this organization. Its id is on the agent's "
+                "page in Settings > Agents, under the agent's name."
+            )
+        try:
+            _check_may_write(agent, principal.viewer)
+        except PersonaError as err:
+            return f"You may not change {agent.name}: {err.detail}"
+        granted = list(agent.slack_channels or [])
+        if channel_id in granted:
+            return f"<#{channel_id}> is already granted to {agent.name}."
+        try:
+            await save_persona(
+                db_mgr,
+                org_id,
+                member_id,
+                principal.viewer.is_org_admin,
+                agent.model_copy(update={"slack_channels": [*granted, channel_id]}),
+                viewer=principal.viewer,
+            )
+        except PersonaError as err:
+            return f"I could not grant <#{channel_id}> to {agent.name}: {err.detail}"
+        await AuditService(db_mgr).record(
+            "settings_change",
+            org_id=org_id,
+            actor_user_id=member_id,
+            result_summary=f"granted Slack channel {channel_id} to agent {agent.name}",
+            metadata={
+                "action": "slack_grant",
+                "agent_id": agent.id,
+                "slack_channel": channel_id,
+            },
+        )
+        return (
+            f"Granted <#{channel_id}> to {agent.name}: it reads that channel from the cockpit, a "
+            "mission or a trigger, and cannot post in it."
+        )
 
     async def workspace_over_limit(self, org_id: str, team_id: str) -> bool:
         """Whether a block spend limit on this Slack workspace has no room left."""

@@ -172,6 +172,8 @@ class SlackBot:
     # Overrides of the organization's Slack policy (the ``slack`` settings), key by key.
     policy: Mapping[str, Any] = field(default_factory=dict)
     command: str = DEFAULT_COMMAND
+    # When the bot was created: the organization's global bot is its oldest enabled one.
+    created_at: int = 0
 
     @property
     def session_key(self) -> str:

@@ -32,6 +32,7 @@ def help_text(command: str) -> str:
         f"• `{command} new <task>`: start a new thread working on a task\n"
         f"• `{command} status`: your recent and running threads\n"
         f"• `{command} stop`: stop what you have running in this channel\n"
+        f"• `{command} grant <agent id>`: let that agent read this channel (read-only)\n"
         f"• `{command} pair`: link your Slack account to Majordome\n"
         "• Mention me, or message me directly, to talk in a thread. *Ask Majordome* in a message's "
         "⋮ menu works on that message."
@@ -105,6 +106,10 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             await respond(text=await self._stop_text(body), response_type="ephemeral")
         elif verb == "pair":
             await respond(text=await self._pair_text(body), response_type="ephemeral")
+        elif verb == "grant":
+            await respond(
+                text=await self._grant_text(body, rest.strip()), response_type="ephemeral"
+            )
         else:
             await respond(text=help_text(self.command), response_type="ephemeral")
 
@@ -229,6 +234,40 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             "Open *Settings → Slack & Chat Ops* in Majordome while signed in and enter the "
             f"code `{code}` (valid for 10 minutes, single use)."
         )
+
+    async def _grant_text(self, body: dict[str, Any], agent_id: str) -> str:
+        """Grant the channel the command runs in to an agent: what the agent may read outside a
+        Slack thread, and that it may read only. The API layer holds the authority rules."""
+        channel_id = str(body.get("channel_id", ""))
+        if channel_type_of(channel_id) != "channel":
+            return (
+                "A grant is made in a channel: run this command in the channel the agent should "
+                "read, not in a direct message."
+            )
+        if not agent_id:
+            return (
+                f"Tell me which agent: `{self.command} grant <agent id>`.\n"
+                "The id is on the agent's page in Settings > Agents (it looks like "
+                "`agent-abc123`)."
+            )
+        if not await self._bot_is_member(channel_id):
+            return (
+                f"I am not in <#{channel_id}>: invite me first (`/invite @{self.bot_name}`), "
+                "then run this command again."
+            )
+        if self.resolve_user_fn is None or self._grant_slack_channel_fn is None:
+            return "Grants are not enabled for this workspace."
+        team_id = str(body.get("team_id", "")) or self.team_id or ""
+        org_id = await self._workspace_org(team_id)
+        self._bind_tenant(org_id)
+        resolved = await self.resolve_user_fn(str(body.get("user_id", "")), None, org_id)
+        if not resolved:
+            return (
+                "Link your Majordome account first: "
+                f"`{self.command} pair`, then run this command again."
+            )
+        member_id, member_org = str(resolved[0]), str(resolved[1])
+        return await self._grant_slack_channel_fn(member_org, member_id, channel_id, agent_id)
 
     # -- message shortcut --------------------------------------------------------------------
 
