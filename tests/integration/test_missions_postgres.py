@@ -127,3 +127,30 @@ async def test_replicas_racing_for_a_due_delayed_run_start_it_once(
     assert [r.id for r in mine] == [due.id]
     assert mine[0].event == event and mine[0].fallback_owner == user
     assert [r.id for r in await store.of_mission(org, mission.id)] == [later.id]
+
+
+async def test_channels_bound_at_once_and_a_save_meanwhile_keep_every_binding(
+    managers: tuple[DatabaseSessionManager, DatabaseSessionManager],
+) -> None:
+    from specifications.interfaces.automation import SlackBinding
+
+    app_db, admin_db = managers
+    org, user = await _tenant(admin_db)
+    store = MissionStore(app_db)
+    mission = await store.create(_mission(org, user), {})
+    channels = [f"C{index}" for index in range(6)]
+
+    async def bind(channel: str) -> None:
+        # Each binding is its own replica's request: separate store, separate connection.
+        await MissionStore(app_db).change_bindings(
+            org, mission.id, lambda now: (*now, SlackBinding(channel=channel, bot_id="bot1"))
+        )
+
+    await asyncio.gather(
+        *(bind(c) for c in channels), store.save(replace(mission, name="Renamed"), {})
+    )
+
+    stored = await store.get(org, mission.id)
+    assert stored is not None and stored.name == "Renamed"
+    assert sorted(b.channel for b in stored.slack_bindings) == channels
+    assert await MissionStore(app_db).change_bindings("org_other", mission.id, lambda n: ()) is None

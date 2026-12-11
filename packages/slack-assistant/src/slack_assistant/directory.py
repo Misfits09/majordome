@@ -1,9 +1,7 @@
 """Slack directory tools: user groups (teams), people, channel members and permalinks.
 
 Reads only. People are described without their e-mail address, which may be used to find
-someone but is never disclosed. Reading a conversation other than the one the agent was asked
-in is limited to public channels and the organization's allowlisted channels: a private channel
-or another person's DM the bot happens to be in is never readable from elsewhere.
+someone but is never disclosed. Which conversations may be read is ``access``'s rule.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from slack_assistant.state import SlackAssistantState
+from slack_assistant.access import SlackReadAccessMixin
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +41,7 @@ def person_line(member: dict[str, Any]) -> str:
     return f"{member.get('id')} — {name}" + (f" ({suffix})" if suffix else "")
 
 
-class SlackDirectoryMixin(SlackAssistantState):
+class SlackDirectoryMixin(SlackReadAccessMixin):
     """User groups, people, channel members and permalinks for the agent's Slack toolset."""
 
     def _slack_directory_specs(self) -> list[ToolSpec]:
@@ -117,9 +115,9 @@ class SlackDirectoryMixin(SlackAssistantState):
             ),
         ]
 
-    async def _paged(self, method: str, key: str, **params: Any) -> list[Any]:
+    async def _paged(self, method: str, key: str, client: Any = None, **params: Any) -> list[Any]:
         """Every item of a cursor-paginated Slack listing, up to ``MAX_ITEMS``."""
-        call = getattr(self.app.client, method)
+        call = getattr(client or self.app.client, method)
         items: list[Any] = []
         cursor = ""
         while len(items) < MAX_ITEMS:
@@ -257,17 +255,6 @@ class SlackDirectoryMixin(SlackAssistantState):
             lines.append("User groups: " + ", ".join(groups))
         return "\n".join(lines)
 
-    async def _readable_channel(self, channel: str) -> bool:
-        """Whether the agent may read ``channel`` from the conversation it is working in."""
-        current = self._current_slack_context()
-        if current is not None and channel == current[0]:
-            return True
-        if await self._outbound_channel_allowed(channel):
-            return True
-        info = (_data(await self.app.client.conversations_info(channel=channel))).get("channel")
-        info = info if isinstance(info, dict) else {}
-        return bool(info.get("is_channel")) and not info.get("is_private")
-
     async def _tool_list_channel_members(self, channel: str = "") -> str:
         if not self._slack_api_ready:
             return "Error: Slack API client is not connected."
@@ -276,8 +263,10 @@ class SlackDirectoryMixin(SlackAssistantState):
             return "Error: give the channel id."
         try:
             if not await self._readable_channel(target):
-                return f"Blocked: {target} is private and not the conversation you are in."
-            members = await self._paged("conversations_members", "members", channel=target)
+                return self._read_refusal(target)
+            members = await self._paged(
+                "conversations_members", "members", await self._read_client(), channel=target
+            )
             names = [
                 f"- {user_id} — {await self._resolve_slack_user_name(user_id)}"
                 for user_id in members[:MAX_MEMBERS_LISTED]
@@ -295,8 +284,9 @@ class SlackDirectoryMixin(SlackAssistantState):
             return "Error: Slack API client is not connected."
         try:
             if not await self._readable_channel(channel):
-                return f"Blocked: {channel} is private and not the conversation you are in."
-            data = _data(await self.app.client.chat_getPermalink(channel=channel, message_ts=ts))
+                return self._read_refusal(channel)
+            client = await self._read_client()
+            data = _data(await client.chat_getPermalink(channel=channel, message_ts=ts))
         except Exception as err:
             logger.warning("slack_get_permalink failed: %s", err)
             return f"Error: unable to get the link ({err})."

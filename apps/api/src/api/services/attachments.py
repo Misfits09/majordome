@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
+from sandbox_driver.blobs import write_bytes
 from sqlalchemy import select
 
 from api.db.models import AttachmentModel
@@ -243,6 +244,15 @@ class AttachmentService:
         and Slack files share one validation/dedupe/mirroring path. ``user_id``
         is accepted for signature parity with the web caller; the table is org/session scoped.
         """
+        record = await self.store_content(
+            session_id=session_id, org_id=org_id, name=name, mime=mime, content=content
+        )
+        return await self.build_ref(record)
+
+    async def store_content(
+        self, *, session_id: str, org_id: str, name: str, mime: str, content: bytes
+    ) -> AttachmentRecord:
+        """``store_bytes``, keeping the record (its id reads the bytes back later)."""
         from io import BytesIO
 
         from starlette.datastructures import Headers
@@ -252,8 +262,7 @@ class AttachmentService:
             filename=name,
             headers=Headers({"content-type": mime}),
         )
-        record = await self.store(session_id=session_id, org_id=org_id, file=upload, name=name)
-        return await self.build_ref(record)
+        return await self.store(session_id=session_id, org_id=org_id, file=upload, name=name)
 
     async def _write_blob(self, path: Path, data: bytes) -> None:
         """Write bytes to the content-addressed host store without blocking the loop."""
@@ -292,22 +301,15 @@ class AttachmentService:
         """Best-effort copy into the sandbox workspace for Tier-2 tools.
 
         The driver protocol exposes only a text ``write_file``, so text-like files are
-        mirrored there. Binary files (images, PDFs) still reach the model through the
-        attachment ref and are logged rather than silently skipped when the workspace
-        mirror is unavailable; a future ``write_bytes`` driver method removes the gap.
+        mirrored there and binary files (images, PDFs) travel as base64 over ``exec``
+        (``sandbox_driver.blobs.write_bytes``). A sandbox that is not running is not started
+        for it: the agent's tools start one, and ``slack_read_file`` starts it first.
         """
         if self._driver is None:
             return
         if not _is_text(mime, name):
-            write_bytes = getattr(self._driver, "write_bytes", None)
-            if write_bytes is None:
-                logger.info(
-                    "Workspace mirror skipped for binary attachment %s: driver has no write_bytes",
-                    workspace_path,
-                )
-                return
             try:
-                await write_bytes(session_id, workspace_path, data)
+                await write_bytes(self._driver, session_id, workspace_path, data)
             except Exception:
                 logger.exception(
                     "Failed to mirror binary attachment to workspace: %s", workspace_path

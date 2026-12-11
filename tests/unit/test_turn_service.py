@@ -145,3 +145,23 @@ async def test_an_agent_given_slack_tools_gets_the_slack_toolset_in_any_session(
     assert web.enabled_toolsets == frozenset({"slack"})
     assert plain.enabled_toolsets == frozenset()
     assert toolsets_listed(None) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_listing_a_read_tool_gets_the_read_toolset_alone() -> None:
+    from api.services.turn_service import toolsets_listed
+
+    class _ListingARead(_Agent):
+        whitelisted_tools: ClassVar[list[str]] = ["file_read", "slack_read_thread"]
+
+    async def listing(db: Any, org: str, user: str, agent_id: str | None) -> _Agent:
+        return _ListingARead()
+
+    listed = await TurnService(resolve_agent=listing, resolve_routing=_resolve_routing).plan_turn(
+        db_mgr=None, org_id="org", user_id="user", agent_id="x"
+    )
+    assert listed.enabled_toolsets == frozenset({"slack_read"}), "reading never enables sending"
+    assert toolsets_listed(["slack_send_message"]) == frozenset({"slack"})
+    assert toolsets_listed(["slack_read_thread", "slack_send_dm"]) == frozenset(
+        {"slack", "slack_read"}
+    )

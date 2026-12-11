@@ -16,6 +16,7 @@ from fnmatch import fnmatch
 from types import EllipsisType
 from typing import Any
 
+from agent_core.permissions import SLACK_READ_TOOLS, SLACK_READ_TOOLSET
 from agent_core.tool_loading import current_tool_names
 from agent_core.tools.switches import switched_on_tools
 from config_engine import Preset
@@ -261,12 +262,19 @@ _TOOLSET_PREFIXES = {"slack": "slack_"}
 
 def toolsets_listed(tools: Sequence[str] | None) -> frozenset[str]:
     """The toolsets an agent's tool list asks for: an agent given Slack tools uses them in
-    every session, not only in the sessions a Slack bot started."""
-    return frozenset(
+    every session, not only in the sessions a Slack bot started. A listed Slack tool that only
+    reads asks for ``slack_read``, the toolset a channel grant enables; any other asks for
+    ``slack``, so an agent listing reads alone never gets the outbound tools.
+    """
+    listed = [str(tool) for tool in tools or ()]
+    toolsets = {
         toolset
         for toolset, prefix in _TOOLSET_PREFIXES.items()
-        if any(str(tool).startswith(prefix) for tool in tools or ())
-    )
+        if any(tool.startswith(prefix) and tool not in SLACK_READ_TOOLS for tool in listed)
+    }
+    if any(tool in SLACK_READ_TOOLS for tool in listed):
+        toolsets.add(SLACK_READ_TOOLSET)
+    return frozenset(toolsets)
 
 
 def _context_ratios(models: Mapping[str, Any]) -> dict[str, float]:

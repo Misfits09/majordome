@@ -20,6 +20,7 @@ from api.services.slack_bots import (
     SlackTokens,
     slash_command_of,
 )
+from api.services.slack_connection import USER_SCOPES
 
 logger = logging.getLogger(__name__)
 
@@ -122,8 +123,8 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
             "slash_commands": [
                 {
                     "command": slash_command_of(record),
-                    "description": "Start, list or stop work, or link your account",
-                    "usage_hint": "new <task> | status | stop | pair",
+                    "description": "Start, list or stop work, bind a mission, or connect",
+                    "usage_hint": "new <task> | status | stop | bind <mission> | connect",
                     "should_escape": False,
                 },
             ],
@@ -136,7 +137,7 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
                 }
             ],
         },
-        "oauth_config": {"scopes": {"bot": list(_BASE_SCOPES)}},
+        "oauth_config": {"scopes": {"bot": list(_BASE_SCOPES), "user": list(USER_SCOPES)}},
         "settings": {
             "event_subscriptions": {"bot_events": sorted(events)},
             "interactivity": {"is_enabled": True},
@@ -146,6 +147,8 @@ def manifest(record: SlackBotRecord, web_url: str = "") -> dict[str, Any]:
         },
     }
     if web_url:
+        # Where members' "Connect Slack" comes back to (``slack_connection``).
+        body["oauth_config"]["redirect_urls"] = [f"{web_url.rstrip('/')}/v1/slack/connect/callback"]
         body["display_information"]["long_description"] = (
             f"{description}. Sessions open in Majordome at {web_url}. Mention the bot in a "
             "channel, or message it directly, to start work in a thread."

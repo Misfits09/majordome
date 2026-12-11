@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,6 +20,7 @@ from agent_core.tools.registry import ToolRegistry
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.config import SlackAssistantSettings
 
+from specifications.interfaces.agent import SlackAccess, TurnPolicy
 from specifications.interfaces.llm import (
     LLMGatewayProtocol,
     ModelRequest,
@@ -290,3 +292,349 @@ async def test_a_mission_reports_to_an_invited_channel_under_a_star() -> None:
     assert await assistant._mission_channel_allowed(frozenset({"*"}), "C_OTHER") is False
     assert await assistant._mission_channel_allowed(frozenset({"C1"}), "C_IN") is False
     assert await assistant._mission_channel_allowed(frozenset(), "C_ANY") is True
+
+
+PUBLIC = {"C_PUBLIC": {"id": "C_PUBLIC", "is_channel": True, "is_member": True}}
+PRIVATE = {
+    "G_PRIVATE": {"id": "G_PRIVATE", "is_group": True, "is_private": True, "is_member": True}
+}
+BOUND = {
+    "G_BOUND": {"id": "G_BOUND", "is_group": True, "is_private": True, "is_member": True},
+    "G_BOUND2": {"id": "G_BOUND2", "is_group": True, "is_private": True, "is_member": True},
+    "C_REPORTS": {"id": "C_REPORTS", "is_channel": True, "is_member": True},
+}
+THREAD = {"G_THREAD": {"id": "G_THREAD", "is_group": True, "is_private": True, "is_member": True}}
+SHARED = TurnPolicy(slack=SlackAccess(mode="shared"))
+BOUND_PRIVATE = TurnPolicy(
+    slack=SlackAccess(
+        mode="shared", bound_channels=frozenset({"G_BOUND", "G_BOUND2", "C_REPORTS"}), confined=True
+    )
+)
+ALICE = TurnPolicy(slack=SlackAccess(mode="member", member_id="alice"))
+
+
+class _UserSlack:
+    """The client a member's own token gets: records which token read what."""
+
+    calls: ClassVar[list[tuple[str, str, dict[str, Any]]]] = []
+    search: ClassVar[list[dict[str, Any]]] = []
+
+    def __init__(self, token: str, timeout: int) -> None:
+        self.token = token
+
+    async def conversations_history(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append((self.token, "conversations.history", kwargs))
+        return {"ok": True, "messages": [{"user": "U1", "text": "the private plan", "ts": "1.0"}]}
+
+    async def users_conversations(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append((self.token, "users.conversations", kwargs))
+        return {"ok": True, "channels": [{"id": "G_PRIVATE", "name": "alices-team"}]}
+
+    async def search_messages(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append((self.token, "search.messages", kwargs))
+        return {"ok": True, "messages": {"matches": self.search}}
+
+
+def _connected(
+    assistant: SlackAssistant, monkeypatch: pytest.MonkeyPatch, tokens: dict[str, str]
+) -> None:
+    """Members' connected tokens, as the API layer hands them out (read at each call)."""
+
+    async def member_token(org_id: str, member_id: str) -> str | None:
+        return tokens.get(member_id)
+
+    assistant._member_token_fn = member_token
+    _UserSlack.calls, _UserSlack.search = [], []
+    monkeypatch.setattr("slack_assistant.access.AsyncWebClient", _UserSlack)
+
+
+async def _as(policy: TurnPolicy, call: Any) -> Any:
+    token = current_execution_ctx.set(_ctx(policy=policy, tenant_org_id="org_a"))
+    try:
+        return await call()
+    finally:
+        current_execution_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_session_others_see_reads_public_channels_and_its_bound_one_only() -> None:
+    assistant = _assistant()
+    _invited_to(assistant, {**PUBLIC, **PRIVATE, **BOUND})
+
+    assert await _as(SHARED, lambda: assistant._readable_channel("C_PUBLIC")) is True
+    assert await _as(SHARED, lambda: assistant._readable_channel("G_PRIVATE")) is False
+    assert await _as(SHARED, lambda: assistant._readable_channel("G_BOUND")) is False
+    assert await _as(BOUND_PRIVATE, lambda: assistant._readable_channel("G_BOUND")) is True
+    assert await _as(BOUND_PRIVATE, lambda: assistant._readable_channel("G_BOUND2")) is True
+    refused = await _as(
+        BOUND_PRIVATE, lambda: assistant._tool_read_channel_history(channel="G_PRIVATE")
+    )
+    assert refused.startswith("Blocked:") and "bound" in refused
+
+
+@pytest.mark.asyncio
+async def test_a_members_own_session_reads_with_their_token_until_they_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assistant = _assistant()
+    asked = _invited_to(assistant, {**PUBLIC, **PRIVATE})
+    tokens = {"alice": "xoxp-alice"}
+    _connected(assistant, monkeypatch, tokens)
+
+    read = await _as(ALICE, lambda: assistant._tool_read_channel_history(channel="G_PRIVATE"))
+
+    assert "the private plan" in read
+    assert [(t, m) for t, m, _ in _UserSlack.calls] == [("xoxp-alice", "conversations.history")]
+    assert "G_PRIVATE" not in asked, "Slack decides with her token, not the bot's view"
+
+    del tokens["alice"]  # disconnected: the next read falls back to what everyone may read
+    refused = await _as(ALICE, lambda: assistant._tool_read_channel_history(channel="G_PRIVATE"))
+    assert refused.startswith("Blocked:") and "Connect your Slack account" in refused
+    assert len(_UserSlack.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_listing_shows_only_what_the_session_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assistant = _assistant()
+    _invited_to(assistant, BOUND)
+    _connected(assistant, monkeypatch, {"alice": "xoxp-alice"})
+    bot_lists: list[dict[str, Any]] = []
+
+    async def conversations_list(**kwargs: Any) -> dict[str, Any]:
+        bot_lists.append(kwargs)
+        return {"channels": [{"id": "C_PUBLIC", "name": "general"}]}
+
+    assistant.app.client.conversations_list = conversations_list
+
+    mine = await _as(ALICE, assistant._tool_list_conversations)
+    assert "G_PRIVATE" in mine and "C_PUBLIC" not in mine, "her channels, read as her"
+    shared = await _as(BOUND_PRIVATE, assistant._tool_list_conversations)
+    assert "C_PUBLIC" in shared and "G_BOUND" in shared and "G_PRIVATE" not in shared
+    assert bot_lists == [{"types": "public_channel", "exclude_archived": True, "limit": 50}]
+
+
+@pytest.mark.asyncio
+async def test_what_a_private_conversation_writes_stays_in_it() -> None:
+    assistant = _assistant(slack_outbound_channels="*")
+    _invited_to(assistant, {**PUBLIC, **BOUND, **THREAD})
+
+    # A Slack thread in a private channel: its turn posts only there, and sends no DM.
+    assistant._session_meta["s1"] = ("G_THREAD", "1.1")
+    assert await _as(SHARED, lambda: assistant._outbound_channel_allowed("C_PUBLIC")) is False
+    assert await _as(SHARED, lambda: assistant._outbound_channel_allowed("G_THREAD")) is True
+    dm = await _as(SHARED, lambda: assistant._tool_send_dm("U2", "the private plan"))
+    assert dm.startswith("Blocked:")
+
+    # A mission reading two private channels and reporting in a third: its bound channels only.
+    del assistant._session_meta["s1"]
+    assert (
+        await _as(BOUND_PRIVATE, lambda: assistant._outbound_channel_allowed("C_REPORTS")) is True
+    )
+    assert (
+        await _as(BOUND_PRIVATE, lambda: assistant._outbound_channel_allowed("C_PUBLIC")) is False
+    )
+    assert await _as(BOUND_PRIVATE, lambda: assistant._outbound_channel_allowed("G_BOUND")) is True
+    # Nothing private read: the allowlist alone decides.
+    assert await _as(SHARED, lambda: assistant._outbound_channel_allowed("C_PUBLIC")) is True
+
+
+@pytest.mark.asyncio
+async def test_search_runs_as_the_member_only_and_stays_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assistant = _assistant(slack_read_tool_max_chars=2000)
+    _invited_to(assistant, {})
+    _connected(assistant, monkeypatch, {"alice": "xoxp-alice"})
+    _UserSlack.search = [
+        {
+            "channel": {"id": "C1", "name": "general"},
+            "ts": f"{i}.0",
+            "user": "U1",
+            "text": "x" * 50_000,
+        }
+        for i in range(40)
+    ]
+
+    found = await _as(ALICE, lambda: assistant._tool_search("plan"))
+    assert len(found) <= 2100, "one huge message, or many, never exceed the read budget"
+    assert "more results not shown" in found
+    assert _UserSlack.calls[0][0] == "xoxp-alice"
+
+    refused = await _as(SHARED, lambda: assistant._tool_search("plan"))
+    assert refused.startswith("Blocked:")
+    assert len(_UserSlack.calls) == 1, "a shared session never searches as anyone"
+
+
+def test_the_read_toolset_offers_reads_and_never_the_outbound_tools() -> None:
+    registry = ToolRegistry()
+    _assistant_with(registry)
+
+    def visible() -> set[str]:
+        return {d.name for d in registry.get_tool_definitions()}
+
+    token = current_execution_ctx.set(_ctx(enabled_toolsets=frozenset({"slack_read"})))
+    try:
+        reads = visible()
+        assert {
+            "slack_read_thread",
+            "slack_read_channel_history",
+            "slack_list_conversations",
+            "slack_search",
+        } <= reads
+        assert not {"slack_send_message", "slack_send_dm", "slack_add_reaction"} & reads
+    finally:
+        current_execution_ctx.reset(token)
+
+
+def _assistant_with(registry: ToolRegistry) -> SlackAssistant:
+    return SlackAssistant(
+        orchestrator=MagicMock(),
+        settings=SlackAssistantSettings(),
+        tool_registry=registry,
+    )
+
+
+# -- files ---------------------------------------------------------------------------------
+
+
+class _Downloads:
+    """Slack's file hosting: which token fetched which URL."""
+
+    fetched: ClassVar[list[tuple[str, str]]] = []
+
+    def __init__(self, token: str, timeout_seconds: float) -> None:
+        self.token = token
+
+    async def download(self, file: Any) -> bytes:
+        self.fetched.append((self.token, file.url_private))
+        return b"%PDF incident report"
+
+
+def _file(shared_in: str) -> dict[str, Any]:
+    key = "channels" if shared_in.startswith("C") else "groups"
+    return {
+        "id": "F1",
+        "name": "report.pdf",
+        "mimetype": "application/pdf",
+        "size": 2048,
+        "url_private": "https://files.slack.com/F1",
+        key: [shared_in],
+    }
+
+
+def _files_ready(
+    assistant: SlackAssistant, monkeypatch: pytest.MonkeyPatch, shared_in: str
+) -> list[dict[str, Any]]:
+    stored: list[dict[str, Any]] = []
+
+    async def files_info(file: str) -> dict[str, Any]:
+        return {"ok": True, "file": _file(shared_in)}
+
+    async def ingest(**kwargs: Any) -> Any:
+        stored.append(kwargs)
+        return SimpleNamespace(
+            mime=kwargs["mime"],
+            size=len(kwargs["content"]),
+            workspace_path="/workspace/.attachments/x/report.pdf",
+        )
+
+    assistant.app.client.files_info = files_info
+    assistant.app.client.token = "xoxb-bot"
+    assistant._ingest_attachment_fn = ingest
+    _UserSlack.files_info = staticmethod(files_info)  # type: ignore[attr-defined]
+    _Downloads.fetched = []
+    monkeypatch.setattr("slack_assistant.files.SlackHttpFileDownloader", _Downloads)
+    return stored
+
+
+@pytest.mark.asyncio
+async def test_a_file_is_read_only_where_the_session_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assistant = _assistant()
+    _invited_to(assistant, {**PUBLIC, **PRIVATE, **BOUND})
+
+    stored = _files_ready(assistant, monkeypatch, "G_PRIVATE")
+    refused = await _as(SHARED, lambda: assistant._tool_read_file("F1"))
+    assert refused.startswith("Blocked:") and stored == [] and _Downloads.fetched == []
+
+    stored = _files_ready(assistant, monkeypatch, "G_BOUND")
+    saved = await _as(BOUND_PRIVATE, lambda: assistant._tool_read_file("F1"))
+    assert (
+        saved
+        == "Saved report.pdf (application/pdf, 20 bytes) to /workspace/.attachments/x/report.pdf."
+    )
+    assert _Downloads.fetched == [("xoxb-bot", "https://files.slack.com/F1")]
+    assert stored[0]["content"] == b"%PDF incident report" and stored[0]["session_id"] == "s1"
+
+
+@pytest.mark.asyncio
+async def test_a_members_own_session_reads_files_with_their_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assistant = _assistant()
+    _invited_to(assistant, {})
+    _connected(assistant, monkeypatch, {"alice": "xoxp-alice"})
+    _files_ready(assistant, monkeypatch, "G_ALICES")
+
+    saved = await _as(ALICE, lambda: assistant._tool_read_file("F1"))
+
+    assert saved.startswith("Saved report.pdf")
+    assert _Downloads.fetched == [("xoxp-alice", "https://files.slack.com/F1")]
+
+
+@pytest.mark.asyncio
+async def test_files_posted_with_a_message_come_from_the_workspace_and_stay_confined() -> None:
+    assistant = _assistant(slack_outbound_channels="*")
+    _invited_to(assistant, {**PUBLIC, **BOUND})
+    read: list[str] = []
+    uploads: list[dict[str, Any]] = []
+
+    async def read_bytes(session_id: str, path: str) -> bytes:
+        read.append(path)
+        return b"chart"
+
+    async def files_upload_v2(**kwargs: Any) -> dict[str, Any]:
+        uploads.append(kwargs)
+        return {"ok": True}
+
+    assistant._read_file_bytes_fn = read_bytes
+    assistant.app.client.files_upload_v2 = files_upload_v2
+
+    refused = await _as(
+        BOUND_PRIVATE,
+        lambda: assistant._tool_send_message("C_PUBLIC", "see", files=["/workspace/a.png"]),
+    )
+    assert refused.startswith("Blocked:") and read == [], "nothing leaves a confined run"
+
+    posted = await _as(
+        BOUND_PRIVATE,
+        lambda: assistant._tool_send_message(
+            "C_REPORTS", "Weekly chart", thread_ts="1.0", files=["/workspace/out/a.png"]
+        ),
+    )
+    assert "1 file(s) posted" in posted
+    assert uploads == [
+        {
+            "channel": "C_REPORTS",
+            "thread_ts": "1.0",
+            "initial_comment": "Weekly chart",
+            "file_uploads": [{"file": b"chart", "filename": "a.png", "title": "a.png"}],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_names_each_file_and_stays_bounded() -> None:
+    from slack_assistant.thread_context import MAX_LISTED_FILES, message_text
+
+    many = [
+        {"id": f"F{i}", "name": f"shot{i}.png", "mimetype": "image/png", "size": 4096}
+        for i in range(60)
+    ]
+    text = message_text({"text": "screenshots", "files": many})
+
+    assert "[file F0: shot0.png, image/png, 4 KB]" in text
+    assert text.count("[file ") == MAX_LISTED_FILES and "[and 50 more files]" in text

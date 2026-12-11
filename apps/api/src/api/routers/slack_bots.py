@@ -16,8 +16,10 @@ from pydantic import BaseModel, Field
 
 from api.auth.access import _require_admin
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
+from api.services.audit import AuditService
 from api.services.slack_bot_setup import check_tokens, manifest
 from api.services.slack_bots import (
+    OAuthClient,
     SlackBotError,
     SlackBotRecord,
     SlackBotStore,
@@ -58,6 +60,12 @@ class SlackBotResponse(BaseModel):
     private_reaction: str = "white_check_mark"
     router: dict[str, Any] | None = None
     policy: dict[str, Any] = Field(default_factory=dict)
+    oauth_client_id: str | None = Field(
+        None, description="The Slack app's client ID members connect their accounts through"
+    )
+    oauth_client_secret_fingerprint: str | None = Field(
+        None, description="Fingerprint of the stored client secret (the secret never leaves)"
+    )
     created_at: int
     updated_at: int
 
@@ -94,6 +102,14 @@ class SlackBotUpdateRequest(BaseModel):
     router: dict[str, Any] | None = None
     policy: dict[str, Any] | None = None
     enabled: bool | None = None
+    oauth_client_id: str | None = Field(
+        None,
+        description=(
+            "The Slack app's client ID (Basic Information > App Credentials), with "
+            "`oauth_client_secret`; both empty remove the client"
+        ),
+    )
+    oauth_client_secret: str | None = Field(None, description="The Slack app's client secret")
 
 
 class RouterTryRequest(BaseModel):
@@ -171,6 +187,8 @@ def _as_response(record: SlackBotRecord) -> SlackBotResponse:
         private_reaction=record.private_reaction,
         router=record.router,
         policy=record.policy,
+        oauth_client_id=record.oauth_client_id,
+        oauth_client_secret_fingerprint=record.oauth_client_secret_fingerprint,
         created_at=record.created_at,
         updated_at=record.updated_at,
     )
@@ -259,7 +277,10 @@ async def update_bot(
     """Update a Slack bot's configuration or rotate its tokens."""
     org_id, admin_id, _ = _require_admin(request)
     store = _get_store(request)
-    changes = body.model_dump(exclude_unset=True, exclude={"bot_token", "app_token"})
+    changes = body.model_dump(
+        exclude_unset=True,
+        exclude={"bot_token", "app_token", "oauth_client_id", "oauth_client_secret"},
+    )
 
     tokens: SlackTokens | None = None
     identity = None
@@ -285,9 +306,33 @@ async def update_bot(
 
     if updated is None:
         raise HTTPException(status_code=404, detail="Slack bot not found")
+    updated = await _apply_oauth_client(request, org_id, admin_id, bot_id, body) or updated
 
     await _apply_to_running_bots(request)
     return _as_response(updated)
+
+
+async def _apply_oauth_client(
+    request: Request, org_id: str, admin_id: str, bot_id: str, body: SlackBotUpdateRequest
+) -> SlackBotRecord | None:
+    """Store or remove the bot's OAuth client when the request names one."""
+    if body.oauth_client_id is None and body.oauth_client_secret is None:
+        return None
+    client_id = (body.oauth_client_id or "").strip()
+    secret = (body.oauth_client_secret or "").strip()
+    client = OAuthClient(client_id, secret) if client_id or secret else None
+    try:
+        stored = await _get_store(request).set_oauth_client(org_id, bot_id, client)
+    except SlackBotError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+        "credential_change",
+        org_id=org_id,
+        actor_user_id=admin_id,
+        result_summary="set a Slack bot's OAuth client" if client else "removed it",
+        metadata={"provider": "slack_oauth_client", "bot_id": bot_id},
+    )
+    return stored
 
 
 @router.delete("/bots/{bot_id}")

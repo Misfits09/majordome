@@ -116,5 +116,5 @@ test("a member sees that Slack bots are managed by administrators", async ({ pag
   await expect(page.getByTestId("slack-bots-admin-only")).toBeVisible();
   await expect(page.getByTestId("new-bot-button")).toHaveCount(0);
   await expect(page.getByTestId("slack-workspace-binding")).toHaveCount(0);
-  await expect(page.getByTestId("slack-link-panel")).toBeVisible();
+  await expect(page.getByTestId("slack-connection-panel")).toBeVisible();
 });

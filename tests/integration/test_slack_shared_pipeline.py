@@ -11,8 +11,9 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -194,7 +195,7 @@ async def test_a_slack_thread_is_a_persisted_cockpit_visible_session() -> None:
     record = await stack.store.get_session(SESSION_ID)
     assert record is not None
     assert record.source == SessionSource.SLACK
-    assert record.metadata["toolsets"] == ["slack"]
+    assert record.metadata["toolsets"] == ["slack", "slack_read"]
     # A shared channel thread belongs to the workspace, never to the member who spoke first,
     # so no member's credentials are used in it.
     assert record.tenant_user_id == "slack_global"
@@ -545,3 +546,75 @@ async def test_stopping_withdraws_the_queued_messages_and_closes_the_waits() -> 
     assert await QueuedMessageStore(None).pending(org, SESSION_ID) == []
     assert await waits.list_active_waits(SESSION_ID, org) == []
     assert "Stopped by <@U1>" in stack.posted()
+
+
+SUPPORT = "C_SUPPORT"
+
+
+def bind_ready(linked_as: str | None = "bob", private: bool = False) -> tuple[Stack, AsyncMock]:
+    """A stack whose assistant can run the bind command: a linked (or unlinked) runner, a channel
+    the bot was invited to, and the platform's own binding callback over an in-memory store."""
+    from api.bootstrap.slack import _SlackCallbacks
+    from api.services.missions import MissionStore
+
+    stack = Stack(ScriptedModel())
+    assistant = stack.assistant
+    assistant._slack_api_ready = True
+    assistant.bot_user_id = "UBOT"
+    client = MagicMock()
+    client.conversations_info = AsyncMock(
+        return_value={
+            "channel": {
+                "id": SUPPORT,
+                "name": "support",
+                "is_channel": not private,
+                "is_group": private,
+                "is_private": private,
+                "is_member": True,
+            }
+        }
+    )
+    assistant.app = MagicMock()
+    assistant.app.client = client
+    assistant.resolve_user_fn = AsyncMock(
+        return_value=(linked_as, "default_org") if linked_as else None
+    )
+    stack.missions = MissionStore(None)  # type: ignore[attr-defined]
+    core = SimpleNamespace(db_manager=None, usage_ledger=None)
+    callbacks = _SlackCallbacks(core, missions=lambda: stack.missions)  # type: ignore[arg-type,attr-defined]
+    assistant._bind_mission_fn = AsyncMock(side_effect=callbacks.bind_mission)
+    return stack, AsyncMock()
+
+
+async def bind(stack: Stack, respond: AsyncMock, text: str = "bind", channel: str = SUPPORT) -> str:
+    await stack.assistant._majordome_command(
+        {"text": text, "channel_id": channel, "user_id": "U1", "team_id": "T1"}, respond
+    )
+    return str(respond.await_args.kwargs["text"])
+
+
+async def a_mission_of(stack: Stack, owner: str = "bob") -> str:
+    from dataclasses import replace
+
+    from tests.unit.test_missions import _mission
+
+    created = await stack.missions.create(  # type: ignore[attr-defined]
+        replace(_mission(user=owner), org_id="default_org", name="Support digest"), {}
+    )
+    return str(created.id)
+
+
+@pytest.mark.asyncio
+async def test_the_owner_binds_a_private_channel_and_a_second_bind_changes_nothing() -> None:
+    stack, respond = bind_ready("bob", private=True)
+    mission_id = await a_mission_of(stack)
+
+    answer = await bind(stack, respond, f"bind {mission_id}")
+
+    assert SUPPORT in answer and "Support digest" in answer, "the reply names both"
+    assert "private" in answer, "and says its reports stay here"
+    assert respond.await_args.kwargs["response_type"] == "ephemeral"
+    kept = (await stack.missions.get("default_org", mission_id)).slack_bindings  # type: ignore[attr-defined]
+    assert [(b.channel, b.private, b.bound_by) for b in kept] == [(SUPPORT, True, "bob")]
+
+    assert "already bound" in await bind(stack, respond, f"bind {mission_id}")

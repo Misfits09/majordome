@@ -46,6 +46,17 @@ export interface MissionBody {
   enabled: boolean;
 }
 
+/** A Slack channel a mission was bound to, from that channel: its runs read it. */
+export interface SlackBinding {
+  channel: string;
+  bot_id: string;
+  name: string;
+  /** When one bound channel is private, the runs post only to the mission's bound channels. */
+  private: boolean;
+  bound_by: string;
+  bound_at: number;
+}
+
 export interface Mission extends MissionBody {
   id: string;
   user_id: string | null;
@@ -61,6 +72,7 @@ export interface Mission extends MissionBody {
   inbound_path: string | null;
   has_inbound_secret: boolean;
   has_webhook_secret: boolean;
+  slack_bindings: SlackBinding[];
 }
 
 /** A mission as created or replaced: secrets made by that save are shown once. */

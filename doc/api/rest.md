@@ -1687,6 +1687,21 @@ secret (``webhook``); the new one is shown once.
 
 **Responses:** `200`
 
+### `DELETE /v1/missions/{mission_id}/slack-bindings/{channel}`
+
+Stop the mission reading one of its bound Slack channels. Binding is done from the
+channel itself (`bind <mission id>`), which proves the person is in it; saving a mission
+never changes it.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| mission_id | path | yes | string |
+| channel | path | yes | string |
+
+**Responses:** `200`
+
 ### `POST /v1/webhooks/missions/{org_id}/{mission_id}`
 
 A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
@@ -3455,6 +3470,8 @@ Update a Slack bot's configuration or rotate its tokens.
 | router | object | no |  |
 | policy | object | no |  |
 | enabled | boolean | no |  |
+| oauth_client_id | string | no | The Slack app's client ID (Basic Information > App Credentials), with `oauth_client_secret`; both empty remove the client |
+| oauth_client_secret | string | no | The Slack app's client secret |
 
 **Responses:** `200`
 
@@ -3545,33 +3562,48 @@ Unbind Connected Workspace
 
 **Responses:** `200`
 
-### `POST /v1/slack/pair`
+### `GET /v1/slack/connect/callback`
 
-Finish linking: the signed-in member claims the Slack user that issued the code.
-
-**Request body**
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| code | string | yes | Code from the bot's `pair` command |
-
-**Responses:** `200`
-
-### `GET /v1/slack/pair/preview`
-
-Which Slack user a pairing code would link, so the member confirms what they link.
+Slack sends the browser back here: the code becomes the connection of the member who
+started it (checked against who is signed in now).
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
-| code | query | yes | string |
+| state | query | no | string |
+| code | query | no | string |
+| error | query | no | string |
 
 **Responses:** `200`
 
-### `GET /v1/slack/pairing-context`
+### `POST /v1/slack/connect/start`
 
-Whether the signed-in member can open ``session_id`` by linking its Slack owner.
+Slack's approval page for the member, and an HttpOnly cookie for the way back.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| return_to | query | no | string |
+
+**Responses:** `200`
+
+### `GET /v1/slack/connection`
+
+Whether the signed-in member's Slack account is connected, and with which scopes.
+
+**Responses:** `200`
+
+### `DELETE /v1/slack/connection`
+
+Revoke the member's Slack token and unlink their Slack user.
+
+**Responses:** `200`
+
+### `GET /v1/slack/session-owner`
+
+Whether the signed-in member can open ``session_id`` by connecting its Slack owner.
 
 **Parameters**
 
@@ -3580,21 +3612,6 @@ Whether the signed-in member can open ``session_id`` by linking its Slack owner.
 | session_id | query | yes | string |
 
 **Responses:** `200`
-
-### `POST /v1/slack/pairing-requests`
-
-Send the Slack owner of a direct-message session a link to pair their account.
-
-The link goes only to that Slack user, in their conversation with the bot that holds it;
-whoever confirms it links *their own* account to that Slack user.
-
-**Request body**
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| session_id | string | yes |  |
-
-**Responses:** `202`
 
 ## Spend limits
 

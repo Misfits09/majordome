@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `slack`, `api`, `web`: **Connect Slack and bind missions to channels** [#SVC-22463]. Members connect their own Slack account through Slack's OAuth (**Settings → Slack → Connect Slack**, user scopes read-only plus `search:read`); a session only its owner sees reads and searches Slack as that person (`slack_search`), any other session reads public channels and its mission's bound channels. `/<command> bind <mission id>` in a channel binds it to a mission (by someone who may change it; up to 10 channels, one bot); when one is private, the runs post only to the bound channels (read two private channels, report in a third), and a Slack thread in a private channel posts only there. Administrators add the app's OAuth client on the bot's **Connection** tab and the redirect URL `/v1/slack/connect/callback` (migration `078`).
+- `slack`, `api`: **Slack files.** Transcripts list each message's files; `slack_read_file` saves a file shared in a conversation the session may read into the workspace; `slack_send_message` and a mission's chat delivery attach workspace files (a mission's are stored when delivered, so they are posted after its sandbox stopped). Binary attachments are now copied into a running sandbox (`sandbox_driver.blobs.write_bytes`); before, only text files were.
 - `orchestrator`:
 - `sandboxes`:
 - `api`:
@@ -19,10 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- `slack`, `api`, `web`: **The bot's `pair` command is replaced by Connect Slack.** Its codes and the `/link-slack` page are gone (migration `078` drops `slack_pairing_codes`), and so are `POST /v1/slack/pair`, `GET /v1/slack/pair/preview`, `GET /v1/slack/pairing-context` and `POST /v1/slack/pairing-requests`. A Slack guest's direct message is now claimed with **Connect Slack** (`GET /v1/slack/session-owner`). Existing links are kept.
 
 ### Fixed
 
 ### Security
+- `slack`: What was read in a private channel or private thread is never posted elsewhere by the same run, and a shared session never reads Slack as one person.
 
 ## [0.15.1] - 2026-12-11
 

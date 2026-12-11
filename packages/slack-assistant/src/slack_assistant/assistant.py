@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from agent_core.permissions import SLACK_READ_TOOLSET
 from agent_core.tools.registry import ToolRegistry
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp, AsyncAssistant
@@ -96,6 +97,7 @@ from specifications.interfaces.agent import (
     AgentOrchestratorProtocol,
     TurnOverlay,
 )
+from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import AttachmentRef
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -189,7 +191,9 @@ class SlackAssistant(
         guest_user_fn: Callable[[str, str, str | None], Awaitable[str]] | None = None,
         member_name_fn: Callable[[str, str], Awaitable[str]] | None = None,
         resolve_agent_fn: Callable[[str, str, str], Awaitable[str | None]] | None = None,
-        begin_pairing_fn: Callable[[str, str], Awaitable[str | None]] | None = None,
+        member_token_fn: Callable[[str, str], Awaitable[str | None]] | None = None,
+        bind_mission_fn: Callable[[str, str, str, SlackBinding, bool], Awaitable[str]]
+        | None = None,
         resolve_slack_policy_fn: Callable[[str], Awaitable[SlackOrgPolicy]] | None = None,
         audit_fn: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         read_file_bytes_fn: Callable[[str, str], Awaitable[bytes]] | None = None,
@@ -242,7 +246,9 @@ class SlackAssistant(
         self._hold_message_fn = hold_message_fn
         self._bind_tenant_fn = bind_tenant_fn
         self._resolve_workspace_org_fn = resolve_workspace_org_fn
-        self._begin_pairing_fn = begin_pairing_fn
+        # Both are the API layer's, which owns their rules: a member's connected token, and
+        # binding a channel to a mission (who may change it, the binding and its audit entry).
+        self._member_token_fn, self._bind_mission_fn = member_token_fn, bind_mission_fn
         # Who may answer each pending question/approval: (session id, requesting Slack user).
         self._gate_owners: dict[str, tuple[str, str | None]] = {}
         self._background: set[asyncio.Task[Any]] = set()
@@ -976,7 +982,7 @@ class SlackAssistant(
             speaker_name = await self._resolve_slack_user_name(user_id)
             prompt = f"[Speaker: {speaker_name} (<@{user_id}>)] {prompt}"
 
-        # Private DMs belong to the paired member; shared channel threads belong to the
+        # Private DMs belong to the linked member; shared channel threads belong to the
         # workspace and never borrow a member's credentials.
         session_user_id = (
             majordome_user_id if is_dm else await self._guest(workspace_org, resolved_team_id, None)
@@ -1265,7 +1271,7 @@ class SlackAssistant(
     ) -> tuple[str, str, bool]:
         """The Majordome member behind a Slack user and whether they are linked (else a guest).
 
-        Only a pairing the member confirmed from their authenticated session, or (when the
+        Only a Slack account the member connected through Slack's OAuth, or (when the
         organization enables it) a match on the member's e-mail inside this workspace's own
         organization, links the two - never an e-mail typed in Slack.
         """
@@ -1406,7 +1412,7 @@ class SlackAssistant(
         return TurnOverlay(
             stable_suffix=stable,
             dynamic=dynamic,
-            enabled_toolsets=frozenset({"slack"}),
+            enabled_toolsets=frozenset({"slack", SLACK_READ_TOOLSET}),
             attachments=attachments,
             default_agent_id=self._agent_for(org_policy, profile),
             tool_scope=lambda base: self._slack_whitelisted_tools(
@@ -1449,7 +1455,7 @@ class SlackAssistant(
     async def authenticate(self) -> None:
         """Confirm the bot token and learn the workspace identity (no socket needed).
 
-        Every replica calls this so workspace binding and pairing work wherever a request
+        Every replica calls this so workspace binding and linking work wherever a request
         lands, even on a replica that does not hold the Socket Mode connection.
         """
         try:
@@ -1553,8 +1559,9 @@ def _new_session_record(
             "slack_private": admitted.private,
             # A placeholder: the AI titler names the session after the first answer.
             "title_source": "auto",
-            # Slack tools stay available for every later turn of this session.
-            "toolsets": ["slack"],
+            # Slack tools stay available for every later turn of this session: the reads
+            # (``slack_read``) and the outbound tools (``slack``).
+            "toolsets": ["slack", SLACK_READ_TOOLSET],
         },
     )
 

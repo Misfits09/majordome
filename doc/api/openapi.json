@@ -1658,6 +1658,19 @@
         "title": "ConnectSubscriptionRequest",
         "type": "object"
       },
+      "ConnectUrl": {
+        "properties": {
+          "authorization_url": {
+            "title": "Authorization Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_url"
+        ],
+        "title": "ConnectUrl",
+        "type": "object"
+      },
       "CreateApiTokenRequest": {
         "properties": {
           "expires_in_days": {
@@ -2265,6 +2278,14 @@
           "scope": {
             "title": "Scope",
             "type": "string"
+          },
+          "slack_bindings": {
+            "description": "The Slack channels the mission is bound to, each with `bind <mission id>` run in it",
+            "items": {
+              "$ref": "#/components/schemas/SlackBindingView"
+            },
+            "title": "Slack Bindings",
+            "type": "array"
           },
           "team_id": {
             "anyOf": [
@@ -5806,6 +5827,14 @@
             "title": "Scope",
             "type": "string"
           },
+          "slack_bindings": {
+            "description": "The Slack channels the mission is bound to, each with `bind <mission id>` run in it",
+            "items": {
+              "$ref": "#/components/schemas/SlackBindingView"
+            },
+            "title": "Slack Bindings",
+            "type": "array"
+          },
           "team_id": {
             "anyOf": [
               {
@@ -6063,100 +6092,6 @@
           "role"
         ],
         "title": "OrganizationSummary",
-        "type": "object"
-      },
-      "PairRequest": {
-        "properties": {
-          "code": {
-            "description": "Code from the bot's `pair` command",
-            "maxLength": 32,
-            "minLength": 4,
-            "title": "Code",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code"
-        ],
-        "title": "PairRequest",
-        "type": "object"
-      },
-      "PairingContext": {
-        "properties": {
-          "pairing_required": {
-            "description": "True when the session is a Slack direct message of a Slack user who has not linked an account: linking it is how its owner opens it.",
-            "title": "Pairing Required",
-            "type": "boolean"
-          },
-          "slack_user_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "That Slack user, when required",
-            "title": "Slack User Id"
-          }
-        },
-        "required": [
-          "pairing_required"
-        ],
-        "title": "PairingContext",
-        "type": "object"
-      },
-      "PairingPreview": {
-        "properties": {
-          "slack_user_id": {
-            "title": "Slack User Id",
-            "type": "string"
-          },
-          "team_id": {
-            "title": "Team Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "slack_user_id",
-          "team_id"
-        ],
-        "title": "PairingPreview",
-        "type": "object"
-      },
-      "PairingRequest": {
-        "properties": {
-          "session_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_id"
-        ],
-        "title": "PairingRequest",
-        "type": "object"
-      },
-      "PairingRequestResult": {
-        "properties": {
-          "slack_user_id": {
-            "title": "Slack User Id",
-            "type": "string"
-          },
-          "status": {
-            "description": "`sent`: the link is in the Slack user's direct messages",
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "status",
-          "slack_user_id"
-        ],
-        "title": "PairingRequestResult",
         "type": "object"
       },
       "Participant": {
@@ -8591,6 +8526,32 @@
         "title": "SessionResponse",
         "type": "object"
       },
+      "SessionSlackOwner": {
+        "properties": {
+          "connect_required": {
+            "description": "True when the session is a Slack direct message of a Slack user who has not connected an account: connecting it, as that user, is how its owner opens it.",
+            "title": "Connect Required",
+            "type": "boolean"
+          },
+          "slack_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That Slack user, when required",
+            "title": "Slack User Id"
+          }
+        },
+        "required": [
+          "connect_required"
+        ],
+        "title": "SessionSlackOwner",
+        "type": "object"
+      },
       "SessionSpend": {
         "description": "The limits that apply to the caller in this session, tightest first.",
         "properties": {
@@ -9152,6 +9113,47 @@
         "title": "SkippedSkillFileResponse",
         "type": "object"
       },
+      "SlackBindingView": {
+        "properties": {
+          "bot_id": {
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "bound_at": {
+            "default": 0,
+            "title": "Bound At",
+            "type": "integer"
+          },
+          "bound_by": {
+            "default": "",
+            "title": "Bound By",
+            "type": "string"
+          },
+          "channel": {
+            "description": "The Slack channel id the runs read",
+            "title": "Channel",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "description": "The channel's name when it was bound",
+            "title": "Name",
+            "type": "string"
+          },
+          "private": {
+            "default": false,
+            "description": "When one bound channel is private, the runs post only to bound channels",
+            "title": "Private",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel",
+          "bot_id"
+        ],
+        "title": "SlackBindingView",
+        "type": "object"
+      },
       "SlackBotCreateRequest": {
         "description": "Payload to register a new Slack bot.",
         "properties": {
@@ -9346,6 +9348,30 @@
             "title": "Name",
             "type": "string"
           },
+          "oauth_client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Slack app's client ID members connect their accounts through",
+            "title": "Oauth Client Id"
+          },
+          "oauth_client_secret_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fingerprint of the stored client secret (the secret never leaves)",
+            "title": "Oauth Client Secret Fingerprint"
+          },
           "org_id": {
             "title": "Org Id",
             "type": "string"
@@ -9503,6 +9529,30 @@
             ],
             "title": "Name"
           },
+          "oauth_client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Slack app's client ID (Basic Information > App Credentials), with `oauth_client_secret`; both empty remove the client",
+            "title": "Oauth Client Id"
+          },
+          "oauth_client_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Slack app's client secret",
+            "title": "Oauth Client Secret"
+          },
           "policy": {
             "anyOf": [
               {
@@ -9573,6 +9623,62 @@
           }
         },
         "title": "SlackBotUpdateRequest",
+        "type": "object"
+      },
+      "SlackConnectionStatus": {
+        "properties": {
+          "available": {
+            "description": "An administrator set up connecting accounts on a bot",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "missing_scopes": {
+            "description": "Scopes the connection lacks: connect again to add them",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Scopes",
+            "type": "array"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "slack_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slack User Id"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          }
+        },
+        "required": [
+          "available",
+          "connected"
+        ],
+        "title": "SlackConnectionStatus",
         "type": "object"
       },
       "SnapshotList": {
@@ -17993,6 +18099,58 @@
         ]
       }
     },
+    "/v1/missions/{mission_id}/slack-bindings/{channel}": {
+      "delete": {
+        "description": "Stop the mission reading one of its bound Slack channels. Binding is done from the\nchannel itself (`bind <mission id>`), which proves the person is in it; saving a mission\nnever changes it.",
+        "operationId": "unbind_mission_channel_v1_missions__mission_id__slack_bindings__channel__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "channel",
+            "required": true,
+            "schema": {
+              "title": "Channel",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unbind Mission Channel",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
     "/v1/models": {
       "get": {
         "description": "Return available LLM models and sandbox execution driver status.",
@@ -22996,63 +23154,38 @@
         ]
       }
     },
-    "/v1/slack/pair": {
-      "post": {
-        "description": "Finish linking: the signed-in member claims the Slack user that issued the code.",
-        "operationId": "complete_slack_pairing_v1_slack_pair_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Complete Slack Pairing V1 Slack Pair Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Complete Slack Pairing",
-        "tags": [
-          "Slack"
-        ]
-      }
-    },
-    "/v1/slack/pair/preview": {
+    "/v1/slack/connect/callback": {
       "get": {
-        "description": "Which Slack user a pairing code would link, so the member confirms what they link.",
-        "operationId": "preview_pairing_v1_slack_pair_preview_get",
+        "description": "Slack sends the browser back here: the code becomes the connection of the member who\nstarted it (checked against who is signed in now).",
+        "operationId": "finish_slack_connection_v1_slack_connect_callback_get",
         "parameters": [
           {
             "in": "query",
-            "name": "code",
-            "required": true,
+            "name": "state",
+            "required": false,
             "schema": {
-              "maxLength": 32,
-              "minLength": 4,
+              "default": "",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "default": "",
               "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error",
               "type": "string"
             }
           }
@@ -23061,8 +23194,56 @@
           "200": {
             "content": {
               "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PairingPreview"
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish Slack Connection",
+        "tags": [
+          "Slack"
+        ]
+      }
+    },
+    "/v1/slack/connect/start": {
+      "post": {
+        "description": "Slack's approval page for the member, and an HttpOnly cookie for the way back.",
+        "operationId": "start_slack_connection_v1_slack_connect_start_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "return_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Return To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectUrl"
                 }
               }
             },
@@ -23079,22 +23260,70 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Preview Pairing",
+        "summary": "Start Slack Connection",
         "tags": [
           "Slack"
         ]
       }
     },
-    "/v1/slack/pairing-context": {
+    "/v1/slack/connection": {
+      "delete": {
+        "description": "Revoke the member's Slack token and unlink their Slack user.",
+        "operationId": "delete_slack_connection_v1_slack_connection_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Slack Connection V1 Slack Connection Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Slack Connection",
+        "tags": [
+          "Slack"
+        ]
+      },
       "get": {
-        "description": "Whether the signed-in member can open ``session_id`` by linking its Slack owner.",
-        "operationId": "get_pairing_context_v1_slack_pairing_context_get",
+        "description": "Whether the signed-in member's Slack account is connected, and with which scopes.",
+        "operationId": "get_slack_connection_v1_slack_connection_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackConnectionStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Slack Connection",
+        "tags": [
+          "Slack"
+        ]
+      }
+    },
+    "/v1/slack/session-owner": {
+      "get": {
+        "description": "Whether the signed-in member can open ``session_id`` by connecting its Slack owner.",
+        "operationId": "get_session_slack_owner_v1_slack_session_owner_get",
         "parameters": [
           {
             "in": "query",
             "name": "session_id",
             "required": true,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
               "title": "Session Id",
               "type": "string"
             }
@@ -23105,7 +23334,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PairingContext"
+                  "$ref": "#/components/schemas/SessionSlackOwner"
                 }
               }
             },
@@ -23122,49 +23351,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Get Pairing Context",
-        "tags": [
-          "Slack"
-        ]
-      }
-    },
-    "/v1/slack/pairing-requests": {
-      "post": {
-        "description": "Send the Slack owner of a direct-message session a link to pair their account.\n\nThe link goes only to that Slack user, in their conversation with the bot that holds it;\nwhoever confirms it links *their own* account to that Slack user.",
-        "operationId": "request_pairing_v1_slack_pairing_requests_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PairingRequestResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Request Pairing",
+        "summary": "Get Session Slack Owner",
         "tags": [
           "Slack"
         ]

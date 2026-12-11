@@ -2,10 +2,9 @@
 
 * **Workspace binding** maps a Slack workspace (team) to the organization that owns it, so
   Slack events are processed under the right tenant and policy instead of ``default_org``.
-* **Account pairing** links a Slack user to a Majordome member. The Slack side only ever
-  *starts* the flow (a bot's ``pair`` command issues a one-time code); the link is completed by the
-  member from their authenticated Majordome session, so typing someone's e-mail address in
-  Slack can never claim their account.
+* **Account linking** records which Slack user a Majordome member is. It is made only by the
+  member connecting their Slack account through Slack's OAuth (``slack_connection``), so Slack
+  vouches for the identity and typing someone's e-mail address in Slack claims nothing.
 * **Guests** own what Slack users who are not linked start: one read-only member per Slack
   user (``slack:<team>:<user>``) and one per workspace for shared channel threads
   (``slack:<team>``). They are created only here, never by the generic tenant provisioning,
@@ -14,150 +13,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import secrets
 import time
-from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from api.db.models import SessionModel, SlackPairingCodeModel, SlackWorkspaceModel, UserModel
+from api.db.models import SessionModel, SlackWorkspaceModel, UserModel
 from api.services.memberships import belongs_to, role_in
-
-PAIRING_CODE_TTL_SECONDS = 600
-# A code is revoked when the same Slack user asks for another one, so the cooldown is what keeps
-# a member who opens someone's session from flooding that person's direct messages.
-PAIRING_REQUEST_COOLDOWN_SECONDS = 60
-_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I lookalikes
-_MAX_OUTSTANDING_CODES = 10_000
-
-
-@dataclass(frozen=True)
-class _PendingPairing:
-    slack_user_id: str
-    team_id: str
-    expires_at: float
-
-
-def _hash(code: str) -> str:
-    return hashlib.sha256(code.strip().upper().encode()).hexdigest()
-
-
-class PairingCodes:
-    """Single-use, short-lived pairing codes.
-
-    With a database they are shared by every replica (only a hash is stored); without one
-    (development) they live in this process.
-    """
-
-    def __init__(
-        self,
-        db_mgr: Any = None,
-        ttl_seconds: int = PAIRING_CODE_TTL_SECONDS,
-        clock: Any = time.time,
-    ) -> None:
-        self._db = db_mgr if _has_database(db_mgr) else None
-        self._ttl = ttl_seconds
-        self._clock = clock
-        self._pending: dict[str, _PendingPairing] = {}
-
-    def _purge_memory(self) -> None:
-        now = self._clock()
-        for code in [c for c, p in self._pending.items() if p.expires_at <= now]:
-            del self._pending[code]
-        while len(self._pending) > _MAX_OUTSTANDING_CODES:
-            self._pending.pop(next(iter(self._pending)))
-
-    async def begin(self, slack_user_id: str, team_id: str) -> str:
-        """Issue a code for ``slack_user_id`` (any earlier code of that user is revoked)."""
-        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
-        expires_at = self._clock() + self._ttl
-        if self._db is None:
-            self._purge_memory()
-            for old in [c for c, p in self._pending.items() if p.slack_user_id == slack_user_id]:
-                del self._pending[old]
-            self._pending[code] = _PendingPairing(slack_user_id, team_id, expires_at)
-            return code
-        async with self._db.session() as session:
-            await session.execute(
-                delete(SlackPairingCodeModel).where(
-                    (SlackPairingCodeModel.slack_user_id == slack_user_id)
-                    | (SlackPairingCodeModel.expires_at <= int(self._clock()))
-                )
-            )
-            session.add(
-                SlackPairingCodeModel(
-                    code_hash=_hash(code),
-                    slack_user_id=slack_user_id,
-                    team_id=team_id,
-                    expires_at=int(expires_at),
-                )
-            )
-        return code
-
-    async def complete(self, code: str) -> tuple[str, str] | None:
-        """Consume ``code`` and return ``(slack_user_id, team_id)``, or ``None`` if invalid."""
-        if self._db is None:
-            self._purge_memory()
-            pending = self._pending.pop(code.strip().upper(), None)
-            return (pending.slack_user_id, pending.team_id) if pending is not None else None
-        async with self._db.session() as session:
-            # DELETE ... RETURNING makes consumption atomic: two replicas racing on one code
-            # cannot both win it.
-            row = (
-                await session.execute(
-                    delete(SlackPairingCodeModel)
-                    .where(
-                        SlackPairingCodeModel.code_hash == _hash(code),
-                        SlackPairingCodeModel.expires_at > int(self._clock()),
-                    )
-                    .returning(SlackPairingCodeModel.slack_user_id, SlackPairingCodeModel.team_id)
-                )
-            ).first()
-        return (str(row[0]), str(row[1])) if row is not None else None
-
-    async def peek(self, code: str) -> tuple[str, str] | None:
-        """The ``(slack_user_id, team_id)`` a live code belongs to, without consuming it."""
-        if self._db is None:
-            self._purge_memory()
-            pending = self._pending.get(code.strip().upper())
-            return (pending.slack_user_id, pending.team_id) if pending is not None else None
-        async with self._db.session() as session:
-            row = (
-                await session.execute(
-                    select(
-                        SlackPairingCodeModel.slack_user_id, SlackPairingCodeModel.team_id
-                    ).where(
-                        SlackPairingCodeModel.code_hash == _hash(code),
-                        SlackPairingCodeModel.expires_at > int(self._clock()),
-                    )
-                )
-            ).first()
-        return (str(row[0]), str(row[1])) if row is not None else None
-
-    async def issued_recently(self, slack_user_id: str) -> bool:
-        """Whether a code was issued to this Slack user within the request cooldown."""
-        newest_allowed = self._clock() + self._ttl - PAIRING_REQUEST_COOLDOWN_SECONDS
-        if self._db is None:
-            self._purge_memory()
-            return any(
-                p.slack_user_id == slack_user_id and p.expires_at > newest_allowed
-                for p in self._pending.values()
-            )
-        async with self._db.session() as session:
-            row = (
-                await session.execute(
-                    select(SlackPairingCodeModel.code_hash).where(
-                        SlackPairingCodeModel.slack_user_id == slack_user_id,
-                        SlackPairingCodeModel.expires_at > int(newest_allowed),
-                    )
-                )
-            ).first()
-        return row is not None
-
 
 _memory_workspaces: dict[str, str] = {}
 
@@ -253,6 +116,19 @@ async def link_member(db_mgr: Any, member_id: str, org_id: str, slack_user_id: s
     return True
 
 
+async def unlink_member(db_mgr: Any, member_id: str, org_id: str) -> bool:
+    """Forget which Slack user the member is; their Slack messages then run as a guest."""
+    if not _has_database(db_mgr):
+        return False
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        member = await session.get(UserModel, member_id)
+        settings = member.settings if member is not None else None
+        if not isinstance(settings, dict) or "slack_user_id" not in settings:
+            return False
+        member.settings = {k: v for k, v in settings.items() if k != "slack_user_id"}
+    return True
+
+
 GUEST_ROLE = "viewer"
 GUEST_SETTINGS_KEY = "slack_guest"
 
@@ -330,12 +206,6 @@ async def adopt_guest_sessions(
             .values(user_id=member_id)
         )
     return int(getattr(result, "rowcount", 0) or 0)
-
-
-def pairing_link(base_url: str, code: str, session_id: str | None = None) -> str:
-    """The page where a signed-in member confirms a pairing code; ``session_id`` is opened after."""
-    link = f"{base_url.rstrip('/')}/link-slack?code={code}"
-    return f"{link}&session={quote(session_id, safe='')}" if session_id else link
 
 
 async def slack_guest_of(db_mgr: Any, org_id: str, member_id: str) -> tuple[str, str] | None:

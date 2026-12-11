@@ -30,8 +30,8 @@ features:
       description: Work on this message with Majordome
   slash_commands:
     - command: /majordome # the generated manifest names it after the bot's handle, e.g. /triage
-      description: Start, check or stop work with Majordome
-      usage_hint: "new <task> | status | stop | pair | help"
+      description: Start, list or stop work, bind a mission, or connect
+      usage_hint: "new <task> | status | stop | bind <mission> | connect"
       should_escape: false
 oauth_config:
   scopes:
@@ -55,6 +55,16 @@ oauth_config:
       - usergroups:read
       - users:read
       - users:read.email
+    user: # read by members who connect their own account; never posts as them
+      - channels:history
+      - channels:read
+      - files:read
+      - groups:history
+      - groups:read
+      - search:read
+      - users:read
+  redirect_urls: # in the generated manifest when the public URL is set
+    - https://majordome.example.com/v1/slack/connect/callback
 settings:
   event_subscriptions:
     bot_events:
@@ -83,13 +93,14 @@ settings:
 | `app_mentions:read`, `message.*` events, `*:history` | Answer when mentioned, in direct messages, and read the thread it was asked in (full context, not just the triggering message). |
 | `chat:write` | Post answers (streamed with their steps) and approval buttons. |
 | `assistant:write` | Show the "working on…" status and suggested prompts in Slack's assistant panel. |
-| `commands` | The bot's slash command (`new`, `status`, `stop`, `pair`). |
+| `commands` | The bot's slash command (`new`, `status`, `stop`, `bind`, `connect`). |
 | `files:read` / `files:write` | Read files you attach (logs, screenshots); attach long answers, large diffs and screenshots. |
 | `users:read`, `users:read.email` | Know **who** is speaking; link Slack accounts to Majordome accounts; let the agent look people up (name, title, timezone, status; never their e-mail). |
 | `usergroups:read` | Let the agent list user groups (`@backend`, `@oncall`), their members, and mention them. |
 | `channels:read`, `groups:read`, `im:read`, `mpim:read`, `im:write` | List conversations and their members, and open DMs, for the agent's Slack tools (limited by your policy, below). |
 | `reactions:write` | Let the agent react to a message when asked to. |
 | `app_home_opened` | Draw the **Home** tab. |
+| User scopes: `channels:history`, `channels:read`, `files:read`, `groups:history`, `groups:read`, `search:read`, `users:read` | Only for members who connect their own account: the sessions only they see read the channels they are in, their files, and search Slack **as them**. No direct-message, posting or write scope is asked; answers are always posted by the bot. |
 
 > If you add scopes later, reinstall the app so Slack issues a new token.
 
@@ -102,13 +113,28 @@ Bots are configured in the cockpit under **Settings → Slack**, by administrato
 1. Click **New bot**.
 2. Enter a display name, paste the **Bot User OAuth Token** (`xoxb-…`) and **App-Level Token** (`xapp-…`). Tokens enter write-only and are sealed with `CredentialCipher` in the database.
 3. Click **Test connection** to verify the credentials and read the bot's name and workspace from Slack. Run it again after renaming the app in its manifest: the bot follows its new display name.
-4. Download or copy the generated **Slack app manifest** from the Connection tab if you want Majordome to compute scopes and events automatically based on your triggers.
+4. To let members connect their own Slack accounts, add the app's **Client ID** and **Client Secret** (Slack: *Basic Information → App Credentials*) on the bot's **Connection** tab, and add `https://<your Majordome URL>/v1/slack/connect/callback` under *OAuth & Permissions → Redirect URLs* (the generated manifest has it when the public URL is set). The secret is sealed like the tokens and leaves only as a fingerprint. The oldest enabled bot with a client is the one members connect through.
+5. Download or copy the generated **Slack app manifest** from the Connection tab if you want Majordome to compute scopes and events automatically based on your triggers.
 
 > **Upgrading from 0.3.0:** the `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` deployment variables are ignored (start-up logs a warning while they are set). Add the same Slack app as a bot here: paste its two tokens, and its existing threads start new sessions under the bot. The first bot binds its Slack workspace to your organization; a workspace bound to another organization is refused.
 
 ### Multiple bots in one workspace
 
 An organization can run several bots in the same Slack workspace (e.g. `@MajordomeDev`, `@MajordomeSecurity`). Each bot is an independent Slack app with its own tokens and connection. Two bots mentioned in the same thread maintain separate sessions and contexts.
+
+**The organization's global bot is its oldest enabled bot.** Slack tool calls made outside a Slack thread (from the cockpit, a mission or a trigger) run on the bot of the mission's bound channels (one bot reads them all), and otherwise on the global bot. A Slack thread always answers on the bot that started it. Deleting or disabling the global bot passes the role to the next oldest enabled bot. No bot running: the tools answer that Slack is not connected.
+
+**What a session outside Slack may read follows who can see it.**
+
+| Session | Reads |
+| :--- | :--- |
+| Only its owner sees it (a personal session, or a personal mission's run), and the owner connected Slack | Whatever the owner can read in Slack, **as the owner**, and `slack_search`. Their token is fetched at each call, so disconnecting stops it at once. |
+| Anyone else can see it (shared, a team's or the organization's mission, a collaborator, a public link) | Public channels the bot is in, and the channels the mission is bound to, with the bot's token. Never one person's account. |
+| A Slack thread | The thread's own rules, unchanged. |
+
+**Binding a mission to a channel.** In the channel, run `/majordome bind <mission id>` (`/majordome` is the bot's own command, e.g. `/triage`; the id is on the mission's card). It needs a connected account that may change the mission (its owner, the team's administrators, an organization administrator), and the bot must be in the channel. Running it there is the proof the person is in the channel; saving a mission from the cockpit never binds or unbinds one. A mission holds up to 10 bound channels, all through one bot; its runs get the read tools. **A private channel keeps what it holds:** when one bound channel is private, everything the runs post goes only to the mission's bound channels (so a mission reads two private channels and reports in a third that is bound too); a chat delivery elsewhere and direct messages are refused. A Slack thread in a private channel posts only in that channel. Unbind with `/majordome unbind <mission id>` in the channel, or **Unbind** beside it on the mission's card.
+
+**Files.** The agent reads a file shared in a conversation it may read (`slack_read_file`, with the session's token: the member's own or the bot's, up to 10 MB) into its workspace, and attaches workspace files to `slack_send_message` and to a mission's chat delivery. A mission's files are stored when the agent hands its result over, so they are posted even after its sandbox stopped.
 
 ### Response modes per bot
 

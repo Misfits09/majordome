@@ -15,7 +15,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from fastapi import FastAPI
@@ -52,7 +52,7 @@ from specifications.interfaces.automation import (
     delivery_schema,
 )
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
-from specifications.interfaces.session import SessionRecord, SessionSource
+from specifications.interfaces.session import SLACK_BINDINGS_KEY, SessionRecord, SessionSource
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +306,7 @@ def _new_session(
             metadata[key] = value
     if mission.mode == "review" and event.head_sha:
         metadata[REVIEWED_SHA_KEY] = event.head_sha
+    _bind_slack(metadata, mission)
     where = f"{event.repository}#{event.number}" if event.number else (event.key or "")
     title = (
         f"{mission.name} · {where}"
@@ -342,9 +343,19 @@ def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
             known["toolsets"] = sorted({*known.get("toolsets", []), MISSION_TOOLSET})
         if mission.mode == "review" and event.head_sha:
             known[REVIEWED_SHA_KEY] = event.head_sha
+        _bind_slack(known, mission)
         record.metadata = known
 
     return apply
+
+
+def _bind_slack(metadata: dict[str, Any], mission: Mission) -> None:
+    """The run reads the channels its mission is bound to now (a binding removed since an
+    earlier run of the same session is removed from it too)."""
+    if not mission.slack_bindings:
+        metadata.pop(SLACK_BINDINGS_KEY, None)
+    else:
+        metadata[SLACK_BINDINGS_KEY] = [asdict(b) for b in mission.slack_bindings]
 
 
 async def sync_active_repository(
