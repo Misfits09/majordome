@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Any
@@ -23,20 +24,15 @@ from slack_assistant.state import ClassifyFn
 
 from api.bootstrap.core import CoreServices
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
-from api.services.agent_access import principal_for
 from api.services.audit import AuditService
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
 from api.services.default_agent import resolve_default_agent
 from api.services.memberships import member_display_name
-from api.services.personas import (
-    PersonaError,
-    _check_may_write,
-    find_agent,
-    list_personas,
-    save_persona,
-)
+from api.services.mission_delivery import mission_store
+from api.services.missions import MissionStore
+from api.services.personas import list_personas
 from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
 from api.services.quota import SlackWorkspaceQuotaService
 from api.services.settings import resolve_settings
@@ -46,13 +42,14 @@ from api.services.slack_bots import (
     SlackTokens,
     runtime_bot,
 )
+from api.services.slack_connection import member_slack_token
 from api.services.slack_link import (
-    PairingCodes,
     ensure_slack_guest,
     find_member,
     slack_guest_id,
     workspace_org,
 )
+from api.services.slack_mission_binding import bind_mission
 from api.services.slack_private_threads import SqlPrivateThreads
 from api.services.slack_routing import classify_follow_up, classify_slack_message
 from api.services.waits import WaitStoreProtocol, get_wait_store, settle_waits
@@ -60,6 +57,7 @@ from api.turns.context import TurnSelection
 from api.turns.gates import _forget_pending_decisions, take_stored_question
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ModelScope
 
@@ -121,11 +119,12 @@ class SlackBotManager:
         self._bot_store = bot_store
         self._owner_db = owner_db
         self._settings = settings or SlackAssistantSettings()
-        self._callbacks = _SlackCallbacks(core, getattr(app.state, "wait_store", None))
+        self._callbacks = _SlackCallbacks(
+            core, getattr(app.state, "wait_store", None), lambda: mission_store(app)
+        )
         self._runtimes: dict[str, SlackRuntime] = {}
         self._lock = asyncio.Lock()
         self._resync: asyncio.Task[None] | None = None
-        app.state.slack_pairing_codes = self._callbacks.pairing_codes
 
     def all(self) -> list[SlackAssistant]:
         return [r.assistant for r in self._runtimes.values()]
@@ -246,7 +245,9 @@ def _build_assistant(
     classify_fn: ClassifyFn | None = None,
     callbacks: _SlackCallbacks | None = None,
 ) -> SlackAssistant:
-    callbacks = callbacks or _SlackCallbacks(core, getattr(app.state, "wait_store", None))
+    callbacks = callbacks or _SlackCallbacks(
+        core, getattr(app.state, "wait_store", None), lambda: mission_store(app)
+    )
     return SlackAssistant(
         orchestrator=core.orchestrator,
         settings=settings,
@@ -263,8 +264,8 @@ def _build_assistant(
         guest_user_fn=callbacks.guest_user,
         member_name_fn=callbacks.member_name,
         resolve_agent_fn=callbacks.resolve_agent,
-        begin_pairing_fn=callbacks.begin_pairing,
-        grant_slack_channel_fn=callbacks.grant_slack_channel,
+        member_token_fn=callbacks.member_slack_token,
+        bind_mission_fn=callbacks.bind_mission,
         # Unauthenticated Slack is bounded before any turn starts and ingests files
         # through the same attachment pipeline as the web cockpit.
         quota_gate=SlackWorkspaceQuotaService(
@@ -310,10 +311,16 @@ async def _listen(
 class _SlackCallbacks:
     """The platform services the assistant calls back into, bound to one set of core services."""
 
-    def __init__(self, core: CoreServices, wait_store: WaitStoreProtocol | None = None) -> None:
+    def __init__(
+        self,
+        core: CoreServices,
+        wait_store: WaitStoreProtocol | None = None,
+        missions: Callable[[], MissionStore] | None = None,
+    ) -> None:
         self._core = core
         self._wait_store = wait_store or get_wait_store(core.db_manager)
-        self.pairing_codes = PairingCodes(core.db_manager)
+        # The app's mission store when there is one (without a database it holds the missions).
+        self._missions = missions or (lambda: MissionStore(core.db_manager))
         self._audit_service = AuditService(core.db_manager)
 
     @staticmethod
@@ -386,56 +393,16 @@ class _SlackCallbacks:
         """The guest member that owns what an unlinked Slack user (or a shared thread) starts."""
         return await ensure_slack_guest(self._core.db_manager, org_id, team_id, slack_user_id)
 
-    async def begin_pairing(self, slack_user_id: str, team_id: str) -> str | None:
-        if not self._core.db_manager:
-            return None
-        return await self.pairing_codes.begin(slack_user_id, team_id)
+    async def member_slack_token(self, org_id: str, member_id: str) -> str | None:
+        """The member's connected Slack token, for a read of their own session's turn."""
+        return await member_slack_token(self._core.db_manager, org_id, member_id)
 
-    async def grant_slack_channel(
-        self, org_id: str, member_id: str, channel_id: str, agent_id: str
+    async def bind_mission(
+        self, org_id: str, member_id: str, mission_id: str, binding: SlackBinding, bind: bool
     ) -> str:
-        """Grant a Slack channel to an agent, on behalf of the person who ran the command:
-        the rules are the ones the agent editor already enforces, and the grant is read-only."""
-        db_mgr = self._core.db_manager
-        principal = await principal_for(db_mgr, org_id, member_id)
-        agent = await find_agent(db_mgr, org_id, principal.viewer, agent_id)
-        if agent is None:
-            return (
-                f"I found no agent `{agent_id}` in this organization. Its id is on the agent's "
-                "page in Settings > Agents, under the agent's name."
-            )
-        try:
-            _check_may_write(agent, principal.viewer)
-        except PersonaError as err:
-            return f"You may not change {agent.name}: {err.detail}"
-        granted = list(agent.slack_channels or [])
-        if channel_id in granted:
-            return f"<#{channel_id}> is already granted to {agent.name}."
-        try:
-            await save_persona(
-                db_mgr,
-                org_id,
-                member_id,
-                principal.viewer.is_org_admin,
-                agent.model_copy(update={"slack_channels": [*granted, channel_id]}),
-                viewer=principal.viewer,
-            )
-        except PersonaError as err:
-            return f"I could not grant <#{channel_id}> to {agent.name}: {err.detail}"
-        await AuditService(db_mgr).record(
-            "settings_change",
-            org_id=org_id,
-            actor_user_id=member_id,
-            result_summary=f"granted Slack channel {channel_id} to agent {agent.name}",
-            metadata={
-                "action": "slack_grant",
-                "agent_id": agent.id,
-                "slack_channel": channel_id,
-            },
-        )
-        return (
-            f"Granted <#{channel_id}> to {agent.name}: it reads that channel from the cockpit, a "
-            "mission or a trigger, and cannot post in it."
+        """Bind or unbind a mission to a channel on behalf of the person who ran the command."""
+        return await bind_mission(
+            self._core.db_manager, self._missions(), org_id, member_id, mission_id, binding, bind
         )
 
     async def workspace_over_limit(self, org_id: str, team_id: str) -> bool:

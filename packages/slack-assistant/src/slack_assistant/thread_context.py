@@ -86,13 +86,35 @@ def _attachments_text(attachments: Any) -> str:
     return "\n".join(part for part in parts if part)
 
 
+# Files listed under one message; a message of fifty screenshots names the first ones.
+MAX_LISTED_FILES = 10
+
+
+def _files_text(files: Any) -> str:
+    """One line per file a message carries, with the id ``slack_read_file`` downloads."""
+    if not isinstance(files, list):
+        return ""
+    lines: list[str] = []
+    for file in files[:MAX_LISTED_FILES]:
+        if isinstance(file, dict) and file.get("id"):
+            size = int(file.get("size") or 0)
+            lines.append(
+                f"[file {file['id']}: {file.get('name') or 'unnamed'}, "
+                f"{file.get('mimetype') or 'unknown type'}, {max(size // 1024, 1)} KB]"
+            )
+    if len(files) > MAX_LISTED_FILES:
+        lines.append(f"[and {len(files) - MAX_LISTED_FILES} more files]")
+    return "\n".join(lines)
+
+
 def message_text(raw: dict[str, Any]) -> str:
     """What a Slack message shows: its blocks when it has some, as Slack then only keeps
-    ``text`` for notifications, else its text, followed by its attachments. Messages typed
-    by people carry their text as rich_text blocks, which ``text`` already renders."""
+    ``text`` for notifications, else its text, followed by its attachments and files. Messages
+    typed by people carry their text as rich_text blocks, which ``text`` already renders."""
     body = _blocks_text(raw.get("blocks")) or str(raw.get("text") or "")
     attachments = _attachments_text(raw.get("attachments"))
-    return "\n".join(part for part in (body.strip(), attachments) if part)
+    files = _files_text(raw.get("files"))
+    return "\n".join(part for part in (body.strip(), attachments, files) if part)
 
 
 def _to_messages(raw_messages: Any, bot_user_id: str | None = None) -> list[SlackMessage]:

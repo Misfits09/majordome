@@ -39,16 +39,20 @@ Besides your workspace tools, the agent has Slack's own:
 
 | Tool | What it does |
 | :--- | :--- |
-| `slack_read_thread`, `slack_read_channel_history` | Read the thread or channel it was asked in, or another thread or channel that is granted, public or allowlisted. |
+| `slack_read_thread`, `slack_read_channel_history` | Read the thread or channel it was asked in, or another one the session may read (below). |
 | `slack_list_conversations`, `slack_list_channel_members` | Find channels, and who is in one. |
 | `slack_resolve_user`, `slack_get_user` | Find someone by name, handle or e-mail; see their title, timezone, status and user groups. Their e-mail is never shown. |
 | `slack_list_user_groups`, `slack_get_user_group_members` | List user groups (`@backend`, `@oncall`…) and their members, and how to mention a group (`<!subteam^ID>`). |
 | `slack_get_permalink` | Link to a message. |
-| `slack_send_message`, `slack_send_dm`, `slack_add_reaction` | Post, message someone, react. These follow your organization's Slack policy and permission mode. |
+| `slack_search` | Search Slack as you, in a session only you see, once you connected your account. |
+| `slack_read_file` | Save a file someone shared (its id is listed under the message in what the agent reads) into the agent's workspace, from a conversation the session may read. Files you send with your message are saved for it already. |
+| `slack_send_message`, `slack_send_dm`, `slack_add_reaction` | Post (with files from the agent's workspace attached, for example a chart under its answer), message someone, react. These follow your organization's Slack policy and permission mode. |
 
 Reading never needs approval, even in *Plan* mode. A private channel or another person's direct messages are only readable from inside that conversation.
 
-**Reading outside Slack is per agent, and read-only.** An agent holds the Slack channels it may read from the cockpit, a mission or a trigger. A grant is made where the channel lives: in that channel, run `/<command> grant <agent id>`. The agent's id is on its page under **Settings → Agents**. The command needs your account linked to Majordome and the right to change that agent (its owner, the team's administrators, an organization administrator), and the bot must be in the channel, so invite it first. A channel that was not granted is refused before any Slack call, and listing conversations shows the granted channels only. A grant opens the read tools alone: the agent reads those channels, and it sends, messages someone or reacts only in a thread a Slack message started. Remove a grant on the agent's **Slack** tab, which also names the bot that carries the calls. The bot applies only outside Slack, where the organization's global bot is used when the agent names none; a Slack thread always answers on the bot that started it. If no bot of your organization is running, the tools say Slack is not connected.
+**Reading outside Slack follows who can see the session.** In a session only you see (your own conversation, or your personal mission's run), the agent reads and searches Slack **as you**, once you [connected your account](#connect-your-account): exactly what you can read, nothing more. In a session others can see (shared, a team's or the organization's mission), it reads public channels and the channels the mission is bound to, never as one person. Answers and posts always come from the bot.
+
+**Binding a mission to channels.** In a channel, run `/<command> bind <mission id>`; the id is on the mission's card. You need a connected account that may change the mission, and the bot must be in the channel, so invite it first. The mission's runs then read that channel. A mission can be bound to several channels (up to 10, through the same bot), for example two private channels it reads and a third where it reports. **When one of them is private, everything the runs post goes only to the mission's bound channels**, so nothing read in a private channel ends up anywhere nobody bound; bind the channel it reports in too. A Slack thread in a private channel posts only in that channel. `/<command> unbind <mission id>` in a channel, or **Unbind** beside the channel on the mission's card, removes it.
 
 ## Ways to start
 
@@ -61,7 +65,8 @@ Your organization may connect multiple bots (e.g. `@MajordomeDev`, `@MajordomeOp
 | `/<command> new <task>` | Posts "you asked *the bot*: …" (by its name) and works in a new thread. Each bot has its own command, named after it (`/triage` for `@triage`); `help` lists them. |
 | `/<command> status` | Lists your recent Slack threads and which are running (only you see it). |
 | `/<command> stop` | Stops what you have running with that bot in this channel. |
-| `/<command> grant <agent id>` | Lets that agent read this channel from the cockpit, a mission or a trigger (read-only; only you see the reply). |
+| `/<command> bind <mission id>` | That mission's runs read this channel too (only you see the reply); `unbind` removes it. |
+| `/<command> connect` | Where to connect your Slack account. |
 | `stop` in a thread | Stops your turn in that thread (also `@<bot> stop`, `arrête`, `annule`, `cancel`). |
 | **Ask Majordome** in a message's ⋮ menu | Works on that message, in its thread. |
 | Open the app's **Home** tab | Who you are linked as, your recent threads and these tips. |
@@ -72,18 +77,15 @@ Your organization may connect multiple bots (e.g. `@MajordomeDev`, `@MajordomeOp
 
 ---
 
-## Link your account
+## Connect your account
 
 **Publishing from a shared channel.** In a channel thread, the agent cannot push, open pull requests or revert for an unlinked person. For a linked member of the organization, it can, under that member's own GitHub identity, after the member approves each publication with the button the agent posts (unless the administrator turned on *restrict linked members*).
 
-Without a link, your direct messages belong to a **guest** member made for your Slack account (it cannot sign in, has no credentials of its own, and an administrator can see its sessions), and a channel conversation belongs to the workspace's guest (no one's personal credentials are ever used in a shared thread). Linking connects you to your own Majordome account for direct messages: your GitHub access, your model keys, your spend limits and the agents you may use. When you link, the sessions your guest started become yours.
+Without a connection, your direct messages belong to a **guest** member made for your Slack account (it cannot sign in, has no credentials of its own, and an administrator can see its sessions), and a channel conversation belongs to the workspace's guest (no one's personal credentials are ever used in a shared thread). Connecting links you to your own Majordome account for direct messages (your GitHub access, your model keys, your spend limits and the agents you may use), and lets the sessions only you see read and search Slack as you. When you connect, the sessions your guest started become yours.
 
-1. In Slack run the bot's command with `pair` (for example `/rocky pair`). Majordome replies privately with a link, valid for 10 minutes and usable once (and the 8-character code it carries, for the manual way below).
-2. Open the link while signed in to Majordome. The page names the Slack user it links to your account; confirm, and you are linked.
+Open **Settings → Slack** (see [your settings](/use/personal-settings#slack)) and choose **Connect Slack**. Slack asks you to approve reading the channels you are in and searching; it never grants posting as you or reading your direct messages. **Disconnect** on the same page revokes the token at once. The button appears once an administrator added the app's OAuth client to a bot.
 
-If the link does not open for you, open **Settings → Slack** (see [your settings](/use/personal-settings#slack)) and enter the code instead.
-
-**Opening a conversation you started before linking.** A direct message you had with the bot before linking belongs to your guest, so a colleague, or you when you are not linked yet, cannot open it in Majordome. Open its address anyway: Majordome says the conversation was started in Slack by that Slack user and offers **Send me a link in Slack**. The bot then sends the link to that Slack user, in the direct message itself, saying who asked. Whoever opens it and confirms links *their own* account to that Slack user, and the conversation opens. Nobody else can read it meanwhile: nothing is shared, and a link is sent at most once a minute per Slack user. Ignore a message you did not expect. Your account must not already be linked to another Slack user, and administrators can always open any conversation.
+**Opening a conversation you started before connecting.** A direct message you had with the bot before connecting belongs to your guest, so a colleague, or you when you are not connected yet, cannot open it in Majordome. Open its address anyway: Majordome says the conversation was started in Slack by that Slack user and offers **Connect Slack**. Slack proves who you are; if you are that Slack user, the conversation becomes yours and opens. Nobody else can read it: nothing is shared. Your account must not already be linked to another Slack user, and administrators can always open any conversation.
 
 Administrators can also turn on **auto link by verified e-mail** (see [Administrator settings](/administer/slack#3-administrator-settings-settings-slack)), which matches the Slack profile e-mail against members of the workspace's own organization.
 

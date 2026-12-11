@@ -63,10 +63,6 @@ export interface AgentDraft {
   proposes_changes: boolean;
   /** The external harness the agent runs through; null: the platform's loop. */
   harness: HarnessSpec | null;
-  /** Slack channel ids the agent reads outside a Slack thread; they open the read tools only. */
-  slack_channels: string[];
-  /** The bot carrying its Slack calls outside Slack; empty: the organization's oldest. */
-  slack_bot_id: string;
   enabled: boolean;
   built_in: boolean;
   customized: boolean;
@@ -102,8 +98,6 @@ export function fromAgent(agent: AgentPersonaConfig): AgentDraft {
     reads_agent_sessions: agent.reads_agent_sessions ?? false,
     proposes_changes: agent.proposes_changes ?? false,
     harness: agent.harness ?? null,
-    slack_channels: agent.slack_channels ?? [],
-    slack_bot_id: agent.slack_bot_id ?? "",
     enabled: agent.enabled !== false,
     built_in: !!agent.built_in,
     customized: !!agent.customized,
@@ -137,8 +131,6 @@ export function toAgent(draft: AgentDraft): AgentPersonaConfig {
     reads_agent_sessions: draft.reads_agent_sessions,
     proposes_changes: draft.proposes_changes,
     harness: draft.harness,
-    slack_channels: draft.slack_channels,
-    slack_bot_id: draft.slack_bot_id,
     enabled: draft.enabled,
     built_in: draft.built_in,
     scope: draft.scope,

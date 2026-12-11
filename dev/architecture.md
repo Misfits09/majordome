@@ -38,7 +38,7 @@ Design choices that shape everything else:
 | `api/routers/` | One module per domain (sessions, turns, MCP, settings, skills, knowledge, agents, admin, workspace, preview, terminal, processes, sandboxes, webhooks, …). Routers validate, authorise and delegate; logic lives in `services/` and `turns/`. |
 | `api/turns/` | The turn engine (§4). |
 | `api/sockets/session_socket.py` | The session WebSocket (§5). |
-| `api/services/` | Domain services: settings resolution, memberships and invitations, teams and object ownership (`teams.py`, `ownership.py`), agent access, model credentials, spend limits and usage, audit/redaction/retention, memory, knowledge (pgvector), MCP engine and OAuth, missions, quotas, attachments, code index, process tracker, sandbox catalogue, Slack link/pairing, git credentials, metrics. |
+| `api/services/` | Domain services: settings resolution, memberships and invitations, teams and object ownership (`teams.py`, `ownership.py`), agent access, model credentials, spend limits and usage, audit/redaction/retention, memory, knowledge (pgvector), MCP engine and OAuth, missions, quotas, attachments, code index, process tracker, sandbox catalogue, Slack link and account connection (`slack_connection.py`, `slack_access.py`, `slack_mission_binding.py`), git credentials, metrics. |
 | `api/auth/` | Identity resolution, roles and capabilities, session cookies, OIDC, local accounts, SSO policy, preview tokens. |
 | `api/db/` | SQLAlchemy models, the PostgreSQL stores, tenant-scoped session manager, schema check. Migrations live in `migrations/` (Alembic; the only thing that changes the schema). |
 | `packages/agent-core` | The agent: orchestrator, tool registry and tools, permission modes, subagents, context hygiene, transcript repair. |

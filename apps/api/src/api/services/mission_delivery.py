@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
+import posixpath
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -30,6 +32,7 @@ from agent_core.tools.safe_http import safe_post
 from config_engine.crypto import CredentialCipher
 from fastapi import FastAPI
 from git_engine.engine import pick_installation
+from sandbox_driver.blobs import read_bytes
 from sqlalchemy import select, update
 
 from api.db.models import MissionDeliveryModel
@@ -56,6 +59,7 @@ from specifications.interfaces.automation import (
     Delivery,
     Mission,
     MissionRun,
+    confines_posts,
 )
 from specifications.interfaces.llm import ToolDefinition
 from specifications.interfaces.session import SessionRecord
@@ -119,6 +123,10 @@ async def accept_output(app: FastAPI, org_id: str, session_id: str, output: Any)
     problem = schema_problem(output, schema)
     if problem:
         return f"Rejected: {problem}. Call `deliver` again with a corrected `output`."
+    try:
+        output = await _keep_chat_files(app, org_id, session_id, output)
+    except DeliveryError as err:
+        return f"Rejected: {err} Call `deliver` again with files that exist."
     run_id = str(metadata.get(RUN_ID_KEY) or "")
 
     def keep(target: SessionRecord) -> None:
@@ -131,6 +139,47 @@ async def accept_output(app: FastAPI, org_id: str, session_id: str, output: Any)
         "Result received: the platform publishes it when this run ends. It does not replace your "
         "final answer: end the run with the answer your instructions ask for."
     )
+
+
+async def _keep_chat_files(app: FastAPI, org_id: str, session_id: str, output: Any) -> Any:
+    """Store the chat message's files now: the run's sandbox may be gone when it is posted.
+    Their paths become the stored attachments' ids."""
+    chat = output.get("chat") if isinstance(output, dict) else None
+    if not isinstance(chat, dict) or not chat.get("files"):
+        return output
+    paths = chat["files"]
+    driver = getattr(app.state, "sandbox_driver", None)
+    service = getattr(app.state, "attachment_service", None)
+    if driver is None or service is None:
+        raise DeliveryError("Files cannot be attached in this deployment.")
+    kept: list[dict[str, str]] = []
+    for path in paths:
+        try:
+            content = await read_bytes(driver, session_id, str(path))
+            name = posixpath.basename(str(path)) or "file"
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            record = await service.store_content(
+                session_id=session_id, org_id=org_id, name=name, mime=mime, content=content
+            )
+        except Exception as err:
+            raise DeliveryError(f"`{path}` could not be attached ({err}).") from err
+        kept.append({"attachment_id": record.id, "name": record.name})
+    return {**output, "chat": {**chat, "files": kept}}
+
+
+async def _chat_files(app: FastAPI, org_id: str, kept: Any) -> list[tuple[str, bytes]]:
+    if not kept:
+        return []
+    service = getattr(app.state, "attachment_service", None)
+    if service is None:
+        raise DeliveryError("The attached files cannot be read in this deployment.")
+    files: list[tuple[str, bytes]] = []
+    for item in kept if isinstance(kept, list) else []:
+        record = await service.get(str(item.get("attachment_id")), org_id)
+        if record is None:
+            raise DeliveryError(f"The attached file {item.get('name')} is no longer stored.")
+        files.append((record.name, await service.read_bytes(record)))
+    return files
 
 
 def schema_problem(output: Any, schema: dict[str, Any]) -> str | None:
@@ -468,6 +517,14 @@ class DeliveryError(RuntimeError):
 
 
 async def _send_chat(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
+    channel = str(payload["target"].get("channel") or "")
+    mission = await mission_store(app).get(org_id, str(payload["mission"]["id"]))
+    allowed = confines_posts(mission.slack_bindings) if mission is not None else None
+    if allowed is not None and channel not in allowed:
+        # A run that read a private channel reports only in channels bound from inside them.
+        raise DeliveryError(
+            "The mission is bound to a private channel: it reports only in its bound channels."
+        )
     manager = getattr(app.state, "slack_bot_manager", None)
     bots = manager.for_org(org_id) if manager is not None else []
     wanted = str(payload["target"].get("bot_id") or "")
@@ -476,12 +533,13 @@ async def _send_chat(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None
         raise DeliveryError("No running Slack bot of the organization can post it.")
     posted = await bot.post_mission_report(
         org_id=org_id,
-        channel_id=str(payload["target"].get("channel") or ""),
+        channel_id=channel,
         mission_name=str(payload["mission"]["name"]),
         session_id=str(payload["run"]["session_id"]),
         answer=str(payload["output"].get("text") or ""),
         succeeded=True,
         pull_requests=[str(url) for url in payload.get("pull_requests") or []],
+        files=await _chat_files(app, org_id, payload["output"].get("files")),
     )
     if not posted:
         raise DeliveryError("Slack refused the message (channel not allowed, or bot not in it).")

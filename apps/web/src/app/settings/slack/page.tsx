@@ -24,6 +24,7 @@ import {
   OrgScopeSection,
 } from "../../../components/settings/ScopedSettingsSection";
 import { BotEditor } from "./BotEditor";
+import { SlackConnectionPanel } from "../../../components/settings/SlackConnectionPanel";
 import { SlackBot } from "./types";
 import { useAccess } from "../../../lib/access";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
@@ -42,59 +43,6 @@ interface WorkspaceBinding {
   connected_team_id: string | null;
   bound_org_id: string | null;
   bound_to_this_org: boolean;
-}
-
-function SlackLinkPanel() {
-  const [code, setCode] = useState("");
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const link = async () => {
-    setMessage(null);
-    const res = await fetch("/v1/slack/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: code.trim() }),
-    });
-    if (res.ok) {
-      setCode("");
-      setMessage({ ok: true, text: "Slack account linked. Your DMs with the bot now run as you." });
-    } else {
-      const body = await res.json().catch(() => ({}));
-      setMessage({ ok: false, text: body.detail || `Linking failed (HTTP ${res.status})` });
-    }
-  };
-
-  return (
-    <div className="space-y-3" data-testid="slack-link-panel">
-      <p className="text-xs text-muted-foreground">
-        In Slack run the bot&apos;s command with <code>pair</code> (for example <code>/rocky pair</code>), then enter the one-time code it shows you (valid 10 minutes).
-      </p>
-      <div className="flex gap-2 max-w-md">
-        <input
-          data-testid="slack-pair-code"
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          placeholder="ABCD2345"
-          maxLength={16}
-          className="flex-1 px-3 py-2 rounded-lg bg-surface-subnav border border-surface-border text-xs text-foreground focus:outline-none focus:border-brand"
-        />
-        <button
-          type="button"
-          data-testid="slack-pair-submit"
-          onClick={link}
-          disabled={!code.trim()}
-          className="px-4 py-2 rounded-lg bg-brand text-white text-xs font-semibold disabled:opacity-50"
-        >
-          Link account
-        </button>
-      </div>
-      {message && (
-        <p role="status" className={`text-xs ${message.ok ? "text-emerald-400" : "text-rose-400"}`}>
-          {message.text}
-        </p>
-      )}
-    </div>
-  );
 }
 
 function WorkspaceBindingPanel() {
@@ -304,10 +252,10 @@ export default function SlackSettingsPage() {
 
       {/* Member Linking */}
       <UserScopeSection
-        title="Link your Slack account"
-        description="Pair your Slack user with this Majordome account so direct messages run as you."
+        title="Connect your Slack account"
+        description="Your direct messages with the bot run as you, and the sessions only you see can read and search Slack as you."
       >
-        <SlackLinkPanel />
+        <SlackConnectionPanel />
       </UserScopeSection>
 
       <ScopeDivider label="Organization Scope" />

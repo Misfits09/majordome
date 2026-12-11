@@ -782,12 +782,6 @@ class AgentPersonaEntityModel(Base):
     knowledge_base_ids: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
-    # The Slack channel ids the agent may read outside a Slack thread (``[]``: nothing), and
-    # the bot that carries its Slack calls there (``""``: the organization's global bot).
-    slack_channels: Mapped[list[str]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), default=list
-    )
-    slack_bot_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     icon: Mapped[str] = mapped_column(String(50), default="bot")
     # The sandbox type (``sandbox_catalogue``) the agent runs in; the type holds the image,
     # CPU and memory, so an agent never sets resources of its own.
@@ -1478,6 +1472,11 @@ class SlackBotModel(Base):
     policy: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
     )
+    # The Slack app's OAuth client, for members connecting their own Slack accounts; the
+    # secret is sealed like the tokens and leaves only as a fingerprint.
+    oauth_client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_client_secret_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -1579,6 +1578,11 @@ class MissionModel(Base):
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
     git_branch: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # The Slack channels the mission is bound to (``SlackBinding`` dicts); written only by
+    # binding from a channel.
+    slack_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
     github_write: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     run_as: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -1914,22 +1918,6 @@ class SessionEventCounterModel(Base):
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     last_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-
-
-class SlackPairingCodeModel(Base):
-    """A one-time code a Slack user got from a bot's ``pair`` command.
-
-    Stored in PostgreSQL so the member can finish pairing on any API replica. Only a hash of
-    the code is kept, and like ``slack_workspaces`` the table has no row-level security: the
-    code is claimed before the claimant's organization is known to the Slack side.
-    """
-
-    __tablename__ = "slack_pairing_codes"
-
-    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    slack_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    team_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
 
 class UsageEventModel(Base):

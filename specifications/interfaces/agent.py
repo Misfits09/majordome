@@ -971,6 +971,34 @@ class McpGuidance:
     read: Mapping[str, str] = field(default_factory=dict)
 
 
+SLACK_ACCESS_MODES = ("none", "thread", "member", "shared")
+
+
+@dataclass(frozen=True)
+class SlackAccess:
+    """Who a turn reads Slack as, decided from the session's audience when the turn starts.
+
+    * ``thread``: the session started in Slack; its thread's rules apply (its own conversation,
+      public channels, the outbound allowlist; a private thread posts nowhere else).
+    * ``member``: a session only its owner sees. Reads run on ``member_id``'s connected Slack
+      account (Slack enforces what they may see), fetched at each call; without a connection,
+      the ``shared`` rules.
+    * ``shared``: a session others see (a team's or the organization's mission, a shared
+      session). The bot reads public channels and ``bound_channels``.
+
+    ``confined``: one of ``bound_channels`` is private, so everything the turn posts goes to
+    ``bound_channels`` only (each was bound from inside it, by someone who may change the mission).
+    """
+
+    mode: str = "none"
+    member_id: str = ""
+    bound_channels: frozenset[str] = frozenset()
+    confined: bool = False
+    # The bot that carries the turn's Slack calls: the bound channels' (a mission's bindings
+    # share one bot); empty, the organization's oldest enabled bot.
+    bot_id: str = ""
+
+
 @dataclass(frozen=True)
 class TurnPolicy:
     """Organization/agent policy applied to one turn (carried on the execution context)."""
@@ -1014,10 +1042,8 @@ class TurnPolicy:
     # The turn runs through an external harness (the Claude Code or Codex CLI) instead of the
     # platform's ReAct loop. ``None``: the native loop.
     harness: HarnessSpec | None = None
-    # The Slack channel ids the turn's agent may read outside a Slack thread, and the bot that
-    # carries its Slack calls there (``""``: the organization's global bot).
-    slack_channels: frozenset[str] = frozenset()
-    slack_bot_id: str = ""
+    # What the turn may reach in Slack outside its own Slack thread.
+    slack: SlackAccess = field(default_factory=lambda: SlackAccess())
 
 
 @dataclass(frozen=True)

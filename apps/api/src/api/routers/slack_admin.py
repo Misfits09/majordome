@@ -1,33 +1,19 @@
-"""Slack account linking and workspace binding endpoints."""
+"""Slack workspace binding endpoints."""
 
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from api.auth.access import _get_request_identity, _require_admin
-from api.auth.roles import can_write
-from api.services.audit import AuditService
+from api.auth.access import _require_admin
 from api.services.slack_bots import SlackBotStore
 from api.services.slack_link import (
-    PairingCodes,
-    adopt_guest_sessions,
     bind_workspace,
-    link_member,
-    linked_slack_user,
     unbind_workspace,
     workspace_org,
 )
 
 router = APIRouter(prefix="/v1", tags=["Slack"])
-
-
-class PairRequest(BaseModel):
-    code: str = Field(
-        ..., min_length=4, max_length=32, description="Code from the bot's `pair` command"
-    )
 
 
 class WorkspaceBinding(BaseModel):
@@ -42,64 +28,6 @@ async def _connected_team(request: Request, org_id: str) -> str | None:
         getattr(request.app.state, "db_manager", None)
     )
     return next((b.team_id for b in await store.list(org_id) if b.team_id), None)
-
-
-@router.post("/slack/pair")
-async def complete_slack_pairing(body: PairRequest, request: Request) -> dict[str, Any]:
-    """Finish linking: the signed-in member claims the Slack user that issued the code."""
-    org_id, user_id, roles = _get_request_identity(request)
-    if not can_write(roles):
-        raise HTTPException(
-            status_code=403, detail="Forbidden: read-only role cannot link accounts"
-        )
-    # Built per request from the shared store: this replica may not hold the Slack connection
-    # that issued the code, and the code lives in the database, not in any one process.
-    codes = getattr(request.app.state, "slack_pairing_codes", None) or PairingCodes(
-        getattr(request.app.state, "db_manager", None)
-    )
-    db_mgr = getattr(request.app.state, "db_manager", None)
-    # Checked before the code is consumed, so a refusal does not cost the person their link.
-    waiting = await codes.peek(body.code)
-    already = await linked_slack_user(db_mgr, org_id, user_id)
-    if waiting is not None and already and already != waiting[0]:
-        raise HTTPException(
-            status_code=409,
-            detail="Your account is already linked to another Slack user.",
-        )
-    claimed = await codes.complete(body.code)
-    if claimed is None:
-        raise HTTPException(status_code=400, detail="That code is invalid or has expired")
-    slack_user_id, team_id = claimed
-
-    # A workspace bound to another organization cannot link into this one.
-    owner = await workspace_org(getattr(request.app.state, "db_manager", None), team_id)
-    if owner is not None and owner != org_id:
-        raise HTTPException(
-            status_code=403, detail="This Slack workspace belongs to another organization"
-        )
-    if db_mgr is None:
-        raise HTTPException(status_code=503, detail="Account linking needs the PostgreSQL store")
-    if not await link_member(db_mgr, user_id, org_id, slack_user_id):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Your account is not a member of the organization you are signed in to, so it "
-                "cannot be linked. Ask an administrator to check your organization."
-            ),
-        )
-    adopted = await adopt_guest_sessions(db_mgr, org_id, team_id, slack_user_id, user_id)
-    await AuditService(db_mgr).record(
-        "credential_change",
-        org_id=org_id,
-        actor_user_id=user_id,
-        result_summary="linked Slack account",
-        metadata={
-            "provider": "slack",
-            "slack_user_id": slack_user_id,
-            "sessions_adopted": adopted,
-        },
-    )
-    return {"status": "linked", "slack_user_id": slack_user_id, "sessions_adopted": adopted}
 
 
 @router.get("/admin/slack/workspace", response_model=WorkspaceBinding)

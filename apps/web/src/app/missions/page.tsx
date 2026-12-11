@@ -17,7 +17,7 @@ import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter, useOwnerFilterSync } from "../../lib/useOwnerFilter";
 import { creatableOwners, defaultOwner, listGroups, matchesOwner, ownerFields } from "../../lib/ownership";
-import { blankMission, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission } from "../../lib/missions";
+import { blankMission, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission, type SlackBinding } from "../../lib/missions";
 
 type Editing = { kind: "new"; initial: MissionBody } | { kind: "edit"; mission: Mission } | null;
 
@@ -123,6 +123,17 @@ export default function MissionsPage() {
     await load();
   };
 
+  const unbind = async (mission: Mission, binding: SlackBinding) => {
+    const ok = await confirm({
+      title: `Unbind #${binding.name || binding.channel} from "${mission.name}"?`,
+      message: "Its runs no longer read that channel.",
+      confirmLabel: "Unbind",
+    });
+    if (!ok) return;
+    await request(`/v1/missions/${mission.id}/slack-bindings/${encodeURIComponent(binding.channel)}`, "DELETE");
+    await load();
+  };
+
   const rotate = async (mission: Mission) => {
     const ok = await confirm({
       title: `Make new secrets for "${mission.name}"?`,
@@ -219,6 +230,7 @@ export default function MissionsPage() {
                     onRun={run}
                     onEdit={(m) => setEditing({ kind: "edit", mission: m })}
                     onDelete={(m) => void remove(m)}
+                    onUnbind={(m, b) => void unbind(m, b)}
                     onRotate={(m) => void rotate(m)}
                   />
                 </li>
@@ -237,6 +249,7 @@ export default function MissionsPage() {
                         onRun={run}
                         onEdit={(m) => setEditing({ kind: "edit", mission: m })}
                         onDelete={(m) => void remove(m)}
+                    onUnbind={(m, b) => void unbind(m, b)}
                         onRotate={(m) => void rotate(m)}
                       />
                     </li>
