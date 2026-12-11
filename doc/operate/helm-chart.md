@@ -74,7 +74,7 @@ helm install majordome deploy/helm/platform \
 Or install directly from the public GitHub OCI Container Registry:
 ```bash
 helm install majordome oci://ghcr.io/misfits09/charts/majordome \
-  --version 0.15.0 \
+  --version 0.15.1 \
   --namespace majordome \
   --create-namespace \
   -f prod-values.yaml

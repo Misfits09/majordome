@@ -2,8 +2,8 @@ apiVersion: v2
 name: majordome
 description: Production-grade Helm chart for Majordome - Autonomous AI pair-programming platform with isolated Kubernetes sandboxes, WebSocket flight telemetry, and BYOK LLM gateway
 type: application
-version: 0.15.0
-appVersion: "0.15.0"
+version: 0.15.1
+appVersion: "0.15.1"
 home: https://github.com/Misfits09/majordome
 sources:
   - https://github.com/Misfits09/majordome

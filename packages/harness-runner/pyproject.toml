@@ -1,6 +1,6 @@
 [project]
 name = "majordome-runner"
-version = "0.15.0"
+version = "0.15.1"
 description = "Runs Majordome agents' Claude Code and Codex turns on your own machine, with your own sign-in"
 readme = "README.md"
 requires-python = ">=3.10"

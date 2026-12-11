@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `web`: Rocky acts out the step in progress beside the working message (thinking, searching, working, waiting, tidying up after a compaction), larger and with sparks falling from his thruster; the end-of-turn summary and a failed turn show his done and failed poses.
 - `orchestrator`:
 - `sandboxes`:
 - `api`:
@@ -20,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+
+### Fixed
+
+### Security
+
+## [0.15.1] - 2026-12-11
+
+### Added
+- `web`: Rocky acts out the step in progress beside the working message (thinking, searching, working, waiting, tidying up after a compaction), larger and with sparks falling from his thruster; the end-of-turn summary and a failed turn show his done and failed poses.
+
+### Changed
+- `helm`: the chart's Artifact Hub metadata carries the repository ID, so Artifact Hub can verify the publisher.
 
 ### Fixed
 - `web`: the light theme's orange is a shade darker, so the current page's name in the top bar meets the WCAG AA contrast ratio on the sidebar's linen.

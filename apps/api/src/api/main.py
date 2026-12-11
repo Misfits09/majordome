@@ -185,7 +185,7 @@ async def _cleanup_warm_pool(driver: SandboxDriverProtocol) -> None:
 app = FastAPI(
     title="Majordome Control Plane",
     description="FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    version="0.15.0",
+    version="0.15.1",
     lifespan=lifespan,
 )
 sandbox_mcp_app = sandbox_mcp_http_app(app.state)
