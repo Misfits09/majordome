@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `web`: Rocky acts out the step in progress beside the working message (thinking, searching, working, waiting, tidying up after a compaction), larger and with sparks falling from his thruster; the end-of-turn summary and a failed turn show his done and failed poses.
 - `orchestrator`:
 - `sandboxes`:
 - `api`:

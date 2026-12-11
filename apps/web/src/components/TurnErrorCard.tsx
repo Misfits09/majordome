@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, RotateCcw, Settings } from "lucide-react";
+import { RotateCcw, Settings } from "lucide-react";
+import { MajordomeRobot } from "./brand/MajordomeRobot";
 import type { TurnErrorInfo } from "../types/mission";
 import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "../lib/store";
@@ -53,7 +54,7 @@ export const TurnErrorCard: React.FC<{
       className="rounded-xl border border-rose-500/50 bg-rose-500/5 px-4 py-3 text-sm"
     >
       <div className="flex items-center gap-2 font-semibold text-rose-700 dark:text-rose-300">
-        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <MajordomeRobot pose="failed" size={30} className="shrink-0" />
         {HEADLINE[error.kind] ?? HEADLINE.internal}
       </div>
       {error.limit ? (

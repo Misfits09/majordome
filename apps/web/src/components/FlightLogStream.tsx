@@ -23,6 +23,7 @@ import { WaitCard, waitOf } from "./WaitCard";
 import { ApprovalRememberScope, ArtifactItem, FlightLogEntry, TurnBinding } from "../types/mission";
 import { MajordomeIcon } from "./MajordomeLogo";
 import { MajordomeLoader } from "./MajordomeLoader";
+import { activityPose } from "../lib/robotPose";
 import { useLoadingQuip } from "../lib/loadingQuips";
 import { QUICK_TURN_MS, TurnProgressLine, useNow } from "./TurnProgressLine";
 import { TurnErrorCard } from "./TurnErrorCard";
@@ -662,14 +663,14 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
       {/* Real-time Processing Indicator */}
       {isExecuting && !activeDecision && (
-        <div data-testid="processing-indicator" className="flex items-start gap-2.5">
-          <MajordomeLoader />
+        <div data-testid="processing-indicator" className="flex items-center gap-3">
+          <MajordomeLoader size="lg" pose={activityPose(flightLog)} />
           <div className="min-w-0 font-sans text-xs">
             {showQuip && (
               <div
                 aria-hidden="true"
                 data-testid="loading-quip"
-                className="truncate italic text-orange-700 dark:text-brand"
+                className="truncate font-display text-sm italic text-brand"
               >
                 {quip}
               </div>

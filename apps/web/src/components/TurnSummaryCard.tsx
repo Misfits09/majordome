@@ -2,7 +2,8 @@
 
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import { CheckCircle2, FileDiff, GitPullRequest, TriangleAlert } from "lucide-react";
+import { FileDiff, GitPullRequest } from "lucide-react";
+import { MajordomeRobot } from "./brand/MajordomeRobot";
 import { useMissionStore } from "../lib/store";
 import { summariseLastTurn } from "../lib/turn-summary";
 import { collectPullRequests, pullRequestLabel, type PullRequestRef } from "../lib/pull-requests";
@@ -60,13 +61,9 @@ export const TurnSummaryCard: React.FC = () => {
   return (
     <div
       data-testid="turn-summary"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-surface/80 px-3.5 py-2.5 text-xs"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-surface/80 px-3 py-2 text-xs"
     >
-      {summary.failed > 0 ? (
-        <TriangleAlert className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
-      ) : (
-        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-      )}
+      <MajordomeRobot pose={summary.failed > 0 ? "failed" : "done"} size={30} className="shrink-0" />
       <span className="min-w-0 flex-1 text-foreground">
         {parts.join(" · ")}
         {summary.failed > 0 && <span className="text-amber-600 dark:text-amber-400"> · {summary.failed} failed</span>}

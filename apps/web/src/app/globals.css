@@ -220,6 +220,19 @@ body {
   animation: thrust-pulse 0.2s ease-in-out;
 }
 
+/* Sparks falling from Rocky's thruster under the loaders. */
+@keyframes exhaust-spark {
+  0% { transform: translate(-50%, 0) scale(1); opacity: 0.95; }
+  100% { transform: translate(calc(-50% + var(--s)), var(--d)) scale(0.3); opacity: 0; }
+}
+
+.exhaust-spark {
+  left: 0;
+  top: 0;
+  background: radial-gradient(circle, #ffc857 0%, #ff6b3d 60%, rgba(255, 107, 61, 0) 100%);
+  animation: exhaust-spark 0.95s ease-out infinite;
+}
+
 @keyframes shimmer {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(100%); }
@@ -230,6 +243,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .exhaust-spark,
   .animate-shimmer {
     animation: none;
   }

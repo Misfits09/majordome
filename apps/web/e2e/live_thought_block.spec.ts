@@ -59,13 +59,31 @@ test("a thought still being written looks different from a finished one", async 
   ]);
   expect(quipBox!.y).toBeLessThan(statusBox!.y);
 
+  // Rocky acts out the step in progress: thinking while the model reasons, searching once a
+  // search starts, and back to thinking when the next thought streams in.
+  const rocky = indicator.getByTestId("majordome-loader");
+  await expect(rocky).toHaveAttribute("data-pose", "thinking");
+  socket.send(JSON.stringify({
+    event_type: "tool_started",
+    session_id: sessionId,
+    payload: { id: "call_search", name: "grep_search", arguments: { query: "retry" } },
+  }));
+  await expect(rocky).toHaveAttribute("data-pose", "searching");
+  socket.send(JSON.stringify({
+    event_type: "tool_completed",
+    session_id: sessionId,
+    payload: { id: "call_search", name: "grep_search", result: "retry.py:3", status: "success" },
+  }));
+  socket.send(JSON.stringify({ event_type: "reasoning_token", session_id: sessionId, payload: { delta: "Found it. " } }));
+  await expect(rocky).toHaveAttribute("data-pose", "thinking");
+
   socket.send(JSON.stringify({ event_type: "status_changed", session_id: sessionId, payload: { status: "completed", final: true } }));
 
   // Finished: the same thought is a plain "Thought" row in a collapsed group.
   await expect(page.locator("[data-live='true']")).toHaveCount(0);
   await expect(page.getByTestId("loading-quip")).toHaveCount(0);
   await page.getByTestId("action-group-toggle").click();
-  await expect(page.getByTestId("activity-step").filter({ hasText: "Thought" })).toBeVisible();
+  await expect(page.getByTestId("activity-step").filter({ hasText: "Checking the retry path." })).toContainText("Thought");
   await expect(page.getByTestId("activity-step").filter({ hasText: "Thinking…" })).toHaveCount(0);
 });
 
