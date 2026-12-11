@@ -2,6 +2,7 @@
 # Used by Artifact Hub to verify ownership and award the "Verified Publisher" badge.
 # Reference: https://artifacthub.io/docs/topics/repositories/#verified-publisher
 
+repositoryID: a99f3c68-05d9-4017-84db-15fa35cdad51
 owners:
   - name: Majordome Team
     email: contact@nathp.fr
