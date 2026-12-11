@@ -50,17 +50,17 @@
   --border-line: rgba(0, 0, 0, 0.08);
 
   /* Brand: ignition orange (darkened for text contrast on linen), brass, and the robot's paint. */
-  --brand: #c2410c;
-  --brand-rgb: 194 65 12;
-  --brand-hover: #9a3412;
-  --primary: #c2410c;
-  --primary-hover: #9a3412;
-  --primary-rgb: 194 65 12;
-  --primary-hover-rgb: 154 52 18;
-  --primary-dim: rgba(194, 65, 12, 0.12);
+  --brand: #b53a0a;
+  --brand-rgb: 181 58 10;
+  --brand-hover: #8f2f08;
+  --primary: #b53a0a;
+  --primary-hover: #8f2f08;
+  --primary-rgb: 181 58 10;
+  --primary-hover-rgb: 143 47 8;
+  --primary-dim: rgba(181, 58, 10, 0.12);
   --cyan-rgb: 3 105 161;
   --cyan: rgb(var(--cyan-rgb));
-  --accent: #c2410c;
+  --accent: #b53a0a;
   --brass: #a9843f;
   --mj-body: #161b33;
   --mj-face: #f6f1e7;

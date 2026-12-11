@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `web`: the light theme's orange is a shade darker, so the current page's name in the top bar meets the WCAG AA contrast ratio on the sidebar's linen.
 
 ### Security
 
