@@ -29,11 +29,12 @@ from specifications.interfaces.agent import (
     RememberedApprovals,
 )
 
-# The Slack toolset's reads: conversations, people, user groups and links.
+# The Slack toolset's reads: conversations, people, user groups, links and files.
 SLACK_READ_TOOLS: frozenset[str] = frozenset(
     {
         "slack_read_thread",
         "slack_read_channel_history",
+        "slack_search",
         "slack_list_conversations",
         "slack_resolve_user",
         "slack_get_user",
@@ -41,10 +42,11 @@ SLACK_READ_TOOLS: frozenset[str] = frozenset(
         "slack_get_user_group_members",
         "slack_list_channel_members",
         "slack_get_permalink",
+        "slack_read_file",
     }
 )
-# The toolset those tools carry. A channel grant enables it alone, so a granted agent reads and
-# cannot post; every other Slack tool carries the ``slack`` toolset, which a Slack thread enables.
+# The toolset those tools carry. A mission bound to a channel enables it alone, so its runs read
+# and cannot post through the tools; every other Slack tool carries the ``slack`` toolset.
 SLACK_READ_TOOLSET = "slack_read"
 
 # Calls that cannot change the workspace, the repository or the outside world.

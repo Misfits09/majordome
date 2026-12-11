@@ -175,13 +175,13 @@ async def test_the_platform_hands_the_assistant_the_organizations_saved_slack_se
     assert (policy.dm_policy, policy.web_base_url) == ("none", "https://wired.example")
 
 
-async def test_a_channel_grant_offers_the_read_tools_and_never_the_outbound_ones() -> None:
-    """A grant enables `slack_read` alone: a granted agent reads its channels and cannot post."""
+async def test_the_read_toolset_offers_the_read_tools_and_never_the_outbound_ones() -> None:
+    """A bound mission gets `slack_read` alone: it reads its channel and cannot post with tools."""
     model = ScriptedModel()
     stack = Stack(model)
 
     async for _event in stack.orchestrator.process_user_turn(
-        "session_granted",
+        "session_bound",
         "list what is in the channel",
         whitelisted_tools=["*"],
         enabled_toolsets=frozenset({"slack_read"}),

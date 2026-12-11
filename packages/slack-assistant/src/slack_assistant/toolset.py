@@ -8,7 +8,9 @@ from typing import Any
 from agent_core.context import current_execution_ctx
 from agent_core.permissions import SLACK_READ_TOOLS, SLACK_READ_TOOLSET
 
+from slack_assistant.access import CONNECT_HINT
 from slack_assistant.directory import MAX_MATCHES, SlackDirectoryMixin, _data, person_line
+from slack_assistant.files import SlackFilesMixin
 from slack_assistant.policy import INVITED_CHANNELS
 from slack_assistant.thread_context import (
     build_channel_transcript,
@@ -28,13 +30,39 @@ NOT_CONNECTED = (
 )
 
 
+# One search result's text is cut here: a long message must not crowd out the others.
+SEARCH_RESULT_CHARS = 400
+
+
+def render_search(matches: list[dict[str, Any]], max_chars: int) -> str:
+    """Search results as lines, bounded: each message is cut, then the whole list."""
+    lines: list[str] = []
+    used = 0
+    for match in matches:
+        channel = match.get("channel") or {}
+        text = " ".join(str(match.get("text") or "").split())
+        if len(text) > SEARCH_RESULT_CHARS:
+            text = text[:SEARCH_RESULT_CHARS] + "…"
+        line = (
+            f"- #{channel.get('name') or channel.get('id') or '?'} ({channel.get('id', '')}) "
+            f"ts={match.get('ts', '')} @{match.get('username') or match.get('user') or '?'}: "
+            f"{text}"
+        )
+        if used + len(line) > max_chars:
+            lines.append(f"… {len(matches) - len(lines)} more results not shown.")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return f"{len(matches)} matching messages:\n" + "\n".join(lines)
+
+
 def _toolset_of(name: str) -> str:
     """The toolset a Slack tool carries: a read tool ``slack_read`` (what a channel grant
     enables alone), any other ``slack`` (what a Slack thread enables)."""
     return SLACK_READ_TOOLSET if name in SLACK_READ_TOOLS else "slack"
 
 
-class SlackToolsetMixin(SlackDirectoryMixin):
+class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
     """The Slack toolset: thread/channel reads, discovery and policy-gated outbound actions."""
 
     def _go_live(self) -> None:
@@ -45,20 +73,14 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if self.bot is not None and _LIVE_BOTS.get(self.bot.session_key) is self:
             del _LIVE_BOTS[self.bot.session_key]
 
-    def _granted_channels(self) -> frozenset[str]:
-        """The Slack channels the turn's agent was granted (the turn policy carries them)."""
-        ctx = current_execution_ctx.get()
-        policy = ctx.policy if ctx is not None else None
-        return frozenset(getattr(policy, "slack_channels", None) or ())
-
     def _session_owner(self) -> "SlackToolsetMixin | None":
         """The assistant whose bot owns the executing session; an assistant without a bot (a
         single embedded one, or tests) owns every session.
 
-        A session no bot started (the web cockpit, a mission, a trigger) runs on the bot its
-        agent names, and on the organization's global bot otherwise: its oldest enabled bot, so
-        the choice is the same on every call and every replica and does not move when another
-        bot is added. A bot that names no running bot answers that Slack is not connected.
+        A session no bot started (the web cockpit, a mission, a trigger) runs on the bot of the
+        channel its mission is bound to, else on the organization's oldest enabled bot, so the
+        choice is the same on every call and every replica and does not move when another bot
+        is added.
         """
         ctx = current_execution_ctx.get()
         session_id = ctx.session_id if ctx is not None else ""
@@ -74,11 +96,10 @@ class SlackToolsetMixin(SlackDirectoryMixin):
             for assistant in _LIVE_BOTS.values()
             if assistant.bot is not None and assistant.bot.org_id == ctx.tenant_org_id
         ]
-        named = str(getattr(ctx.policy, "slack_bot_id", "") or "")
+        named = self._slack_access().bot_id
         if named:
-            for assistant in organization:
-                if assistant.bot is not None and assistant.bot.id == named:
-                    return assistant
+            # The bound channel's bot, or none: another bot may not be in that channel.
+            return next((a for a in organization if a.bot and a.bot.id == named), None)
         # The oldest enabled bot; the id breaks a tie (bots made before ``created_at``).
         return min(
             organization,
@@ -183,7 +204,11 @@ class SlackToolsetMixin(SlackDirectoryMixin):
 
     def _slack_tool_specs(self) -> list[tuple[str, str, dict[str, Any], Any]]:
         """The outbound/discovery half of the Slack toolset (name, doc, schema, handler)."""
-        return [*self._slack_core_specs(), *self._slack_directory_specs()]
+        return [
+            *self._slack_core_specs(),
+            *self._slack_directory_specs(),
+            *self._slack_file_specs(),
+        ]
 
     def _slack_core_specs(self) -> list[tuple[str, str, dict[str, Any], Any]]:
         return [
@@ -223,8 +248,27 @@ class SlackToolsetMixin(SlackDirectoryMixin):
                 self._tool_resolve_user,
             ),
             (
+                "slack_search",
+                "Search Slack messages as yourself (Slack search syntax: in:#channel, from:@user, "
+                "before:/after:). Works in your own sessions once your Slack account is connected.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Slack search query."},
+                        "count": {
+                            "type": "integer",
+                            "description": "Max results (default 20, at most 50).",
+                        },
+                    },
+                    "required": ["query"],
+                },
+                self._tool_search,
+            ),
+            (
                 "slack_send_message",
-                "Post a message to an allowlisted Slack channel or thread. Policy-gated.",
+                "Post a message to an allowlisted Slack channel or thread, optionally with files "
+                "from your workspace (to attach files to your answer in this thread, post them "
+                "here). Policy-gated.",
                 {
                     "type": "object",
                     "properties": {
@@ -233,6 +277,11 @@ class SlackToolsetMixin(SlackDirectoryMixin):
                         "thread_ts": {
                             "type": "string",
                             "description": "Optional thread timestamp to reply in-thread.",
+                        },
+                        "files": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Workspace paths of files to attach (at most 10).",
                         },
                     },
                     "required": ["channel", "text"],
@@ -358,7 +407,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
             if isinstance(target, str):
                 return target
             transcript = await build_thread_transcript(
-                self.app.client,
+                await self._read_client(),
                 target[0],
                 target[1],
                 self._resolve_slack_user_name,
@@ -382,7 +431,7 @@ class SlackToolsetMixin(SlackDirectoryMixin):
             if isinstance(target, str):
                 return target
             transcript = await build_channel_transcript(
-                self.app.client,
+                await self._read_client(),
                 target[0],
                 self._resolve_slack_user_name,
                 limit=limit,
@@ -411,6 +460,10 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         admits every channel the bot was invited to (and the conversation it was invoked
         from); membership is asked of Slack each time, so removing the bot takes effect at once.
         """
+        confined = await self._confined_to()
+        if confined is not None and channel_id not in confined:
+            # What a private conversation's turn writes stays in that conversation.
+            return False
         ctx = current_execution_ctx.get()
         session = self._session_policy.get(ctx.session_id) if ctx is not None else None
         if session is not None:
@@ -465,28 +518,71 @@ class SlackToolsetMixin(SlackDirectoryMixin):
     ) -> str:
         if not self._slack_api_ready:
             return "Error: Slack API client is not connected."
+        count = min(max(limit, 1), 200)
         try:
-            # Direct-message listings expose who talks to whom; only list them when the
-            # organization lets the agent DM everyone.
-            requested = [t.strip() for t in types.split(",") if t.strip()]
-            if self._dm_policy() != "all":
-                requested = [t for t in requested if t not in ("im", "mpim")]
-            raw = await self.app.client.conversations_list(
-                types=",".join(requested) or "public_channel", limit=min(max(limit, 1), 200)
-            )
-            channels: list[Any] = list(raw.get("channels") or [])
-            if self._current_slack_context() is None:
-                # Outside a Slack thread the grants are the boundary: listing a channel the
-                # agent may not read only invites it to try.
-                granted = self._granted_channels()
-                channels = [c for c in channels if str(c.get("id")) in granted]
-            if not channels:
-                return "No conversations returned."
-            lines = [f"- {c.get('id')} #{c.get('name') or c.get('user') or 'dm'}" for c in channels]
-            return "Conversations:\n" + "\n".join(lines)
+            channels = await self._listed_conversations(types, count)
         except Exception as err:
             logger.warning("slack_list_conversations failed: %s", err)
             return f"Error: unable to list conversations ({err})."
+        if not channels:
+            return "No conversations returned."
+        lines = [f"- {c.get('id')} #{c.get('name') or c.get('user') or 'dm'}" for c in channels]
+        return "Conversations:\n" + "\n".join(lines[:count])
+
+    async def _listed_conversations(self, types: str, limit: int) -> list[dict[str, Any]]:
+        """What the turn may read, so a listing never invites a read that would be refused."""
+        requested = [t.strip() for t in types.split(",") if t.strip()]
+        if self._current_slack_context() is not None:
+            # Direct-message listings expose who talks to whom; only list them when the
+            # organization lets the agent DM everyone.
+            if self._dm_policy() != "all":
+                requested = [t for t in requested if t not in ("im", "mpim")]
+            raw = await self.app.client.conversations_list(
+                types=",".join(requested) or "public_channel", limit=limit
+            )
+            return list(raw.get("channels") or [])
+        token = await self._member_token()
+        if token:
+            # The member's channels, read as them; their direct messages are never listed.
+            kinds = [t for t in requested if t in ("public_channel", "private_channel")]
+            client = await self._read_client()
+            raw = await client.users_conversations(
+                types=",".join(kinds) or "public_channel", exclude_archived=True, limit=limit
+            )
+            return list(raw.get("channels") or [])
+        raw = await self.app.client.conversations_list(
+            types="public_channel", exclude_archived=True, limit=limit
+        )
+        channels = list(raw.get("channels") or [])
+        listed = {str(c.get("id")) for c in channels}
+        for bound in sorted(self._slack_access().bound_channels - listed):
+            info = await self._channel_info(bound)
+            channels.insert(0, info or {"id": bound, "name": "bound channel"})
+        return channels
+
+    async def _tool_search(self, query: str, count: int = 20) -> str:
+        """Search Slack messages as the member (their own session, connected account)."""
+        if not query.strip():
+            return "Error: query is required."
+        if self._current_slack_context() is not None or not await self._member_token():
+            return (
+                "Blocked: searching Slack runs as you, in a session only you see. "
+                f"{CONNECT_HINT}, then search from one of your own sessions."
+            )
+        try:
+            client = await self._read_client()
+            raw = _data(
+                await client.search_messages(
+                    query=query, count=min(max(count, 1), 50), sort="timestamp"
+                )
+            )
+        except Exception as err:
+            logger.warning("slack_search failed: %s", err)
+            return f"Error: unable to search Slack ({err})."
+        matches = (raw.get("messages") or {}).get("matches") or []
+        if not matches:
+            return f"No Slack message matched '{query}'."
+        return render_search(matches, self.settings.slack_read_tool_max_chars)
 
     async def _tool_resolve_user(self, query: str) -> str:
         if not query.strip():
@@ -507,7 +603,11 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         return f"Several users match '{query}':\n" + "\n".join(f"- {line}" for line in lines)
 
     async def _tool_send_message(
-        self, channel: str, text: str, thread_ts: str | None = None
+        self,
+        channel: str,
+        text: str,
+        thread_ts: str | None = None,
+        files: list[str] | None = None,
     ) -> str:
         if not text.strip():
             return "Error: text is required."
@@ -519,6 +619,10 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if not self._slack_api_ready:
             return "Error: Slack API client is not connected."
         try:
+            if files:
+                posted = await self._post_files(channel, text, thread_ts, files)
+                await self._audit("slack_send_message", {"channel": channel, "files": len(files)})
+                return posted
             resp = await self.app.client.chat_postMessage(
                 channel=channel, text=text, thread_ts=thread_ts
             )
@@ -535,6 +639,11 @@ class SlackToolsetMixin(SlackDirectoryMixin):
         if not text.strip():
             return "Error: text is required."
         target = user.strip()
+        if await self._confined_to() is not None:
+            return (
+                "Blocked: this work reads a private conversation, so what it writes stays in "
+                "that conversation (no direct messages)."
+            )
         if policy == "paired" and not self._is_paired(target):
             return (
                 "Blocked: direct messages are limited to Slack users linked to a Majordome "

@@ -138,6 +138,8 @@ MAX_CHAT_CHARS = 1500
 _GITHUB_MARKDOWN = "GitHub-flavored Markdown."
 # The descriptions are what the agent reads of each output in the ``deliver`` schema: where it is
 # posted and in which format. Keep them short, they are sent with every run.
+# Files a chat delivery may attach (each read from the run's workspace, at most 10 MB).
+MAX_CHAT_FILES = 10
 NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
     "chat": {
         "type": "object",
@@ -150,7 +152,13 @@ NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
                 "code; tables become code blocks). Plain sentences for a reader who did not see "
                 "the run: lead with the outcome, link what you cite, do not repeat the mission's "
                 "name.",
-            }
+            },
+            "files": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 1024},
+                "maxItems": MAX_CHAT_FILES,
+                "description": "Workspace paths of files attached under the message.",
+            },
         },
         "required": ["text"],
         "additionalProperties": False,
@@ -262,6 +270,35 @@ MissionRunStatus = Literal[
 DeliveryStatus = Literal["delivered", "pending", "failed", "skipped"]
 
 
+@dataclass(frozen=True)
+class SlackBinding:
+    """A Slack channel a mission is bound to, by a member of it, from the channel itself.
+
+    Its runs read the channel through ``bot_id`` (a bot in it) even when it is private. A mission
+    may hold several (read two private channels, report in a third); when one is private, its
+    runs post only to its bound channels.
+    """
+
+    channel: str
+    bot_id: str
+    team_id: str = ""
+    name: str = ""
+    private: bool = False
+    bound_by: str = ""
+    bound_at: int = 0
+
+
+# Bound channels a mission may hold: each is read at every run.
+MAX_SLACK_BINDINGS = 10
+
+
+def confines_posts(bindings: tuple[SlackBinding, ...]) -> frozenset[str] | None:
+    """The channels a mission's runs may post to, when a private binding confines them."""
+    if any(b.private for b in bindings):
+        return frozenset(b.channel for b in bindings)
+    return None
+
+
 @dataclass
 class Mission:
     """A mission as stored. ``scope``/``user_id``/``team_id`` is its owner (ownership.py)."""
@@ -292,6 +329,8 @@ class Mission:
     # Off, the run reads only, whoever it runs as. A ``pull_request`` delivery and ``auto_fix``
     # need it.
     github_write: bool = False
+    # Set only from Slack (``<command> bind``) and removed by an editor; saving a mission keeps it.
+    slack_bindings: tuple[SlackBinding, ...] = ()
     enabled: bool = True
     # Who its runs are: the owner for a personal mission; a service member of the mission for a
     # team's or the organization's (``mission_<id>``), never the person who triggered it.

@@ -465,8 +465,8 @@ def build_home_view(
         who = f":white_check_mark: Linked to *{linked_as}* in Majordome."
     else:
         who = (
-            f":link: Your Slack account is not linked yet. Run `{command} pair` and enter the "
-            "code in Majordome under *Settings → Slack*."
+            f":link: Your Slack account is not connected yet: run `{command} connect`, or choose "
+            "*Connect Slack* in Majordome under *Settings → Slack*."
         )
     blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": who}})
     blocks.append({"type": "divider"})

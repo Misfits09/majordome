@@ -40,6 +40,8 @@ export interface SlackBot {
   enabled: boolean;
   bot_token_fingerprint?: string | null;
   app_token_fingerprint?: string | null;
+  oauth_client_id?: string | null;
+  oauth_client_secret_fingerprint?: string | null;
   team_id?: string | null;
   team_name?: string | null;
   bot_user_id?: string | null;

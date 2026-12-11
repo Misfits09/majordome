@@ -70,12 +70,24 @@ class SlackBotRecord:
     created_by: str | None = None
     created_at: int = 0
     updated_at: int = 0
+    # The Slack app's OAuth client members connect their own accounts through (the secret is
+    # sealed beside the row and shown only as its fingerprint).
+    oauth_client_id: str | None = None
+    oauth_client_secret_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
 class SlackTokens:
     bot_token: str
     app_token: str
+
+
+@dataclass(frozen=True)
+class OAuthClient:
+    """A bot's Slack app OAuth client: what a member's connection is exchanged with."""
+
+    client_id: str
+    client_secret: str
 
 
 @dataclass(frozen=True)
@@ -188,6 +200,7 @@ class SlackBotStore:
         )
         self._cipher = cipher or CredentialCipher()
         self._memory: dict[str, tuple[SlackBotRecord, str | None, str | None]] = {}
+        self._oauth_memory: dict[str, str] = {}
 
     async def list(self, org_id: str) -> list[SlackBotRecord]:
         if self._db is None:
@@ -271,6 +284,60 @@ class SlackBotStore:
             if row is None or row.org_id != org_id:
                 return None
             return self._open(row.bot_token_encrypted, row.app_token_encrypted)
+
+    async def set_oauth_client(
+        self, org_id: str, bot_id: str, client: OAuthClient | None
+    ) -> SlackBotRecord | None:
+        """Store the bot's OAuth client (``None`` removes it)."""
+        current = await self.get(org_id, bot_id)
+        if current is None:
+            return None
+        if client is not None and not (client.client_id.strip() and client.client_secret.strip()):
+            raise SlackBotError("Both the client ID and the client secret are needed.")
+        sealed = self._cipher.encrypt(client.client_secret.strip()) if client else None
+        record = replace(
+            current,
+            oauth_client_id=client.client_id.strip() if client else None,
+            oauth_client_secret_fingerprint=(
+                CredentialCipher.fingerprint(client.client_secret.strip()) if client else None
+            ),
+            updated_at=int(time.time()),
+        )
+        if self._db is None:
+            _, bot_enc, app_enc = self._memory[bot_id]
+            self._memory[bot_id] = (record, bot_enc, app_enc)
+            if sealed is None:
+                self._oauth_memory.pop(bot_id, None)
+            else:
+                self._oauth_memory[bot_id] = sealed
+            return record
+        async with self._db.session(tenant_org_id=org_id) as session:
+            row = await session.get(SlackBotModel, bot_id)
+            if row is None or row.org_id != org_id:
+                return None
+            row.oauth_client_id = record.oauth_client_id
+            row.oauth_client_secret_fingerprint = record.oauth_client_secret_fingerprint
+            row.oauth_client_secret_encrypted = sealed
+            row.updated_at = record.updated_at
+        return record
+
+    async def oauth_client(self, org_id: str, bot_id: str) -> OAuthClient | None:
+        """The bot's OAuth client, for the platform's own exchange (never for a response)."""
+        if self._db is None:
+            found = self._memory.get(bot_id)
+            sealed = self._oauth_memory.get(bot_id)
+            if found is None or found[0].org_id != org_id or not sealed:
+                return None
+            client_id = found[0].oauth_client_id
+        else:
+            async with self._db.session(tenant_org_id=org_id) as session:
+                row = await session.get(SlackBotModel, bot_id)
+                if row is None or row.org_id != org_id:
+                    return None
+                client_id, sealed = row.oauth_client_id, row.oauth_client_secret_encrypted
+        if not (client_id and sealed):
+            return None
+        return OAuthClient(client_id, self._cipher.decrypt(sealed))
 
     async def enabled_bots(
         self, owner_db: DatabaseSessionManager | None

@@ -145,6 +145,36 @@ export const ConnectionTab: React.FC<{ editor: BotEditorState }> = ({ editor }) 
           )}
         </Field>
       </div>
+      {bot && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <Field label="OAuth Client ID" hint="Basic Information > App Credentials: lets members connect their own Slack accounts">
+            {(props) => (
+              <Input
+                {...props}
+                data-testid="oauth-client-id-input"
+                value={form.oauthClientId}
+                onChange={(e) => patch({ oauthClientId: e.target.value })}
+                placeholder="1234567890.1234567890"
+              />
+            )}
+          </Field>
+          <Field
+            label="OAuth Client Secret"
+            hint={bot.oauth_client_secret_fingerprint ? `Stored (${bot.oauth_client_secret_fingerprint})` : "Saved with the client ID"}
+          >
+            {(props) => (
+              <Input
+                {...props}
+                type="password"
+                data-testid="oauth-client-secret-input"
+                value={form.oauthClientSecret}
+                onChange={(e) => patch({ oauthClientSecret: e.target.value })}
+                placeholder={bot.oauth_client_secret_fingerprint ? "•••••••• (unchanged)" : ""}
+              />
+            )}
+          </Field>
+        </div>
+      )}
       {bot && <ConnectionTest botId={bot.id} />}
       {bot && manifest && <Manifest manifest={manifest} loading={loading} fileName={`${form.name.toLowerCase().replace(/\s+/g, "-")}-manifest.json`} />}
     </div>

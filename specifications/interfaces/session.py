@@ -75,6 +75,9 @@ SessionListView = Literal["all", "personal", "team", "shared"]
 SESSION_LIST_VIEWS: tuple[SessionListView, ...] = ("all", "personal", "team", "shared")
 # The session metadata key a mission run carries (``api.services.mission_records``).
 MISSION_RUN_KEY = "mission_id"
+# The Slack channels the run's mission is bound to (``SlackBinding`` dicts), written by the
+# platform at each run; clients cannot set it (it is not client-patchable metadata).
+SLACK_BINDINGS_KEY = "slack_bindings"
 
 
 def is_shared_mission_run(metadata: object) -> bool:

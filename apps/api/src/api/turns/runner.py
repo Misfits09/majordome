@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.permissions import SLACK_READ_TOOLSET
 from agent_core.tools.registry import ToolRegistry
 from git_engine.engine import GitEngine
 
@@ -53,6 +54,7 @@ from api.services.session_support import (
 from api.services.session_updates import publish_session_update
 from api.services.settings import effective_settings, load_org_config
 from api.services.skills_in_effect import skill_texts_for
+from api.services.slack_access import slack_access_for
 from api.services.teams import turn_teams
 from api.services.title import TITLE_SOURCE_AUTO, placeholder_title
 from api.services.tool_loading import guidance_read_of, loaded_tools_of, skills_read_of
@@ -101,6 +103,17 @@ from specifications.interfaces.session import (
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_TITLES = ("new session", "new chat", "mission", "")
+
+
+def _with_slack_access(
+    binding: AgentBinding, session: SessionRecord, requester_id: str | None
+) -> AgentBinding:
+    """Who the turn reads Slack as; a mission bound to channels reads them with the read tools."""
+    access = slack_access_for(session, requester_id or session.tenant_user_id)
+    toolsets = binding.enabled_toolsets
+    if access.bound_channels:
+        toolsets = toolsets | {SLACK_READ_TOOLSET}
+    return replace(binding, policy=replace(binding.policy, slack=access), enabled_toolsets=toolsets)
 
 
 class TurnRunner:
@@ -417,6 +430,7 @@ class TurnRunner:
         if _selection(req.selection, metadata).raw:
             binding = _raw(binding)
         binding = await self._with_sandbox_type(binding, session, metadata)
+        binding = _with_slack_access(binding, session, req.author_user_id)
         model = binding.model or platform_default_model(req.orchestrator)
         router = binding.model_router
         state.effective_model, state.router = model, router

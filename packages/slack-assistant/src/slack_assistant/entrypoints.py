@@ -20,7 +20,7 @@ from slack_assistant.block_kit import (
 from slack_assistant.bot import DEFAULT_COMMAND
 from slack_assistant.gates import SlackGatesMixin
 from slack_assistant.policy import INVITED_CHANNELS
-from specifications.interfaces.automation import MAX_CHAT_CHARS
+from specifications.interfaces.automation import MAX_CHAT_CHARS, SlackBinding
 from specifications.interfaces.session import SessionRecord, SessionSource
 
 logger = logging.getLogger(__name__)
@@ -32,8 +32,9 @@ def help_text(command: str) -> str:
         f"• `{command} new <task>`: start a new thread working on a task\n"
         f"• `{command} status`: your recent and running threads\n"
         f"• `{command} stop`: stop what you have running in this channel\n"
-        f"• `{command} grant <agent id>`: let that agent read this channel (read-only)\n"
-        f"• `{command} pair`: link your Slack account to Majordome\n"
+        f"• `{command} bind <mission id>`: let that mission read this channel and report here\n"
+        f"• `{command} unbind <mission id>`: undo it\n"
+        f"• `{command} connect`: connect your Slack account to Majordome\n"
         "• Mention me, or message me directly, to talk in a thread. *Ask Majordome* in a message's "
         "⋮ menu works on that message."
     )
@@ -104,12 +105,11 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             await respond(text=await self._status_text(body), response_type="ephemeral")
         elif verb == "stop":
             await respond(text=await self._stop_text(body), response_type="ephemeral")
-        elif verb == "pair":
-            await respond(text=await self._pair_text(body), response_type="ephemeral")
-        elif verb == "grant":
-            await respond(
-                text=await self._grant_text(body, rest.strip()), response_type="ephemeral"
-            )
+        elif verb in ("connect", "pair"):
+            await respond(text=await self._connect_text(body), response_type="ephemeral")
+        elif verb in ("bind", "unbind"):
+            text = await self._bind_text(body, rest.strip(), bind=verb == "bind")
+            await respond(text=text, response_type="ephemeral")
         else:
             await respond(text=help_text(self.command), response_type="ephemeral")
 
@@ -211,63 +211,54 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             return "You have nothing running in this channel."
         return f":stop_button: Stopped {stopped} running thread{'s' if stopped != 1 else ''}."
 
-    async def _pair_text(self, body: dict[str, Any]) -> str:
-        """Start linking the caller to a Majordome account. The link is confirmed with this
-        one-time code from the member's signed-in session, so typing someone's e-mail address
-        claims nothing; the reply is ephemeral, as the code is a secret."""
-        if self._begin_pairing_fn is None:
-            return "Account linking is not enabled for this workspace."
+    async def _connect_text(self, body: dict[str, Any]) -> str:
+        """Where to connect the caller's Slack account: Majordome, signed in, through Slack's own
+        approval, so Slack vouches for who they are."""
         team_id = str(body.get("team_id", "")) or self.team_id or ""
-        code = await self._begin_pairing_fn(str(body.get("user_id", "")), team_id)
-        if code is None:
-            return "Account linking is not enabled for this workspace."
         base = await self._web_base_of(team_id)
-        if base:
-            return (
-                "🔗 *Link your Majordome account*\n"
-                f"<{base}/link-slack?code={code}|Open this link> while signed in to Majordome "
-                f"and confirm (valid 10 minutes, single use). Or enter the code `{code}` in "
-                "*Settings → Slack & Chat Ops*."
-            )
+        where = f"<{base}/settings/slack|Settings → Slack>" if base else "*Settings → Slack*"
         return (
-            "🔗 *Link your Majordome account*\n"
-            "Open *Settings → Slack & Chat Ops* in Majordome while signed in and enter the "
-            f"code `{code}` (valid for 10 minutes, single use)."
+            "🔗 *Connect your Slack account*\n"
+            f"Open {where} in Majordome while signed in and choose *Connect Slack*. Your direct "
+            "messages with me then run as you, and your own sessions can read what you can read "
+            "in Slack."
         )
 
-    async def _grant_text(self, body: dict[str, Any], agent_id: str) -> str:
-        """Grant the channel the command runs in to an agent: what the agent may read outside a
-        Slack thread, and that it may read only. The API layer holds the authority rules."""
+    async def _bind_text(self, body: dict[str, Any], mission_id: str, *, bind: bool) -> str:
+        """Bind the channel the command runs in to a mission, or unbind it. Running it here is
+        the proof the person is in the channel; the API layer holds who may change the mission."""
         channel_id = str(body.get("channel_id", ""))
-        if channel_type_of(channel_id) != "channel":
+        verb = "bind" if bind else "unbind"
+        if channel_type_of(channel_id) == "im":
+            return "Run this in the channel the mission should read, not in a direct message."
+        if not mission_id:
             return (
-                "A grant is made in a channel: run this command in the channel the agent should "
-                "read, not in a direct message."
+                f"Tell me which mission: `{self.command} {verb} <mission id>`.\n"
+                "The id is on the mission's page in Majordome (it looks like `mission_ab12cd34ef`)."
             )
-        if not agent_id:
-            return (
-                f"Tell me which agent: `{self.command} grant <agent id>`.\n"
-                "The id is on the agent's page in Settings > Agents (it looks like "
-                "`agent-abc123`)."
-            )
-        if not await self._bot_is_member(channel_id):
+        if bind and not await self._bot_is_member(channel_id):
             return (
                 f"I am not in <#{channel_id}>: invite me first (`/invite @{self.bot_name}`), "
                 "then run this command again."
             )
-        if self.resolve_user_fn is None or self._grant_slack_channel_fn is None:
-            return "Grants are not enabled for this workspace."
+        if self.resolve_user_fn is None or self._bind_mission_fn is None:
+            return "Binding missions is not enabled for this workspace."
         team_id = str(body.get("team_id", "")) or self.team_id or ""
         org_id = await self._workspace_org(team_id)
         self._bind_tenant(org_id)
         resolved = await self.resolve_user_fn(str(body.get("user_id", "")), None, org_id)
         if not resolved:
-            return (
-                "Link your Majordome account first: "
-                f"`{self.command} pair`, then run this command again."
-            )
+            return await self._connect_text(body)
         member_id, member_org = str(resolved[0]), str(resolved[1])
-        return await self._grant_slack_channel_fn(member_org, member_id, channel_id, agent_id)
+        info = await self._channel_info(channel_id)
+        binding = SlackBinding(
+            channel=channel_id,
+            bot_id=self.bot.id if self.bot is not None else "",
+            team_id=team_id,
+            name=str(info.get("name") or ""),
+            private=bool(info.get("is_private") or info.get("is_mpim")),
+        )
+        return await self._bind_mission_fn(member_org, member_id, mission_id, binding, bind)
 
     # -- message shortcut --------------------------------------------------------------------
 
@@ -310,11 +301,13 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         answer: str,
         succeeded: bool,
         pull_requests: Sequence[str] = (),
+        files: Sequence[tuple[str, bytes]] = (),
     ) -> bool:
         """Post a finished mission run to the channel its owner chose; False if it could not.
 
         ``pull_requests`` are the ones the run opened: those the message does not link already
-        are linked under it, so the reader always reaches them."""
+        are linked under it, so the reader always reaches them. ``files`` (name, bytes) go in
+        the message's thread."""
         if not self._slack_api_ready:
             return False
         policy = await self._load_org_policy(org_id)
@@ -346,6 +339,12 @@ class SlackEntrypointsMixin(SlackGatesMixin):
                     filename="report.md",
                     content=answer,
                     title=f"{mission_name}: full report",
+                )
+            if files:
+                await self.app.client.files_upload_v2(
+                    channel=channel_id,
+                    thread_ts=str(posted.get("ts", "")),
+                    file_uploads=[{"file": data, "filename": n, "title": n} for n, data in files],
                 )
         except Exception as err:
             logger.warning("Mission report to %s failed: %s", channel_id, err)

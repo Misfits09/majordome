@@ -20,6 +20,9 @@ export interface BotForm {
   slashCommand: string;
   botToken: string;
   appToken: string;
+  /** The Slack app's OAuth client, for members connecting their own accounts. */
+  oauthClientId: string;
+  oauthClientSecret: string;
   responseMode: "thread" | "private";
   respondInDms: boolean;
   listenChannels: string;
@@ -38,6 +41,8 @@ function formFromBot(bot: SlackBot | null, fallbackAgent: string): BotForm {
     slashCommand: bot?.slash_command ?? "",
     botToken: "",
     appToken: "",
+    oauthClientId: bot?.oauth_client_id ?? "",
+    oauthClientSecret: "",
     responseMode: bot?.response_mode ?? "thread",
     respondInDms: bot?.respond_in_dms ?? true,
     listenChannels: bot?.listen_channels?.join(", ") ?? "",
@@ -64,6 +69,11 @@ function payloadOf(form: BotForm): Record<string, unknown> {
   };
   if (form.botToken.trim()) payload.bot_token = form.botToken.trim();
   if (form.appToken.trim()) payload.app_token = form.appToken.trim();
+  // The API stores a client only whole: a new secret sends the ID with it.
+  if (form.oauthClientSecret.trim()) {
+    payload.oauth_client_id = form.oauthClientId.trim();
+    payload.oauth_client_secret = form.oauthClientSecret.trim();
+  }
   return payload;
 }
 

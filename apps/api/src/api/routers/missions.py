@@ -29,6 +29,7 @@ from api.auth.access import _get_request_identity
 from api.auth.roles import can_write
 from api.db.session import current_tenant_org_id
 from api.services.agent_access import AgentAccessDenied, may_use, mission_principal
+from api.services.audit import AuditService
 from api.services.harness.admission import mission_harness_problem
 from api.services.mission_delays import delayed_run_store, start_or_delay
 from api.services.mission_delivery import mission_store
@@ -142,6 +143,18 @@ class MissionPatch(BaseModel):
     enabled: bool
 
 
+class SlackBindingView(BaseModel):
+    channel: str = Field(description="The Slack channel id the runs read")
+    name: str = Field(default="", description="The channel's name when it was bound")
+    private: bool = Field(
+        default=False,
+        description="When one bound channel is private, the runs post only to bound channels",
+    )
+    bot_id: str
+    bound_by: str = ""
+    bound_at: int = 0
+
+
 class MissionView(BaseModel):
     id: str
     name: str
@@ -169,6 +182,11 @@ class MissionView(BaseModel):
     created_at: int
     updated_at: int
     can_manage: bool = False
+    slack_bindings: list[SlackBindingView] = Field(
+        default_factory=list,
+        description="The Slack channels the mission is bound to, each with `bind <mission id>` "
+        "run in it",
+    )
     # The inbound webhook's path (``webhook`` trigger) and whether the delivery is signed.
     inbound_path: str | None = None
     has_inbound_secret: bool = False
@@ -284,8 +302,9 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
         **{
             name: getattr(mission, name)
             for name in MissionView.model_fields
-            if hasattr(mission, name) and name not in ("triggers", "deliveries")
+            if hasattr(mission, name) and name not in ("triggers", "deliveries", "slack_bindings")
         },
+        slack_bindings=[SlackBindingView(**asdict(b)) for b in mission.slack_bindings],
         triggers=[
             TriggerBody(
                 source=t.source,
@@ -543,6 +562,28 @@ async def delete_mission(mission_id: str, request: Request) -> dict[str, str]:
     org_id, _, mission = await _managed(request, mission_id)
     await mission_store(request.app).delete(org_id, mission.id)
     return {"status": "deleted"}
+
+
+@router.delete("/missions/{mission_id}/slack-bindings/{channel}", response_model=MissionView)
+async def unbind_mission_channel(mission_id: str, channel: str, request: Request) -> MissionView:
+    """Stop the mission reading one of its bound Slack channels. Binding is done from the
+    channel itself (`bind <mission id>`), which proves the person is in it; saving a mission
+    never changes it."""
+    org_id, viewer, mission = await _managed(request, mission_id)
+    store = mission_store(request.app)
+    if any(b.channel == channel for b in mission.slack_bindings):
+        await store.change_bindings(
+            org_id, mission.id, lambda now: tuple(b for b in now if b.channel != channel)
+        )
+        await AuditService(getattr(request.app.state, "db_manager", None)).record(
+            "settings_change",
+            org_id=org_id,
+            actor_user_id=viewer.user_id,
+            result_summary=f"slack unbind {channel} for mission {mission.id}",
+            metadata={"action": "slack_unbind", "mission_id": mission.id, "slack_channel": channel},
+        )
+    updated = await store.get(org_id, mission.id) or mission
+    return _view(updated, viewer, await store.secrets(org_id, mission.id))
 
 
 @router.post("/missions/{mission_id}/secrets/{which}", response_model=RotatedSecret)

@@ -69,7 +69,7 @@ If your role holds `bring_own_keys` you can add **your own provider keys** (Anth
 
 ## Slack
 
-* **Link your Slack account** with the bot's `pair` command in Slack (for example `/rocky pair`): open the link it gives you, or enter its code here (see [Slack](/use/slack)).
+* **Connect your Slack account** with **Connect Slack**: your direct messages with the bot run as you, and the sessions only you see read and search Slack as you. **Disconnect** revokes it (see [Slack](/use/slack#connect-your-account)).
 
 ## Your own tools
 

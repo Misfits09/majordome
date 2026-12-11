@@ -82,74 +82,53 @@ async def test_an_agent_the_requester_may_not_use_is_named_with_the_way_out() ->
 
 
 @pytest.mark.asyncio
-async def test_an_unlinked_slack_user_cannot_grant_a_channel() -> None:
-    from test_slack_shared_pipeline import grant, grant_ready
+async def test_an_unlinked_slack_user_is_told_to_connect_and_nothing_is_bound() -> None:
+    from test_slack_shared_pipeline import a_mission_of, bind, bind_ready
 
-    stack, respond = grant_ready(linked_as=None)
+    stack, respond = bind_ready(linked_as=None)
+    mission_id = await a_mission_of(stack)
 
-    answer = await grant(stack, respond)
+    answer = await bind(stack, respond, f"bind {mission_id}")
 
-    assert "Link your Majordome account first" in answer
-    from api.services.personas import _memory
-
-    assert "default_org" not in _memory or not _memory["default_org"], "nothing was recorded"
-
-
-@pytest.mark.asyncio
-async def test_a_member_who_may_not_change_the_agent_cannot_grant_a_channel() -> None:
-    from test_slack_shared_pipeline import grant, grant_ready
-
-    agent = AgentPersonaModel(
-        id="agent-org-wide",
-        name="Org Reviewer",
-        role_title="x",
-        system_prompt="ORG",
-        scope="org",
-    )
-    saved = await save_persona(None, "default_org", "root", True, agent)
-    stack, respond = grant_ready("bob")
-
-    answer = await grant(stack, respond, text=f"grant {saved.id}")
-
-    assert "You may not change Org Reviewer" in answer and "Administrators" in answer
-    from api.services.personas import _memory
-
-    assert _memory["default_org"][saved.id].slack_channels == [], "records nothing"
+    assert "Connect Slack" in answer
+    assert (await stack.missions.get("default_org", mission_id)).slack_bindings == ()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
-async def test_a_direct_message_is_not_a_channel_to_grant() -> None:
-    from test_slack_shared_pipeline import grant, grant_ready
+async def test_someone_who_may_not_change_the_mission_cannot_bind_it() -> None:
+    from test_slack_shared_pipeline import a_mission_of, bind, bind_ready
 
-    stack, respond = grant_ready("bob")
+    stack, respond = bind_ready("mallory")
+    mission_id = await a_mission_of(stack, owner="bob")
 
-    answer = await grant(stack, respond, channel="D1")
+    answer = await bind(stack, respond, f"bind {mission_id}")
 
-    assert "A grant is made in a channel" in answer
-    stack.assistant._grant_slack_channel_fn.assert_not_awaited()  # type: ignore[attr-defined]
+    assert "no mission" in answer or "may not" in answer
+    assert (await stack.missions.get("default_org", mission_id)).slack_bindings == ()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_agent_id_is_refused_and_says_where_the_id_is() -> None:
-    from test_slack_shared_pipeline import grant, grant_ready
+async def test_a_direct_message_is_not_a_channel_to_bind() -> None:
+    from test_slack_shared_pipeline import bind, bind_ready
 
-    stack, respond = grant_ready("bob")
+    stack, respond = bind_ready("bob")
 
-    answer = await grant(stack, respond, text="grant agent-nope")
+    answer = await bind(stack, respond, "bind mission_x", channel="D1")
 
-    assert "no agent `agent-nope`" in answer and "Settings > Agents" in answer
+    assert "not in a direct message" in answer
+    stack.assistant._bind_mission_fn.assert_not_awaited()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
 async def test_a_bot_that_was_not_invited_asks_for_an_invitation() -> None:
-    from test_slack_shared_pipeline import grant, grant_ready
+    from test_slack_shared_pipeline import bind, bind_ready
 
-    stack, respond = grant_ready("bob")
+    stack, respond = bind_ready("bob")
     stack.assistant.app.client.conversations_info = AsyncMock(
         return_value={"channel": {"id": "C_SUPPORT", "is_channel": True, "is_member": False}}
     )
 
-    answer = await grant(stack, respond)
+    answer = await bind(stack, respond, "bind mission_x")
 
     assert "invite me first" in answer
-    stack.assistant._grant_slack_channel_fn.assert_not_awaited()  # type: ignore[attr-defined]
+    stack.assistant._bind_mission_fn.assert_not_awaited()  # type: ignore[attr-defined]

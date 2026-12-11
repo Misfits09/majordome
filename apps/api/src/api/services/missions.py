@@ -15,6 +15,7 @@ import hashlib
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -45,6 +46,7 @@ from specifications.interfaces.automation import (
     Delivery,
     Mission,
     MissionTrigger,
+    SlackBinding,
     TriggerEvent,
     TriggerFilter,
     matches,
@@ -275,19 +277,42 @@ _SCALARS = (
 )  # fmt: skip
 
 
+def _bindings(raw: Any) -> tuple[SlackBinding, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(b for b in map(_binding, raw) if b is not None)
+
+
+def _binding(raw: Any) -> SlackBinding | None:
+    if not isinstance(raw, dict) or not raw.get("channel") or not raw.get("bot_id"):
+        return None
+    return SlackBinding(
+        channel=str(raw["channel"]),
+        bot_id=str(raw["bot_id"]),
+        team_id=str(raw.get("team_id") or ""),
+        name=str(raw.get("name") or ""),
+        private=bool(raw.get("private")),
+        bound_by=str(raw.get("bound_by") or ""),
+        bound_at=int(raw.get("bound_at") or 0),
+    )
+
+
 def from_row(row: MissionModel | dict[str, Any]) -> Mission:
     def field(name: str) -> Any:
-        return row.get(name) if isinstance(row, dict) else getattr(row, name)
+        return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
 
     return Mission(
         **{name: field(name) for name in _SCALARS},
         triggers=tuple(_trigger(t) for t in field("triggers") or [] if isinstance(t, dict)),
         deliveries=tuple(_delivery(d) for d in field("deliveries") or [] if isinstance(d, dict)),
         git_repos=tuple(str(r) for r in field("git_repos") or [] if r),
+        slack_bindings=_bindings(field("slack_bindings")),
     )
 
 
 def _columns(mission: Mission) -> dict[str, Any]:
+    # ``slack_bindings`` is not a column a save writes: only ``change_bindings`` changes it, so
+    # saving a mission from the cockpit can neither add a binding nor drop one made meanwhile.
     return {
         **{name: getattr(mission, name) for name in _SCALARS},
         "triggers": triggers_json(mission),
@@ -359,7 +384,13 @@ class MissionStore:
     async def create(self, mission: Mission, secrets: dict[str, str]) -> Mission:
         now = int(time.time())
         mission = validate(
-            replace(mission, id=f"mission_{uuid.uuid4().hex[:10]}", created_at=now, updated_at=now)
+            replace(
+                mission,
+                id=f"mission_{uuid.uuid4().hex[:10]}",
+                created_at=now,
+                updated_at=now,
+                slack_bindings=(),
+            )
         )
         mission.next_run_at = next_run_of(mission, now)
         await self._enforce_caps(mission)
@@ -374,7 +405,13 @@ class MissionStore:
     async def save(self, mission: Mission, secrets: dict[str, str] | None = None) -> Mission:
         """Replace a stored mission (``secrets`` ``None`` keeps the stored ones)."""
         before = await self.get(mission.org_id, mission.id)
-        mission = validate(replace(mission, updated_at=int(time.time())))
+        mission = validate(
+            replace(
+                mission,
+                updated_at=int(time.time()),
+                slack_bindings=before.slack_bindings if before is not None else (),
+            )
+        )
         if before is None or _schedule_changed(before, mission):
             mission.next_run_at = next_run_of(mission, time.time())
         if self._db is None:
@@ -394,6 +431,39 @@ class MissionStore:
                 .values(**{k: v for k, v in values.items() if k not in ("id", "org_id")})
             )
         return mission
+
+    async def change_bindings(
+        self,
+        org_id: str,
+        mission_id: str,
+        change: Callable[[tuple[SlackBinding, ...]], tuple[SlackBinding, ...]],
+    ) -> Mission | None:
+        """Apply ``change`` to the mission's bound Slack channels: that column alone, under the
+        row's lock, so two channels bound at once, or a save of the rest, lose nothing."""
+        if self._db is None:
+            held = self._memory.get(mission_id)
+            if held is None or held[0].org_id != org_id:
+                return None
+            bound = replace(held[0], slack_bindings=change(held[0].slack_bindings))
+            self._memory[mission_id] = (bound, held[1])
+            return bound
+        async with self._db.session(tenant_org_id=org_id) as session:
+            current = (
+                await session.execute(
+                    select(MissionModel.slack_bindings)
+                    .where(MissionModel.id == mission_id, MissionModel.org_id == org_id)
+                    .with_for_update()
+                )
+            ).first()
+            if current is None:
+                return None
+            changed = change(_bindings(current[0]))
+            await session.execute(
+                update(MissionModel)
+                .where(MissionModel.id == mission_id, MissionModel.org_id == org_id)
+                .values(slack_bindings=[asdict(b) for b in changed])
+            )
+        return await self.get(org_id, mission_id)
 
     async def mark_run(
         self, org_id: str, mission_id: str, session_id: str | None, status: str

@@ -249,7 +249,7 @@ async def test_opening_the_app_home_publishes_a_view(bolt: BoltStack) -> None:
     published = bolt.client.sent("views.publish")
     assert published and published[0]["user_id"] == "U1"
     assert published[0]["view"]["type"] == "home"
-    assert "Not linked" in json.dumps(published[0]) or "not linked" in json.dumps(published[0])
+    assert "not connected yet" in json.dumps(published[0]) and "connect" in json.dumps(published[0])
 
 
 @pytest.mark.asyncio
@@ -502,27 +502,14 @@ async def test_a_reply_in_the_dm_thread_continues_the_private_session(bolt: Bolt
 
 
 @pytest.mark.asyncio
-async def test_majordome_pair_replies_privately_with_a_link_and_the_code(bolt: BoltStack) -> None:
-    async def begin(slack_user_id: str, team_id: str) -> str:
-        return "ABCD2345"
-
-    bolt.assistant._begin_pairing_fn = begin
-    await bolt.dispatch(payload("command_majordome", text="pair", trigger_id="TRIGGER_PAIR_1"))
-
-    reply = bolt.responses[-1]
-    assert reply["response_type"] == "ephemeral"
-    assert "<https://majordome.example/link-slack?code=ABCD2345|" in reply["text"]
-    assert "`ABCD2345`" in reply["text"], "the code stays as the manual way"
-
-
-@pytest.mark.asyncio
-async def test_majordome_pair_falls_back_to_the_code_without_a_web_address(bolt: BoltStack) -> None:
-    async def begin(slack_user_id: str, team_id: str) -> str:
-        return "ABCD2345"
-
-    bolt.assistant._begin_pairing_fn = begin
-    bolt.assistant.settings = bolt.assistant.settings.model_copy(update={"slack_web_base_url": ""})
-    await bolt.dispatch(payload("command_majordome", text="pair", trigger_id="TRIGGER_PAIR_2"))
-
-    assert "link-slack" not in bolt.responses[-1]["text"]
-    assert "`ABCD2345`" in bolt.responses[-1]["text"]
+async def test_connect_and_the_old_pair_reply_privately_with_where_to_connect(
+    bolt: BoltStack,
+) -> None:
+    for index, verb in enumerate(("connect", "pair")):
+        await bolt.dispatch(
+            payload("command_majordome", text=verb, trigger_id=f"TRIGGER_CONNECT_{index}")
+        )
+        reply = bolt.responses[-1]
+        assert reply["response_type"] == "ephemeral"
+        assert "<https://majordome.example/settings/slack|" in reply["text"]
+        assert "Connect Slack" in reply["text"]

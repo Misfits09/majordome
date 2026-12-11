@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -550,10 +551,11 @@ async def test_stopping_withdraws_the_queued_messages_and_closes_the_waits() -> 
 SUPPORT = "C_SUPPORT"
 
 
-def grant_ready(linked_as: str | None = "bob") -> tuple[Stack, AsyncMock]:
-    """A stack whose assistant can run the grant command: a linked (or unlinked) runner, a
-    channel the bot was invited to, and the platform's own grant callback."""
-    from test_slack_settings_wiring import _callbacks
+def bind_ready(linked_as: str | None = "bob", private: bool = False) -> tuple[Stack, AsyncMock]:
+    """A stack whose assistant can run the bind command: a linked (or unlinked) runner, a channel
+    the bot was invited to, and the platform's own binding callback over an in-memory store."""
+    from api.bootstrap.slack import _SlackCallbacks
+    from api.services.missions import MissionStore
 
     stack = Stack(ScriptedModel())
     assistant = stack.assistant
@@ -561,50 +563,58 @@ def grant_ready(linked_as: str | None = "bob") -> tuple[Stack, AsyncMock]:
     assistant.bot_user_id = "UBOT"
     client = MagicMock()
     client.conversations_info = AsyncMock(
-        return_value={"channel": {"id": SUPPORT, "is_channel": True, "is_member": True}}
+        return_value={
+            "channel": {
+                "id": SUPPORT,
+                "name": "support",
+                "is_channel": not private,
+                "is_group": private,
+                "is_private": private,
+                "is_member": True,
+            }
+        }
     )
     assistant.app = MagicMock()
     assistant.app.client = client
     assistant.resolve_user_fn = AsyncMock(
         return_value=(linked_as, "default_org") if linked_as else None
     )
-    assistant._grant_slack_channel_fn = AsyncMock(side_effect=_callbacks().grant_slack_channel)
+    stack.missions = MissionStore(None)  # type: ignore[attr-defined]
+    core = SimpleNamespace(db_manager=None, usage_ledger=None)
+    callbacks = _SlackCallbacks(core, missions=lambda: stack.missions)  # type: ignore[arg-type,attr-defined]
+    assistant._bind_mission_fn = AsyncMock(side_effect=callbacks.bind_mission)
     return stack, AsyncMock()
 
 
-async def grant(
-    stack: Stack, respond: AsyncMock, text: str = "grant agent-mine", channel: str = SUPPORT
-) -> str:
+async def bind(stack: Stack, respond: AsyncMock, text: str = "bind", channel: str = SUPPORT) -> str:
     await stack.assistant._majordome_command(
         {"text": text, "channel_id": channel, "user_id": "U1", "team_id": "T1"}, respond
     )
     return str(respond.await_args.kwargs["text"])
 
 
-@pytest.mark.asyncio
-async def test_the_owner_grants_a_channel_to_their_agent_and_a_second_grant_changes_nothing() -> (
-    None
-):
-    from api.models import AgentPersonaModel
-    from api.services.personas import _memory, save_persona
+async def a_mission_of(stack: Stack, owner: str = "bob") -> str:
+    from dataclasses import replace
 
-    mine = AgentPersonaModel(
-        id="agent-mine",
-        name="Helper",
-        role_title="x",
-        system_prompt="HELPER",
-        scope="user",
-        user_id="bob",
+    from tests.unit.test_missions import _mission
+
+    created = await stack.missions.create(  # type: ignore[attr-defined]
+        replace(_mission(user=owner), org_id="default_org", name="Support digest"), {}
     )
-    await save_persona(None, "default_org", "bob", False, mine)
-    stack, respond = grant_ready("bob")
+    return str(created.id)
 
-    answer = await grant(stack, respond)
 
-    assert SUPPORT in answer and "Helper" in answer, "the reply names both"
-    assert _memory["default_org"]["agent-mine"].slack_channels == [SUPPORT]
+@pytest.mark.asyncio
+async def test_the_owner_binds_a_private_channel_and_a_second_bind_changes_nothing() -> None:
+    stack, respond = bind_ready("bob", private=True)
+    mission_id = await a_mission_of(stack)
+
+    answer = await bind(stack, respond, f"bind {mission_id}")
+
+    assert SUPPORT in answer and "Support digest" in answer, "the reply names both"
+    assert "private" in answer, "and says its reports stay here"
     assert respond.await_args.kwargs["response_type"] == "ephemeral"
+    kept = (await stack.missions.get("default_org", mission_id)).slack_bindings  # type: ignore[attr-defined]
+    assert [(b.channel, b.private, b.bound_by) for b in kept] == [(SUPPORT, True, "bob")]
 
-    repeated = await grant(stack, respond)
-    assert "already granted" in repeated
-    assert _memory["default_org"]["agent-mine"].slack_channels == [SUPPORT], "one copy"
+    assert "already bound" in await bind(stack, respond, f"bind {mission_id}")

@@ -24,6 +24,7 @@ from slack_assistant.health import EventDeduplicator, SocketHealth
 from slack_assistant.policy import SlackOrgPolicy
 from slack_assistant.ratelimit import BoundedRateLimiter
 from specifications.interfaces.agent import AgentOrchestratorProtocol
+from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionStoreProtocol
@@ -73,7 +74,11 @@ class SlackAssistantState:
     _member_name_fn: Callable[[str, str], Awaitable[str]] | None
     _resolve_agent_fn: Callable[[str, str, str], Awaitable[str | None]] | None
     _resolve_workspace_org_fn: Callable[[str], Awaitable[str | None]] | None
-    _begin_pairing_fn: Callable[[str, str], Awaitable[str | None]] | None
+    # (org id, member id) -> the member's connected Slack user token, or None.
+    _member_token_fn: Callable[[str, str], Awaitable[str | None]] | None
+    # (org id, member id, mission id, the channel, bind/unbind) -> the answer for the person;
+    # the API layer holds who may bind what.
+    _bind_mission_fn: Callable[[str, str, str, SlackBinding, bool], Awaitable[str]] | None
     _resolve_slack_policy_fn: Callable[[str], Awaitable[SlackOrgPolicy]] | None
     _audit_fn: Callable[[str, dict[str, Any]], Awaitable[None]] | None
     _read_file_bytes_fn: Callable[[str, str], Awaitable[bytes]] | None
@@ -141,6 +146,10 @@ class SlackAssistantState:
         raise NotImplementedError
 
     async def _bot_is_member(self, channel_id: str) -> bool:
+        raise NotImplementedError
+
+    # Implemented by the read access mixin; declared so the entrypoints can call it.
+    async def _channel_info(self, channel: str) -> dict[str, Any]:
         raise NotImplementedError
 
     async def _resolve_slack_user_name(self, user_id: str) -> str:

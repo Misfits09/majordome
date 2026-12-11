@@ -9,7 +9,7 @@ import { Card } from "../ui/Card";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
 import { OwnerBadge } from "../settings/Owner";
 import { SETTINGS_FOR } from "../TurnErrorCard";
-import { deliveryLabel, scheduleLabel, sourceLabel, triggerLabel, type Mission, type MissionRun } from "../../lib/missions";
+import { deliveryLabel, scheduleLabel, sourceLabel, triggerLabel, type Mission, type MissionRun, type SlackBinding } from "../../lib/missions";
 
 const formatTime = (epoch: number | null) => (epoch ? new Date(epoch * 1000).toLocaleString() : "—");
 
@@ -96,6 +96,46 @@ const RunsList: React.FC<{ missionId: string; refresh: number }> = ({ missionId,
   );
 };
 
+/** The channels a mission reads, and how to bind one: binding is done from the channel itself. */
+const SlackBindingLine: React.FC<{ mission: Mission; onUnbind: (mission: Mission, binding: SlackBinding) => void }> = ({ mission, onUnbind }) => {
+  const bindings = mission.slack_bindings;
+  const hint = mission.can_manage && (
+    <p className="text-xs text-neutral-600 dark:text-neutral-400" data-testid="mission-slack-hint">
+      Slack: run the bot&apos;s command with <code>bind {mission.id}</code> in a channel for runs to read it.
+    </p>
+  );
+  if (bindings.length === 0) return hint || null;
+  const confined = bindings.some((b) => b.private);
+  return (
+    <div className="space-y-1 text-xs text-neutral-700 dark:text-neutral-300" data-testid="mission-slack-bindings">
+      <p>
+        <span className="font-medium">Slack:</span> reads {bindings.length === 1 ? "this channel" : "these channels"}
+        {confined ? "; with a private one among them, its runs post only to them" : ""}.
+      </p>
+      <ul className="flex flex-wrap gap-2">
+        {bindings.map((binding) => (
+          <li key={binding.channel} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5" data-testid="mission-slack-binding">
+            #{binding.name || binding.channel}
+            {binding.private && <span className="text-neutral-600 dark:text-neutral-400">(private)</span>}
+            {mission.can_manage && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="mission-slack-unbind"
+                aria-label={`Unbind #${binding.name || binding.channel}`}
+                onClick={() => onUnbind(mission, binding)}
+              >
+                Unbind
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {hint}
+    </div>
+  );
+};
+
 interface MissionCardProps {
   mission: Mission;
   onToggle: (mission: Mission) => void;
@@ -103,12 +143,13 @@ interface MissionCardProps {
   onEdit: (mission: Mission) => void;
   onDelete: (mission: Mission) => void;
   onRotate: (mission: Mission) => void;
+  onUnbind: (mission: Mission, binding: SlackBinding) => void;
   /** Bumped after a run starts, so an open run list reads again. */
   runsVersion: number;
 }
 
 /** One mission: when it runs and where its result goes, on/off, Run now and its runs. */
-export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onRun, onEdit, onDelete, onRotate, runsVersion }) => {
+export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onRun, onEdit, onDelete, onRotate, onUnbind, runsVersion }) => {
   const [showRuns, setShowRuns] = useState(false);
   const [running, setRunning] = useState(false);
   const deliveries = [
@@ -156,6 +197,7 @@ export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onR
               </>
             )}
           </p>
+          <SlackBindingLine mission={mission} onUnbind={onUnbind} />
           {mission.inbound_path && (
             <p className="truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400" data-testid="mission-inbound-path">
               Webhook: POST {mission.inbound_path}

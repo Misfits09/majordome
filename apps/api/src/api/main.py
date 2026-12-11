@@ -72,9 +72,8 @@ from api.routers.setup_health import router as setup_health_router
 from api.routers.sharing import router as sharing_router
 from api.routers.skills import router as skills_router
 from api.routers.slack_admin import router as slack_admin_router
-from api.routers.slack_bots import member_router as slack_bot_choices_router
 from api.routers.slack_bots import router as slack_bots_router
-from api.routers.slack_pairing import router as slack_pairing_router
+from api.routers.slack_connection import router as slack_connection_router
 from api.routers.slack_status import router as slack_status_router
 from api.routers.spend_limits import router as spend_limits_router
 from api.routers.subagents import router as subagents_router
@@ -354,10 +353,8 @@ for _router in (
 app.include_router(terminal_router)
 app.include_router(turns_router)
 app.include_router(slack_admin_router)
-app.include_router(slack_pairing_router)
+app.include_router(slack_connection_router)
 app.include_router(slack_bots_router)
-# What any member reads of the bots: the bot an agent's Slack calls run on.
-app.include_router(slack_bot_choices_router)
 app.include_router(subagents_router)
 app.include_router(api_tokens_router)
 app.include_router(repository_setups_router)
