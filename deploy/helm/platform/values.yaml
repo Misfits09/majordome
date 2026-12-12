@@ -390,7 +390,7 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/websocket-services: "majordome-backend"
   hosts:
-    - host: "majordome.example.com"
+    - host: "" # empty: global.domain
       paths:
         - path: /api/auth
           pathType: Prefix
