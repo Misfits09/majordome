@@ -39,24 +39,20 @@ From a checkout, build the images instead of downloading them:
 docker compose -f deploy/docker-compose.yml up -d --build --wait
 ```
 
-`scripts/ci/smoke_quickstart.sh` checks the trial stack end to end. Guides: [trial](../doc/quickstart.md), [server](../doc/install/docker-compose.md).
+`scripts/ci/smoke_quickstart.sh` checks the trial stack end to end. Guides: [trial](https://majordome.mintlify.site/quickstart), [server](https://majordome.mintlify.site/install/docker-compose).
 
 ---
 
-## 2. Cloud Kubernetes Deployment (Helm)
+## 2. Kubernetes (Helm)
 
-Install the chart directly into your Kubernetes cluster:
+The chart needs a few secrets of your own. The [Kubernetes guide](https://majordome.mintlify.site/install/kubernetes) has a values file to start from; then, from a checkout:
 
 ```bash
-# Lint the chart
-helm lint deploy/helm/platform
+helm install majordome deploy/helm/platform --namespace majordome --create-namespace --values values.yaml
+```
 
-# Dry-run template rendering
-helm template test-release deploy/helm/platform
+Check a change to the chart:
 
-# Install onto cluster
-helm install majordome deploy/helm/platform \
-  --namespace majordome \
-  --create-namespace \
-  --set sandbox.storageClass="gp3"
+```bash
+helm lint deploy/helm/platform --set auth.sessionSecret=x --set backend.encryption.masterKey=y
 ```
