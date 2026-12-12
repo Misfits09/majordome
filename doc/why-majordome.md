@@ -3,8 +3,6 @@ title: Why Majordome
 description: The problem it solves, what it does about it, and when something else is the better tool.
 ---
 
-# Why Majordome
-
 ## The problem
 
 A coding agent on your own laptop is easy to get. An agent your **team** can rely on is not. As soon as a second person wants in, the questions change: whose credentials does it use, where does it run, who sees what it did, who pays, who approves, and how do you ask it for something from Slack?
@@ -39,6 +37,8 @@ An agent is its own instructions, model, tools, skills, knowledge, limits and sa
 
 Each agent also has a **runtime**: Majordome's own loop, with any provider or a self-hosted model, or the official **Claude Code** or **Codex** program. Permissions, questions, missions and Slack work around all three. Subscriptions stay personal: one is only ever used for its owner's own requests, within the vendor's terms. [Claude Code and Codex agents](/use/external-harnesses)
 
+![The agent editor, on the choice of runtime: Majordome, Claude Code or Codex](assets/showcase/agent-editor.png)
+
 ### Skills live where you review them
 
 Keep skills in a Git repository, reviewed like code, and Majordome follows it: a push updates them, and an edit made in the cockpit, or proposed by an agent, becomes a pull request. Skills in the Agent Skills format and Claude plugin marketplaces work as they are. [Skills from a repository](/use/skill-sources)
@@ -50,6 +50,10 @@ Keep skills in a Git repository, reviewed like code, and Majordome follows it: a
 * **Missions.** Run an agent on a schedule, on a GitHub, GitLab, Bitbucket, Jira or Linear event, or on a signed webhook. The result arrives as a pull request, a review, a comment, a Slack message, or JSON checked against your schema. [Missions](/use/automation)
 * **Your own agents.** Claude Code, Cursor or any MCP client can open the same sandboxes. [Sandbox MCP](/use/sandbox-mcp)
 
+![A Slack thread opened in the browser: two people ask, the agent finds the bug and opens a pull request](assets/showcase/slack-thread.png)
+
+![A mission that reviews pull requests: what starts it, who works, where the result goes](assets/showcase/mission.png)
+
 ### Pull requests you can trust, and that get finished
 
 * **Signed commits.** Either GitHub signs them (the **Verified** badge), or they carry a member's own GPG key, which never enters a sandbox. Co-author trailers are kept.
@@ -59,6 +63,8 @@ Keep skills in a Git repository, reviewed like code, and Majordome follows it: a
 ### You decide how much to trust it
 
 Supervision goes from *Read-only*, through *Ask first* (every edit, command and publish waits for you), to *Auto*. Questions and approvals are cards that wait as long as you need. A checkpoint is taken before a turn first changes your workspace, so you can rewind. Organization policy can approve or deny by risk, and lock the mode. [Supervision](/use/sessions#supervision)
+
+![A question card with three options, one recommended](assets/showcase/question.png)
 
 ### Many teams can share one installation
 

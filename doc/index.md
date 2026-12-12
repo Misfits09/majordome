@@ -3,8 +3,6 @@ title: Majordome
 description: "Open-source coding agents for your whole team, each in its own sandbox, on your infrastructure."
 ---
 
-# Majordome
-
 Majordome runs **coding agents for your whole team**, on your own Docker host or Kubernetes cluster. Hand over a task from the browser, from Slack or from a GitHub event. An agent does the work in its own **sandbox**, a disposable machine with your tools installed, asks when a decision is yours, and comes back with a diff or a pull request with signed commits.
 
 One installation serves many teams, each with its own agents, keys, tools and budget, and several organizations isolated from each other in the database. It is open source, in one edition: sign-in, teams, roles, spend limits and the audit trail are included.
@@ -15,13 +13,17 @@ One installation serves many teams, each with its own agents, keys, tools and bu
 
 <Steps>
   <Step title="Start it">
-    With Docker and one model key: `docker compose up -d` (the [Quickstart](/quickstart) has the two lines before it).
+    With Docker and a model key:
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh
+    ```
   </Step>
   <Step title="Sign in">
-    Open `http://localhost:3000` and use the developer login. You are the administrator of a fresh organization.
+    Open `http://localhost:7070` and press **Sign in**. You are the administrator of a fresh organization.
   </Step>
   <Step title="Ask for something">
-    *Clone acme/billing-api, find why `test_refund_rounding` fails and fix it.* Watch it work, answer its questions, review the diff.
+    *Clone pallets/click, run its tests, and explain how the project is organized.* Then try a repository of your own.
   </Step>
 </Steps>
 

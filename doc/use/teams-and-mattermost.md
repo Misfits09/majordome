@@ -3,8 +3,6 @@ title: Microsoft Teams, Mattermost and Discord
 description: Work with the agent from a Teams, Mattermost or Discord thread, as yourself once your account is linked.
 ---
 
-# Microsoft Teams, Mattermost and Discord
-
 When your operator has connected one of them, you can ask the agent from it. Each thread is a [session](/use/sessions) in the web app, so you can follow and continue the work there.
 
 ## Asking

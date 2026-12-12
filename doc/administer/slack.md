@@ -1,4 +1,7 @@
-# Connect Slack
+---
+title: Connect Slack
+description: "Create the Slack app, invite the bot, and choose what it may read and post."
+---
 
 Majordome works inside Slack: mention a bot in a channel, message it directly, or start work with its slash command. This page connects it and sets the policy; what people see and do is described in [Slack for users](/use/slack).
 

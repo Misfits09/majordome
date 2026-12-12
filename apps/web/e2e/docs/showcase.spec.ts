@@ -1,6 +1,7 @@
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import path from "node:path";
 import { API_URL } from "../support/env";
+import { asAda } from "../support/docs";
 
 /**
  * The README's and the launch posts' images, in doc/assets/showcase, from a deterministic stack
@@ -13,20 +14,34 @@ test.skip(!process.env.DOCS_SCREENSHOTS, "Only runs when regenerating the docume
 const OUT = path.resolve(__dirname, "../../../../doc/assets/showcase");
 const PERMALINK = "https://acme.slack.com/archives/C123/p1700000000000100";
 
-test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+// Small and at twice the pixels: what is shown stays readable at the width of a README.
+test.use({ viewport: { width: 1040, height: 640 }, deviceScaleFactor: 2, colorScheme: "light" });
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    try {
-      localStorage.setItem("majordome.composerHintsSeen", "1");
-    } catch {
-      // Storage blocked: nothing to mark.
-    }
-  });
+  await asAda(page);
 });
 
+/** Part of a page, from the top of one element to the bottom of another, with a margin around it. */
+async function shoot(page: Page, name: string, from: Locator, to: Locator): Promise<void> {
+  // Colours fade for a moment after a click.
+  await page.waitForTimeout(400);
+  const [top, bottom] = [(await from.boundingBox())!, (await to.boundingBox())!];
+  const margin = 24;
+  await page.screenshot({
+    path: path.join(OUT, name),
+    clip: { x: top.x - margin, y: top.y - margin, width: top.width + 2 * margin, height: bottom.y + bottom.height - top.y + 2 * margin },
+  });
+}
+
+async function foldSidebar(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  // Off every control, so no image shows something hovered.
+  await page.mouse.move(1030, 150);
+}
+
 const seeded: string[] = [];
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ page, request }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   for (const id of seeded.splice(0)) await request.delete(`${API_URL}/v1/sessions/${id}`);
 });
 
@@ -91,14 +106,14 @@ const DECISION = {
   event_type: "decision_required",
   payload: {
     question_id: "q_showcase",
-    question_text: "The build is blocked: master pins protobuf-go to a commit that no longer exists. How should I proceed?",
+    question_text: "Two services still call the old endpoint. How should I remove it?",
     options: [
-      "Re-pin protobuf-go to master on this branch, then build and test",
-      "Push the branches and let CI compile them",
-      "Stop here: I'll ask the owners to fix the pin on master",
+      "Keep it one release, with a deprecation warning",
+      "Migrate both services in this pull request",
+      "Remove it now",
     ],
     is_multi_select: false,
-    default_recommended_option: "Re-pin protobuf-go to master on this branch, then build and test",
+    default_recommended_option: "Migrate both services in this pull request",
   },
 };
 
@@ -133,16 +148,19 @@ test.describe("dark", () => {
     ]);
     await page.goto(`/chat/${sessionId}`);
     await expect(page.getByText("Fixed. ")).toBeVisible();
+    await foldSidebar(page);
     await page.screenshot({ path: path.join(OUT, "task-dark.png") });
   });
 });
 
 test("a question card instead of a guess", async ({ page, request }) => {
-  const sessionId = await seed(request, "Fill customer identity fields", [
-    { role: "user", content: "Proceed with SVC-22487 and SVC-22488: add user.identity_number and send it to Stripe and Monext." },
+  await page.setViewportSize({ width: 1040, height: 830 });
+  const sessionId = await seed(request, "Remove the v1 invoices endpoint", [
+    { role: "user", content: "Remove the v1 invoices endpoint from acme/billing-api." },
   ]);
   await page.route("**/chat/draft", (route) => route.fulfill({ status: 302, headers: { location: `/chat/${sessionId}` } }));
   await showQuestion(page);
+  await foldSidebar(page);
   await page.screenshot({ path: path.join(OUT, "question.png") });
 });
 
@@ -161,24 +179,46 @@ test("a Slack thread, with the people in it", async ({ page, request }) => {
   await page.goto(`/chat/${sessionId}`);
   await expect(page.getByTestId("thread-banner")).toBeVisible();
   await expect(page.getByTestId("user-message-author")).toHaveCount(2);
+  await foldSidebar(page);
   await page.screenshot({ path: path.join(OUT, "slack-thread.png") });
 });
 
 test("an agent, shaped to the work", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  // Both command-line agents allowed, as on a deployment that enabled them.
+  await page.route("**/v1/harness", async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as { kinds: Record<string, unknown>[] };
+    await route.fulfill({ response, json: { ...overview, hosts: ["sandbox", "runner"], kinds: overview.kinds.map((kind) => ({ ...kind, enabled: true, problem: "" })) } });
+  });
   await page.goto("/settings/agents");
   await page.getByTestId("agent-new").click();
   await page.getByTestId("agent-name").fill("Backend reviewer");
-  await page.getByTestId("agent-section-model").click();
-  await expect(page.getByTestId("agent-editor")).toBeVisible();
-  await page.screenshot({ path: path.join(OUT, "agent-editor.png") });
+  await page.getByTestId("agent-section-runtime").click();
+  await page.getByTestId("runtime-claude_code").check();
+  await page.getByTestId("runtime-auth").selectOption("api_key");
+  await page.getByTestId("runtime-host").selectOption("sandbox");
+  await page.mouse.move(5, 5);
+  await shoot(page, "agent-editor.png", page.getByTestId("agent-editor"), page.getByTestId("runtime-readiness"));
+});
+
+test("a mission: what starts it, who works, where the result goes", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 1500 });
+  await page.goto("/missions");
+  await page.getByTestId("mission-new").click();
+  await page.getByTestId("mission-preset-pr-review").click();
+  await expect(page.getByTestId("mission-step-deliver-summary")).toContainText("A pull request review");
+  await page.getByTestId("mission-name").fill("Review every pull request");
+  await page.mouse.move(5, 5);
+  await shoot(page, "mission.png", page.getByTestId("mission-form"), page.getByTestId("mission-step-when"));
 });
 
 test.describe("phone", () => {
   test.use({ viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true });
 
   test("answering from a phone", async ({ page, request }) => {
-    const sessionId = await seed(request, "Fill customer identity fields", [
-      { role: "user", content: "Proceed with SVC-22487 and SVC-22488." },
+    const sessionId = await seed(request, "Remove the v1 invoices endpoint", [
+      { role: "user", content: "Remove the v1 invoices endpoint." },
     ]);
     await page.route("**/chat/draft", (route) => route.fulfill({ status: 302, headers: { location: `/chat/${sessionId}` } }));
     await showQuestion(page);

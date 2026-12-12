@@ -1,4 +1,7 @@
-# Single Sign-On (SSO) & OIDC Setup Guide
+---
+title: Single sign-on
+description: "Sign in with your OpenID Connect provider, GitHub or Google."
+---
 
 This guide details how to configure **Single Sign-On (SSO)** across the **Frontend Web Cockpit** (via NextAuth) and the **Backend Control Plane** (via FastAPI RS256 JWT middleware).
 
@@ -218,7 +221,7 @@ A person is one identity (keyed by the identity provider's issuer and subject, s
 For local development or air-gapped environments without an active identity provider:
 1. Leave `OIDC_ISSUER`, `GITHUB_CLIENT_ID`, and `OIDC_JWKS_URL` unset.
 2. Set `DEV_AUTH_BYPASS="true"` (anonymous admin, honours tenant headers) or just `MAJORDOME_DEV_LOGIN="true"` (login form only, server-assigned roles) in the backend environment. Neither works when `ENVIRONMENT=production`.
-3. Access the Cockpit at `http://localhost:3000/login` and use the **Local Developer Access** credentials form (e.g. Username: `developer`, Org: `default_org`).
+3. Access the Cockpit at `http://localhost:7070/login` (`http://localhost:3000/login` from source) and press **Sign in**.
 
 ---
 

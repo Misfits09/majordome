@@ -1,4 +1,7 @@
-# Production Hardening & Disaster Recovery
+---
+title: Production hardening
+description: "What to lock down before other people rely on it."
+---
 
 This guide covers operational best practices for deploying Majordome in mission-critical enterprise environments.
 

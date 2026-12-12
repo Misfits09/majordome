@@ -1,84 +1,82 @@
-# Production Docker Compose
-
-For single-node servers, internal departmental tools, and staging instances, Majordome provides a complete, turnkey Docker Compose deployment in `deploy/docker-compose.prod.yml`.
-
+---
+title: Docker Compose for production
+description: Run Majordome for one team, on one server, with HTTPS.
 ---
 
-## 1. Stack Topology
+One server, one command, HTTPS included. For many people, or anything open to the internet at large, prefer [Kubernetes](/install/kubernetes).
 
-The compose stack spins up three healthy, interconnected containers:
+> **Security.** Sandboxes are created through the host's Docker socket, which is equivalent to root on the server for whoever controls the API. Use this for a single trusted team, on a machine that does nothing else.
 
-```mermaid
-flowchart TD
-    subgraph Host ["Host Server"]
-        Ports["Host Ports\n3000 (Web UI) • 8000 (API)"]
-        Sock["/var/run/docker.sock"]
-        Vol[("Docker Volume\npostgres_data")]
-    end
+## Before you start
 
-    subgraph ComposeStack ["Docker Compose Network (majordome_default)"]
-        PG["Container: majordome_postgres\n(pgvector/pgvector:pg16)\n- Runs init-rls.sh (least-privilege majordome_app role)\n- Healthcheck: pg_isready"]
-        Backend["Container: majordome_backend\n(FastAPI ASGI Control Plane)\n- Waits for PG healthy\n- Runs alembic upgrade head\n- Healthcheck: curl /health"]
-        Frontend["Container: majordome_frontend\n(Next.js 15 Standalone)\n- Waits for Backend healthy\n- Healthcheck: wget /"]
-    end
+* A Linux server with **Docker** and Compose 2.24 or later. 4 CPUs and 8 GB of memory are a reasonable start; each active conversation adds a container.
+* A **host name** that points to the server, such as `agents.example.com`.
+* Ports **80 and 443** open. The certificate is obtained and renewed for you.
+* Port **7071** closed to the outside. Only sandboxes use it, to clone code.
 
-    Ports --> Frontend
-    Ports --> Backend
-    Backend --> Sock
-    PG --> Vol
-    Backend --> PG
-    Frontend --> Backend
-```
-
----
-
-## 2. Launching the Production Stack
-
-The stack **refuses to start without real secrets** and runs the API with `ENVIRONMENT=production`:
-no developer login, no anonymous identity, no trusted proxy headers, secrets and sign-in required.
+## Install
 
 ```bash
-cd majordome
-
-# 1. Create your settings: every REQUIRED value, plus one sign-in method (OIDC, GitHub or Google)
-cp deploy/.env.example deploy/.env
-$EDITOR deploy/.env          # generate secrets with: openssl rand -hex 32
-
-# 2. Start the stack in the background
-docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml up -d
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- server
 ```
 
-Put a TLS-terminating reverse proxy in front of ports 3000 and 8000 and set `NEXTAUTH_URL`,
-`NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` to the public URLs. PostgreSQL is not published to the host.
+It asks for the host name, your e-mail and a model key, generates every secret, starts the stack, and prints the first administrator's password. Change it once signed in.
 
-> **Security note.** The Docker sandbox driver needs the host's Docker socket, which is equivalent
-> to root on the machine for anyone who controls the backend. Use this stack for a single trusted
-> team; for multi-user or internet-facing installs use the Kubernetes driver with the Helm chart.
+> **Back up `majordome/.env`.** Without its `ENCRYPTION_MASTER_KEY`, the provider keys and tokens stored in the database cannot be read again.
 
-### Health Check Verification
+<Accordion title="Install by hand instead">
+  ```bash
+  mkdir majordome && cd majordome
+  curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.prod.yml -o docker-compose.yml
+  curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/.env.example -o .env
+  chmod 600 .env
+  ```
+
+  Fill in the required values of `.env` (`openssl rand -hex 32` makes a secret), then:
+
+  ```bash
+  docker compose up -d --wait
+  ```
+
+  The stack refuses to start while a required secret is missing.
+</Accordion>
+
+## Behind your own reverse proxy
+
+Set these in `.env`, and send your proxy's traffic, WebSockets included, to `HTTP_PORT`:
+
 ```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml ps
+MAJORDOME_DOMAIN=agents.example.com
+MAJORDOME_SITE_ADDRESS=:80
+HTTP_PORT=8080
+HTTPS_PORT=8443
 ```
-All services (`majordome_postgres`, `majordome_backend`, `majordome_frontend`) must report healthy status.
 
----
+Your proxy then holds the certificate, and Majordome serves plain HTTP behind it.
 
-## 3. Automated Database Initialization & Migrations
+## Update
 
-1. **RLS User Provisioning (`init-rls.sh`):** On first boot the Postgres container creates the non-superuser `majordome_app` role with the password from `MAJORDOME_APP_DB_PASSWORD`. The role can read and write rows but cannot create or alter tables; it is the role PostgreSQL's row-level security actually binds.
-2. **Schema Migration Entrypoint (`entrypoint.backend.sh` -> `migrate.sh`):** When the backend starts, its entrypoint applies `alembic upgrade head` as the schema owner (`ADMIN_DATABASE_URL`), so all tables, indexes and Row-Level Security policies exist before traffic is served. The API itself only verifies the schema version.
+Run the install command again in the same place: it fetches the current release and keeps your settings and data. Read the [changelog](https://github.com/Misfits09/majordome/blob/master/CHANGELOG.md) first, and [back up](/operate/index) the database. The schema is migrated on start.
 
----
+To stay on one release, set `MAJORDOME_VERSION` in `.env`.
 
-## 4a. MCP runner
+## What runs
 
-Both stacks include an `mcp-runner` service for command (stdio) MCP servers: read-only, non-root, no capabilities, not published on the host, with its package cache in the `mcp_runner_cache` volume. The evaluation stack uses a throwaway token; `docker-compose.prod.yml` requires `MCP_RUNNER_TOKEN` (`openssl rand -hex 24`).
+| Service | What it does | Reachable from |
+| :--- | :--- | :--- |
+| `gateway` | Caddy: HTTPS, and the routing to the two below | Everyone, on 80 and 443; sandboxes, on 7071 |
+| `frontend` | The web app | The gateway |
+| `backend` | The API and the agents. It starts the sandboxes as containers beside it | The gateway |
+| `mcp-runner` | Command-line (stdio) [MCP servers](/use/extend#mcp-servers), away from the API's secrets | The API |
+| `postgres` | The database. The API connects as an unprivileged role, so row-level security applies to it | The API |
 
-## 4. Docker Sandbox Integration
+`sandbox-image` also appears in the list: it downloads the image sandboxes start from, then exits.
 
-The backend container mounts `/var/run/docker.sock`:
-```yaml
-volumes:
-  - /var/run/docker.sock:/var/run/docker.sock
-```
-This enables `DockerSandboxDriver` inside the container to dynamically spin up sibling sandbox containers on the host Docker daemon.
+Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates) and `mcp_runner_cache`.
+
+## Next
+
+* [Sign-in with your identity provider](/administer/sso)
+* [Connect GitHub](/administer/github) and [Slack](/administer/slack)
+* [Every environment variable](/install/configuration)
+* [Backups, monitoring and troubleshooting](/operate/index)

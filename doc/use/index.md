@@ -3,9 +3,7 @@ title: Your first session
 description: Ask for work, watch it happen, review the result.
 ---
 
-# Your first session
-
-Open the cockpit (for a local install, `http://localhost:3000`) and sign in. You land on an empty conversation.
+Open the cockpit (for a trial on your machine, `http://localhost:7070`) and sign in. You land on an empty conversation.
 
 ![A new conversation](../assets/screenshots/new-conversation.png)
 

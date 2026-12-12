@@ -3,49 +3,52 @@ title: Quickstart
 description: From nothing to your first finished task in about five minutes.
 ---
 
-# Quickstart
-
 You will start Majordome on your own machine, give it a model, and ask it to do real work. It takes about five minutes, most of it waiting for images to download.
 
 ![Majordome working on a request](assets/demo.gif)
 
 ## Before you start
 
-* **Docker** with the Compose plugin (Docker Desktop on macOS or Windows, Docker Engine on Linux). Majordome starts each conversation's sandbox as a container on this Docker host.
-* **A model key** from one of OpenRouter, Anthropic, OpenAI, Gemini or DeepSeek. OpenRouter is the easiest way to try several models with one key.
-* A few gigabytes of free memory and disk: the stack runs a database, the API, the web app, and one container per conversation.
-
-> **This stack uses throwaway secrets and a one-click developer login.** It is for trying Majordome on your own machine. For anything other people can reach, use [Docker Compose for production](/install/docker-compose) or [Kubernetes](/install/kubernetes).
+* **Docker**, running, with Compose 2.24 or later (Docker Desktop on macOS or Windows, Docker Engine on Linux). Each conversation's sandbox is a container on this Docker host.
+* **A model key** from OpenRouter, Anthropic, OpenAI, Gemini or DeepSeek. OpenRouter is the easiest way to try several models with one key.
+* About 3 GB to download, and a few gigabytes of free memory.
 
 ## 1. Start it
 
-```bash
-curl -sSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.yml -o docker-compose.yml
-export OPENROUTER_API_KEY=sk-or-...     # or ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY
-docker compose up -d
-```
+<Tabs>
+  <Tab title="One command">
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh
+    ```
 
-Wait until every container reports `healthy`:
+    It checks Docker, asks for your model key, writes a `majordome` folder with the Compose file and your settings, and returns when everything is ready. On Windows, run it in WSL. Run it again later to update.
+  </Tab>
+  <Tab title="Compose file only">
+    ```bash
+    curl -fsSLO https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.yml
+    export OPENROUTER_API_KEY=sk-or-...     # or ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY
+    docker compose up -d --wait
+    ```
 
-```bash
-docker compose ps
-```
+    This one file is all you need.
+  </Tab>
+</Tabs>
 
-You should see `majordome_postgres`, `majordome_mcp_runner`, `majordome_backend` and `majordome_frontend`.
+> **This is a trial.** Its passwords are public and anyone who opens the page signs in as an administrator, so it listens on your machine only. For a server, see [Docker Compose for production](/install/docker-compose) or [Kubernetes](/install/kubernetes).
 
 ## 2. Sign in
 
-Open **http://localhost:3000**. On the sign-in page, use the developer login: keep the defaults (`developer`, `default_org`) and press **Enter Flight Deck**. You are an administrator of a fresh organization.
+Open **http://localhost:7070** and press **Sign in**. You are the administrator of a fresh organization.
 
 ## 3. Ask for something
 
-You land on an empty conversation. The agent starts with a **blank sandbox** and clones whatever the task needs, so you can name a public repository straight away:
+On the empty conversation, choose **Try it on a public repository**, or type:
 
 ```text
-Clone octocat/Hello-World, add a short "Getting started" section to the README, and show me the diff.
+Clone pallets/click, run its tests, and explain how the project is organized.
 ```
 
-Press **Enter**. The conversation shows what the agent does as it goes: its reasoning, each command with its output, each edit as a diff. Open the right-hand panel to see the **Changes**, the **Files**, and the **Processes** it started.
+Press **Enter**. The agent starts in a blank sandbox, clones what it needs, and shows each step as it goes: its reasoning, each command with its output, each edit as a diff. Open the right-hand panel for the **Changes**, the **Files** and the **Processes** it started.
 
 > **Your own repositories.** To work on private repositories, link your GitHub account in **Settings → Git identity**, or have an administrator connect a GitHub App ([GitHub](/administer/github)).
 
@@ -76,16 +79,21 @@ Reading files, searching and cloning never need approval. Questions and approval
 
 | Symptom | Check |
 | :--- | :--- |
-| A container is not `healthy` | `docker compose logs backend` shows why; the usual cause is a port already in use (3000, 8000 or 5432). |
-| The agent answers with a model error | The key was not passed to the backend: run `docker compose down`, export the key again in the same shell, and `docker compose up -d`. Or add the key as an organization credential in **Settings → Models & keys**. |
-| The agent cannot start its sandbox | The backend could not reach the Docker socket. Check that Docker is running and, on Linux, that `/var/run/docker.sock` exists. |
-| You want to start over | `docker compose down -v` removes the containers and the database volume. |
+| It does not start | `docker compose logs backend`, in the `majordome` folder, says why. |
+| Port 7070 or 7071 is taken | Set `MAJORDOME_PORT` or `MAJORDOME_GIT_PORT` in `.env` (any free port but 3000) and run `docker compose up -d --wait`. |
+| The agent answers with a model error | The key is missing or refused. Set it in `.env` and run `docker compose up -d --wait`, or add it in **Settings → Models & keys**. |
+| The agent cannot start its sandbox | Check that Docker is running and, on Linux, that `/var/run/docker.sock` exists. |
 
 More in [Troubleshooting](/operate/troubleshooting).
 
 ## Stop it
 
+In the `majordome` folder:
+
 ```bash
 docker compose down        # keep your conversations
+```
+
+```bash
 docker compose down -v     # and delete them
 ```

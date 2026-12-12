@@ -3,8 +3,6 @@ title: Local Kubernetes with Kind
 description: Run the full Kubernetes setup on your laptop, the way production runs it.
 ---
 
-# Local Kubernetes with Kind
-
 Use this to try the **Kubernetes** way of running Majordome on your own machine: the Helm chart, a pod and a volume for every sandbox, and the same isolation you would have in production. It builds the images from your checkout, so it also suits testing a change.
 
 > For a quick look at the product, the [Quickstart](/quickstart) is faster. For a real cluster, use [Kubernetes with Helm](/install/kubernetes).

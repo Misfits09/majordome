@@ -1,4 +1,7 @@
-# Master Configuration Reference
+---
+title: Configuration reference
+description: "Every environment variable and deployment setting."
+---
 
 This document provides a comprehensive catalog of all environment variables, policy settings, and runtime flags available in Majordome across the Control Plane, Sandbox Drivers, Security, and Integrations.
 
@@ -56,6 +59,19 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_RUN_MIGRATIONS` | bool | `true` | The container entrypoint applies Alembic migrations before starting. The Helm chart sets `false` and migrates in an init container instead. |
 | `MAJORDOME_AUTO_CREATE_SCHEMA` | bool | `false` | Development/test only: create tables with `create_all` at startup instead of requiring Alembic. Ignored when `ENVIRONMENT=production`. |
 | `MAJORDOME_VERSION` | string | `dev` | The version the settings console shows. Release images set it to the release number (`0.5.0`) and dev images to `dev-DDMMYYYY-HHMM` (UTC); leave it unset for a build from source, which reports `dev`. |
+
+### Docker Compose stacks
+
+Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server), from the shell or the `.env` beside the file.
+
+| Environment Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `MAJORDOME_PORT` | int | `7070` | Trial only: the port of the web page, on this machine. Any free port except 3000. |
+| `MAJORDOME_GIT_PORT` | int | `7071` | Port through which sandboxes clone code. It serves nothing else; keep it closed to the internet. |
+| `MAJORDOME_DOMAIN` | string | *(Required on a server)* | Host name people open. The certificate is obtained for it. |
+| `MAJORDOME_SITE_ADDRESS` | string | the domain | `:80` serves plain HTTP, for use behind your own TLS proxy. |
+| `HTTP_PORT`, `HTTPS_PORT` | int | `80`, `443` | Host ports of the gateway on a server. |
+| `MAJORDOME_VERSION` | string | the file's release | Which release of the images to run. |
 
 ### Authentication & Single Sign-On (OIDC / OAuth)
 
@@ -206,7 +222,7 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | `GIT_DEFAULT_BRANCH` | string | `main` | Default target branch for repository checkouts. |
 | `MAJORDOME_PROVIDER_CATALOGUE` | bool | `1` | Read each model's context window and largest reply from OpenRouter's public listing at start-up and every six hours, so a new model is not held to a default window. Set `0` for an air-gapped deployment (LiteLLM's table and the model family are used instead). |
 | `MAJORDOME_DRAIN_WAIT_SECONDS` | int | `0` | When the API stops, wait up to this long for the turns it is running to finish instead of interrupting them (they resume with a recap otherwise). Raise `backend.terminationGracePeriodSeconds` above it. Useful with several replicas or the cluster bus. |
-| `MAJORDOME_GIT_GATEWAY_URL` | string | `http://host.docker.internal:8000` | The API's address **as a sandbox reaches it**, for the git gateway: sandboxes hold no GitHub credential and clone and fetch through `<url>/v1/git/…`. The Docker driver maps `host.docker.internal` to the host on every engine, so the default works when the API publishes port 8000 on the host; the Helm chart sets the backend Service's in-cluster address. |
+| `MAJORDOME_GIT_GATEWAY_URL` | string | `http://host.docker.internal:8000` | The API's address **as a sandbox reaches it**, for the git gateway: sandboxes hold no GitHub credential and clone and fetch through `<url>/v1/git/…`. The Docker driver maps `host.docker.internal` to the host on every engine, so the default works when the API publishes port 8000 on the host; the Compose files set the gateway's `MAJORDOME_GIT_PORT`, and the Helm chart sets the backend Service's in-cluster address. |
 
 ### External harnesses (Claude Code and Codex)
 

@@ -3,8 +3,6 @@ title: Build your agents' sandbox
 description: Give every conversation its own disposable, powerful environment that already has the tools the work needs.
 ---
 
-# Build your agents' sandbox
-
 Every conversation runs in its own **sandbox**: a fresh, isolated machine that starts when the agent first needs it, sleeps when it is idle and goes away when the work is done. This guide shows how to make that machine already have everything your agents need, so they start working instead of installing.
 
 The result is a **temporary environment, ready to use**: your toolchains, your build tools, your credentials as variables, your repositories prepared, and the CPU and memory the job deserves.

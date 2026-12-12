@@ -1,65 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#9ca3af"/>
-    </marker>
-    <marker id="arrow-brand" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#fe5825"/>
-    </marker>
-  </defs>
-  <rect width="1200" height="630" fill="#0f1117"/>
-
-  <text x="60" y="70" fill="#f9fafb" font-size="30" font-weight="700">Majordome, one sandbox per conversation</text>
-  <text x="60" y="104" fill="#9ca3af" font-size="18">The agent works in a throwaway machine that never holds your GitHub token.</text>
-
-  <!-- People -->
-  <g>
-    <rect x="60" y="170" width="220" height="90" rx="14" fill="#1a1d27" stroke="#2d3240"/>
-    <text x="170" y="208" fill="#f9fafb" font-size="20" font-weight="600" text-anchor="middle">Browser cockpit</text>
-    <text x="170" y="236" fill="#9ca3af" font-size="15" text-anchor="middle">watch, steer, approve</text>
-    <rect x="60" y="290" width="220" height="90" rx="14" fill="#1a1d27" stroke="#2d3240"/>
-    <text x="170" y="328" fill="#f9fafb" font-size="20" font-weight="600" text-anchor="middle">Slack threads</text>
-    <text x="170" y="356" fill="#9ca3af" font-size="15" text-anchor="middle">Teams, Mattermost too</text>
-  </g>
-
-  <!-- Control plane -->
-  <rect x="360" y="150" width="330" height="250" rx="18" fill="#1a1d27" stroke="#fe5825" stroke-width="2"/>
-  <text x="525" y="192" fill="#f9fafb" font-size="22" font-weight="700" text-anchor="middle">Control plane</text>
-  <text x="525" y="222" fill="#9ca3af" font-size="15" text-anchor="middle">your server or Kubernetes cluster</text>
-  <g font-size="16" fill="#e5e7eb">
-    <text x="390" y="262">• agents, roles, spend limits</text>
-    <text x="390" y="292">• any model provider, or your own</text>
-    <text x="390" y="322">• turns that survive restarts</text>
-    <text x="390" y="352">• waits on CI of the pushed commit</text>
-    <text x="390" y="382">• audit trail, PostgreSQL RLS</text>
-  </g>
-
-  <!-- Sandboxes -->
-  <g>
-    <rect x="800" y="140" width="330" height="80" rx="14" fill="#1a1d27" stroke="#2d3240"/>
-    <text x="830" y="176" fill="#f9fafb" font-size="18" font-weight="600">Sandbox · conversation A</text>
-    <text x="830" y="202" fill="#9ca3af" font-size="14">your image · clone · test · edit · preview</text>
-    <rect x="800" y="235" width="330" height="80" rx="14" fill="#1a1d27" stroke="#2d3240"/>
-    <text x="830" y="271" fill="#f9fafb" font-size="18" font-weight="600">Sandbox · conversation B</text>
-    <text x="830" y="297" fill="#9ca3af" font-size="14">sleeps when idle, released when done</text>
-    <rect x="800" y="330" width="330" height="80" rx="14" fill="#1a1d27" stroke="#2d3240"/>
-    <text x="830" y="366" fill="#f9fafb" font-size="18" font-weight="600">Sandbox · subagent</text>
-    <text x="830" y="392" fill="#9ca3af" font-size="14">parallel work in its own worktree</text>
-  </g>
-
-  <!-- GitHub -->
-  <rect x="360" y="470" width="770" height="100" rx="18" fill="#161922" stroke="#2d3240"/>
-  <text x="400" y="512" fill="#f9fafb" font-size="20" font-weight="700">GitHub / GitLab</text>
-  <text x="400" y="542" fill="#9ca3af" font-size="15">pull requests, review threads, CI logs</text>
-  <text x="790" y="512" fill="#e5e7eb" font-size="16">read-only gateway in</text>
-  <text x="790" y="542" fill="#fe5825" font-size="16" font-weight="600">signed commits out, from the platform</text>
-
-  <!-- Arrows -->
-  <line x1="280" y1="215" x2="355" y2="245" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="280" y1="335" x2="355" y2="305" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="690" y1="200" x2="795" y2="180" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="690" y1="275" x2="795" y2="275" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="690" y1="350" x2="795" y2="370" stroke="#9ca3af" stroke-width="2" marker-end="url(#arrow)"/>
-  <line x1="525" y1="400" x2="525" y2="465" stroke="#fe5825" stroke-width="2.5" marker-end="url(#arrow-brand)"/>
-  <line x1="965" y1="465" x2="965" y2="415" stroke="#9ca3af" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#arrow)"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="People ask from the browser, chat or an event. Majordome, on your infrastructure, runs one sandbox per conversation and publishes the result.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#A9843F"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#C2410C"/></marker></defs>
+<rect width="1200" height="630" fill="#FAF7F0"/>
+<text x="50" y="68" font-size="32" font-weight="600" fill="#161B33" font-family="Fraunces, Georgia, serif">One sandbox per conversation, on your infrastructure</text>
+<text x="50" y="120" font-size="14" font-weight="600" letter-spacing="1.2" fill="#A9843F">WHERE WORK STARTS</text><text x="390" y="120" font-size="14" font-weight="600" letter-spacing="1.2" fill="#A9843F">MAJORDOME</text><text x="830" y="120" font-size="14" font-weight="600" letter-spacing="1.2" fill="#A9843F">WHERE IT HAPPENS</text>
+<rect x="370" y="136" width="800" height="330" rx="20" fill="none" stroke="#E3DBC9" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1150" y="454" text-anchor="end" font-size="14" fill="#5B607A">your server or Kubernetes cluster</text>
+<rect x="50" y="150" width="270" height="78" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="70" y="184" font-size="19" font-weight="600" fill="#161B33">Browser</text><text x="70" y="208" font-size="14.5" fill="#5B607A">watch, steer, approve</text><line x1="320" y1="189" x2="384" y2="230" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="50" y="254" width="270" height="78" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="70" y="288" font-size="19" font-weight="600" fill="#161B33">Chat</text><text x="70" y="312" font-size="14.5" fill="#5B607A">Slack, Teams, Mattermost, Discord</text><line x1="320" y1="293" x2="384" y2="293" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="50" y="358" width="270" height="78" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="70" y="392" font-size="19" font-weight="600" fill="#161B33">Missions</text><text x="70" y="416" font-size="14.5" fill="#5B607A">schedules, events, webhooks</text><line x1="320" y1="397" x2="384" y2="356" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="390" y="160" width="330" height="266" rx="18" fill="#FFFFFF" stroke="#C2410C" stroke-width="2"/><text x="410" y="194" font-size="19" font-weight="600" fill="#161B33">Control plane</text><text x="410" y="218" font-size="14.5" fill="#5B607A">agents, skills, memory, tools</text><circle cx="416" cy="257" r="4" fill="#C2410C"/><text x="432" y="262" font-size="16.5" fill="#161B33">Teams, roles, single sign-on</text><circle cx="416" cy="295" r="4" fill="#C2410C"/><text x="432" y="300" font-size="16.5" fill="#161B33">Keys, spend limits, audit trail</text><circle cx="416" cy="333" r="4" fill="#C2410C"/><text x="432" y="338" font-size="16.5" fill="#161B33">Approvals and questions</text><circle cx="416" cy="371" r="4" fill="#C2410C"/><text x="432" y="376" font-size="16.5" fill="#161B33">Its own loop, Claude Code or Codex</text><rect x="830" y="150" width="320" height="76" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="850" y="184" font-size="19" font-weight="600" fill="#161B33">Sandbox A</text><text x="850" y="208" font-size="14.5" fill="#5B607A">clones, edits, tests, previews</text><line x1="720" y1="225" x2="824" y2="188" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="830" y="246" width="320" height="76" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="850" y="280" font-size="19" font-weight="600" fill="#161B33">Sandbox B</text><text x="850" y="304" font-size="14.5" fill="#5B607A">sleeps when idle, then released</text><line x1="720" y1="293" x2="824" y2="284" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="830" y="342" width="320" height="76" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="850" y="376" font-size="19" font-weight="600" fill="#161B33">Subagent</text><text x="850" y="400" font-size="14.5" fill="#5B607A">parallel work, its own worktree</text><line x1="720" y1="361" x2="824" y2="380" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><rect x="390" y="506" width="330" height="84" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="410" y="540" font-size="19" font-weight="600" fill="#161B33">GitHub, GitLab, Bitbucket</text><text x="410" y="564" font-size="14.5" fill="#5B607A">pull requests, reviews, CI</text><line x1="555" y1="426" x2="555" y2="500" stroke="#C2410C" stroke-width="2" marker-end="url(#b)" marker-start="url(#b)"/><text x="541" y="492" text-anchor="end" font-size="15" font-weight="600" fill="#C2410C">signed commits</text><rect x="830" y="506" width="320" height="84" rx="14" fill="#FFFFFF" stroke="#E3DBC9" stroke-width="1.5"/><text x="850" y="540" font-size="19" font-weight="600" fill="#161B33">Your models</text><text x="850" y="564" font-size="14.5" fill="#5B607A">any provider, or self-hosted</text><path d="M680 426 V446 H780 V548 H824" fill="none" stroke="#A9843F" stroke-width="2" marker-end="url(#a)"/><text x="50" y="540" font-size="15.5" fill="#5B607A"><tspan x="50">Sandboxes hold no Git credential.</tspan><tspan x="50" dy="23">Code comes in through a</tspan><tspan x="50" dy="23">read-only gateway.</tspan></text></svg>

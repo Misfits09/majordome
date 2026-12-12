@@ -21,12 +21,13 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 FRAMES = ROOT / ".demo-frames"
 OUTPUT = ROOT / "doc" / "assets" / "demo.gif"
-FPS = 20
+FPS = 15
 WIDTH = 960
-CAPTION_HEIGHT = 60
+CAPTION_HEIGHT = 54
 ORANGE = (255, 107, 61)
 INK = (22, 27, 51)
-HOLD_AT_END_SECONDS = 0.4
+HOLD_AT_END_SECONDS = 1.0
+FADE_TICKS = 6  # from the last frame back to the first, so the loop does not jump
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -58,6 +59,13 @@ def _captioned(
     return canvas
 
 
+def _durations(held: list[int]) -> list[int]:
+    """Milliseconds per frame. A GIF counts in hundredths of a second, so each frame ends on the
+    one nearest its true time: rounding every frame down made the recording play too fast."""
+    ends = [round(sum(held[: i + 1]) * 100 / FPS) for i in range(len(held))]
+    return [(end - start) * 10 for start, end in zip([0, *ends], ends, strict=False)]
+
+
 def main() -> int:
     files = sorted(FRAMES.glob("*.png"), key=lambda f: float(f.stem))
     marks_file = FRAMES / "marks.json"
@@ -69,7 +77,7 @@ def main() -> int:
     marks = json.loads(marks_file.read_text())
     stamps = [float(f.stem) for f in files]
     mark_times = [m["t"] for m in marks]
-    start = max(stamps[0], marks[0]["t"] - 1.0)
+    start = max(stamps[0], marks[0]["t"])
     end = stamps[-1] + HOLD_AT_END_SECONDS
     font = _font(25)
 
@@ -91,6 +99,11 @@ def main() -> int:
             image, held = rendered[-1]
             rendered[-1] = (image, held + 1)
 
+    first, last = rendered[0][0], rendered[-1][0]
+    rendered += [
+        (Image.blend(last, first, step / (FADE_TICKS + 1)), 1) for step in range(1, FADE_TICKS + 1)
+    ]
+
     # One palette for the whole recording (it is one UI), drawn from frames across its length.
     sample = [rendered[i][0] for i in range(0, len(rendered), max(1, len(rendered) // 12))]
     strip = Image.new("RGB", (WIDTH, sample[0].height * len(sample)))
@@ -98,7 +111,7 @@ def main() -> int:
         strip.paste(image, (0, i * image.height))
     palette = strip.quantize(colors=200, method=Image.Quantize.MEDIANCUT)
     frames = [image.quantize(palette=palette, dither=Image.Dither.NONE) for image, _ in rendered]
-    durations = [held * 1000 // FPS for _, held in rendered]
+    durations = _durations([held for _, held in rendered])
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     frames[0].save(

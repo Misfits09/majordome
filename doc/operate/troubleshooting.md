@@ -1,4 +1,7 @@
-# Troubleshooting & Operations Runbook
+---
+title: Troubleshooting
+description: "Symptoms, causes and fixes."
+---
 
 This runbook provides diagnostic workflows and remediation procedures for common operational issues in Majordome.
 
@@ -8,7 +11,7 @@ This runbook provides diagnostic workflows and remediation procedures for common
 
 ```bash
 # 1. Check control plane health endpoint
-curl -i http://localhost:8000/health
+curl -i http://localhost:7070/health     # the trial; https://your-domain/health for a server
 
 # 2. Inspect active pods in control plane and sandbox namespaces
 kubectl get pods -n majordome
@@ -128,7 +131,7 @@ kubectl logs -f deployment/majordome-backend -n majordome
   kubectl -n <sandbox-namespace> get networkpolicy sandbox-default-egress -o yaml
   ```
 * **Common Root Causes & Fixes:**
-  1. **Wrong address:** `MAJORDOME_GIT_GATEWAY_URL` must be the API as a *sandbox* reaches it, not the public URL. The chart sets the backend Service; with Compose, the API must publish port 8000 on the host.
+  1. **Wrong address:** `MAJORDOME_GIT_GATEWAY_URL` must be the API as a *sandbox* reaches it, not the public URL. The chart sets the backend Service; with Compose, it is the gateway's port `MAJORDOME_GIT_PORT` (7071), which must be free on the host.
   2. **NetworkPolicy (Kubernetes):** the chart allows the API pods' port from every sandbox. If you renamed the release or changed pod labels, check `MAJORDOME_PLATFORM_POD_LABELS`, and that the platform namespace has the standard `kubernetes.io/metadata.name` label.
   3. **Restricted Docker sandboxes:** the egress proxy allows the gateway's exact `host:port`; a proxy started before an upgrade is replaced on the next sandbox start (its policy changed).
   4. **"Repository not found" or `401` on a private repository:** the member has not linked GitHub and no GitHub App installation that can read the repository is mapped to the organization (Settings > Organization > Git & GitHub).

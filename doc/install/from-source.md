@@ -3,8 +3,6 @@ title: Run from source
 description: Run the API and the cockpit from a checkout, with hot reload, to hack on Majordome or try a change.
 ---
 
-# Run from source
-
 Use this to change Majordome itself, or to run a branch. For using it, the [Quickstart](/quickstart) is simpler; to run it for a team, use [Docker Compose](/install/docker-compose) or [Kubernetes](/install/kubernetes).
 
 ## What you need

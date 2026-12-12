@@ -1,105 +1,109 @@
-# Kubernetes Quickstart
-
-Majordome features native, first-class support for Kubernetes. When running in Kubernetes mode (`DEFAULT_SANDBOX_DRIVER="k8s"`), agent execution happens inside ephemeral Pods with persistent volume storage provisioned on demand in a dedicated `agent-sandboxes` namespace.
-
+---
+title: Kubernetes with Helm
+description: "Run Majordome for many people, with a pod per session and autoscaling."
 ---
 
-## 1. Setting Up a Local Cluster (Kind or Minikube)
+Each conversation's sandbox is a pod with its own volume, in a namespace of its own. It starts on demand, sleeps when idle, and your cluster's autoscaler follows.
 
-If testing locally without a remote cloud cluster, you can use **Kind** (Kubernetes in Docker):
+To try this on your laptop first, see [Local Kubernetes with Kind](/install/local-kubernetes).
 
-```bash
-# Create a Kind cluster
-kind create cluster --name majordome-local
+## Before you start
 
-# Verify cluster connectivity
-kubectl cluster-info --context kind-majordome-local
+* A Kubernetes cluster with a default storage class, `kubectl` and Helm 3.
+* An **ingress controller** and a host name that points to it. The examples use ingress-nginx, with cert-manager for certificates.
+* A network plugin that enforces network policies, so sandboxes stay contained.
+* A model key, from any supported provider.
+
+## 1. Write your values
+
+Make three secrets (`openssl rand -hex 32` each), then save this as `values.yaml`:
+
+```yaml
+global:
+  domain: agents.example.com
+
+auth:
+  sessionSecret: "<first secret>"
+  initialAdminEmail: you@example.com
+  local:
+    enabled: true                         # password sign-in; add your identity provider later
+    initialAdminPassword: "<a password for your first sign-in>"
+
+backend:
+  encryption:
+    masterKey: "<second secret>"          # keep a copy: stored keys cannot be read without it
+
+models:
+  openrouter:                             # or anthropic, openai, gemini, deepseek
+    apiKey: "sk-or-..."
+
+postgresql:
+  password: "<third secret>"
+
+ingress:
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+  tls:
+    - hosts: [agents.example.com]
+      secretName: majordome-tls
 ```
 
----
+For production, keep secrets out of this file and use a managed PostgreSQL: the [Helm chart reference](/operate/helm-chart) shows how to point each value at an existing Kubernetes Secret.
 
-## 2. Deploying Majordome via Helm
-
-Majordome is distributed as an official OCI Helm chart via GitHub Container Registry (`ghcr.io/misfits09/charts/majordome`).
-
-### Option A: Install via Official OCI Chart (Recommended)
-Install directly from the public registry without needing to clone the repository:
+## 2. Install
 
 ```bash
 helm install majordome oci://ghcr.io/misfits09/charts/majordome \
-  --namespace majordome \
-  --create-namespace \
-  --set sandbox.storageClass="standard" \
-  --set global.domain="majordome.local"
+  --namespace majordome --create-namespace \
+  --values values.yaml
 ```
 
-### Option B: Install from Local Clone
-If you have cloned the repository, install using the local chart path:
+Wait until everything is ready. The first start also creates the database schema:
 
 ```bash
-helm install majordome deploy/helm/platform \
-  --namespace majordome \
-  --create-namespace \
-  --set sandbox.storageClass="standard" \
-  --set global.domain="majordome.local"
+kubectl --namespace majordome wait --for=condition=Available deployment --all --timeout=10m
 ```
 
-The Helm chart automatically provisions:
-1. **Control Plane Deployments & Services:** `majordome-backend` and `majordome-frontend`.
-2. **Dedicated Sandbox Namespace:** `agent-sandboxes`.
-3. **Sandbox RBAC:** `ServiceAccount`, `Role`, and `RoleBinding` granting the backend permissions to manage `pods`, `persistentvolumeclaims`, and `pods/exec` strictly within `agent-sandboxes`.
-4. **Security Controls:** `ResourceQuota` preventing runaway container proliferation and `NetworkPolicy` blocking cloud instance metadata requests (`169.254.169.254/32`).
+## 3. Sign in and check a sandbox
 
----
+Open `https://agents.example.com`, sign in with the e-mail and password above, and ask:
 
-## 3. Cloud Storage Class Selection
+```text
+Clone pallets/click, run its tests, and explain how the project is organized.
+```
 
-When deploying on managed cloud Kubernetes services, specify your cloud provider's high-performance block storage CSI:
-
-=== "AWS EKS (Amazon Web Services)"
-    ```bash
-    helm upgrade --install majordome deploy/helm/platform \
-      --namespace majordome \
-      --set sandbox.storageClass="gp3"
-    ```
-
-=== "Azure AKS (Microsoft Azure)"
-    ```bash
-    helm upgrade --install majordome deploy/helm/platform \
-      --namespace majordome \
-      --set sandbox.storageClass="managed-csi"
-    ```
-
-=== "GCP GKE (Google Cloud Platform)"
-    ```bash
-    helm upgrade --install majordome deploy/helm/platform \
-      --namespace majordome \
-      --set sandbox.storageClass="pd-balanced"
-    ```
-
----
-
-## 4. Node autoscaling and sandbox pods
-
-Sandbox pods are unmanaged (one per session), so cluster autoscalers would otherwise leave their nodes alone or evict them mid-command. Majordome annotates each pod (`cluster-autoscaler.kubernetes.io/safe-to-evict`, `karpenter.sh/do-not-disrupt`) as protected while it runs a command or while background processes (dev servers, watchers) keep it awake, and as evictable otherwise: scaling down then only ever moves an idle sandbox, whose workspace survives on its volume.
-
-## 5. Verifying Sandbox Execution
-
-Once installed, check that the backend is running and the sandbox namespace is active:
+A pod and a volume appear for the session:
 
 ```bash
-# Check control plane pods
-kubectl get pods -n majordome
-
-# Verify the dedicated sandboxes namespace
-kubectl get namespaces | grep agent-sandboxes
-
-# Inspect role bindings in the sandbox namespace
-kubectl get rolebinding -n agent-sandboxes
+kubectl --namespace agent-sandboxes get pods,pvc
 ```
 
-When an agent session begins, the backend dynamically spawns:
-- `pvc-session-<id>`: Retains the workspace repository and git history.
-- `pod-session-<id>`: Executes tool commands (file viewing, test suites, compiler invocations).
+## Storage class
 
-When idle, the pod automatically hibernates (scale-to-zero), releasing CPU/memory while preserving the bound PVC.
+Sandboxes use the cluster's default storage class. To choose one, set `sandbox.storageClass`:
+
+| Cluster | Value |
+| :--- | :--- |
+| Amazon EKS | `gp3` |
+| Azure AKS | `managed-csi` |
+| Google GKE | `pd-balanced` |
+| Kind | `standard` |
+
+More in [Cloud storage classes](/operate/cloud-storage).
+
+## Autoscaling
+
+Majordome tells Cluster Autoscaler and Karpenter not to evict a sandbox while it runs a command or a background process. An idle sandbox can be moved: its workspace is on its volume. When no node has room, the first command waits for a new one.
+
+## What the chart installs
+
+* The API, the web app, the [MCP](/use/extend#mcp-servers) runner, and a PostgreSQL you can replace with your own.
+* The `agent-sandboxes` namespace, with a role that lets the API manage pods and volumes there.
+* A resource quota, and network policies that keep sandboxes away from the cloud's instance metadata.
+
+## Next
+
+* [Helm chart reference](/operate/helm-chart): every section of the values.
+* [Production hardening](/operate/hardening) and [disaster recovery](/operate/disaster-recovery).
+* [Sign-in with your identity provider](/administer/sso), [GitHub](/administer/github) and [Slack](/administer/slack).

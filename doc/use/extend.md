@@ -3,8 +3,6 @@ title: Skills, tools, knowledge and agents
 description: Teach the agent your conventions and connect it to your systems.
 ---
 
-# Skills, tools, knowledge and agents
-
 Everything here lives under **Settings → Build**. Each item has an **owner**: you (only you use it), one of your teams (its members use it; its administrators change it) or the organization (administrators change it). The **Owner** field of a form chooses it and moves an existing item; see [Teams](/administer/organization#teams).
 
 ## Skills

@@ -3,8 +3,6 @@ title: "Self-Hosted Models & Air-Gapped Installs"
 description: "Run Majordome with Ollama or vLLM and no outbound internet"
 ---
 
-# Self-hosted models & air-gapped installs
-
 Majordome needs a model, but not a *hosted* one. Any OpenAI-compatible server (vLLM, LM Studio, llama.cpp, a corporate gateway) and Ollama work through the same path as a cloud provider, and the whole platform can run with no route to the internet.
 
 ## 1. Point an organization at your model server

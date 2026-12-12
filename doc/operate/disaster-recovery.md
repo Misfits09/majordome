@@ -1,4 +1,7 @@
-# Disaster Recovery Runbook
+---
+title: Disaster recovery
+description: "Back up, restore, and rehearse it."
+---
 
 This runbook is the operative companion to the backup strategy in
 [Production Hardening](/operate/hardening). It states what is protected, the recovery

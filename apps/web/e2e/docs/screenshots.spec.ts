@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import path from "node:path";
 import { API_URL } from "../support/env";
+import { asAda } from "../support/docs";
 
 /**
  * Regenerates the screenshots in doc/assets/screenshots from a deterministic stack
@@ -12,23 +13,25 @@ test.skip(!process.env.DOCS_SCREENSHOTS, "Only runs when regenerating the docume
 
 const OUT = path.resolve(__dirname, "../../../../doc/assets/screenshots");
 
-test.use({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: "light" });
 
-// The cockpit shows its keyboard shortcuts once per browser; a fresh test browser is always a
-// first visit, so mark them seen or every empty-state image would carry the popover.
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    try {
-      localStorage.setItem("majordome.composerHintsSeen", "1");
-    } catch {
-      // Storage blocked: nothing to mark.
-    }
-  });
+  await asAda(page, { sidebar: true });
 });
+
+/** The page once everything on it has loaded and no colour is still fading. */
+async function shoot(page: Page, name: string): Promise<void> {
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByTestId("org-name")).toHaveText("Acme");
+  await page.mouse.move(700, 790);
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(OUT, name) });
+}
 
 // Every image shows one conversation: the ones a test seeded are removed when it ends.
 const seeded: string[] = [];
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ page, request }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   for (const id of seeded.splice(0)) await request.delete(`${API_URL}/v1/sessions/${id}`);
 });
 
@@ -113,14 +116,14 @@ async function stubProcesses(page: Page): Promise<void> {
 test("new conversation", async ({ page }) => {
   await page.goto("/chat/draft");
   await expect(page.getByTestId("cockpit-empty-state")).toBeVisible();
-  await page.screenshot({ path: path.join(OUT, "new-conversation.png") });
+  await shoot(page, "new-conversation.png");
 });
 
 test("a finished conversation", async ({ page, request }) => {
   const sessionId = await seedConversation(request);
   await page.goto(`/chat/${sessionId}`);
   await expect(page.getByText("Fixed. ")).toBeVisible();
-  await page.screenshot({ path: path.join(OUT, "conversation.png") });
+  await shoot(page, "conversation.png");
 });
 
 test("the cockpit with the inspector", async ({ page, request }) => {
@@ -131,8 +134,7 @@ test("the cockpit with the inspector", async ({ page, request }) => {
   await page.getByRole("button", { name: /Expand Right Panel/ }).click();
   await page.getByTestId("tab-processes").click();
   await expect(page.getByTestId("process-row")).toHaveCount(3);
-  await page.screenshot({ path: path.join(OUT, "cockpit.png") });
-  await page.screenshot({ path: path.join(OUT, "processes.png") });
+  await shoot(page, "processes.png");
 });
 
 test("the sandbox catalogue", async ({ page, request }) => {
@@ -149,7 +151,7 @@ test("the sandbox catalogue", async ({ page, request }) => {
   try {
     await page.goto("/settings/org/sandboxes");
     await expect(page.getByTestId("sandbox-row").filter({ hasText: name })).toBeVisible();
-    await page.screenshot({ path: path.join(OUT, "sandboxes.png") });
+    await shoot(page, "sandboxes.png");
   } finally {
     await request.delete(`${API_URL}/v1/admin/sandboxes/${id}`);
   }
@@ -158,5 +160,5 @@ test("the sandbox catalogue", async ({ page, request }) => {
 test("the settings console", async ({ page }) => {
   await page.goto("/settings/user/profile");
   await expect(page.getByRole("heading").first()).toBeVisible();
-  await page.screenshot({ path: path.join(OUT, "settings.png") });
+  await shoot(page, "settings.png");
 });
