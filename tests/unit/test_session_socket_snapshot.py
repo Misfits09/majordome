@@ -158,3 +158,49 @@ async def test_the_orchestrators_completion_does_not_end_the_turn_before_the_ans
     await bus.publish(_status("completed"))
     after, _ = _socket(bus, None)._snapshot(seq_before_read=bus.latest_seq(SESSION_ID))
     assert after["catch_up"] is None, "once the runner closed the turn the record is complete"
+
+
+@pytest.mark.parametrize("since", ["nothing", "another turn"])
+async def test_a_record_read_before_it_says_the_turn_ended_does_not_revive_it(
+    since: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn publishes its closing event, then marks its record idle. A page that connected in
+    between was told a turn was running, after the only event that says it ended: it showed
+    "Working" until it was reloaded."""
+    monkeypatch.setattr(
+        module, "asdict", lambda value: {"session_id": value.session_id, "is_processing": True}
+    )
+    bus = AsyncIOEventBus()
+    for event in (_status("running"), _token("answer"), _status("completed")):
+        await bus.publish(event)
+    if since == "another turn":
+        await bus.publish(_status("running"))
+    socket = _socket(bus, None)
+    socket._running_turn = {"status": "running", "turn_index": 1}
+
+    frame, _ = socket._snapshot(seq_before_read=bus.latest_seq(SESSION_ID))
+
+    running = since == "another turn"
+    assert frame["session"]["is_processing"] is running
+    assert (frame["running_turn"] is not None) is running
+
+
+async def test_a_turn_that_ends_after_the_read_began_is_closed_by_its_own_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        module, "asdict", lambda value: {"session_id": value.session_id, "is_processing": True}
+    )
+    bus = AsyncIOEventBus()
+    for event in (_status("running"), _token("answer")):
+        await bus.publish(event)
+    seq_before_read = bus.latest_seq(SESSION_ID)
+    await bus.publish(_status("completed"))
+    socket = _socket(bus, None)
+    socket._running_turn = {"status": "running", "turn_index": 1}
+
+    frame, _ = socket._snapshot(seq_before_read)
+
+    # The record may predate the stored answer: the page replays the turn's end instead.
+    assert frame["session"]["is_processing"] is True
+    assert frame["catch_up"]["events"][-1]["payload"].get("final") is True
