@@ -17,31 +17,45 @@ It installs the control plane and the web app, and gives the control plane what 
   - GCP GKE: `pd-balanced`
   - Local / Kind: `standard` or `local-path`
 
-## Quick Start
+## Install
 
-### 1. Local Development (Kind / Minikube)
+The chart needs three secrets of your own (`openssl rand -hex 32` makes one). Save as `values.yaml`:
 
-```bash
-# Deploy using the local values profile (NodePort, local-path storage, in-cluster PostgreSQL)
-helm upgrade --install majordome deploy/helm/platform \
-  --namespace majordome \
-  --create-namespace \
-  -f deploy/helm/platform/values.local.yaml \
-  --set models.openrouter.apiKey="$OPENROUTER_API_KEY"
+```yaml
+global:
+  domain: agents.example.com
+auth:
+  sessionSecret: "<first secret>"
+  initialAdminEmail: you@example.com
+  local:
+    enabled: true                  # password sign-in; add your identity provider later
+    initialAdminPassword: "<a password for your first sign-in>"
+backend:
+  encryption:
+    masterKey: "<second secret>"   # keep a copy: stored keys cannot be read without it
+models:
+  openrouter:                      # or anthropic, openai, gemini, deepseek
+    apiKey: "sk-or-..."
+postgresql:
+  password: "<third secret>"
 ```
 
-### 2. Production Cloud Deployment (EKS, AKS, GKE)
+```bash
+helm install majordome oci://ghcr.io/misfits09/charts/majordome \
+  --namespace majordome --create-namespace \
+  --values values.yaml
+```
+
+HTTPS, storage classes and what to expect: the [Kubernetes guide](https://majordome.mintlify.site/install/kubernetes). Every value: the [chart reference](https://majordome.mintlify.site/operate/helm-chart), or
 
 ```bash
-# Verify chart syntax
-helm lint deploy/helm/platform
+helm show values oci://ghcr.io/misfits09/charts/majordome
+```
 
-# Deploy into dedicated namespace
-helm upgrade --install majordome deploy/helm/platform \
-  --namespace majordome \
-  --create-namespace \
-  --set sandbox.storageClass="gp3" \
-  --set global.domain="majordome.internal.company.com"
+To upgrade, read the [changelog](https://github.com/Misfits09/majordome/blob/master/CHANGELOG.md), then:
+
+```bash
+helm upgrade majordome oci://ghcr.io/misfits09/charts/majordome --namespace majordome --values values.yaml
 ```
 
 ## Key Architectural Notes

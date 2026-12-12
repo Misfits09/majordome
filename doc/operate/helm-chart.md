@@ -3,7 +3,7 @@ title: Helm chart reference
 description: "What the chart installs and the values that matter."
 ---
 
-Majordome provides an official production Helm chart in `deploy/helm/platform/` for cloud enterprise Kubernetes deployments.
+The chart is published as an OCI package, `oci://ghcr.io/misfits09/charts/majordome`: you need no checkout. For a first install, follow [Kubernetes with Helm](/install/kubernetes); this page is the reference.
 
 ---
 
@@ -40,47 +40,53 @@ deploy/helm/platform/
 
 ---
 
-## 2. Installation Guide
+## 2. Install
 
-### Step 1: Add Custom Values
-Create a production values file (e.g. `prod-values.yaml`):
+A production `values.yaml`, with your own PostgreSQL:
 
 ```yaml
 global:
-  domain: "majordome.internal.company.com"
+  domain: agents.example.com
+
+auth:
+  sessionSecret: "<32 characters or more>"
+  initialAdminEmail: you@example.com
+  oidc:                                 # or auth.local for password sign-in
+    issuer: https://login.example.com
+    clientId: majordome
+    clientSecret: "<client secret>"
 
 backend:
-  database:
-    url: "postgresql+asyncpg://majordome_app:StrongPass@pg-cluster.internal:5432/majordome"
   encryption:
-    masterKey: "0123456789abcdef0123456789abcdef"
-  slack:
-    # Bots and their tokens are added in the cockpit (Settings -> Slack), not here.
-    threadContextLimit: 20      # Recent thread messages auto-injected into the agent prompt
-    threadContextMaxChars: 6000 # Character budget for the injected transcript
-    readToolMaxChars: 24000     # Character budget of the slack_read_thread and slack_read_channel_history tools
-    channelHistoryLimit: 50     # Max messages for the slack_read_channel_history tool
+    masterKey: "<openssl rand -hex 32>"
+  database:
+    url: "postgresql+asyncpg://majordome_app:<password>@pg.internal:5432/majordome"
+    adminUrl: "postgresql+asyncpg://<schema owner>:<password>@pg.internal:5432/majordome"
+
+postgresql:
+  enabled: false                        # true, the default, runs one in the cluster and ignores backend.database
 
 sandbox:
-  storageClass: "gp3" # Use gp3 for AWS EKS, managed-csi for Azure AKS, pd-balanced for GCP GKE
+  storageClass: gp3                     # managed-csi on AKS, pd-balanced on GKE
 ```
 
-### Step 2: Install via Helm (Local Chart or OCI Registry)
-From local repository checkout:
-```bash
-helm install majordome deploy/helm/platform \
-  --namespace majordome \
-  --create-namespace \
-  -f prod-values.yaml
-```
-
-Or install directly from the public GitHub OCI Container Registry:
 ```bash
 helm install majordome oci://ghcr.io/misfits09/charts/majordome \
   --version 0.15.1 \
-  --namespace majordome \
-  --create-namespace \
-  -f prod-values.yaml
+  --namespace majordome --create-namespace \
+  --values values.yaml
+```
+
+List every value of a release, or upgrade to it:
+
+```bash
+helm show values oci://ghcr.io/misfits09/charts/majordome --version 0.15.1
+```
+
+```bash
+helm upgrade majordome oci://ghcr.io/misfits09/charts/majordome \
+  --version 0.15.1 \
+  --namespace majordome --values values.yaml
 ```
 
 ---

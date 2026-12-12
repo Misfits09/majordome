@@ -45,13 +45,13 @@ docker compose -f deploy/docker-compose.yml up -d --build --wait
 
 ## 2. Kubernetes (Helm)
 
-The chart needs a few secrets of your own. The [Kubernetes guide](https://majordome.mintlify.site/install/kubernetes) has a values file to start from; then, from a checkout:
+The chart is published as an OCI package. It needs a few secrets of your own: the [Kubernetes guide](https://majordome.mintlify.site/install/kubernetes) has a values file to start from. Then:
 
 ```bash
-helm install majordome deploy/helm/platform --namespace majordome --create-namespace --values values.yaml
+helm install majordome oci://ghcr.io/misfits09/charts/majordome --namespace majordome --create-namespace --values values.yaml
 ```
 
-Check a change to the chart:
+To check a change to the chart itself, from a checkout:
 
 ```bash
 helm lint deploy/helm/platform --set auth.sessionSecret=x --set backend.encryption.masterKey=y

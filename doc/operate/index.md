@@ -8,7 +8,7 @@ Majordome ships as container images and a Helm chart. For a single machine, Dock
 | Environment | Packaging | Storage |
 | :--- | :--- | :--- |
 | Single node | `deploy/docker-compose.yml` | Docker volumes |
-| Kubernetes 1.28+ | `deploy/helm/platform` (OCI chart `oci://ghcr.io/misfits09/charts/majordome`) | Cloud CSI classes (`gp3`, `managed-csi`, `pd-balanced`) |
+| Kubernetes 1.28+ | [Helm chart](/operate/helm-chart) `oci://ghcr.io/misfits09/charts/majordome` | Cloud CSI classes (`gp3`, `managed-csi`, `pd-balanced`) |
 
 ## Runbooks
 
