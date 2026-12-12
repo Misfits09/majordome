@@ -39,7 +39,12 @@ def test_an_approval_clicked_in_the_cockpit_is_audited(
         ]
         state: Any = client.app.state  # type: ignore[attr-defined]
         monkeypatch.setattr(state.orchestrator, "submit_human_approval", AsyncMock())
-        asked = {"action_id": "a1", "action_type": "git_push", "risk_level": "high"}
+        asked = {
+            "action_id": "a1",
+            "action_type": "git_push",
+            "risk_level": "high",
+            "command_or_path": "git push",
+        }
         with client.websocket_connect(f"/v1/sessions/{session_id}/ws", headers=HEADERS) as socket:
             socket.receive_json()
             client.portal.call(  # type: ignore[union-attr]
@@ -54,7 +59,7 @@ def test_an_approval_clicked_in_the_cockpit_is_audited(
     assert [
         (r["session_id"], r["action_type"], r["risk_level"], r["approved"], r["approved_by"])
         for r in recorded
-    ] == [(session_id, "git_push", "high", True, "ada")]
+    ] == [(session_id, "git_push", "high", True, "dev_user")]
 
 
 async def test_an_approval_nothing_waits_for_records_nothing(

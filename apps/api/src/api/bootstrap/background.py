@@ -27,6 +27,7 @@ from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
 from api.services.mission_delays import start_due_runs
 from api.services.mission_runs import start_run
+from api.services.mission_settling import settle_ended_runs
 from api.services.missions import MissionStore
 from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
 from api.services.queued_messages import stranded_sessions
@@ -70,6 +71,7 @@ MCP_REFRESH_SECONDS = 900
 MISSION_POLL_SECONDS = 30
 WORKSPACE_RELEASE_SECONDS = 3600
 WAITS_SWEEP_SECONDS = 5.0
+RUN_SETTLING_SECONDS = 15.0
 DRAIN_POLL_SECONDS = 2.0
 # Stranded messages wait at least a minute (STRANDED_AFTER_SECONDS) anyway.
 QUEUED_SWEEP_SECONDS = 30.0
@@ -142,6 +144,7 @@ class BackgroundServices:
             self._start_queued_messages_sweeper(None)
             self._start_spend_reservation_sweeper(None)
             self._start_external_sources(None)
+        self._start_run_settling(admin_manager)
         self._start_sandbox_reaper(admin_manager)
         self._start_provider_catalogue()
 
@@ -343,6 +346,12 @@ class BackgroundServices:
                 await _poll()
 
         self._spawn(_scheduler())
+
+    def _start_run_settling(self, admin_manager: DatabaseSessionManager | None) -> None:
+        async def _settle() -> None:
+            await settle_ended_runs(self._app, admin_manager)
+
+        self._spawn(_run_periodically("Mission run settling", RUN_SETTLING_SECONDS, _settle))
 
     def _start_automation(self, admin_manager: DatabaseSessionManager) -> None:
         """The retries of outbound webhook reports and of mission deliveries. Every replica runs

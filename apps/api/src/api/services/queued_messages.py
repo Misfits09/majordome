@@ -225,7 +225,7 @@ async def stranded_sessions(admin_db: Any, now: int | None = None) -> list[tuple
         return [(str(org), str(session_id)) for org, session_id in result.all()]
 
 
-async def _turn_running(
+async def turn_running(
     session_store: Any, orchestrator: Any, db_manager: Any, org_id: str, session_id: str
 ) -> bool:
     """Whether a turn of the session runs, here or on another replica, or is about to: one a
@@ -263,7 +263,7 @@ async def hold_for_running_turn(
     Whether it was kept; ``False`` means no turn runs and the caller starts one now. A steering
     message is also handed to a turn running in this process, which takes it at its next step.
     """
-    if not await _turn_running(session_store, orchestrator, db_mgr, org_id, session_id):
+    if not await turn_running(session_store, orchestrator, db_mgr, org_id, session_id):
         return False
     kept_id = message_id or f"msg_{uuid.uuid4().hex[:16]}"
     await QueuedMessageStore(db_mgr).add(
