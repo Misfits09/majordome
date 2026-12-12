@@ -106,6 +106,6 @@ test.describe("Agent Cockpit E2E Verification", () => {
     await page.goto("/login");
     await expect(page.getByRole("heading", { name: "majordome." })).toBeVisible();
     await expect(page.getByPlaceholder("e.g. jdoe")).toBeVisible();
-    await expect(page.getByRole("button", { name: /Enter Flight Deck/i })).toBeVisible();
+    await expect(page.getByTestId("dev-login").getByRole("button", { name: "Sign in" })).toBeVisible();
   });
 });

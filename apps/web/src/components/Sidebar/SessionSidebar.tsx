@@ -308,7 +308,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
                 fullWidth: true,
                 // Matches the org-switcher pill right above it: same horizontal inset, so the
                 // two stacked controls' content lines up instead of each picking its own.
-                className: "!justify-between !px-2.5 group",
+                className: "!justify-between !gap-1 !px-2.5 !text-[13px] group",
               })}
             >
               <span className="flex min-w-0 items-center gap-2">

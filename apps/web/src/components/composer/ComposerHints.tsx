@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useDismiss } from "../../lib/useDismiss";
 import { Keyboard } from "lucide-react";
 import { Kbd } from "../ui/Kbd";
@@ -20,6 +20,7 @@ const HINTS: [string, string][] = [
 export const ComposerHints: React.FC = () => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const [side, setSide] = useState("right-0");
 
   useEffect(() => {
     try {
@@ -33,6 +34,15 @@ export const ComposerHints: React.FC = () => {
   }, []);
 
   useDismiss(ref, open, () => setOpen(false));
+
+  // On a narrow window the button wraps to the composer's left, where a panel that opens leftwards
+  // would be cut off by the sidebar.
+  useLayoutEffect(() => {
+    const panelWidth = 288;
+    const button = ref.current?.getBoundingClientRect();
+    const composer = ref.current?.closest("[data-composer]")?.getBoundingClientRect();
+    if (open && button) setSide(button.right - (composer?.left ?? 0) < panelWidth ? "left-0" : "right-0");
+  }, [open]);
 
   return (
     <div className="relative" ref={ref}>
@@ -48,7 +58,7 @@ export const ComposerHints: React.FC = () => {
         <Keyboard className="h-4 w-4" />
       </button>
       {open && (
-        <div role="dialog" aria-label="Keyboard shortcuts" className="absolute bottom-full right-0 z-30 mb-2 w-72 rounded-xl border border-border bg-surface-base p-3 shadow-xl">
+        <div role="dialog" aria-label="Keyboard shortcuts" className={`absolute bottom-full ${side} z-30 mb-2 w-72 rounded-xl border border-border bg-surface-base p-3 shadow-xl`}>
           <p className="mb-2 text-xs font-medium text-foreground">Shortcuts</p>
           <dl className="space-y-1.5">
             {HINTS.map(([keys, what]) => (

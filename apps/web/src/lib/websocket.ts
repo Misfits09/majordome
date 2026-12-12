@@ -118,8 +118,12 @@ interface EventPayload {
   spent?: number;
   amount?: number;
   resets_at?: number | null;
+  /** The forge a `github_event` happened on. */
+  forge?: string;
   [field: string]: unknown;
 }
+
+const FORGE_LABELS: Record<string, string> = { github: "GitHub", gitlab: "GitLab", bitbucket: "Bitbucket" };
 
 export function getDefaultWsBaseUrl(): string {
   if (typeof window !== "undefined") {
@@ -745,7 +749,7 @@ export class MissionWebSocket {
         store.appendFlightLog({
           id: `github-${payload.at ?? Date.now()}-${payload.kind}`,
           role: "SYSTEM",
-          content: `GitHub ${target}: ${headline}${payload.woke ? " — the agent is picking it up" : ""}`,
+          content: `${FORGE_LABELS[payload.forge ?? "github"] ?? "GitHub"} ${target}: ${headline}${payload.woke ? " — the agent is picking it up" : ""}`,
           timestamp: eventTime,
           githubEvent: {
             target: String(target),

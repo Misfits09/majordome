@@ -37,7 +37,7 @@ export function buttonClass(
   opts?: { fullWidth?: boolean; className?: string }
 ): string {
   return cn(
-    "inline-flex items-center justify-center rounded-lg font-medium transition-colors cursor-pointer",
+    "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg font-medium transition-colors cursor-pointer",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-1 focus-visible:ring-offset-surface-base",
     "disabled:opacity-50 disabled:cursor-not-allowed",
     VARIANTS[variant],

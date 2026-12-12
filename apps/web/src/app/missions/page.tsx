@@ -160,7 +160,7 @@ export default function MissionsPage() {
       <PageHeader
         title="Missions"
         icon={<Workflow className="h-5 w-5" aria-hidden="true" />}
-        description="Agent runs that start on their own: on a schedule, on a GitHub, GitLab, Jira or Linear event, through a webhook of their own, or when you press Run now. Each run is a session; the platform also posts its result where you say."
+        description="Agent runs that start on their own: on a schedule, on a GitHub, GitLab, Bitbucket, Jira or Linear event, through a webhook of their own, or when you press Run now. Each run is a session; the platform also posts its result where you say."
         actions={
           <Button data-testid="mission-new" variant="primary" disabled={!startOwner} onClick={openNew}>
             <Plus className="h-4 w-4" aria-hidden="true" />
