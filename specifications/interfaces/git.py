@@ -147,6 +147,8 @@ class RepoEvent:
     # The commit a CI event is about: a run for an older commit must not wake a session that
     # has pushed since.
     head_sha: str = ""
+    # A comment or review that speaks to the agent ("@majordome", "/fix", ...).
+    mentions_agent: bool = False
     # The forge it happened on: which tools the agent answers with.
     forge: str = "github"
 

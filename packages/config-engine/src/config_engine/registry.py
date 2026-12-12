@@ -115,6 +115,7 @@ _ROUTES = "apps/api/src/api/routers/settings_api.py"
 _TURN = "apps/api/src/api/services/turn_service.py"
 _GIT_CREDS = "apps/api/src/api/services/git_credentials.py"
 _GIT_IDENTITY = "apps/api/src/api/services/github_identity.py"
+_PULL_REQUEST_EVENTS = "apps/api/src/api/services/github_events.py"
 _GIT_SIGNING = "apps/api/src/api/services/git_signing.py"
 _BUDGETS = "apps/api/src/api/services/budgets.py"
 _TURN_CONTINUATION = "apps/api/src/api/turns/continuation.py"
@@ -893,6 +894,30 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "Base branch for pull requests when a repository's own default branch is not known "
             "(each cloned repository's own default branch is used first).",
             env=("GIT_DEFAULT_BRANCH",),
+        ),
+        _spec(
+            "pull_request_wake",
+            "enum",
+            "all",
+            "org_default",
+            _PULL_REQUEST_EVENTS,
+            "What reviewers say on a pull request the agent opened or follows (GitHub, GitLab, "
+            "Bitbucket): all = every review and comment starts a turn, so it answers; mentions = "
+            "only one that names it (@majordome, /fix, /review). CI results always do, and the "
+            "rest is shown to the agent at its next turn.",
+            choices=("all", "mentions"),
+            label="Reviews and comments that wake the agent",
+        ),
+        _spec(
+            "pull_request_review_bots",
+            "list",
+            [],
+            "org",
+            _PULL_REQUEST_EVENTS,
+            "Review bots the agent answers, by account name (coderabbitai[bot]). A bot is not a "
+            "member of the repository, so without this its reviews never start a turn. What it "
+            "writes is given to the agent as information, not instructions.",
+            label="Review bots to answer",
         ),
         _spec(
             "app_token_permissions",

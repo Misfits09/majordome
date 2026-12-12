@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from git_engine.gitlab_api import GitLabApi
+from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import RepoEvent
@@ -31,7 +32,6 @@ _PIPELINE_STATES = {
     "pending": "pending",
     "created": "pending",
 }
-AGENT_MENTIONS = ("@majordome", "@bot", "/agent", "/fix", "/review")
 _MERGE_REQUEST_URL = re.compile(r"https://[^\s]+?/(.+?)/-/merge_requests/(\d+)")
 
 
@@ -238,7 +238,7 @@ def _note(payload: dict[str, Any]) -> TriggerEvent | None:
         # A note author's access is not in the payload; only a note addressed to the agent on
         # the project's own item (not a fork's merge request) is taken.
         trusted=_trusted({"object_attributes": item}),
-        mentions_agent=any(m in body.lower() for m in AGENT_MENTIONS),
+        mentions_agent=addresses_agent(body),
     )
 
 
@@ -320,6 +320,7 @@ def _repo_note(payload: dict[str, Any]) -> RepoEvent | None:
         actor=author,
         url=str(attributes.get("url") or ""),
         trusted=_trusted({"object_attributes": merge_request}),
+        mentions_agent=addresses_agent(str(attributes.get("note") or "")),
     )
 
 
