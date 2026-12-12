@@ -48,6 +48,12 @@ class MattermostPlatform:
         me = (await self._client.get("/users/me")).raise_for_status().json()
         self.bot_user_id, self.bot_username = str(me["id"]), str(me.get("username") or "")
 
+    def address_of(self, conversation_id: str) -> str:
+        return ""
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        """The ids are enough here."""
+
     def admits_guest(self, message: IncomingChatMessage) -> bool:
         # Only people of the organization's own server reach the bot.
         return True

@@ -138,6 +138,13 @@ class TeamsPlatform:
             )
         return url
 
+    def address_of(self, conversation_id: str) -> str:
+        return self._service_urls.get(conversation_id, "")
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        if service_url_allowed(address):
+            self._service_urls.setdefault(conversation_id, address)
+
     def admits_guest(self, message: IncomingChatMessage) -> bool:
         # Only people of the Azure tenants the bot was installed in reach the bot.
         return True

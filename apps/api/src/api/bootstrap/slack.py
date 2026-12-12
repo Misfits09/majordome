@@ -33,7 +33,7 @@ from api.services.memberships import member_display_name
 from api.services.mission_delivery import mission_store
 from api.services.missions import MissionStore
 from api.services.personas import list_personas
-from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
+from api.services.queued_messages import hold_for_running_turn
 from api.services.quota import SlackWorkspaceQuotaService
 from api.services.settings import resolve_settings
 from api.services.slack_bots import (
@@ -52,9 +52,10 @@ from api.services.slack_link import (
 from api.services.slack_mission_binding import bind_mission
 from api.services.slack_private_threads import SqlPrivateThreads
 from api.services.slack_routing import classify_follow_up, classify_slack_message
-from api.services.waits import WaitStoreProtocol, get_wait_store, settle_waits
+from api.services.waits import WaitStoreProtocol, get_wait_store
 from api.turns.context import TurnSelection
-from api.turns.gates import _forget_pending_decisions, take_stored_question
+from api.turns.gates import _forget_pending_decisions, answer_approval, take_stored_question
+from api.turns.stop import withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.automation import SlackBinding
@@ -277,6 +278,7 @@ def _build_assistant(
         read_file_bytes_fn=callbacks.read_sandbox_file,
         answer_stored_question_fn=callbacks.answer_stored_question,
         clear_stored_question_fn=callbacks.clear_stored_question,
+        answer_approval_fn=callbacks.answer_approval,
         bot=bot,
         classify_fn=classify_fn,
         follow_up_fn=callbacks.classify_follow_up,
@@ -348,28 +350,19 @@ class _SlackCallbacks:
 
     async def stop_session(self, session_id: str) -> int:
         """Withdraw what would start a stopped session again: its queued messages and its
-        open waits. How many messages were withdrawn."""
+        open waits. How many of either there were."""
         core = self._core
         record = await core.session_store.get_session(session_id, include_history=False)
         if record is None:
             return 0
-        org_id = record.tenant_org_id
-        queued = QueuedMessageStore(core.db_manager)
-        withdrawn = 0
-        for message in await queued.pending(org_id, session_id):
-            if not await queued.cancel(org_id, session_id, message.id):
-                continue
-            withdrawn += 1
-            core.orchestrator.withdraw_steering(session_id, message.id)
-            await core.event_bus.publish(
-                SessionEvent(
-                    session_id=session_id,
-                    event_type=EventType.MESSAGE_CANCELLED,
-                    payload={"message_id": message.id},
-                )
-            )
-        await settle_waits(self._wait_store, session_id, org_id, status="cancelled")
-        return withdrawn
+        return await withdraw_what_follows(
+            db_mgr=core.db_manager,
+            orchestrator=core.orchestrator,
+            event_bus=core.event_bus,
+            waits=self._wait_store,
+            org_id=record.tenant_org_id,
+            session_id=session_id,
+        )
 
     async def resolve_user(
         self, slack_user_id: str, email: str | None, org_id: str
@@ -542,6 +535,26 @@ class _SlackCallbacks:
         )
         return decision_answer_prompt(
             str(stored.get("question_text") or "your question"), options, text
+        )
+
+    async def answer_approval(
+        self, session_id: str, action_id: str, approved: bool, slack_user_id: str, team_id: str
+    ) -> None:
+        """A click on an approval's buttons, recorded as the member it is, else as their guest."""
+        core = self._core
+        record = await core.session_store.get_session(session_id, include_history=False)
+        if record is None:
+            raise KeyError(f"Session {session_id} does not exist")
+        member = await self.resolve_user(slack_user_id, None, record.tenant_org_id)
+        await answer_approval(
+            orchestrator=core.orchestrator,
+            event_bus=core.event_bus,
+            db_mgr=core.db_manager,
+            org_id=record.tenant_org_id,
+            session_id=session_id,
+            action_id=action_id,
+            approved=approved,
+            decided_by=member[0] if member else slack_guest_id(team_id, slack_user_id),
         )
 
     async def clear_stored_question(self, session_id: str, org_id: str) -> None:

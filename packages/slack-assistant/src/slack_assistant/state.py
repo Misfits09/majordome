@@ -88,6 +88,7 @@ class SlackAssistantState:
         Callable[[str, str, list[str], str | None], Awaitable[str | None]] | None
     )
     _clear_stored_question_fn: Callable[[str, str], Awaitable[None]] | None
+    _answer_approval_fn: Callable[[str, str, bool, str, str], Awaitable[None]] | None
 
     _gate_owners: dict[str, tuple[str, str | None]]
     _background: set[asyncio.Task[Any]]
@@ -153,6 +154,9 @@ class SlackAssistantState:
         raise NotImplementedError
 
     async def _resolve_slack_user_name(self, user_id: str) -> str:
+        raise NotImplementedError
+
+    def _thread_say(self, channel_id: str) -> Any:
         raise NotImplementedError
 
     async def process_incoming_request(

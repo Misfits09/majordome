@@ -23,8 +23,6 @@ from api.auth.identity import (
 from api.auth.roles import can_write, is_admin, with_live_roles
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
-from api.services.approval_rules import published_approval, remember_answered_approval
-from api.services.decision_answer import decision_answer_prompt
 from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
@@ -42,10 +40,14 @@ from api.services.session_updates import publish_session_update
 from api.services.teams import bind_caller_teams
 from api.services.turn_trace import session_running_turn
 from api.turns.context import TurnSelection
-from api.turns.gates import _forget_pending_decisions, take_stored_question
+from api.turns.gates import (
+    _forget_pending_decisions,
+    answer_approval,
+    continue_from_stored_question,
+    publish_question_answer,
+)
 from api.turns.running import running_turn_snapshot
 from api.turns.tasks import start_turn
-from specifications.interfaces.agent import APPROVAL_RULE_SCOPES
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionStoreProtocol
@@ -349,19 +351,6 @@ class SessionSocket:
             **choices,
         )
 
-    async def _publish_decision(self, data: dict[str, Any]) -> None:
-        await self._event_bus.publish(
-            SessionEvent(
-                session_id=self._session_id,
-                event_type=EventType.DECISION_SUBMITTED,
-                payload={
-                    "question_id": data.get("question_id", ""),
-                    "selected_options": data.get("selected_options", []),
-                    "custom_text": data.get("custom_text"),
-                },
-            )
-        )
-
     async def _on_turn(self, data: dict[str, Any]) -> None:
         prompt = (data.get("content") or data.get("prompt") or "").strip()
         if not prompt:
@@ -446,8 +435,7 @@ class SessionSocket:
         question_id = data.get("question_id", "")
         if not question_id:
             return
-        options = data.get("selected_options", [])
-        text = data.get("custom_text")
+        options, text = data.get("selected_options", []), data.get("custom_text")
         try:
             await self._orchestrator.submit_question_answer(
                 session_id=self._session_id,
@@ -459,52 +447,37 @@ class SessionSocket:
             # No turn is waiting any more (the API restarted): the stored question is
             # answered by starting a continuation that carries the answer.
             logger.info("No live turn waits on question %s: %s", question_id, err)
-            await self._continue_from_stored_question(data)
+            await continue_from_stored_question(
+                self._ws.app.state,
+                self._session.tenant_org_id,
+                self._session_id,
+                question_id,
+                options,
+                text,
+                self._user_id,
+            )
             return
-        await self._publish_decision(data)
+        await publish_question_answer(self._event_bus, self._session_id, question_id, options, text)
         await self._forget_decisions()
-
-    async def _continue_from_stored_question(self, data: dict[str, Any]) -> None:
-        stored = await take_stored_question(
-            self._db, self._session_id, self._session.tenant_org_id, str(data.get("question_id"))
-        )
-        if stored is None:
-            return
-        await self._publish_decision(data)
-        self._start_turn(
-            decision_answer_prompt(
-                str(stored.get("question_text") or "your question"),
-                data.get("selected_options", []),
-                data.get("custom_text"),
-            ),
-            synthetic_prompt=True,
-        )
 
     async def _on_approval(self, data: dict[str, Any]) -> None:
         action_id = data.get("action_id", "")
         if not action_id:
             return
-        approved = bool(data.get("approved", True))
-        published = published_approval(self._event_bus, self._session_id, action_id)
         try:
-            await self._orchestrator.submit_human_approval(
+            await answer_approval(
+                orchestrator=self._orchestrator,
+                event_bus=self._event_bus,
+                db_mgr=self._db,
+                org_id=self._org_id,
                 session_id=self._session_id,
                 action_id=action_id,
-                approved=approved,
+                approved=bool(data.get("approved", True)),
+                decided_by=self._user_id,
+                remember=data.get("remember"),
             )
         except KeyError as err:
             logger.warning("Pending approval %s not found: %s", action_id, err)
-            return
-        if approved and data.get("remember") in APPROVAL_RULE_SCOPES:
-            await remember_answered_approval(
-                db_mgr=self._db,
-                event_bus=self._event_bus,
-                payload=published,
-                scope=str(data["remember"]),
-                org_id=self._org_id,
-                session_id=self._session_id,
-                user_id=self._user_id,
-            )
 
     async def _on_share(self, data: dict[str, Any]) -> None:
         is_shared = bool(data.get("is_shared", False))

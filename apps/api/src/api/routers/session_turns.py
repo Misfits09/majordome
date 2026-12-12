@@ -17,10 +17,6 @@ from api.models import (
     ApprovalRequestModel,
     UserTurnRequest,
 )
-from api.services.approval_rules import published_approval, remember_answered_approval
-from api.services.audit import (
-    AuditService,
-)
 from api.services.metrics import (
     record_quota_rejection,
 )
@@ -28,7 +24,12 @@ from api.services.queued_messages import QueuedMessageStore, hold_for_running_tu
 from api.services.session_support import _new_message_id
 from api.services.waits import get_wait_store, settle_waits
 from api.turns.context import TurnSelection
-from api.turns.gates import _forget_pending_decisions
+from api.turns.gates import (
+    _forget_pending_decisions,
+    answer_approval,
+    continue_from_stored_question,
+    publish_question_answer,
+)
 from api.turns.shared import _api_rate_limiter
 from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
@@ -133,24 +134,24 @@ async def answer_question(
             selected_options=req.selected_options,
             custom_text=req.custom_text,
         )
-        await event_bus.publish(
-            SessionEvent(
-                session_id=session_id,
-                event_type=EventType.DECISION_SUBMITTED,
-                payload={
-                    "question_id": question_id,
-                    "selected_options": req.selected_options,
-                    "custom_text": req.custom_text,
-                },
-            )
-        )
-        await _forget_pending_decisions(
-            getattr(request.app.state, "db_manager", None),
-            session_id,
-            record.tenant_org_id,
-        )
     except KeyError as err:
-        raise HTTPException(status_code=404, detail=str(err)) from err
+        if not await continue_from_stored_question(
+            request.app.state,
+            record.tenant_org_id,
+            session_id,
+            question_id,
+            req.selected_options,
+            req.custom_text,
+            req_user,
+        ):
+            raise HTTPException(status_code=404, detail=str(err)) from err
+        return {"status": "submitted", "question_id": question_id}
+    await publish_question_answer(
+        event_bus, session_id, question_id, req.selected_options, req.custom_text
+    )
+    await _forget_pending_decisions(
+        getattr(request.app.state, "db_manager", None), session_id, record.tenant_org_id
+    )
 
     return {"status": "submitted", "question_id": question_id}
 
@@ -164,7 +165,7 @@ async def submit_approval(
 ) -> dict[str, Any]:
     """Approve or deny an agent confirmation gate."""
     store: SessionStoreProtocol = request.app.state.session_store
-    org_id, req_user, roles = _get_request_identity(request)
+    _, req_user, roles = _get_request_identity(request)
     record = await store.get_session(session_id)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -172,37 +173,20 @@ async def submit_approval(
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
-    published = published_approval(event_bus, session_id, action_id)
     try:
-        await orchestrator.submit_human_approval(
+        remembered = await answer_approval(
+            orchestrator=orchestrator,
+            event_bus=event_bus,
+            db_mgr=getattr(request.app.state, "db_manager", None),
+            org_id=record.tenant_org_id,
             session_id=session_id,
             action_id=action_id,
             approved=req.approved,
+            decided_by=req_user,
+            remember=req.remember,
         )
     except KeyError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
-    remembered = None
-    if req.approved and req.remember is not None:
-        remembered = await remember_answered_approval(
-            db_mgr=getattr(request.app.state, "db_manager", None),
-            event_bus=event_bus,
-            payload=published,
-            scope=req.remember,
-            org_id=record.tenant_org_id,
-            session_id=session_id,
-            user_id=req_user,
-        )
-
-    # Approval trail: who approved or denied, for which session.
-    await AuditService(getattr(request.app.state, "db_manager", None)).record_approval_decision(
-        org_id=org_id,
-        actor_user_id=req_user,
-        session_id=session_id,
-        action_type=None,
-        risk_level=None,
-        approved=req.approved,
-        approved_by=req_user,
-    )
 
     return {
         "status": "recorded",

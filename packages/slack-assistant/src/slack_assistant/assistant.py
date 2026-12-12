@@ -202,6 +202,7 @@ class SlackAssistant(
         ]
         | None = None,
         clear_stored_question_fn: Callable[[str, str], Awaitable[None]] | None = None,
+        answer_approval_fn: Callable[[str, str, bool, str, str], Awaitable[None]] | None = None,
         quota_gate: WorkspaceQuotaGate | None = None,
         clock: Callable[[], float] | None = None,
         ingest_attachment_fn: Callable[..., Any] | None = None,
@@ -261,7 +262,11 @@ class SlackAssistant(
         # Reads a sandbox file for upload (screenshots); injected by the API layer.
         self._read_file_bytes_fn = read_file_bytes_fn
         self._answer_stored_question_fn = answer_stored_question_fn
-        self._clear_stored_question_fn = clear_stored_question_fn
+        # ``answer_approval_fn``: (session, approval, yes or no, Slack user, team), audited.
+        self._clear_stored_question_fn, self._answer_approval_fn = (
+            clear_stored_question_fn,
+            answer_approval_fn,
+        )
         self._active_turns: set[str] = set()
         self._init_delivery()
         self._init_conversation_state(private_thread_store)

@@ -31,11 +31,13 @@ from api.services.decision_answer import decision_answer_prompt
 from api.services.pending_gates import pending_gates
 from api.services.queued_messages import hold_for_running_turn
 from api.services.slack_link import ensure_chat_guest
-from api.turns.gates import take_stored_question
+from api.services.waits import get_wait_store
+from api.turns.gates import answer_approval, publish_question_answer, take_stored_question
+from api.turns.stop import withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.chat import CHAT_PLATFORMS, ChatMember, IncomingChatMessage
-from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.events import EventType, organization_channel
 from specifications.interfaces.session import SessionRecord, SessionSource
 
 logger = logging.getLogger(__name__)
@@ -134,10 +136,19 @@ class _Callbacks:
 
     async def stop_turn(self, session_id: str, chat_user_id: str) -> bool:
         record, requester = await self._record(session_id)
-        if record is None or not record.is_processing or requester != chat_user_id:
+        if record is None or requester != chat_user_id:
             return False
-        await self._core.orchestrator.cancel_turn(session_id)
-        return True
+        withdrawn = await withdraw_what_follows(
+            db_mgr=self._core.db_manager,
+            orchestrator=self._core.orchestrator,
+            event_bus=self._core.event_bus,
+            waits=get_wait_store(self._core.db_manager),
+            org_id=self.org_id,
+            session_id=session_id,
+        )
+        if record.is_processing:
+            await self._core.orchestrator.cancel_turn(session_id)
+        return bool(withdrawn) or record.is_processing
 
     async def ensure_session(
         self, session_id: str, owner: str, title: str, metadata: dict[str, Any]
@@ -211,19 +222,32 @@ class _Callbacks:
             author_user_id=author_user_id,
         )
 
-    async def submit_approval(self, session_id: str, gate_id: str, approved: bool) -> None:
-        await self._core.orchestrator.submit_human_approval(
-            session_id=session_id, action_id=gate_id, approved=approved
+    async def submit_approval(
+        self, session_id: str, gate_id: str, approved: bool, platform: str, user_id: str
+    ) -> None:
+        member = await self.member(platform, user_id)
+        await answer_approval(
+            orchestrator=self._core.orchestrator,
+            event_bus=self._core.event_bus,
+            db_mgr=self._core.db_manager,
+            org_id=self.org_id,
+            session_id=session_id,
+            action_id=gate_id,
+            approved=approved,
+            decided_by=member.member_id if member is not None else f"{platform}:{user_id}",
         )
 
     async def submit_answer(
-        self, session_id: str, question_id: str, options: list[str]
+        self, session_id: str, question_id: str, options: list[str], text: str | None
     ) -> str | None:
         self._bind()
         carry_on: str | None = None
         try:
             await self._core.orchestrator.submit_question_answer(
-                session_id=session_id, question_id=question_id, selected_options=options
+                session_id=session_id,
+                question_id=question_id,
+                selected_options=options,
+                custom_text=text,
             )
         except KeyError:
             # The turn that asked ended with its server; its question was kept.
@@ -232,18 +256,8 @@ class _Callbacks:
             )
             if stored is None:
                 raise
-            carry_on = decision_answer_prompt(str(stored.get("question_text") or ""), options, None)
-        await self._core.event_bus.publish(
-            SessionEvent(
-                session_id=session_id,
-                event_type=EventType.DECISION_SUBMITTED,
-                payload={
-                    "question_id": question_id,
-                    "selected_options": options,
-                    "custom_text": None,
-                },
-            )
-        )
+            carry_on = decision_answer_prompt(str(stored.get("question_text") or ""), options, text)
+        await publish_question_answer(self._core.event_bus, session_id, question_id, options, text)
         return carry_on
 
     async def stored_answer(self, session_id: str) -> str | None:
@@ -325,8 +339,65 @@ def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
         )
         bridges.discord = ChatBridge(discord, callbacks)
         bridges._tasks.append(asyncio.create_task(_listen_discord(core, discord, bridges.discord)))
+    if bridges.configured():
+        bridges._tasks.append(asyncio.create_task(_follow_sessions(core, bridges)))
     app.state.chat_bridges = bridges
     return bridges
+
+
+async def _follow_sessions(core: CoreServices, bridges: ChatBridges) -> None:
+    """Post the turns no chat message started (a wait that ended, a pull request's review, a
+    queued message) in the thread of their session, from one replica."""
+    followed: dict[str, asyncio.Task[None]] = {}
+    # Sessions whose next turn began while the last one was still being posted.
+    again: set[str] = set()
+
+    async def show(session_id: str) -> None:
+        record = await core.session_store.get_session(
+            session_id, bridges.org_id, include_history=False
+        )
+        metadata = record.metadata if record is not None else None
+        platform = str(metadata.get("chat_platform") or "") if isinstance(metadata, dict) else ""
+        bridge = getattr(bridges, platform, None) if platform in CHAT_PLATFORMS else None
+        if bridge is not None and metadata is not None:
+            await core.event_bus.attach(session_id)
+            await bridge.follow(session_id, metadata)
+
+    async def show_quietly(session_id: str) -> None:
+        try:
+            await show(session_id)
+        except Exception:
+            logger.exception("Could not show the turn of %s in its thread", session_id)
+        finally:
+            if session_id in again:
+                again.discard(session_id)
+                followed[session_id] = asyncio.create_task(show_quietly(session_id))
+            else:
+                followed.pop(session_id, None)
+
+    async def listen() -> None:
+        current_tenant_org_id.set(bridges.org_id)
+        channel = organization_channel(bridges.org_id)
+        await core.event_bus.attach(channel)
+        queue, close = core.event_bus.open_queue(channel)
+        try:
+            while True:
+                event = await queue.get()
+                session_id = str(event.payload.get("session_id") or "")
+                if not (
+                    session_id
+                    and event.event_type is EventType.SESSION_UPDATED
+                    and event.payload.get("is_processing")
+                ):
+                    continue
+                if session_id in followed:
+                    again.add(session_id)
+                else:
+                    followed[session_id] = asyncio.create_task(show_quietly(session_id))
+        finally:
+            close()
+
+    await _lead(core, "chat-follow", listen)
 
 
 async def _lead(

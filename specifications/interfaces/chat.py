@@ -68,6 +68,15 @@ class ChatPlatformProtocol(Protocol):
         """Replace the text of a message the bot posted."""
         ...
 
+    def address_of(self, conversation_id: str) -> str:
+        """What a later process needs, besides the ids, to write in the conversation ("" when
+        the ids are enough)."""
+        ...
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        """Take back what ``address_of`` gave, kept with the session meanwhile."""
+        ...
+
     def permalink(self, message: IncomingChatMessage) -> str | None:
         """A link that opens the message's thread in the platform, when it has one."""
         ...

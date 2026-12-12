@@ -1,0 +1,182 @@
+"""A chat thread hears how the work ends, whoever or whatever started the turn that ends it.
+
+The real bridge, follower, turn engine and waits; the model is scripted and the platform records
+what it was asked to post.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.tools.registry import ToolRegistry
+from api.bootstrap.chat import ChatBridges, _Callbacks, _follow_sessions
+from api.events import AsyncIOEventBus
+from api.services.audit import AuditService
+from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
+from api.store import InMemorySessionStore
+from chat_bridges import ChatBridge
+from chat_bridges.teams import TeamsPlatform
+from sandbox_driver.fake_driver import FakeSandboxDriver
+
+from specifications.interfaces.chat import IncomingChatMessage
+from tests.turn_harness import ScriptedModel
+
+
+class _Platform:
+    name = "mattermost"
+    max_message_chars = 4000
+    threads_in_direct = True
+
+    def __init__(self) -> None:
+        self.posts: dict[str, str] = {}
+
+    def address_of(self, conversation_id: str) -> str:
+        return ""
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        return None
+
+    def admits_guest(self, message: IncomingChatMessage) -> bool:
+        return True
+
+    def permalink(self, message: IncomingChatMessage) -> str | None:
+        return None
+
+    async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
+        assert (conversation_id, thread_id) == ("c1", "t1")
+        self.posts[post_id := f"m{len(self.posts)}"] = text
+        return post_id
+
+    async def edit(self, conversation_id: str, message_id: str, text: str) -> None:
+        self.posts[message_id] = text
+
+
+class _Chat:
+    def __init__(self) -> None:
+        self.org = f"org_chat_{uuid.uuid4().hex[:8]}"
+        self.model, self.platform = ScriptedModel(), _Platform()
+        driver = FakeSandboxDriver()
+        registry = ToolRegistry(driver=driver, session_id="chat")
+        self.core: Any = SimpleNamespace(
+            db_manager=None,
+            session_store=InMemorySessionStore(),
+            event_bus=AsyncIOEventBus(),
+            orchestrator=AsyncReActOrchestrator(gateway=self.model, registry=registry),
+            sandbox_driver=driver,
+            tool_registry=registry,
+            git_engine=None,
+            attachment_service=None,
+            concurrency_gate=GlobalConcurrencyGate(4),
+            session_locks=SessionWriteLocks(16),
+            cluster_dsn=None,
+        )
+        bridges = ChatBridges()
+        bridges.org_id = self.org
+        self.callbacks = _Callbacks(self.core, self.org)
+        bridges.mattermost = ChatBridge(self.platform, self.callbacks.bridge_callbacks())
+        self.bridge = bridges.mattermost
+        self.follower = asyncio.create_task(_follow_sessions(self.core, bridges))
+
+    async def says(self, text: str, user: str = "ada") -> None:
+        await self.bridge.handle(
+            IncomingChatMessage("mattermost", "c1", "t1", uuid.uuid4().hex[:6], user, user, text)
+        )
+
+    async def posted(self, text: str, seconds: float = 5.0) -> str:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if found := next((p for p in self.platform.posts.values() if text in p), None):
+                return found
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"{text!r} was never posted: {list(self.platform.posts.values())}")
+
+
+@pytest.fixture
+async def chat() -> AsyncIterator[_Chat]:
+    chat = _Chat()
+    await asyncio.sleep(0)
+    yield chat
+    chat.follower.cancel()
+
+
+async def test_the_answer_after_a_wait_reaches_the_thread(chat: _Chat) -> None:
+    chat.model.steps = [("call", "wait_for", {"target": "time", "identifier": "1"})]
+    chat.model.final_text = "CI is green, all done."
+
+    await chat.says("ship it")
+
+    assert "Paused" in next(iter(chat.platform.posts.values())), "not 'Done.' while it waits"
+    await chat.posted("CI is green, all done.")
+    posts = list(chat.platform.posts.values())
+    assert sum("all done" in post for post in posts) == 1, posts
+
+
+async def test_stop_cancels_what_a_paused_session_would_resume(chat: _Chat) -> None:
+    chat.model.steps = [("call", "wait_for", {"target": "time", "identifier": "1"})]
+    chat.model.final_text = "I carried on."
+    await chat.says("ship it")
+
+    await chat.says("stop", user="eve")
+    assert any("nothing running" in p for p in chat.platform.posts.values()), "not hers to stop"
+    await chat.says("stop")
+    await asyncio.sleep(1.5)
+
+    assert not any("I carried on." in p for p in chat.platform.posts.values())
+
+
+async def test_a_question_is_answered_in_ones_own_words(chat: _Chat) -> None:
+    question = {"question": "Which region?", "options": ["EU", "US"]}
+    chat.model.steps = [("call", "ask_question", question)]
+    chat.model.final_text = "Deploying to Asia."
+
+    asking = asyncio.create_task(chat.says("deploy"))
+    await chat.posted("Which region?")
+    await chat.says("7")
+    await chat.posted("a number from 1 to 2")
+    await chat.says("Asia, please")
+    await asking
+
+    await chat.posted("Deploying to Asia.")
+    read = " ".join(m.content or "" for r in chat.model.requests for m in r.messages)
+    assert "Asia, please" in read, "the agent got the words, not a choice"
+
+
+async def test_an_approval_in_the_thread_is_audited_with_who_gave_it(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[dict[str, Any]] = []
+
+    async def record(_self: Any, **fields: Any) -> None:
+        recorded.append(fields)
+
+    monkeypatch.setattr(AuditService, "record_approval_decision", record)
+    asked = {"action_type": "deploy", "description": "To production", "risk_level": "high"}
+    chat.model.steps = [("call", "request_approval", asked)]
+
+    asking = asyncio.create_task(chat.says("deploy"))
+    await chat.posted("Approval needed")
+    await chat.says("approve")
+    await asking
+
+    assert [(r["approved"], r["approved_by"], r["risk_level"]) for r in recorded] == [
+        (True, "mattermost:ada", "high")
+    ]
+
+
+def test_teams_keeps_where_to_answer_for_a_later_process() -> None:
+    """Teams' reply address comes with each message: a restart used to lose it."""
+    url = "https://smba.trafficmanager.net/emea"
+    first, second = TeamsPlatform("app", "secret"), TeamsPlatform("app", "secret")
+    first.message_of({"type": "message", "serviceUrl": url, "conversation": {"id": "19:x"}})
+
+    second.restore_address("19:x", first.address_of("19:x"))
+    second.restore_address("19:y", "https://evil.example")
+
+    assert second.address_of("19:x") == url and second.address_of("19:y") == ""

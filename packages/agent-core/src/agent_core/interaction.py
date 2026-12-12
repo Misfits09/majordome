@@ -34,9 +34,10 @@ class DecisionGateManager:
         selected_options: list[str],
         custom_text: str | None = None,
     ) -> None:
-        item = self._pending_questions.pop(question_id, None)
+        item = self._pending_questions.get(question_id)
         if not item or item[0] != session_id:
             raise KeyError(f"Pending question {question_id} not found for session {session_id}")
+        del self._pending_questions[question_id]
 
         _, wait_event, _ = item
         self._question_answers[question_id] = (selected_options, custom_text)
@@ -60,9 +61,10 @@ class DecisionGateManager:
         action_id: str,
         approved: bool,
     ) -> None:
-        item = self._pending_approvals.pop(action_id, None)
+        item = self._pending_approvals.get(action_id)
         if not item or item[0] != session_id:
             raise KeyError(f"Pending approval {action_id} not found for session {session_id}")
+        del self._pending_approvals[action_id]
 
         _, wait_event, _ = item
         self._approval_decisions[action_id] = approved
