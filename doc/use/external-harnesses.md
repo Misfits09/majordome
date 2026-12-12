@@ -3,8 +3,6 @@ title: Claude Code and Codex agents
 description: Agents that run their turns through the official Claude Code or Codex program, on your own subscription or an API key, in a sandbox or on your own machine.
 ---
 
-# Claude Code and Codex agents
-
 An agent's **runtime** decides what runs each of its turns. Most agents use Majordome's own loop. An agent whose runtime is **Claude Code** or **Codex** runs the vendor's official program instead, with the agent's prompt, skills, memories and MCP servers, and everything around the turn stays the same: the conversation streams in the cockpit and in Slack, steps and diffs appear as usual, approvals and questions come to you, and you can send a message while it works.
 
 You recognise it by its mark (Claude Code's coral spark, Codex's prompt): on the session in the sidebar, in a banner above the conversation, in the header's agent pill, and next to the agent in the agent picker and the agent list. Hover the mark for which program runs it, where, and who pays. The header's agent pill also shows, on hover, how much of your plan's current windows is used.

@@ -3,8 +3,6 @@ title: External harnesses
 description: Let agents run through the official Claude Code or Codex program, choose where they run and who may pay, and what the platform enforces.
 ---
 
-# External harnesses
-
 An agent can run its turns through the official **Claude Code** or **Codex** program instead of Majordome's own loop (see [Claude Code and Codex agents](/use/external-harnesses)). Both harnesses are available unless you block them; members' subscriptions are off until you allow them.
 
 ## Settings

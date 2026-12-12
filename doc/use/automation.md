@@ -3,8 +3,6 @@ title: Missions, templates and automation
 description: Agent runs that start on their own, where their results go, reusable starts, and outbound reports.
 ---
 
-# Missions, templates and automation
-
 ## Missions
 
 A **mission** is an agent run the platform starts on its own. Open **Missions** in the sidebar. The editor shows a mission as a flow of four steps, **When → Agent → Task → Deliver**: each step's card says what it holds in plain words ("Every weekday at 09:00 (UTC)", "The reviewer · reviews the pull request"), and choosing a card opens that step below, with **Back** and **Next** to walk through them in order. Each card is marked done or to finish, and a list under the steps says what is still missing (each item opens its step): **Create mission** stays unavailable until the mission has a name and every step is complete. Triggers, the work or review mode and the deliveries are picked as tiles.

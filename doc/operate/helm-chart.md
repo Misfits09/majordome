@@ -1,4 +1,7 @@
-# Production Kubernetes Helm Chart
+---
+title: Helm chart reference
+description: "What the chart installs and the values that matter."
+---
 
 Majordome provides an official production Helm chart in `deploy/helm/platform/` for cloud enterprise Kubernetes deployments.
 

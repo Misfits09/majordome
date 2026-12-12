@@ -1,4 +1,7 @@
-# Security & Compliance
+---
+title: Security and compliance
+description: "How tenants are isolated, how secrets are kept, and what is audited."
+---
 
 Majordome is built with defense-in-depth principles for enterprise compliance and secure autonomous code execution.
 

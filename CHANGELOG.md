@@ -14,16 +14,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slack`, `api`: **Slack files.** Transcripts list each message's files; `slack_read_file` saves a file shared in a conversation the session may read into the workspace; `slack_send_message` and a mission's chat delivery attach workspace files (a mission's are stored when delivered, so they are posted after its sandbox stopped). Binary attachments are now copied into a running sandbox (`sandbox_driver.blobs.write_bytes`); before, only text files were.
 - `git`, `orchestrator`, `api`, `web`: **Bitbucket Cloud, and GitLab at parity with GitHub's reviews and CI.** Members add a token for either under **Settings → Git identity** (`/v1/user/credentials/gitlab`, `/bitbucket`). The agent clones, publishes and opens pull or merge requests on both, and `forge_change_request`, `forge_ci`, `forge_issues` and `forge_read_file` read discussions and job logs, reply, resolve, review with inline comments, edit, close and merge; they are offered only to a session with a credential for one. Signed Bitbucket webhooks (`POST /v1/webhooks/bitbucket`) feed followed pull requests and three mission triggers, and a mission's review or comment is posted on the forge its event came from.
 - `chat`, `api`, `web`: **Discord, and linked accounts on Microsoft Teams, Mattermost and Discord.** **Settings → Chat accounts** makes a one-time code to send the bot directly; a linked member's one-to-one chat is their own session, and in a channel they publish under their own Git identity after approving each time. `stop` stops your turn, and `new` starts another session in a one-to-one chat (migration `079`).
+- `helm`: the ingress host follows `global.domain` unless `ingress.hosts` names one.
 - `helm`: `integrations.bitbucket`, `integrations.discord` and `integrations.forgeTokensOrgId`.
+- `deploy`: **one-command install.** `deploy/install.sh` starts a trial on your machine, or with `server` a team's server with HTTPS, generated secrets and a first administrator; run it again to update.
+- `github`, `api`: `github.pull_request_wake` chooses whether every review and comment wakes the agent that opened a pull request, or only one that mentions it; `github.pull_request_review_bots` names the review bots it listens to.
+- `web`: an empty first conversation offers a task on a public repository, which needs no credential.
 
 ### Changed
 - `doc`: the README, the *Why Majordome* page and the comparison are rewritten around when a team needs Majordome. The comparison covers the open-source platforms closest to it (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and says where Majordome is behind, and what one installation offers several teams and organizations.
 - `slack`, `api`, `web`: **The bot's `pair` command is replaced by Connect Slack.** Its codes and the `/link-slack` page are gone (migration `078` drops `slack_pairing_codes`), and so are `POST /v1/slack/pair`, `GET /v1/slack/pair/preview`, `GET /v1/slack/pairing-context` and `POST /v1/slack/pairing-requests`. A Slack guest's direct message is now claimed with **Connect Slack** (`GET /v1/slack/session-owner`). Existing links are kept.
+- `deploy`: **breaking for `docker-compose.prod.yml`.** The stack now includes a gateway (Caddy) that serves the web app and the API on one host name with automatic HTTPS, and no longer publishes ports 3000 and 8000. Set `MAJORDOME_DOMAIN` and `MCP_RUNNER_TOKEN`; behind your own proxy, also set `MAJORDOME_SITE_ADDRESS=:80` and send everything to `HTTP_PORT`.
+- `deploy`: the trial stack is one file, on http://localhost:7070, reachable from this machine only.
+- `web`: the server that renders the web app forwards API calls to `BACKEND_URL` as set at run time, not when the image was built.
+- `doc`: the README is cut down to what Majordome is, why you would want it and how to try it; the rest is on the documentation site. New demo, images and architecture diagram.
 
 ### Fixed
 - `orchestrator`, `api`: `clone_repository` refused GitLab addresses, and a mission started by a GitLab event named its repository `group/app`, which is a GitHub one; events and missions carry the repository's address.
 - `api`: a review, comment or CI result that arrived while the agent was working waited for a person to write; it now starts a turn when the current one ends.
 - `chat`: in a one-to-one Teams chat, the answer to a question or an approval opened a new session instead of reaching the one that asked; with several API replicas, or after a restart, an answer could be lost; two long Teams conversation ids could share a session.
+- `deploy`: the published quickstart did not work: without a second file it did not mention, the database had no application role and the API kept everything in memory; the web image ignored `BACKEND_URL`, so signing in failed; and the web container never reported healthy.
+- `api`: a conversation opened at the moment its turn ended stayed on "Working" until the page was reloaded.
+- `web`: Rocky keeps one size beside a running conversation and no longer flashes to another pose between two steps, and his sparks stay under his thruster; a button's label no longer wraps out of it.
+- `doc`: the Kubernetes guide's command could not install the chart, which needs secrets it did not mention. Every page has one title, and `pnpm run docs:dev` works again.
+- `web`: an event from GitLab or Bitbucket is no longer announced as GitHub's; the composer's shortcuts panel is not cut off in a narrow window.
 
 ### Security
 - `chat`: a pull request event that wakes a session started by an unlinked Teams or Mattermost user no longer runs with rights that person does not have.

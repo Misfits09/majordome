@@ -1,4 +1,7 @@
-# WebSocket Streaming Protocol
+---
+title: WebSocket protocol
+description: "Follow a session live: connection, events and reconnection."
+---
 
 For real-time telemetry, low-latency log streaming, and immediate decision gate interaction, Majordome provides a bidirectional WebSocket protocol.
 

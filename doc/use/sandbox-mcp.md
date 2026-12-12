@@ -3,8 +3,6 @@ title: Sandboxes for your own agents (MCP)
 description: Use the organization's sandboxes, git and GitHub tools from Claude Code, Cursor or any MCP client.
 ---
 
-# Sandboxes for your own agents (MCP)
-
 The sandbox MCP lets an agent that runs elsewhere (Claude Code, Cursor, Codex, an agent of your own) work in your organization's sandboxes. It gets the same image, variables, network rules and git access as the platform's own agent, and the same pause and resume.
 
 It is a set of tools, not an agent: no model of the platform's is ever called, so it uses none of your organization's model budget. Your agent does the thinking; Majordome runs its commands.

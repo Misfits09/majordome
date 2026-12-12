@@ -3,8 +3,6 @@ title: Organization settings
 description: Members, roles and capabilities, model credentials, spend limits, agents and governance.
 ---
 
-# Organization settings
-
 Organization pages live in **Settings** under *Resources* and *Governance*; they are shown to administrators only (*Members & teams* also to anyone in a team). The **Showing** filter at the top of the settings list narrows it to one owner: *Everything*, *Me*, a team, or *Organization* (see [Teams](#teams)). Each page shows a few main settings and folds the rest under *Advanced*; the complete list, with defaults and who decides each one, is the [settings reference](/administer/settings-reference).
 
 ## Who decides a setting

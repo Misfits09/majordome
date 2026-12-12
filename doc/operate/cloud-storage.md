@@ -1,4 +1,7 @@
-# Cloud CSIs & Storage Classes Reference
+---
+title: Cloud storage classes
+description: "Which storage class to use for sandbox volumes on each cloud."
+---
 
 In Kubernetes mode, Majordome provisions a dedicated `PersistentVolumeClaim` (PVC) for every active agent session to retain workspace repositories, modified code, and git indices across turn hibernations.
 

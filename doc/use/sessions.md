@@ -3,8 +3,6 @@ title: How sessions work
 description: Sandboxes, repositories, supervision, background processes and what survives a restart.
 ---
 
-# How sessions work
-
 ## The sandbox
 
 Every session has a **sandbox**: a container (Docker locally, a pod on Kubernetes) with a persistent `/workspace` volume. The agent runs commands and edits files there; nothing it does touches your machine or other people's sessions.

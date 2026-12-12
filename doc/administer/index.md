@@ -3,8 +3,6 @@ title: Administer
 description: Set Majordome up for your organization.
 ---
 
-# Administer
-
 Administrators shape what the agent may do for the whole organization. Everything below is under **Settings** in the app; most of it takes effect on the next turn.
 
 | Task | Guide |

@@ -3,8 +3,6 @@ title: Operate
 description: "Run Majordome in production: deploy, upgrade, monitor, back up, recover."
 ---
 
-# Operate
-
 Majordome ships as container images and a Helm chart. For a single machine, Docker Compose is enough; for production use Kubernetes.
 
 | Environment | Packaging | Storage |

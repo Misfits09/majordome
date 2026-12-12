@@ -3,8 +3,6 @@ title: Skills from a repository
 description: Connect a git repository of skills, import what you need, and let the repository stay their source of truth.
 ---
 
-# Skills from a repository
-
 Keep your skills in a git repository, versioned and reviewed like code, and let Majordome follow it. You **connect** a repository as a source, **import** the skills you want for yourself, a team or the organization, and from then on the repository decides: a push updates the skills, a skill that leaves the repository is flagged, and a change you make to one becomes a pull request.
 
 This is different from the skills a repository brings into a session when the agent clones it (`.majordome/skills/`, see [Skills](/use/extend#skills)): a source feeds the skills of **Settings → Skills**, available in every session, whatever repository the agent works on.

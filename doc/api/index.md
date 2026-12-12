@@ -3,8 +3,6 @@ title: API
 description: The REST API and the live WebSocket protocol.
 ---
 
-# API
-
 Everything the web app does goes through public interfaces you can use too.
 
 | Interface | Use it for |

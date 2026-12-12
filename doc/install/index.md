@@ -3,8 +3,6 @@ title: Install
 description: "Pick how to run Majordome: on a laptop, on one server, on Kubernetes, from source, or offline."
 ---
 
-# Install
-
 Majordome is three pieces: the **web app** (Next.js), the **API** (FastAPI, which also runs the agent) and **PostgreSQL** (with the pgvector extension). Each conversation's **sandbox** is created on demand by the API, as a Docker container or a Kubernetes pod. A small **MCP runner** hosts command-line (stdio) MCP servers away from everything else.
 
 ## Pick your path
@@ -20,17 +18,21 @@ Majordome is three pieces: the **web app** (Next.js), the **API** (FastAPI, whic
 
 > **Which sandbox driver?** The Docker driver needs the host's Docker socket, which is equivalent to root on that machine for whoever controls the API. Use it for a single trusted team. For many people, or anything reachable from the internet, use Kubernetes: sandboxes run in their own namespace, with restricted privileges, network policies, per-organization limits, and autoscaling nodes.
 
-## Try it in two minutes
+## The short version
 
-You need Docker and a model key. This starts the published images with throwaway secrets and a developer login, for your own machine only:
+On your machine, to try it (Docker and a model key, then **http://localhost:7070**):
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/docker-compose.yml -o docker-compose.yml
-export OPENROUTER_API_KEY=sk-or-...
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh
 ```
 
-Open **http://localhost:3000**. The [Quickstart](/quickstart) walks through what to expect.
+On a server, for a team (a host name that points to it, with ports 80 and 443 open):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- server
+```
+
+The [Quickstart](/quickstart) and [Docker Compose for production](/install/docker-compose) say what to expect from each.
 
 ## What you need to decide
 

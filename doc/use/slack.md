@@ -3,8 +3,6 @@ title: Slack
 description: "Work with Majordome from Slack: mentions, direct messages, slash commands and streamed replies."
 ---
 
-# Slack
-
 If your administrator has [connected Slack](/administer/slack), you can use the same agent from Slack. Every Slack thread is also a [session](/use/sessions) in the web app, so work can move between the two.
 
 ## What you see

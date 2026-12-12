@@ -3,8 +3,6 @@ title: Sandboxes
 description: The images members can choose, what each can do, and the limits that apply.
 ---
 
-# Sandboxes
-
 A **sandbox** is the container a session runs in. You decide which ones your organization offers under **Settings → Sandboxes**.
 
 ## The catalogue

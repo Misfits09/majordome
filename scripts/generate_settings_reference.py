@@ -76,7 +76,10 @@ def _mdx_safe(text: str) -> str:
 
 def render() -> str:
     lines = [
-        "# Settings Reference",
+        "---",
+        "title: Settings reference",
+        'description: "Every setting, who decides it, its default and what it changes."',
+        "---",
         "",
         "> Generated from the typed registry in `packages/config-engine/src/config_engine/registry.py` "
         "by `scripts/generate_settings_reference.py`. Do not edit by hand.",

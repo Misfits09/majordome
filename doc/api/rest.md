@@ -3,8 +3,6 @@ title: REST API
 description: Every endpoint the Majordome API serves, generated from its OpenAPI schema.
 ---
 
-# REST API
-
 Every endpoint below is generated from the API's own OpenAPI schema, so it is always the
 current surface. The machine-readable schema is [`openapi.json`](/api/openapi.json); a running
 API also serves interactive documentation at `/docs` and `/redoc`.

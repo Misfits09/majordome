@@ -3,8 +3,6 @@ title: How it compares
 description: Majordome next to other open-source agent platforms (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and to Claude Code, Codex, Grok Build, Copilot and Devin.
 ---
 
-# How it compares
-
 There are many coding agents, and several are very good. This page is here to help you choose, so it says where each one is the better pick, Majordome included.
 
 > **Read this first.** These products change monthly. The open-source platforms, Claude Code, Grok Build (formerly Cursor) and Coder were checked against their own pages in **December 2026**; the other entries date from **October 2026**, and cells marked † rest on a third-party summary. *Not stated* means we did not find it on the pages listed under [Sources](#sources), not that it does not exist. [Tell us](https://github.com/Misfits09/majordome/issues) what is wrong or out of date.

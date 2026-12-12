@@ -1,4 +1,7 @@
-# GitHub App Setup Guide
+---
+title: GitHub
+description: "Connect a GitHub App, link members' accounts, sign commits, and follow pull requests."
+---
 
 This guide details how to create and configure a GitHub App to enable automated bug fixing via issue labels (e.g. `ai-fix`), cryptographic commit signing with GitHub's **Verified** badge, and automated session resumption when comments are posted on pull requests.
 

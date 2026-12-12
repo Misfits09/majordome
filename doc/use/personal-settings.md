@@ -3,8 +3,6 @@ title: Your settings
 description: Your identity, preferences, keys, agents, GitHub account and notifications.
 ---
 
-# Your settings
-
 Open **Settings** from the sidebar (or the **View** menu in a session). The list is grouped by topic: *Build* (agents, skills, MCP servers, knowledge bases), *Resources* (models and keys, sandboxes, Git, Slack), *Governance* (organization, members and teams, spend, automation, security, audit; mostly for administrators) and *You* (profile, preferences, Git identity, API tokens). If you belong to a team, or are an administrator, the **Showing** filter at the top narrows the list to one owner: *Everything*, *Me*, one of your teams, or *Organization*; **New** then creates for that owner. A page you need a capability for (*My keys*) shows when your role holds it. Each setting shows where its value comes from: **Default**, **From organization**, **Yours** (with a reset back to the organization's), **Locked by admin** (you cannot change it), or **Set by operator**. The organization menu at the top of the list (and of the sidebar) shows which organization you work in and switches to another one you belong to. The foot of the list shows the version of the running server (`v0.5.0`), a development build shows `dev` and, for a published dev image, the date and time (UTC) it was built, such as `dev-21102026-1036`.
 
 **Saving.** A page never has a Save button per section. Edit as many fields as you like and a bar at the bottom shows how many changes are unsaved, with one **Save changes** and one **Discard**. Rarely changed settings are folded under **Advanced**, a number shows what it counts (minutes, USD, tokens), and **Reset to default** puts a changed value back.

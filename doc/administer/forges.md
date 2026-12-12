@@ -3,8 +3,6 @@ title: GitLab and Bitbucket
 description: Connect GitLab (gitlab.com or your own) and Bitbucket Cloud, send their webhooks, and what differs from GitHub.
 ---
 
-# GitLab and Bitbucket
-
 The agent clones, publishes, reviews and follows up on GitLab and Bitbucket Cloud as it does on GitHub. There is no App to install: it acts with each member's own token, or with one the deployment holds.
 
 ## What works where
