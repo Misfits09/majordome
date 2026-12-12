@@ -18,12 +18,11 @@ import logging
 import time
 from dataclasses import dataclass
 
-from git_engine.gitlab import GitLabSettings
-
 from api.auth import git_gateway_token
 from api.services.git_gateway_env import (
     GATEWAY_CONFIG_DIR,
     GATEWAY_CONFIG_PATH,
+    forge_web_urls,
     sandbox_git_config,
 )
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
@@ -65,7 +64,7 @@ def _due(grant: _Grant) -> bool:
 
 async def _write(driver: SandboxDriverProtocol, session_id: str, grant: _Grant) -> bool:
     capability = git_gateway_token.mint(session_id, grant.org_id, grant.user_id)
-    content = sandbox_git_config(capability, grant.api_url, GitLabSettings.from_env().url)
+    content = sandbox_git_config(capability, grant.api_url, forge_web_urls())
     result = await driver.exec_command(
         session_id,
         WRITE,

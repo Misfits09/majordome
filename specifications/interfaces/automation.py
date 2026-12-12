@@ -28,6 +28,8 @@ import fnmatch
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+HOST_KINDS: tuple[str, ...] = ("github", "gitlab", "bitbucket")
+
 TRIGGER_SOURCES: tuple[str, ...] = (
     "github_issue_label",
     "github_issue_comment",
@@ -38,6 +40,9 @@ TRIGGER_SOURCES: tuple[str, ...] = (
     "gitlab_mr",
     "gitlab_note",
     "gitlab_pipeline_failed",
+    "bitbucket_pr",
+    "bitbucket_comment",
+    "bitbucket_pipeline_failed",
     "schedule",
     "webhook",
     "api",
@@ -50,8 +55,23 @@ MAX_TRIGGERS = 3
 # ``work``: do the task the event describes. ``review``: review the pull request (only for pull
 # request sources); its result is a review, delivered by the platform.
 MISSION_MODES: tuple[str, ...] = ("work", "review")
-REVIEW_SOURCES = frozenset({"github_pr", "gitlab_mr"})
-COMMENT_SOURCES = frozenset({"github_issue_comment", "github_pr_review_comment", "gitlab_note"})
+REVIEW_SOURCES = frozenset({"github_pr", "gitlab_mr", "bitbucket_pr"})
+COMMENT_SOURCES = frozenset(
+    {"github_issue_comment", "github_pr_review_comment", "gitlab_note", "bitbucket_comment"}
+)
+# Events about a pull or merge request or an issue: what a review or a comment is posted on.
+ITEM_SOURCES = REVIEW_SOURCES | COMMENT_SOURCES | {"github_issue_label", "gitlab_issue_label"}
+CI_SOURCES = frozenset(
+    {"github_workflow_failed", "gitlab_pipeline_failed", "bitbucket_pipeline_failed"}
+)
+
+
+def forge_of_source(source: str) -> str:
+    """The forge an event comes from (``git_host.HOST_KINDS``), or "" for any other source."""
+    kind = source.split("_", 1)[0]
+    return kind if kind in HOST_KINDS else ""
+
+
 MODEL_TIERS: tuple[str, ...] = ("", "fast", "default", "frontier")
 
 OUTBOUND_EVENTS: tuple[str, ...] = ("turn.completed", "turn.failed", "pr.opened", "budget.blocked")
@@ -237,6 +257,8 @@ class TriggerEvent:
     # however many replicas receive it.
     delivery_id: str = ""
     repository: str = ""
+    # Its https address, on a forge besides GitHub: what the agent clones it by.
+    repository_url: str = ""
     # The issue, pull request (merge request) or ticket number; 0 when the event has none.
     number: int = 0
     # A ticket key (Jira ``ABC-12``, Linear ``ENG-3``); empty for repositories.

@@ -275,6 +275,12 @@ def _register_git_publish_tools(registry: "ToolRegistry") -> None:
         follow = registry._turn_callback("github_watch")
         if follow and (pull := git_tools.parse_pull_request_url(result)):
             repository, number = pull
-            await follow(repository, number, None, True)
+            # Bitbucket's CI events name the branch, not its pull request: follow both.
+            branch = (
+                await git_tools.current_branch(registry._driver, session_id, folder)
+                if "/pull-requests/" in result
+                else ""
+            )
+            await follow(repository, number, branch or None, True)
             result += "\nThis session now follows the pull request: CI, reviews and comments will reach you."
         return result

@@ -143,7 +143,7 @@ def publish_spec_for_policy(
         force_with_lease=force_with_lease,
         signing_key=policy.signing_key if signing == SigningMode.GPG_KEY else None,
         co_authors=_credited(policy) if signed_by_github else (),
-        gitlab_token=policy.gitlab_token,
+        forge_tokens=policy.forge_tokens,
     )
 
 
@@ -407,6 +407,12 @@ async def git_open_pr(
         return f"Error: failed to open pull request: {err}"
 
 
+async def current_branch(driver: SandboxDriverProtocol, session_id: str, path: str | None) -> str:
+    """The branch checked out in ``path``, or ""."""
+    found = await _exec(driver, session_id, "git branch --show-current", path or "/workspace")
+    return found.stdout.strip() if found.exit_code == 0 else ""
+
+
 async def _branch_is_the_base(
     driver: SandboxDriverProtocol, session_id: str, target_branch: str | None, path: str | None
 ) -> str | None:
@@ -416,8 +422,7 @@ async def _branch_is_the_base(
     branch, and GitHub then refuses the pull request with a bare "No commits between" (422).
     """
     workdir = path or "/workspace"
-    current = await _exec(driver, session_id, "git branch --show-current", workdir)
-    branch = current.stdout.strip() if current.exit_code == 0 else ""
+    branch = await current_branch(driver, session_id, path)
     base = target_branch
     if not base:
         remote_head = await _exec(
@@ -438,12 +443,15 @@ async def _branch_is_the_base(
 _PULL_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
 # A GitLab merge request: its project may sit in nested groups.
 _MERGE_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+(?:/[\w.-]+)+)/-/merge_requests/(\d+)")
+_BITBUCKET_URL = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull-requests/(\d+)")
 
 
 def parse_pull_request_url(text: str) -> tuple[str, int] | None:
     """``(owner/name, number)`` of the pull request a ``git_open_pr`` result links to."""
     if not text.startswith("Pull request opened") or not (
-        match := _PULL_REQUEST_URL.search(text) or _MERGE_REQUEST_URL.search(text)
+        match := _PULL_REQUEST_URL.search(text)
+        or _MERGE_REQUEST_URL.search(text)
+        or _BITBUCKET_URL.search(text)
     ):
         return None
     return match.group(1), int(match.group(2))

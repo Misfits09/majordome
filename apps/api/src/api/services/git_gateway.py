@@ -6,7 +6,8 @@ gateway and to send its gateway capability with every request. The gateway check
 adds the GitHub App's read token for that repository or the member's own token, and passes git's
 smart-HTTP protocol through to GitHub as a stream. Only ``git-upload-pack`` (clone, fetch) is
 served: commits leave the sandbox through ``git_push``, which publishes from the platform.
-GitLab repositories go through ``/v1/git/gitlab/`` the same way, with the member's GitLab token.
+Repositories on another forge go through ``/v1/git/<forge>/`` the same way, with the member's
+credential for it.
 """
 
 from __future__ import annotations
@@ -128,7 +129,7 @@ class GitGateway:
         self, grant: GitGatewayGrant, repository: str, forge: str = "github"
     ) -> str | None:
         """The App's read token for ``repository``, else the member's token, else none (public).
-        On GitLab: the member's GitLab token, else the deployment's."""
+        On another forge: the turn's credential for it (``GitCredentialBundle.forge_tokens``)."""
         key = (grant.org_id, grant.user_id, f"{forge}:{repository.lower()}")
         cached = self._credentials.get(key)
         if cached is not None and cached.expires_at > time.monotonic():
@@ -148,9 +149,8 @@ class GitGateway:
             )
         finally:
             current_tenant_org_id.reset(tenant)
-        if forge == "gitlab":
-            fallback = self.git_engine.gitlab.settings.token if self.git_engine else ""
-            token = bundle.gitlab_token or fallback or None
+        if forge != "github":
+            token = bundle.forge_tokens.get(forge)
         else:
             token = bundle.token or bundle.user_token
         self._credentials[key] = _CachedCredential(
@@ -159,8 +159,8 @@ class GitGateway:
         return token
 
     def upstream_url(self, repository: str, suffix: str, forge: str = "github") -> str:
-        if forge == "gitlab" and self.git_engine is not None:
-            return f"{self.git_engine.gitlab.web_url}/{repository}.git/{suffix}"
+        if forge != "github" and self.git_engine is not None:
+            return f"{self.git_engine.forges[forge].web_url}/{repository}.git/{suffix}"
         return f"{github_web_url(self.api_url)}/{repository}.git/{suffix}"
 
     def _limit(self, session_id: str) -> asyncio.Semaphore:
@@ -187,8 +187,10 @@ class GitGateway:
             name: value for name, value in headers.items() if name in _FORWARDED_REQUEST_HEADERS
         }
         if token:
-            user = "oauth2" if forge == "gitlab" else "x-access-token"
-            basic = base64.b64encode(f"{user}:{token}".encode()).decode()
+            user, password = ("x-access-token", token)
+            if forge != "github" and self.git_engine is not None:
+                user, password = self.git_engine.forges[forge].git_login(token)
+            basic = base64.b64encode(f"{user}:{password}".encode()).decode()
             upstream_headers["authorization"] = f"Basic {basic}"
         url = self.upstream_url(repository, suffix, forge) + (f"?{query}" if query else "")
         session_limit = self._limit(grant.session_id)

@@ -18,6 +18,7 @@ from agent_core.tools.builtin.workspace import sync_workspace_manifest
 
 from api.sandbox_mcp.platform import Platform
 from api.services.audit import GovernancePolicy
+from api.services.forge_access import forge_access_of
 from api.services.git_credentials import GitCredentialBundle
 from api.services.github_read_access import github_read_access
 from api.services.github_watches import remember_pushed_head
@@ -66,6 +67,7 @@ def model_free_callbacks(
         ensure_sandbox=_ensure_sandbox(scope),
         github_access=_github_read(scope),
         github_write_access=_github_write(scope),
+        forge_access=forge_access_of(scope.git_bundle),
         repository_cloned=_repository_cloned(scope),
         active_repository_chosen=_active_repository_chosen(scope),
         agent_env_changed=_agent_env_changed(scope),

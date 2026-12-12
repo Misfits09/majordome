@@ -379,6 +379,8 @@ class GithubEventPayload(TypedDict):
     actor: str
     at: int
     woke: bool
+    # The forge it happened on (``git_host.HOST_KINDS``).
+    forge: str
 
 
 class SandboxStatePayload(TypedDict, total=False):

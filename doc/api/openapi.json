@@ -3416,6 +3416,51 @@
         "title": "FileVersionsResponse",
         "type": "object"
       },
+      "ForgeCredentialStatus": {
+        "properties": {
+          "linked": {
+            "title": "Linked",
+            "type": "boolean"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "username": {
+            "default": "",
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "linked",
+          "url"
+        ],
+        "title": "ForgeCredentialStatus",
+        "type": "object"
+      },
+      "ForgeTokenRequest": {
+        "properties": {
+          "email": {
+            "default": "",
+            "description": "Bitbucket only: the Atlassian account's e-mail, which its API tokens need.",
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 500,
+            "minLength": 8,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "ForgeTokenRequest",
+        "type": "object"
+      },
       "ForgetResponse": {
         "description": "Confirmation that a memory was removed.",
         "properties": {
@@ -3668,44 +3713,6 @@
           }
         },
         "title": "GitHubTestPATRequest",
-        "type": "object"
-      },
-      "GitLabCredentialStatus": {
-        "properties": {
-          "linked": {
-            "title": "Linked",
-            "type": "boolean"
-          },
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "username": {
-            "default": "",
-            "title": "Username",
-            "type": "string"
-          }
-        },
-        "required": [
-          "linked",
-          "url"
-        ],
-        "title": "GitLabCredentialStatus",
-        "type": "object"
-      },
-      "GitLabTokenRequest": {
-        "properties": {
-          "token": {
-            "maxLength": 500,
-            "minLength": 8,
-            "title": "Token",
-            "type": "string"
-          }
-        },
-        "required": [
-          "token"
-        ],
-        "title": "GitLabTokenRequest",
         "type": "object"
       },
       "GitSigningImportRequest": {
@@ -13185,6 +13192,30 @@
         "summary": "Oauth Login",
         "tags": [
           "authentication"
+        ]
+      }
+    },
+    "/api/v1/webhooks/bitbucket": {
+      "post": {
+        "description": "Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,\ncomments, reviews and build results, for the sessions that follow a pull request and for the\nmissions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.",
+        "operationId": "bitbucket_webhook_endpoint_api_v1_webhooks_bitbucket_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Bitbucket Webhook Endpoint Api V1 Webhooks Bitbucket Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Bitbucket Webhook Endpoint",
+        "tags": [
+          "GitHub Webhooks"
         ]
       }
     },
@@ -25106,6 +25137,81 @@
         ]
       }
     },
+    "/v1/user/credentials/bitbucket": {
+      "delete": {
+        "description": "Forget the caller's Bitbucket token.",
+        "operationId": "remove_v1_user_credentials_bitbucket_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Remove the Bitbucket token",
+        "tags": [
+          "Git forges"
+        ]
+      },
+      "get": {
+        "description": "Whether the caller added a Bitbucket token, and as whom.",
+        "operationId": "status_v1_user_credentials_bitbucket_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgeCredentialStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Bitbucket token status",
+        "tags": [
+          "Git forges"
+        ]
+      },
+      "put": {
+        "description": "Check an access token with Bitbucket, then keep it sealed.",
+        "operationId": "save_v1_user_credentials_bitbucket_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgeTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgeCredentialStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save a Bitbucket token",
+        "tags": [
+          "Git forges"
+        ]
+      }
+    },
     "/v1/user/credentials/github": {
       "delete": {
         "description": "Unlink and delete stored GitHub credentials for the current user.",
@@ -25283,45 +25389,45 @@
     "/v1/user/credentials/gitlab": {
       "delete": {
         "description": "Forget the caller's GitLab token.",
-        "operationId": "remove_gitlab_token_v1_user_credentials_gitlab_delete",
+        "operationId": "remove_v1_user_credentials_gitlab_delete",
         "responses": {
           "204": {
             "description": "Successful Response"
           }
         },
-        "summary": "Remove Gitlab Token",
+        "summary": "Remove the GitLab token",
         "tags": [
-          "GitLab"
+          "Git forges"
         ]
       },
       "get": {
         "description": "Whether the caller added a GitLab token, and as whom.",
-        "operationId": "gitlab_status_v1_user_credentials_gitlab_get",
+        "operationId": "status_v1_user_credentials_gitlab_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GitLabCredentialStatus"
+                  "$ref": "#/components/schemas/ForgeCredentialStatus"
                 }
               }
             },
             "description": "Successful Response"
           }
         },
-        "summary": "Gitlab Status",
+        "summary": "GitLab token status",
         "tags": [
-          "GitLab"
+          "Git forges"
         ]
       },
       "put": {
-        "description": "Check a personal (or project) access token with GitLab, then keep it sealed.",
-        "operationId": "save_gitlab_token_v1_user_credentials_gitlab_put",
+        "description": "Check an access token with GitLab, then keep it sealed.",
+        "operationId": "save_v1_user_credentials_gitlab_put",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/GitLabTokenRequest"
+                "$ref": "#/components/schemas/ForgeTokenRequest"
               }
             }
           },
@@ -25332,7 +25438,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GitLabCredentialStatus"
+                  "$ref": "#/components/schemas/ForgeCredentialStatus"
                 }
               }
             },
@@ -25349,9 +25455,9 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Save Gitlab Token",
+        "summary": "Save a GitLab token",
         "tags": [
-          "GitLab"
+          "Git forges"
         ]
       }
     },
@@ -25605,6 +25711,30 @@
         "summary": "Get Version",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/v1/webhooks/bitbucket": {
+      "post": {
+        "description": "Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,\ncomments, reviews and build results, for the sessions that follow a pull request and for the\nmissions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.",
+        "operationId": "bitbucket_webhook_endpoint_v1_webhooks_bitbucket_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Bitbucket Webhook Endpoint V1 Webhooks Bitbucket Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Bitbucket Webhook Endpoint",
+        "tags": [
+          "GitHub Webhooks"
         ]
       }
     },

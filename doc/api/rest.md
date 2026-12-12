@@ -1103,6 +1103,58 @@ Rate one answer of a session the caller can see (again to change the rating).
 
 **Responses:** `200`
 
+## Git forges
+
+### `GET /v1/user/credentials/bitbucket`
+
+Whether the caller added a Bitbucket token, and as whom.
+
+**Responses:** `200`
+
+### `PUT /v1/user/credentials/bitbucket`
+
+Check an access token with Bitbucket, then keep it sealed.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+| email | string | no | Bitbucket only: the Atlassian account's e-mail, which its API tokens need. |
+
+**Responses:** `200`
+
+### `DELETE /v1/user/credentials/bitbucket`
+
+Forget the caller's Bitbucket token.
+
+**Responses:** `204`
+
+### `GET /v1/user/credentials/gitlab`
+
+Whether the caller added a GitLab token, and as whom.
+
+**Responses:** `200`
+
+### `PUT /v1/user/credentials/gitlab`
+
+Check an access token with GitLab, then keep it sealed.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+| email | string | no | Bitbucket only: the Atlassian account's e-mail, which its API tokens need. |
+
+**Responses:** `200`
+
+### `DELETE /v1/user/credentials/gitlab`
+
+Forget the caller's GitLab token.
+
+**Responses:** `204`
+
 ## GitHub App
 
 ### `GET /v1/admin/github/install`
@@ -1145,6 +1197,14 @@ GitHub's post-install redirect: map the installation to the organization in ``st
 
 ## GitHub Webhooks
 
+### `POST /api/v1/webhooks/bitbucket`
+
+Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
+comments, reviews and build results, for the sessions that follow a pull request and for the
+missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.
+
+**Responses:** `200`
+
 ### `POST /api/v1/webhooks/github`
 
 Signed GitHub webhooks: reports for the sessions that follow a pull request, and events
@@ -1180,6 +1240,14 @@ Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issu
 ### `POST /api/v1/webhooks/linear`
 
 Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.
+
+**Responses:** `200`
+
+### `POST /v1/webhooks/bitbucket`
+
+Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
+comments, reviews and build results, for the sessions that follow a pull request and for the
+missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.
 
 **Responses:** `200`
 
@@ -1220,32 +1288,6 @@ Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issu
 Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.
 
 **Responses:** `200`
-
-## GitLab
-
-### `GET /v1/user/credentials/gitlab`
-
-Whether the caller added a GitLab token, and as whom.
-
-**Responses:** `200`
-
-### `PUT /v1/user/credentials/gitlab`
-
-Check a personal (or project) access token with GitLab, then keep it sealed.
-
-**Request body**
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| token | string | yes |  |
-
-**Responses:** `200`
-
-### `DELETE /v1/user/credentials/gitlab`
-
-Forget the caller's GitLab token.
-
-**Responses:** `204`
 
 ## Goals & Waits
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -20,6 +20,8 @@ from tests.unit.test_github_work_tools import FakeGitHub
 
 
 class _Engine:
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
+
     settings = SimpleNamespace(
         github_api_url="https://api.github.com", bot_author_name="Majordome", bot_author_email="r@x"
     )

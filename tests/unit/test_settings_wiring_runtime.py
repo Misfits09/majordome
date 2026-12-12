@@ -293,6 +293,7 @@ async def test_the_app_token_is_requested_with_the_configured_scope() -> None:
     engine = AsyncMock()
     engine.get_github_access_token.return_value = "app-token"
     engine.settings = SimpleNamespace(bot_author_name="Bot", bot_author_email="bot@x.io")
+    engine.forges = {}
 
     bundle = await resolve_session_git_credentials(
         user_id="u1", org_id=org, git_engine=engine, db_mgr=None, user_overrides={}, repo=None

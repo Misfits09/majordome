@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from api.services.audit import AuditService
@@ -13,6 +13,8 @@ from tests.turn_harness import run_turn
 
 class _Engine:
     """Publishes successfully or refuses, without a repository."""
+
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
 
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail

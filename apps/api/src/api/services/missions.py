@@ -34,6 +34,7 @@ from specifications.interfaces.automation import (
     DELAYABLE_SOURCES,
     DELIVERY_KINDS,
     ITEM_DELIVERIES,
+    ITEM_SOURCES,
     MAX_DELIVERIES,
     MAX_OUTPUT_SCHEMA_CHARS,
     MAX_REPOSITORIES,
@@ -59,14 +60,6 @@ MAX_MISSIONS_PER_ORG = 200
 MAX_INSTRUCTIONS_CHARS = 20_000
 SERVICE_MEMBER_PREFIX = "mission_"
 # Sources whose events name an item (a pull request, an issue) a delivery can post on.
-_ITEM_SOURCES = frozenset(
-    {
-        "github_pr",
-        "github_issue_label",
-        "github_issue_comment",
-        "github_pr_review_comment",
-    }
-)
 _SLACK_CHANNEL = re.compile(r"^[CGD][A-Z0-9]{2,31}$")
 
 
@@ -160,16 +153,16 @@ def _check_delivery(mission: Mission, delivery: Delivery) -> None:
             raise MissionError("A webhook delivery sends to an https URL.")
         _check_output_schema(delivery.output_schema)
     if delivery.kind in ITEM_DELIVERIES and not any(
-        t.source in _ITEM_SOURCES for t in mission.triggers
+        t.source in ITEM_SOURCES for t in mission.triggers
     ):
         raise MissionError(
-            "A GitHub review or comment is posted on the pull request or issue the event is "
-            "about: the mission needs a GitHub trigger."
+            "A review or comment is posted on the pull request or issue the event is about: the "
+            "mission needs a trigger on one."
         )
     if delivery.kind == "github_review" and not any(
-        t.source == "github_pr" for t in mission.triggers
+        t.source in REVIEW_SOURCES for t in mission.triggers
     ):
-        raise MissionError("A GitHub review needs a pull request trigger.")
+        raise MissionError("A review needs a pull request (merge request) trigger.")
     if delivery.kind == "pull_request" and mission.mode != "work":
         raise MissionError("A review mission changes no code, so it opens no pull request.")
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
@@ -65,6 +65,8 @@ def test_signing_mode_follows_policy(mode: str, expected: SigningMode) -> None:
 
 
 class _Engine:
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
 

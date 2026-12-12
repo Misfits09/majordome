@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import subprocess
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from api.services import git_credentials
@@ -25,6 +25,8 @@ ORG = "org-iso"
 
 class _Engine:
     """A GitHub App that can mint a read-only token for the repository it is installed on."""
+
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
 
     def __init__(self) -> None:
         self.settings = SimpleNamespace(

@@ -198,7 +198,7 @@ async def _execution_context(
     apply_session_env(platform.driver, record.session_id, sandbox_type, metadata)
     capabilities = sandbox_type.capability_set if sandbox_type else frozenset[str]()
     policy = TurnPolicy(
-        git=replace(git.policy, gitlab_token=git.bundle.gitlab_token),
+        git=replace(git.policy, forge_tokens=git.bundle.forge_tokens),
         hooks=parse_hooks(governance_settings.get("hooks")),
         permission_mode=await permission_mode_for(
             platform.db_mgr, org, requester_id, None, metadata.get("permission_mode")

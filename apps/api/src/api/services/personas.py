@@ -66,6 +66,7 @@ _READ_ONLY_TOOLS = [
 _REVIEW_TOOLS = [
     "git_diff", "git_log", "git_status", "clone_repository", "set_active_repository",
     "github_pull_request", "github_read_file", "github_search",
+    "forge_change_request", "forge_read_file",
 ]  # fmt: skip
 
 DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (

@@ -7,7 +7,7 @@ import json
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from api.main import app
@@ -135,7 +135,7 @@ async def test_only_due_enabled_missions_are_claimed_and_each_firing_moves_the_s
     [
         ({"deliveries": (Delivery("chat", channel="general"),)}, "Slack channel"),
         ({"deliveries": (Delivery("webhook", url="http://x.example"),)}, "https"),
-        ({"deliveries": (Delivery("github_review"),)}, "GitHub trigger"),
+        ({"deliveries": (Delivery("github_review"),)}, "trigger on one"),
         (
             {
                 "deliveries": (
@@ -716,6 +716,7 @@ async def test_a_run_without_github_writes_is_refused_every_change_on_github() -
     from tests.turn_harness import run_turn
 
     class Engine:
+        forges: ClassVar[dict[str, Any]] = {}  # GitHub only
         pushed = 0
 
         async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:

@@ -104,7 +104,9 @@ def test_a_merge_request_url_is_followed_like_a_pull_request() -> None:
 
 
 def test_the_sandbox_clones_gitlab_through_the_gateway() -> None:
-    config = sandbox_git_config("cap", "https://api.github.com", "https://gitlab.example.com")
+    config = sandbox_git_config(
+        "cap", "https://api.github.com", {"gitlab": "https://gitlab.example.com"}
+    )
     assert '"https://gitlab.example.com/"' in config and '"https://github.com/"' in config
     assert "/v1/git/gitlab/" in config
     assert parse_repository_path("group/sub/app.git", nested=True) == "group/sub/app"

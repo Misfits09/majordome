@@ -37,12 +37,12 @@ from api.routers.credentials import router as credentials_router
 from api.routers.dev import router as dev_router
 from api.routers.external_sources import router as external_sources_router
 from api.routers.feedback import router as feedback_router
+from api.routers.forge_credentials import router as forge_credentials_router
 from api.routers.fork import router as fork_router
 from api.routers.git_gateway import router as git_gateway_router
 from api.routers.git_signing import router as git_signing_router
 from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
-from api.routers.gitlab_credentials import router as gitlab_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
 from api.routers.knowledge import router as knowledge_router
@@ -337,7 +337,7 @@ for _router in (
     # Before credentials_router: its /user/credentials/{credential_id} would capture
     # /user/credentials/github.
     github_credentials_router,
-    gitlab_credentials_router,
+    forge_credentials_router,
     provider_oauth_router,
     credentials_router,
     spend_limits_router,

@@ -31,7 +31,7 @@ def register(registry: ToolRegistry) -> None:
 def _register_clone(registry: ToolRegistry) -> None:
     @registry._tool(
         description=(
-            "Clone a GitHub repository into /workspace/<name> and describe it (branch, last "
+            "Clone a repository into /workspace/<name> and describe it (branch, last "
             "commit, top-level files). The sandbox starts BLANK and many tasks need no "
             "repository: find the one you need first (the request, `kb_search`, skills, "
             "`github_find_repositories`), then clone. Idempotent (an existing clone is "
@@ -42,7 +42,7 @@ def _register_clone(registry: ToolRegistry) -> None:
     async def clone_repository(
         repository: Annotated[
             str,
-            Field(description="owner/name or an https://github.com/owner/name URL."),
+            Field(description="owner/name on GitHub, or the https URL (GitLab and Bitbucket too)."),
         ],
         branch: Annotated[
             str | None, Field(description="Branch to check out (default: the default branch).")
@@ -65,7 +65,7 @@ def _register_clone(registry: ToolRegistry) -> None:
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
         outcome = await repository_tools.clone_into_workspace(
-            driver, session_id, repository, branch, directory, depth
+            driver, session_id, repository, branch, directory, depth, registry.forge_of
         )
         message = outcome.message
         if outcome.folder:
@@ -121,7 +121,7 @@ def _register_clone(registry: ToolRegistry) -> None:
 def _register_watch(registry: ToolRegistry) -> None:
     @registry._tool(
         description=(
-            "Follow a pull request (or a branch) so this session hears about it: CI results, "
+            "Follow a pull or merge request (or a branch) so this session hears about it: CI results, "
             "reviews, comments, merge or close. Use it to wait for CI or a review without "
             "polling or building a tool. Events reach you in a later turn on their own; a "
             "pull request you open with git_open_pr is followed automatically. Following "

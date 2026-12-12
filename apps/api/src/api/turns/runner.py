@@ -705,15 +705,16 @@ class TurnRunner:
     def _turn_policy(ctx: TurnContext, git_bundle: GitCredentialBundle) -> Any:
         """The organization's policy completed with the member's git identity and token."""
         git = ctx.binding.policy.git
+        overlay = ctx.req.overlay
         completed = replace(
             git,
             user_name=git.user_name or git_bundle.author_name,
             user_email=git.user_email or git_bundle.author_email,
             user_token=git_bundle.user_token,
-            gitlab_token=git_bundle.gitlab_token,
-            forge_writes=forge_writes_of(ctx.session.metadata),
+            forge_tokens=git_bundle.forge_tokens,
+            forge_writes=forge_writes_of(ctx.session.metadata)
+            and (overlay is None or overlay.forge_writes),
         )
-        overlay = ctx.req.overlay
         return replace(
             ctx.binding.policy,
             gated_tools=overlay.gated_tools if overlay is not None else frozenset(),

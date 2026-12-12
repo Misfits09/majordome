@@ -27,7 +27,7 @@ from typing import Any
 
 import jsonschema
 from agent_core.context import current_execution_ctx
-from agent_core.tools import github_prs
+from agent_core.tools import forge, github_prs
 from agent_core.tools.safe_http import safe_post
 from config_engine.crypto import CredentialCipher
 from fastapi import FastAPI
@@ -37,6 +37,7 @@ from sqlalchemy import select, update
 
 from api.db.models import MissionDeliveryModel
 from api.db.session import current_tenant_org_id
+from api.services.forge_access import mission_forge_access
 from api.services.git_credentials import app_may_act_on
 from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
@@ -60,6 +61,7 @@ from specifications.interfaces.automation import (
     Mission,
     MissionRun,
     confines_posts,
+    forge_of_source,
 )
 from specifications.interfaces.llm import ToolDefinition
 from specifications.interfaces.session import SessionRecord
@@ -608,9 +610,36 @@ def _item_target(payload: dict[str, Any]) -> tuple[str, int]:
     return repository, number
 
 
-async def _send_github_review(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
+async def _forge_target(
+    app: FastAPI, org_id: str, payload: dict[str, Any], repository: str
+) -> forge.ForgeTarget | None:
+    """Where to post on a forge besides GitHub; ``None`` when the event came from GitHub."""
+    item = payload.get("item") or {}
+    kind = forge_of_source(str(item.get("source") or ""))
+    if kind in ("", "github"):
+        return None
+    engine = getattr(app.state, "git_engine", None)
+    if engine is None:
+        raise DeliveryError("No forge is configured in this deployment.")
+    access = await mission_forge_access(
+        getattr(app.state, "db_manager", None), engine, org_id, str(item.get("owner") or ""), kind
+    )
+    return forge.ForgeTarget(engine.forges[kind], repository, access)
+
+
+async def _send_review(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
     repository, number = _item_target(payload)
     output = payload["output"]
+    target = await _forge_target(app, org_id, payload, repository)
+    if target is not None:
+        await forge.submit_review(
+            target,
+            number,
+            event=str(output.get("event") or "comment"),
+            body=str(output.get("body") or ""),
+            notes=list(output.get("comments") or []),
+        )
+        return
     await github_prs.submit_review(
         await _github_access(app, org_id, repository),
         repository,
@@ -621,21 +650,34 @@ async def _send_github_review(app: FastAPI, org_id: str, payload: dict[str, Any]
     )
 
 
-async def _send_github_comment(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
+async def _send_comment(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
     repository, number = _item_target(payload)
+    body = str(payload["output"].get("body") or "")
+    target = await _forge_target(app, org_id, payload, repository)
+    if target is not None:
+        if _about_an_issue(payload["item"]):
+            await target.forge.comment_issue(repository, number, body, target.token)
+        else:
+            await target.forge.comment(repository, number, body, target.token)
+        return
     await github_prs.post_comment(
         await _github_access(app, org_id, repository),
         repository,
         number,
-        str(payload["output"].get("body") or ""),
+        body,
     )
+
+
+def _about_an_issue(item: dict[str, Any]) -> bool:
+    """GitLab numbers issues and merge requests apart: the event says which one it is about."""
+    return item.get("source") == "gitlab_issue_label" or "/issues/" in str(item.get("url") or "")
 
 
 _SENDERS = {
     "chat": _send_chat,
     "webhook": _send_webhook,
-    "github_review": _send_github_review,
-    "github_comment": _send_github_comment,
+    "github_review": _send_review,
+    "github_comment": _send_comment,
 }
 
 

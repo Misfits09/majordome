@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from urllib.parse import urlparse
 
 from git_engine.config import github_web_url
+from git_engine.engine import GitEngine
 
 ROUTE_PREFIX = "/v1/git"
 CAPABILITY_HEADER = "X-Majordome-Git-Capability"
@@ -40,33 +42,42 @@ GATEWAY_CONFIG_DIR = "$HOME/.majordome"
 GATEWAY_CONFIG_PATH = f"{GATEWAY_CONFIG_DIR}/git-gateway.conf"
 
 
-def _gateway_entries(capability: str, api_url: str, gitlab_url: str) -> list[tuple[str, str, str]]:
+def forge_web_urls(git_engine: GitEngine | None = None) -> dict[str, str]:
+    """Forge kind -> its web address, for the forges besides GitHub."""
+    forges = (git_engine or GitEngine()).forges
+    return {kind: forge.web_url for kind, forge in forges.items()}
+
+
+def _gateway_entries(
+    capability: str, api_url: str, forges: Mapping[str, str]
+) -> list[tuple[str, str, str]]:
     base = f"{gateway_url()}{ROUTE_PREFIX}/"
     host = urlparse(github_web_url(api_url)).hostname or "github.com"
-    gitlab_base = f"{base}gitlab/"
-    gitlab_host = urlparse(gitlab_url).hostname if gitlab_url else None
     entries = [
         (f'url "{base}"', "insteadOf", f"https://{host}/"),
         (f'url "{base}"', "insteadOf", f"git@{host}:"),
         (f'url "{base}"', "insteadOf", f"ssh://git@{host}/"),
     ]
-    if gitlab_host:
-        # GitLab repositories (gitlab.com or the deployment's own) through the same gateway.
+    for kind, web_url in forges.items():
+        forge_host = urlparse(web_url).hostname
+        section = f'url "{base}{kind}/"'
         entries += [
-            (f'url "{gitlab_base}"', "insteadOf", f"https://{gitlab_host}/"),
-            (f'url "{gitlab_base}"', "insteadOf", f"git@{gitlab_host}:"),
-            (f'url "{gitlab_base}"', "insteadOf", f"ssh://git@{gitlab_host}/"),
+            (section, "insteadOf", f"https://{forge_host}/"),
+            (section, "insteadOf", f"git@{forge_host}:"),
+            (section, "insteadOf", f"ssh://git@{forge_host}/"),
         ]
     entries.append((f'http "{base}"', "extraHeader", f"{CAPABILITY_HEADER}: {capability}"))
     return entries
 
 
-def sandbox_git_config(capability: str, api_url: str, gitlab_url: str = "") -> str:
-    """The git configuration (file syntax) that sends every GitHub and GitLab URL through the
-    gateway with the session's capability."""
+def sandbox_git_config(
+    capability: str, api_url: str, forges: Mapping[str, str] | None = None
+) -> str:
+    """The git configuration (file syntax) that sends the URLs of GitHub and of every forge of
+    ``forges`` (kind -> web address) through the gateway with the session's capability."""
     lines: list[str] = []
     section = ""
-    for name, key, value in _gateway_entries(capability, api_url, gitlab_url):
+    for name, key, value in _gateway_entries(capability, api_url, forges or {}):
         if name != section:
             lines.append(f"[{name}]")
             section = name

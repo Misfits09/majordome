@@ -11,12 +11,14 @@ from __future__ import annotations
 import logging
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.git_tools import mark_session_base_command
 from agent_core.tools.project_instructions import instruction_paths, read_instructions
+from specifications.interfaces.git_host import FORGE_LABELS, ForgeApiProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
 logger = logging.getLogger(__name__)
@@ -51,7 +53,8 @@ class InvalidRepositoryError(ValueError):
 @dataclass(frozen=True)
 class RepoRef:
     url: str
-    slug: str  # owner/name
+    slug: str  # owner/name (GitLab: group/subgroup/name)
+    forge: str = "github"
 
 
 def parse_repository(raw: str, *, host: str = "github.com") -> RepoRef:
@@ -73,6 +76,26 @@ def parse_repository(raw: str, *, host: str = "github.com") -> RepoRef:
         if not _SLUG.match(slug):
             raise InvalidRepositoryError(f"Use owner/name or an https://{host}/owner/name URL.")
     return RepoRef(url=f"https://{host}/{slug}.git", slug=slug)
+
+
+def parse_any_repository(
+    raw: str, forge_of: Callable[[str], ForgeApiProtocol | None] | None = None
+) -> RepoRef:
+    """``parse_repository`` for GitHub, or the https URL of a repository on another forge."""
+    text = raw.strip()
+    forge = forge_of(text) if forge_of is not None and "://" in text else None
+    if forge is None:
+        return parse_repository(raw)
+    parsed = urlparse(text)
+    if parsed.scheme != "https" or "@" in parsed.netloc or parsed.query or parsed.fragment:
+        raise InvalidRepositoryError(
+            "Use the repository's https URL, without credentials or query."
+        )
+    try:
+        slug = forge.repository_of(text.rstrip("/"))
+    except RuntimeError as err:  # the publisher's refusal of a URL that is no repository's
+        raise InvalidRepositoryError(str(err)) from err
+    return RepoRef(url=f"{forge.web_url}/{slug}.git", slug=slug, forge=forge.kind)
 
 
 def is_valid_branch(name: str) -> bool:
@@ -120,6 +143,14 @@ _NO_ACCESS = (
     "with github_find_repositories; if it still fails, carry on without that repository where "
     "you can, and say in your answer which repository you needed and that the user should link "
     "GitHub in Settings > Git & version control."
+)
+
+
+_NO_FORGE_ACCESS = (
+    "{label} refused access to {slug}. Either the name is wrong or this session has no {label} "
+    "token that can read it. Do not retry or hunt for tokens: carry on without it where you can, "
+    "and say in your answer which repository you needed and that the user should add a {label} "
+    "token in Settings > Git identity."
 )
 
 
@@ -182,6 +213,7 @@ async def clone_into_workspace(
     branch: str | None = None,
     directory: str | None = None,
     depth: int | None = None,
+    forge_of: Callable[[str], ForgeApiProtocol | None] | None = None,
 ) -> CloneOutcome:
     """Clone ``repository`` into ``/workspace/<name>`` and describe what is there.
 
@@ -194,7 +226,7 @@ async def clone_into_workspace(
     did. ``depth`` makes it shallow as well, for very large repositories.
     """
     try:
-        repo = parse_repository(repository)
+        repo = parse_any_repository(repository, forge_of)
         branch_name = validate_branch(branch) if branch else None
         target = _folder_for(repo, directory)
     except InvalidRepositoryError as err:
@@ -220,6 +252,9 @@ async def clone_into_workspace(
     if result.exit_code != 0:
         logger.warning("Agent clone of %s in %s failed: %s", repo.slug, session_id, output[-300:])
         if _ACCESS_DENIED.search(output):
+            if repo.forge != "github":
+                label = FORGE_LABELS[repo.forge]
+                return CloneOutcome(_NO_FORGE_ACCESS.format(slug=repo.slug, label=label))
             return CloneOutcome(_NO_ACCESS.format(slug=repo.slug))
         return CloneOutcome(
             f"Error: could not clone {repo.slug}.\n{clamp_output(output.strip(), 1500)}"

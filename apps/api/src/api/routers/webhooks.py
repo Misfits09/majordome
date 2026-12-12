@@ -106,9 +106,22 @@ async def gitlab_webhook_endpoint(request: Request) -> dict[str, Any]:
     pipelines and notes for the sessions that follow a merge request, and issues, merge
     requests, notes and failed pipelines for the missions on ``gitlab_*`` events. The
     organization is ``?org=`` (as the operator connected the project), else the default."""
+    return await _forge_webhook(request, "gitlab")
+
+
+@router.post("/bitbucket", status_code=status.HTTP_200_OK)
+async def bitbucket_webhook_endpoint(request: Request) -> dict[str, Any]:
+    """Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
+    comments, reviews and build results, for the sessions that follow a pull request and for the
+    missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default."""
+    return await _forge_webhook(request, "bitbucket")
+
+
+async def _forge_webhook(request: Request, kind: str) -> dict[str, Any]:
+    """A verified event of a forge besides GitHub, for followers and missions."""
     raw_body = await request.body()
     headers = dict(request.headers)
-    host = _git_engine(request).gitlab
+    host = _git_engine(request).forges[kind]
     try:
         event = host.trigger_event(raw_body, headers)
         repo_event = host.repo_event(raw_body, headers)

@@ -3,7 +3,7 @@ Interface definitions for Git Operations & GitHub Webhook Ingress.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -85,9 +85,10 @@ class PublishSpec:
     # Credited on every commit GitHub re-creates (``GITHUB_APP``), whatever made it: the
     # ``git_commit`` tool or a plain ``git commit`` in the shell.
     co_authors: tuple[CoAuthor, ...] = ()
-    # The member's GitLab token, used when the repository is on a GitLab forge (else the
-    # deployment's ``GITLAB_TOKEN``). GitLab has no App: there is no signed replay there.
-    gitlab_token: str | None = field(default=None, repr=False)
+    # Forge kind -> the credential to publish with on it, for the forges besides GitHub (the
+    # member's own, else the deployment's when their organization may use it). They have no App:
+    # there is no signed replay there.
+    forge_tokens: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -106,7 +107,7 @@ class PublishResult:
     # The repository's own default branch (from its clone), else the setting's: where a pull
     # request goes unless the caller names another base.
     default_branch: str = ""
-    # The forge it was published to ("github" or "gitlab"): where its change request opens.
+    # The forge it was published to (``HOST_KINDS``): where its change request opens.
     forge: str = "github"
 
 
@@ -146,6 +147,8 @@ class RepoEvent:
     # The commit a CI event is about: a run for an older commit must not wake a session that
     # has pushed since.
     head_sha: str = ""
+    # The forge it happened on: which tools the agent answers with.
+    forge: str = "github"
 
 
 @dataclass(frozen=True)
