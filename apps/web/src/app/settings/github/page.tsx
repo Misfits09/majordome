@@ -196,6 +196,8 @@ function GitHubSettingsContent() {
                   <span>Unlink</span>
                 </button>
               ) : (
+                // The API's sign-in, which redirects to GitHub: not a page of this app.
+                // eslint-disable-next-line @next/next/no-html-link-for-pages
                 <a
                   href="/api/auth/github/login?link_only=true&redirect_uri=/settings/github"
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand/40 bg-brand/10 hover:bg-brand/20 text-brand text-xs font-semibold transition-all shadow-sm"

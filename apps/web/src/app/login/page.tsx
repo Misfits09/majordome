@@ -81,7 +81,7 @@ function LoginForm() {
         window.location.href = "/";
       } else {
         const data = await res.json().catch(() => ({}));
-        setErrorMsg(data.detail || "Failed to authenticate with provided identity.");
+        setErrorMsg(data.detail || `Could not sign in (HTTP ${res.status}).`);
       }
     } catch {
       setErrorMsg("An unexpected connection error occurred.");
@@ -259,23 +259,26 @@ function LoginForm() {
             <div className="relative flex items-center justify-center my-4">
               <div className="border-t border-surface-border w-full" />
               <span className="bg-surface-card px-3 text-[12px] text-neutral-400 absolute">
-                OR DIRECT LOGIN
+                OR TRY IT WITHOUT AN ACCOUNT
               </span>
             </div>
           )}
 
           {/* Direct Developer Auth Form */}
           {providers?.devLogin && (
-            <form onSubmit={handleDevSubmit} className="space-y-4 pt-1">
+            <form onSubmit={handleDevSubmit} className="space-y-4 pt-1" data-testid="dev-login">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                This is a trial: anyone who opens this page signs in as an administrator, without a password.
+              </p>
               <div>
                 <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-1">
-                  Developer Identity
+                  Your name
                 </label>
-                <input aria-label="Developer Identity"
+                <input aria-label="Your name"
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g. jdoe"
+                  placeholder="e.g. ada"
                   required
                   className="w-full px-3 py-2 rounded-lg bg-surface-subnav border border-surface-border text-xs font-mono text-foreground focus:outline-none focus:border-brand"
                 />
@@ -283,9 +286,9 @@ function LoginForm() {
 
               <div>
                 <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-1">
-                  Tenant Organization ID
+                  Organization
                 </label>
-                <input aria-label="Tenant Organization ID"
+                <input aria-label="Organization"
                   type="text"
                   value={orgId}
                   onChange={(e) => setOrgId(e.target.value)}
@@ -300,7 +303,7 @@ function LoginForm() {
                 disabled={isSubmitting}
                 className="w-full py-2.5 px-4 rounded-xl bg-brand hover:bg-brand-hover text-white font-medium text-xs flex items-center justify-center gap-2 transition-all shadow-md cursor-pointer disabled:opacity-50"
               >
-                <span>{isSubmitting ? "Authenticating..." : "Enter Flight Deck"}</span>
+                <span>{isSubmitting ? "Signing in..." : "Sign in"}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>

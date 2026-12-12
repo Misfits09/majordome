@@ -39,6 +39,10 @@ WEB_PKG_JSON = ROOT_DIR / "apps" / "web" / "package.json"
 API_PYPROJECT = ROOT_DIR / "apps" / "api" / "pyproject.toml"
 API_MAIN_PY = ROOT_DIR / "apps" / "api" / "src" / "api" / "main.py"
 CONFIGURATION_MD = ROOT_DIR / "doc" / "install" / "configuration.md"
+COMPOSE_FILES = (
+    ROOT_DIR / "deploy" / "docker-compose.yml",
+    ROOT_DIR / "deploy" / "docker-compose.prod.yml",
+)
 SANDBOX_IMAGES_PY = (
     ROOT_DIR / "packages" / "config-engine" / "src" / "config_engine" / "sandbox_images.py"
 )
@@ -118,6 +122,14 @@ def get_current_versions() -> dict[str, str]:
             if v_match:
                 versions[f"pkg_{pkg_pyproj.parent.name}"] = v_match.group(1)
 
+    for compose in COMPOSE_FILES:
+        pinned = set(
+            re.findall(r"\$\{MAJORDOME_VERSION:-([^}]+)\}", compose.read_text(encoding="utf-8"))
+        )
+        versions[compose.stem.replace(".", "_")] = (
+            pinned.pop() if len(pinned) == 1 else "inconsistent"
+        )
+
     return versions
 
 
@@ -193,6 +205,13 @@ def update_file_versions(version: str) -> None:
             flags=re.MULTILINE,
         )
         SANDBOX_IMAGES_PY.write_text(content, encoding="utf-8")
+    # The Compose files start the release they came with.
+    for compose in COMPOSE_FILES:
+        content = compose.read_text(encoding="utf-8")
+        content = re.sub(
+            r"\$\{MAJORDOME_VERSION:-[^}]+\}", f"${{MAJORDOME_VERSION:-{version}}}", content
+        )
+        compose.write_text(content, encoding="utf-8")
     if CONFIGURATION_MD.exists():
         content = CONFIGURATION_MD.read_text(encoding="utf-8")
         content = re.sub(
