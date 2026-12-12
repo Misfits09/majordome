@@ -176,7 +176,7 @@ DOCS = ROOT / "doc/assets"
 SERIF = "Fraunces, Georgia, 'Times New Roman', serif"
 SANS = "Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
 BANNER_ALT = (
-    "Majordome: your engineering butler. Software-engineering agents for your team, each with "
+    "Majordome: your engineering butler. Open-source coding agents for your whole team, each in "
     "its own sandbox, on your infrastructure."
 )
 
@@ -201,9 +201,9 @@ def banner() -> str:
         + f'<text x="364" y="200" font-family="{SERIF}" font-size="32" font-style="italic" '
         f'fill="#C8A15A">Your engineering butler.</text>'
         + f'<text x="364" y="248" font-family="{SANS}" font-size="20" fill="#B5B8CC">'
-        "Software-engineering agents for your team, each with its own sandbox.</text>"
+        "Open-source coding agents for your whole team, each in its own sandbox.</text>"
         + f'<text x="364" y="278" font-family="{SANS}" font-size="20" fill="#B5B8CC">'
-        "Self-hosted. Browser, Slack and GitHub.</text>"
+        "Self-hosted on Docker or Kubernetes. One edition, nothing held back.</text>"
     )
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" '

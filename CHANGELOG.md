@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- `doc`: the README, the *Why Majordome* page and the comparison are rewritten around when a team needs Majordome. The comparison covers the open-source platforms closest to it (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and says where Majordome is behind; the GitLab, Microsoft Teams and Mattermost limits, and when a followed pull request does not wake the agent, are stated.
 - `slack`, `api`, `web`: **The bot's `pair` command is replaced by Connect Slack.** Its codes and the `/link-slack` page are gone (migration `078` drops `slack_pairing_codes`), and so are `POST /v1/slack/pair`, `GET /v1/slack/pair/preview`, `GET /v1/slack/pairing-context` and `POST /v1/slack/pairing-requests`. A Slack guest's direct message is now claimed with **Connect Slack** (`GET /v1/slack/session-owner`). Existing links are kept.
 
 ### Fixed

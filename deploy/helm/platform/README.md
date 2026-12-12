@@ -3,9 +3,9 @@
 [![Artifact Hub](https://img.shields.io/endpoint?url=https%3A%2F%2Fartifacthub.io%2Fbadge%2Frepository%2Fmajordome&style=flat-square)](https://artifacthub.io/packages/helm/majordome/majordome)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-green?style=flat-square)](https://github.com/Misfits09/majordome/blob/master/LICENSE)
 
-Production-grade Helm chart for deploying the **Majordome** autonomous AI pair-programming platform on Kubernetes.
+The Helm chart for **Majordome**: open-source coding agents for your whole team, each in its own sandbox, on your infrastructure.
 
-Majordome enables engineering organizations to safely execute autonomous AI coding agents inside isolated multi-tenant Kubernetes Pods, complete with real-time WebSocket mission telemetry, full-duplex streaming terminals, and Bring-Your-Own-Key (BYOK) LLM gateway routing.
+It installs the control plane and the web app, and gives the control plane what it needs to run each conversation's sandbox as a pod with its own volume, in a separate namespace.
 
 ## Prerequisites
 

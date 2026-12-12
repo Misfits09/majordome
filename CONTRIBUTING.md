@@ -10,7 +10,7 @@ Majordome is free and open-source software under the **[GNU General Public Licen
 - **Attribution:** keep the original copyright notices and a clear reference to the upstream repository.
 - **No proprietary enclosures:** modified binaries must come with the corresponding source.
 
-By contributing you agree that your contributions are licensed under GPL-3.0.
+By contributing you agree that your contributions are licensed under GPL-3.0. There is no contributor license agreement: you keep your copyright, and nobody, the maintainers included, can move your code into a closed edition. Majordome has one edition, and every feature goes into it.
 
 ## Where to start
 

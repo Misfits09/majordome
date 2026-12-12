@@ -1,7 +1,7 @@
 [project]
 name = "majordome"
 version = "0.15.1"
-description = "Autonomous AI pair-programming platform"
+description = "Open-source, self-hosted coding agents for your whole team"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12"

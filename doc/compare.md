@@ -1,72 +1,109 @@
 ---
 title: How it compares
-description: Majordome next to Claude Code, Codex, OpenCode, Cursor, GitHub Copilot's agent, Devin and OpenHands.
+description: Majordome next to other open-source agent platforms (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and to Claude Code, Codex, Grok Build, Copilot and Devin.
 ---
 
 # How it compares
 
-Every tool here is good at something. This page is meant to help you choose, so it says where each one is strongest, including where it is stronger than Majordome.
+There are many coding agents, and several are very good. This page is here to help you choose, so it says where each one is the better pick, Majordome included.
 
-> **Read this first.** These products change monthly. The table reflects public documentation and third-party summaries read in **October 2026**; cells marked † rest on a third-party summary, not the vendor's own page. Check the vendor before you decide, and [tell us](https://github.com/Misfits09/majordome/issues) if something here is out of date.
+> **Read this first.** These products change monthly. The open-source platforms, Claude Code, Grok Build (formerly Cursor) and Coder were checked against their own pages in **December 2026**; the other entries date from **October 2026**, and cells marked † rest on a third-party summary. *Not stated* means we did not find it on the pages listed under [Sources](#sources), not that it does not exist. [Tell us](https://github.com/Misfits09/majordome/issues) what is wrong or out of date.
 
 ## Choose by what matters most
 
 | If you mostly want... | Look first at |
 | :--- | :--- |
-| **A platform of agents for a whole team, on your own infrastructure, each in its own customizable sandbox, with SSO, roles, budgets and audit in an open-source edition** | **Majordome** |
-| An agent **inside your editor**, with completions and inline edits | Cursor, GitHub Copilot, or the editor modes of Claude Code and Codex |
-| The **fastest solo loop** in your own terminal | Claude Code, Codex CLI, OpenCode |
-| A **managed cloud agent** with nothing to operate | Devin, Cursor's cloud agents, GitHub Copilot's coding agent |
-| An **open-source agent you can self-host**, where multi-user features are optional | OpenHands (its multi-user, RBAC and native integrations are in the Enterprise tier), OpenCode |
-| **Pull requests opened straight from GitHub issues**, inside GitHub | GitHub Copilot's coding agent |
+| An agent **in your editor or terminal**, for yourself | Claude Code, Codex, OpenCode, Grok Build, GitHub Copilot |
+| A **managed** agent, with nothing to operate | Devin, Claude Code on the web, Codex cloud, GitHub Copilot's coding agent |
+| Background agents on **Cloudflare and a hosted sandbox provider**, with no cluster to run | Open-Inspect |
+| An agent built on **LangChain's stack**, to fork and make your own | Open SWE |
+| A **Slack-first** agent on Kubernetes, with any command-line harness | Centaur |
+| An agent you **assign Linear issues to** | Cyrus |
+| **Development environments for people** as well as agents, with a vendor behind them | Coder |
+| A self-hosted platform **for a whole team**, where sign-in, roles, spend limits, audit, Slack, missions and Claude Code or Codex all come in **one open-source edition**, on Docker or your own Kubernetes | **Majordome** |
 
-## At a glance
+## Open-source platforms you can host
 
-✅ yes, documented · 🟡 partly, or only on a paid or enterprise plan · ➖ not found in the documentation
+These are the closest to Majordome.
 
-| | Where your code runs | License | Team admin (SSO, roles, audit) | Slack | Models | A sandbox per task |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Majordome** | Your Docker host or Kubernetes cluster | GPL-3.0, one edition | ✅ included | ✅ built in | Any provider with your keys, or self-hosted | ✅ per conversation: your image, autoscaled on Kubernetes |
-| **Claude Code** | Your machine; cloud sessions on Anthropic | Proprietary | 🟡 paid team plans | ✅ needs Claude Code on the web | Claude models | 🟡 local: runs as you with permission prompts; web: a cloud instance |
-| **Codex** (OpenAI) | Your machine (CLI); cloud tasks on OpenAI | CLI is open source (Apache-2.0) † | 🟡 plan-dependent | ✅ paid plan and a connected GitHub account | OpenAI models | ✅ cloud: isolated containers, network off by default †; local: sandboxed † |
-| **OpenCode** | Your machine; a headless server you can attach to | MIT | ➖ no built-in audit logging † | ➖ | 75+ providers | ➖ |
-| **Cursor** | Your machine; cloud agents on Cursor's VMs | Proprietary | 🟡 Teams plans | ✅ | Models from several vendors, usage billed | ✅ cloud agents |
-| **GitHub Copilot coding agent** | GitHub (Actions-powered environment) | Proprietary | 🟡 through your GitHub organization | ➖ | Copilot's models | ✅ Actions-powered, firewalled † |
-| **Devin** | Cognition's cloud; VPC deployment on Enterprise † | Proprietary | 🟡 Enterprise † | ✅ † | Cognition-managed | ✅ own cloud environment |
-| **OpenHands** | Self-hosted, or OpenHands Cloud | MIT core; the Enterprise Helm chart is source-available under a commercial license | 🟡 SAML, RBAC and audit logs are Enterprise | 🟡 a custom automation in the open-source edition; native in Enterprise and Cloud | Any (LLM-agnostic) † | ✅ Docker |
+| | License, and what is paid | Where agents run | What can run a turn | Team administration |
+| :--- | :--- | :--- | :--- | :--- |
+| **Majordome** | GPL-3.0. Nothing is paid | A container per conversation on your Docker host, or a pod on your Kubernetes cluster | Its own loop, Claude Code, Codex | SSO, roles, teams, spend limits, audit log, several organizations |
+| **OpenHands** | Open-source local and VM editions; Cloud and Enterprise are commercial | Your machine or a VM; isolated sandboxes in Cloud and Enterprise | Its own agent; others not stated | Sign-in, roles and multi-user organizations in Cloud and Enterprise; SAML and budgets in Enterprise |
+| **Open-Inspect** | MIT. No paid tier stated | Control plane on Cloudflare; sandboxes on Modal, Daytona, E2B and others | OpenCode, Claude Agent SDK | Workspace roles. Designed for a single tenant |
+| **Open SWE** | MIT for its own code. No paid tier stated | LangSmith sandboxes by default; other providers can be configured | Its own agent, on Deep Agents | Not stated |
+| **Centaur** | MIT. No paid tier stated | A Kubernetes sandbox per conversation | Amp, Codex, Claude Code, or your own command-line harness | Not stated |
+| **Cyrus** | Apache-2.0, self-hosted for free; Pro and Team plans | A Git worktree per issue, on the machine you deploy it to | Claude Code, Codex, Cursor, Gemini, OpenCode | Not stated |
+| **Coder Agents** | AGPL-3.0 core; Premium and AI Premium plans. Up to 5 active agents without AI Premium | Coder workspaces on your infrastructure | Its own agent; others not stated | SSO and basic roles are free; audit log, groups and custom roles are Premium |
 
-## How they differ in practice
+| | Chat | Code hosting | Starts on its own |
+| :--- | :--- | :--- | :--- |
+| **Majordome** | Slack; Microsoft Teams and Mattermost without publishing | GitHub; GitLab with fewer tools ([details](#where-majordome-is-behind)) | Schedules, GitHub, GitLab, Jira and Linear events, signed webhooks |
+| **OpenHands** | Slack | GitHub, GitLab; self-hosted GitLab and Bitbucket Data Center in Enterprise | Schedules and polling; events except in the local edition |
+| **Open-Inspect** | Slack, Linear | GitHub, GitLab | Schedules, Sentry alerts, GitHub workflow runs, webhooks |
+| **Open SWE** | Slack, Linear | GitHub | Schedules; opted-in pull requests |
+| **Centaur** | Slack; optional Microsoft Teams | Not stated | Schedules and durable workflows |
+| **Cyrus** | Linear, Slack, Zulip | GitHub, GitLab | Issues assigned to it |
+| **Coder Agents** | Not stated | GitHub; others not stated | Through its API |
 
-### Claude Code, Codex CLI, OpenCode: your terminal
+**OpenHands.** An established project, with a hosted edition and commercial support next to the open-source one. Choose it if you want a vendor you can call, or Bitbucket. Majordome differs by including multi-user organizations, roles, sign-in, budgets and a sandbox per conversation in its only edition.
 
-These are sharp, fast, personal tools. Claude Code and Codex also run in the cloud and can be started from Slack. **Majordome differs** in being a *shared* server: one place where agents, sessions, credentials, budgets and the audit trail are managed for everyone, and where each agent works in an isolated sandbox you customize instead of as you on your laptop. **They are ahead** for solo work close to your editor and working tree, and because they come from the companies that build the models. Codex's CLI and OpenCode are open source; Claude Code is not (its repository carries an all-rights-reserved notice).
+**Open-Inspect.** Widely used, with a web client, automations and a choice of sandbox providers. Choose it if you are happy on Cloudflare and would rather not run a cluster. Majordome differs by depending on no cloud service (it needs PostgreSQL and a container host) and by isolating several organizations in one installation.
 
-### Cursor
+**Open SWE.** LangChain's agent: it reviews pull requests, watches their CI and answers feedback. Choose it if you already use LangSmith, or want a codebase to fork. Its README warns of breaking changes and says outside contributions are not accepted for now.
 
-The strongest choice when the editor is where you live, and its cloud agents and Slack integration cover work you want to hand off. **Majordome differs** in being self-hosted and open source, with the team controls in the base product, and in not being tied to an editor. **Cursor is ahead** on in-editor experience.
+**Centaur.** The closest in shape: conversations in Slack, sandboxes on Kubernetes, and the harness of your choice. Choose it if Slack is the only interface you need, or if you use Amp. Majordome differs by adding a web cockpit, Docker as a lighter way to run, and team administration.
 
-### GitHub Copilot's coding agent
+**Cyrus.** Takes an issue assigned to it in Linear and works through it with the harness you prefer. Choose it if Linear is where your work lives. Majordome differs by giving each conversation an isolated sandbox instead of a worktree.
 
-Assign an issue and it works in a GitHub Actions-powered environment, pushes to a `copilot/` branch and opens a draft pull request, which it cannot approve or merge itself. **Majordome differs** by running on your infrastructure, working from Slack or the browser, and being able to follow a pull request and its CI through a long task. **Copilot is ahead** on being native to GitHub: no extra system to set up if GitHub is where all your work already lives.
+**Coder.** Self-hosted development environments, with agents added to them. Choose it if people need those environments too, and you want a company behind it.
 
-### Devin
+## Vendors' agents
 
-A hosted engineer with its own environment, available in Slack and other tools. Enterprise plans advertise VPC deployment. **Majordome differs** in running wholly on your own servers by default, in an open codebase you can read and change, and in having no per-seat or per-task platform fee (you pay your model provider). **Devin is ahead** when you want a fully managed product and support contract.
+| | Where your code runs | License | Slack | Models | Team administration |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Majordome** | Your Docker host or Kubernetes cluster | GPL-3.0 | Yes | Any provider with your keys, or self-hosted | Included |
+| **Claude Code** | Your machine; Anthropic's cloud; or your own runners (public beta, Team and Enterprise plans) | Proprietary | Yes, with Claude Code on the web | Claude | Paid team plans |
+| **Codex** | Your machine; cloud tasks on OpenAI | Open-source CLI (Apache-2.0) †; proprietary cloud | Yes, on a paid plan with GitHub connected | OpenAI | Depends on the plan |
+| **OpenCode** | Your machine, or a headless server you attach to | MIT | Not stated | 75+ providers | No built-in audit log † |
+| **Grok Build** (formerly Cursor) | Your machine; cloud agents, which can use machines in your network | Proprietary | Yes | Several vendors | Team plans |
+| **GitHub Copilot coding agent** | GitHub Actions | Proprietary | Not stated | Copilot's models | Through your GitHub organization |
+| **Devin** | Cognition's cloud; your VPC on Enterprise † | Proprietary | Yes † | Managed by Cognition | Enterprise † |
 
-### OpenHands
+**Claude Code, Codex and OpenCode.** The best choice for one person working close to their code. You do not have to pick between Claude Code or Codex and Majordome: an agent here can [run on either](/use/external-harnesses), and Claude Code or any MCP client can [borrow its sandboxes](/use/sandbox-mcp).
 
-The closest relative: an open-source platform that runs agents in sandboxes, self-hostable on Docker or Kubernetes. Its documentation lists multi-user organizations, RBAC, SAML and a native Slack and Jira integration as Enterprise or Cloud features; the Enterprise chart is source-available with a commercial license (a 30-day trial). **Majordome differs** by including those in the single GPL-3.0 edition. **OpenHands is ahead** if you want a managed cloud edition from the same project (OpenHands Cloud) next to the self-hosted one.
+**Self-hosted execution.** Claude Code and Grok Build can now run tools and keep checkouts on your machines. The rest stays with the vendor: for Claude Code, Anthropic runs the orchestration and stores the transcript; for Grok Build, inference and planning happen in its cloud. If keeping code on your network is enough, that is far less to operate than Majordome. If the conversations, the orchestration and the choice of model must be yours too, it is not enough.
 
-## What Majordome does not try to be
+**GitHub Copilot's coding agent.** Nothing to install if all your work is on GitHub: assign it an issue, and comment on its pull request to have it continue.
 
-An editor plugin, a code-completion engine, or a managed service. If those are what you need, pick the tools above that do them well. Many teams use a personal editor agent *and* Majordome: the first for flow, the second for work handed to the team's shared, governed agent.
+**Devin.** A managed product with a support contract, for teams that want to operate nothing.
+
+## Where Majordome is behind
+
+* **It is young.** It is at 0.x, with a smaller community than most projects on this page.
+* **You operate it.** There is no hosted edition and no support contract.
+* **GitLab is partial.** Agents clone, push, open merge requests and hear about their pipelines and comments. The tools that read review threads, reply to them, read CI logs and handle issues are GitHub only, and so are review and comment deliveries.
+* **Bitbucket, Azure DevOps, Gitea and Forgejo are not supported.**
+* **Microsoft Teams and Mattermost are basic.** People can ask, answer questions and approve. Accounts are not linked, so agents cannot push or open pull requests from there. Discord and Google Chat are not supported.
+* **No editor plugin and no code completion.** Majordome is not trying to be either. Many teams will use a personal agent for flow and Majordome for the work they hand over.
 
 ## Sources
 
-* Claude Code and Slack: [eWeek, Anthropic Unveils Claude Code Integration With Slack](https://www.eweek.com/de/news/anthropic-claude-code-slack-integration/); license: [Morph, Is Claude Code Open Source?](https://www.morphllm.com/open-source-claude-code)
-* Codex: [OpenAI, Use Codex in Slack](https://developers.openai.com/codex/integrations/slack); [OpenAI, Codex is now generally available](https://openai.com/index/codex-now-generally-available)
-* OpenCode: [Morph, Anomalyco OpenCode License](https://www.morphllm.com/anomalyco-opencode-license); [Analytics Vidhya, OpenCode Explained](https://www.analyticsvidhya.com/blog/2026/09/opencode-ai-explained/)
-* Cursor: [Cursor docs, Slack](https://cursor.com/docs/integrations/slack); [Cursor docs, Web & Mobile](https://docs.cursor.com/background-agent/web-and-mobile)
-* GitHub Copilot: [GitHub, Meet the new coding agent](https://github.blog/news-insights/product-news/github-copilot-meet-the-new-coding-agent/)
-* Devin: [Fast.io, Devin AI pricing](https://fast.io/resources/devin-ai-pricing.md) (third-party; Cognition's enterprise terms are quoted, not published)
-* OpenHands: [OpenHands docs, Enterprise vs open source](https://docs.openhands.dev/enterprise/enterprise-vs-oss)
+Read in December 2026:
+
+* OpenHands: [Enterprise vs open source](https://docs.openhands.dev/enterprise/enterprise-vs-oss), [Enterprise](https://docs.openhands.dev/enterprise)
+* Open-Inspect: [repository](https://github.com/ColeMurray/background-agents)
+* Open SWE: [repository](https://github.com/langchain-ai/open-swe)
+* Centaur: [repository](https://github.com/paradigmxyz/centaur), [site](https://centaur.run/)
+* Cyrus: [repository](https://github.com/cyrusagents/cyrus)
+* Coder: [repository](https://github.com/coder/coder), [Coder Agents](https://coder.com/docs/ai-coder/agents), [pricing](https://coder.com/pricing)
+* Claude Code: [on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [self-hosted environments](https://code.claude.com/docs/en/self-hosted-environments)
+* Grok Build: [Cursor is now Grok Build](https://grok.com/news/cursor-is-now-grok-build), [self-hosted cloud agents](https://cursor.com/blog/self-hosted-cloud-agents), [self-hosted machines](https://cursor.com/blog/self-hosted-machines)
+
+Read in October 2026:
+
+* Claude Code and Slack: [eWeek](https://www.eweek.com/de/news/anthropic-claude-code-slack-integration/); license: [Morph](https://www.morphllm.com/open-source-claude-code)
+* Codex: [Use Codex in Slack](https://developers.openai.com/codex/integrations/slack), [Codex is now generally available](https://openai.com/index/codex-now-generally-available)
+* OpenCode: [Morph, license](https://www.morphllm.com/anomalyco-opencode-license), [Analytics Vidhya](https://www.analyticsvidhya.com/blog/2026/09/opencode-ai-explained/)
+* GitHub Copilot: [Meet the new coding agent](https://github.blog/news-insights/product-news/github-copilot-meet-the-new-coding-agent/)
+* Devin: [Fast.io, pricing](https://fast.io/resources/devin-ai-pricing.md) (third party)
