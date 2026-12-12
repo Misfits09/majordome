@@ -7,7 +7,7 @@ description: "Open-source coding agents for your whole team, each in its own san
 
 Majordome runs **coding agents for your whole team**, on your own Docker host or Kubernetes cluster. Hand over a task from the browser, from Slack or from a GitHub event. An agent does the work in its own **sandbox**, a disposable machine with your tools installed, asks when a decision is yours, and comes back with a diff or a pull request with signed commits.
 
-It is open source, in one edition: sign-in, roles, spend limits and the audit trail are included.
+One installation serves many teams, each with its own agents, keys, tools and budget, and several organizations isolated from each other in the database. It is open source, in one edition: sign-in, teams, roles, spend limits and the audit trail are included.
 
 ![Majordome working on a request](assets/demo.gif)
 
@@ -71,6 +71,7 @@ Not sure you need it? Read [why it exists](/why-majordome), and [how it compares
 * **See the work.** Changes as diffs, the workspace as files, running servers in a Preview tab, background processes with their logs, an interactive shell, and a trace of every turn.
 * **Slack, for real.** Several bots, each mapped to an agent. Mention one in a thread and watch it work, answer its questions with buttons, work privately or in the open, read threads, channels and user groups, and move to the browser at any point.
 * **GitHub, end to end.** Clone with your own identity or your organization's GitHub App, read pull requests, review threads and CI logs, follow a pull request through a long task, and publish **signed commits** (GitHub's Verified badge, or a member's own key that never enters the sandbox).
+* **GitLab and Bitbucket too.** The same pull request, review and CI work, and the same missions. [GitLab and Bitbucket](/administer/forges).
 * **Your internal tools, safely.** Connect MCP servers, remote or command-line (stdio). Command servers run on a dedicated, locked-down runner, away from the API and from the agent's sandbox, with install scripts and per-member credentials.
 * **Your models, your rules.** Bring your own provider keys or a self-hosted model; organization policy controls models, tools, spend, data handling and sandboxes.
 

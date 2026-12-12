@@ -46,7 +46,8 @@ Keep skills in a Git repository, reviewed like code, and Majordome follows it: a
 ### Work starts where it happens
 
 * **Slack.** Run several bots, each with its own agent. They work in the thread or privately, ask with buttons, and read what your policy allows. Every thread is also a session in the browser. [Slack](/use/slack)
-* **Missions.** Run an agent on a schedule, on a GitHub, GitLab, Jira or Linear event, or on a signed webhook. The result arrives as a pull request, a review, a comment, a Slack message, or JSON checked against your schema. [Missions](/use/automation)
+* **Microsoft Teams, Mattermost and Discord.** People link their account and work as themselves. [Teams, Mattermost and Discord](/use/teams-and-mattermost)
+* **Missions.** Run an agent on a schedule, on a GitHub, GitLab, Bitbucket, Jira or Linear event, or on a signed webhook. The result arrives as a pull request, a review, a comment, a Slack message, or JSON checked against your schema. [Missions](/use/automation)
 * **Your own agents.** Claude Code, Cursor or any MCP client can open the same sandboxes. [Sandbox MCP](/use/sandbox-mcp)
 
 ### Pull requests you can trust, and that get finished
@@ -59,12 +60,22 @@ Keep skills in a Git repository, reviewed like code, and Majordome follows it: a
 
 Supervision goes from *Read-only*, through *Ask first* (every edit, command and publish waits for you), to *Auto*. Questions and approvals are cards that wait as long as you need. A checkpoint is taken before a turn first changes your workspace, so you can rewind. Organization policy can approve or deny by risk, and lock the mode. [Supervision](/use/sessions#supervision)
 
-### A team can run it
+### Many teams can share one installation
 
-* [Single sign-on](/administer/sso), invitations, teams, roles, and who may use each agent.
+This is the part teams most often have to build themselves, or pay for.
+
+* **Organizations are separate tenants.** Each has its own members, models, keys, sandboxes, Slack bots, policies and audit log, and they are isolated in the database itself with row-level security, not only in application code. A person can belong to several.
+* **Teams own things.** Agents, skills, MCP servers, knowledge bases, provider keys, sandbox types and spend limits can belong to a team, whose own administrators run them without being administrators of the organization. A budget the organization sets on a team can only be tightened by it. [Teams](/administer/organization#teams)
+* **Everything has an owner:** you, a team or the organization. Moving something from one to the other is a change of owner, and the form says who will be able to use it.
+
+One platform group can run agents for a whole company, or for several clients, without one installation each.
+
+### It can be governed
+
+* [Single sign-on](/administer/sso), invitations, roles and capabilities, and who may use each agent.
 * Spend limits per organization, person, agent or Slack workspace, and an agent can have its own provider key.
 * An [audit trail](/administer/security), secret redaction, and a retention period for each kind of data: sessions, traces, memories, attachments, audit events.
-* Organizations isolated in the database itself with row-level security, and secrets encrypted at rest and never shown to the model or the logs.
+* Secrets encrypted at rest and never shown to the model or the logs.
 * Internal tools through [MCP](/use/extend#mcp-servers). Command-line servers run on a separate, locked-down runner, where the agent's code cannot read their credentials.
 
 ### Work that takes hours is normal
@@ -81,7 +92,7 @@ There is no paid tier, no license key and no feature list with a "contact us" co
 * **You want help inside your editor.** Majordome is a cockpit and a Slack bot, not a plugin.
 * **You do not want to operate anything.** Majordome needs a database, a container host and someone to keep them healthy.
 * **You need a certified service or a support contract.** Majordome is software you run; the compliance of your deployment is yours to establish.
-* **Your code is on Bitbucket or Azure DevOps.** They are not supported, and GitLab has fewer tools than GitHub. [Where Majordome is behind](/compare#where-majordome-is-behind)
+* **Your code is on Azure DevOps or your own Bitbucket Data Center.** They are not supported. [Where Majordome is behind](/compare#where-majordome-is-behind)
 
 One security note belongs here, not in a footnote: the Docker sandbox driver needs the host's Docker socket, which is equivalent to root on that machine for whoever controls the backend. Use Docker Compose for a single trusted team, and Kubernetes for many users or anything exposed to the internet.
 

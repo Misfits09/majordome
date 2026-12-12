@@ -275,7 +275,7 @@ def _reset_process_local_settings() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _reset_process_local_personas() -> Iterator[None]:
     """Development-mode personas live in process memory; isolate tests from each other."""
-    from api.services import mission_delivery, trigger_intake
+    from api.services import chat_links, mission_delivery, trigger_intake
     from api.services.mission_records import RunStore
     from api.services.personas import reset_memory_personas
     from api.services.subagents import reset_memory_subagents
@@ -286,6 +286,7 @@ def _reset_process_local_personas() -> Iterator[None]:
         reset_memory_subagents()
         reset_memory_teams()
         mission_delivery.reset_memory()
+        chat_links.reset_memory()
         trigger_intake.reset_memory()
         RunStore._MEMORY.clear()
 

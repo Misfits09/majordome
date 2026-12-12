@@ -178,12 +178,16 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
 | `GITLAB_WEBHOOK_SECRET` | string | `None` | The secret token of GitLab webhooks (`POST /v1/webhooks/gitlab?org=<organization id>`). Without it every GitLab webhook is refused. |
 | `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |
+| `BITBUCKET_WEBHOOK_SECRET` | string | `None` | The secret Bitbucket Cloud signs its webhooks with (`POST /v1/webhooks/bitbucket?org=<organization id>`). Without it every Bitbucket webhook is refused. |
+| `BITBUCKET_TOKEN` | string | `None` | A deployment credential used for Bitbucket repositories when the member added none of their own: a workspace or repository access token, or `e-mail:API token`. |
+| `BITBUCKET_URL` / `BITBUCKET_API_URL` | string | `https://bitbucket.org` / `https://api.bitbucket.org/2.0` | Bitbucket Cloud's addresses. Change them only to go through a proxy; Bitbucket Data Center has another API and is not supported. |
+| `FORGE_TOKENS_ORG_ID` | string | `None` | The only organization `GITLAB_TOKEN` and `BITBUCKET_TOKEN` may be used for. Empty: every organization of the deployment can reach what those tokens reach, so set it when there are several. |
 | `JIRA_WEBHOOK_SECRET` | string | `None` | Secret of Jira webhooks (`POST /v1/webhooks/jira?org=<organization id>`, `X-Hub-Signature: sha256=…`). Without it Jira webhooks are refused. |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | string | `None` | Where and as whom a session started from a Jira issue comments its outcome on the issue. |
 | `LINEAR_WEBHOOK_SECRET` | string | `None` | Signing secret of Linear webhooks (`POST /v1/webhooks/linear?org=<organization id>`). Without it Linear webhooks are refused. |
 | `LINEAR_API_KEY` | string | `None` | Key a session started from a Linear issue comments its outcome with. |
 
-### Microsoft Teams and Mattermost
+### Microsoft Teams, Mattermost and Discord
 
 Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingSecret`). Each platform is on when its variables are set.
 
@@ -193,7 +197,10 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | `TEAMS_APP_PASSWORD` | string | `None` | The Azure Bot's client secret (for replies through the Bot Connector). |
 | `MATTERMOST_URL` | string | `None` | The Mattermost server (`https://chat.example.com`). |
 | `MATTERMOST_BOT_TOKEN` | string | `None` | A Mattermost bot account's access token. |
-| `CHAT_BRIDGE_ORG_ID` | string | `MAJORDOME_WEBHOOK_ORG_ID` | The organization Teams and Mattermost users work in. |
+| `DISCORD_BOT_TOKEN` | string | `None` | A Discord bot's token. It needs no privileged intent. |
+| `DISCORD_GUILD_IDS` | string | `None` | Ids of the Discord servers whose people may ask without linking an account, comma separated. Empty: only linked people, since anyone can join a public server. |
+| `DISCORD_API_URL` | string | `https://discord.com/api/v10` | Discord's API address; change it only to go through a proxy. |
+| `CHAT_BRIDGE_ORG_ID` | string | `MAJORDOME_WEBHOOK_ORG_ID` | The organization Teams, Mattermost and Discord work for: one per deployment. |
 | `GIT_BOT_NAME` | string | `Majordome Bot` | Author name injected into Git commits. |
 | `GIT_BOT_EMAIL` | string | `bot@majordome.internal` | Author email injected into Git commits. |
 | `GIT_DEFAULT_BRANCH` | string | `main` | Default target branch for repository checkouts. |

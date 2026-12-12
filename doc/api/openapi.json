@@ -1379,6 +1379,51 @@
         "title": "ChangesResponse",
         "type": "object"
       },
+      "ChatAccount": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "linked": {
+            "title": "Linked",
+            "type": "boolean"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "user_name": {
+            "default": "",
+            "title": "User Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform",
+          "label",
+          "linked"
+        ],
+        "title": "ChatAccount",
+        "type": "object"
+      },
+      "ChatAccounts": {
+        "properties": {
+          "accounts": {
+            "description": "One per chat platform that works for the caller's organization",
+            "items": {
+              "$ref": "#/components/schemas/ChatAccount"
+            },
+            "title": "Accounts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "title": "ChatAccounts",
+        "type": "object"
+      },
       "ChatBotView": {
         "properties": {
           "id": {
@@ -1395,6 +1440,25 @@
           "name"
         ],
         "title": "ChatBotView",
+        "type": "object"
+      },
+      "ChatLinkCode": {
+        "properties": {
+          "code": {
+            "description": "Shown once; send `connect <code>` to the bot directly",
+            "title": "Code",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "title": "ChatLinkCode",
         "type": "object"
       },
       "CheckItem": {
@@ -15733,6 +15797,97 @@
         "summary": "Switch Organization",
         "tags": [
           "Organizations"
+        ]
+      }
+    },
+    "/v1/chat/accounts": {
+      "get": {
+        "description": "Who the signed-in member is on each chat platform the deployment connected.",
+        "operationId": "chat_accounts_v1_chat_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAccounts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Chat Accounts",
+        "tags": [
+          "Chat platforms"
+        ]
+      }
+    },
+    "/v1/chat/accounts/{platform}": {
+      "delete": {
+        "description": "Forget who the signed-in member is on ``platform``.",
+        "operationId": "unlink_chat_account_v1_chat_accounts__platform__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform",
+            "required": true,
+            "schema": {
+              "title": "Platform",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Unlink Chat Account V1 Chat Accounts  Platform  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unlink Chat Account",
+        "tags": [
+          "Chat platforms"
+        ]
+      }
+    },
+    "/v1/chat/link-codes": {
+      "post": {
+        "description": "A one-time code (ten minutes) that links whoever sends it to the bot to the caller.",
+        "operationId": "make_link_code_v1_chat_link_codes_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatLinkCode"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Make Link Code",
+        "tags": [
+          "Chat platforms"
         ]
       }
     },

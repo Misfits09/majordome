@@ -204,7 +204,7 @@ Every transport (web socket, REST, Slack, GitHub webhook, scheduled mission, res
 
 **Moving objects** (`services/ownership_moves.py`, `routers/ownership.py`): `POST /v1/ownership/preview` loads any owned object, says who would use it at the destination and lists what would break (a key bound to an agent that would lose it, a team's key or sandbox type an agent or mission outside the team uses, a mission whose runs could no longer use its agent) or only narrow (a skill or knowledge base an agent's wider audience names). Keys and sandbox types move through `POST /v1/credentials/{id}/move` and `/v1/sandboxes/{id}/move`, refused (409) while something would break; other objects move by being saved with another owner.
 
-**Forges.** `GitEngine.gitlab` (`git_engine/gitlab.py`) and `GitHubHost` implement `GitHostProtocol`. `BranchPublisher` reads `origin` once and publishes to the forge whose host it is (`OtherForge`: no signed replay on GitLab, `oauth2` token user); `PublishResult.forge` decides whether `push_and_open_pr` opens a pull or a merge request. The gateway serves GitLab clones under `/v1/git/gitlab/` with the member's `gitlab` credential (`GitCredentialBundle.gitlab_token`) or `GITLAB_TOKEN`.
+**Forges.** `GitHubHost` and the forges of `GitEngine.forges` implement `GitHostProtocol`. `BranchPublisher` reads `origin` once and publishes to the forge whose host it is (`OtherForge`: no signed replay). See §8c.
 
 **Workspace snapshots.** Drivers that can implement `WorkspaceSnapshotter` (Docker: a helper container tars the volume into `DOCKER_SNAPSHOT_VOLUME`; Kubernetes: `VolumeSnapshot`, restored by recreating the PVC with it as `dataSource`; fake: in memory). `services/workspace_snapshots.py` records them in session metadata (`workspace_snapshots`, bounded) and is the drivers' `before_idle_pause` hook.
 
@@ -230,9 +230,26 @@ Every transport (web socket, REST, Slack, GitHub webhook, scheduled mission, res
 * The Slack tools are registered once on the shared tool registry; each call runs on the live assistant of the bot whose session is executing (`toolset._LIVE_BOTS`, keyed by the bot's session key), so it uses that bot's client, policy and conversations, and a stopped bot's sessions are told Slack is not connected.
 * The platform calls back into the assistant only through the callables passed at construction (`api/bootstrap/slack.py`), so the package never imports the API.
 
-## 8b. Teams and Mattermost (`packages/chat-bridges`)
+## 8b. Teams, Mattermost and Discord (`packages/chat-bridges`)
 
-`ChatBridge` is platform-neutral: an adapter (`teams.py`, `mattermost.py`, each a `ChatPlatformProtocol`) turns events into `IncomingChatMessage`s and posts or edits text in a thread. The bridge opens the session's event queue before it starts the turn (`BridgeCallbacks.run_turn`, the guarded pipeline), edits one placeholder with progress (at most every 3 s) and then the stored answer, and keeps a pending gate per thread that only its requester answers by text. Turns run as `ensure_chat_guest` members with `DENIED_TOOLS` (publishing) in the overlay. `api/bootstrap/chat.py` wires the callbacks and starts Mattermost under `LeaderElection("chat-mattermost")`; Teams arrives on any replica at `routers/chat.py`, which verifies the Bot Framework JWT before reading the activity, and replies only to an allowed `serviceUrl`. Sessions carry `SessionSource.CHAT` and `metadata.chat_platform`. Slack does not use this package.
+`ChatBridge` is platform-neutral: an adapter (`teams.py`, `mattermost.py`, `discord.py`, each a `ChatPlatformProtocol`) turns events into `IncomingChatMessage`s and posts or edits text in a thread. The bridge opens the session's event queue before it starts the turn (`BridgeCallbacks.run_turn`, the guarded pipeline) and edits one placeholder with progress (at most every 3 s) and then the stored answer.
+
+* **Gates hold no state in the bridge.** The requester is kept on the session (`chat_requester`); what the session waits for is read from its events, which every replica has, or from the question's stored copy after a restart. Teams may hand any replica the answer.
+* **Who a turn runs as.** A person who linked their account (`services/chat_links.py`) owns their one-to-one sessions; in a shared thread they publish with their own credentials, each publication gated (`TurnOverlay.gated_tools`, `publish_as_user_id`). Anyone else is an `ensure_chat_guest` member whose overlay (`guest_overlay`) denies publishing and forge writes. `tasks.owner_overlay` applies the same limits to turns nobody asked for (a pull request event) in a guest's session.
+* **One-to-one chats without threads** (`threads_in_direct` false: Teams, Discord) continue one session (`chat_conversations`), or an answer would open a new one.
+* `api/bootstrap/chat.py` wires the callbacks and runs the Mattermost and Discord sockets under a `LeaderElection` each. Teams arrives at `routers/chat.py`, which verifies the Bot Framework JWT before reading the activity, and replies only to an allowed `serviceUrl`. Discord resumes a dropped connection, so messages sent meanwhile are replayed.
+
+Sessions carry `SessionSource.CHAT` and `metadata.chat_platform`. All platforms work for one organization (`CHAT_BRIDGE_ORG_ID`). Slack does not use this package.
+
+## 8c. Forges besides GitHub
+
+GitHub keeps its own engine, App and `github_*` tools. Every other forge is one `ForgeApiProtocol` (`specifications/interfaces/git_host.py`) in `git_engine`: an address and webhooks (`gitlab.py`, `bitbucket.py`) and an API (`gitlab_api.py`, `bitbucket_api.py`), over `forge_http.call` (timeout, errors phrased for the agent). `GitEngine.forges` holds them by kind; nothing else names a forge:
+
+* a repository is recognised by its URL (`GitEngine.forge_of`); a bare `owner/name` always means GitHub, so events carry `TriggerEvent.repository_url`;
+* a turn's credential for each is resolved once (`GitCredentialBundle.forge_tokens`: the member's, else the deployment's) and used by the git gateway (`/v1/git/<kind>/…`), publishing and the tools;
+* `forge_change_request`, `forge_ci`, `forge_issues` and `forge_read_file` format and bound what any forge returns (`agent_core/tools/forge.py`). They are offered only to a turn that holds a credential for one, so a GitHub-only organization never pays for their definitions.
+
+**To add a forge:** implement the protocol, add its kind to `HOST_KINDS` and its label, its trigger sources to `automation.py` and `lib/missions.ts`, its panel to `ForgeTokenPanel`, and a case to `tests/integration/test_forge_publish.py`.
 
 **Provider sign-in** (`services/provider_oauth.py`, `routers/provider_oauth.py`): OpenRouter's PKCE flow; the state is a signed token (`auth/oauth_state`) in the callback URL, the verifier an HttpOnly cookie scoped to `/v1/credentials/oauth`, and the callback checks that the signed-in person is the one who started it before storing the issued key as a `kind="oauth"` credential.
 

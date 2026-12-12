@@ -20,7 +20,7 @@ There are many coding agents, and several are very good. This page is here to he
 | A **Slack-first** agent on Kubernetes, with any command-line harness | Centaur |
 | An agent you **assign Linear issues to** | Cyrus |
 | **Development environments for people** as well as agents, with a vendor behind them | Coder |
-| A self-hosted platform **for a whole team**, where sign-in, roles, spend limits, audit, Slack, missions and Claude Code or Codex all come in **one open-source edition**, on Docker or your own Kubernetes | **Majordome** |
+| One self-hosted platform **for many teams, or several organizations**, where sign-in, teams, roles, spend limits, audit, Slack, missions and Claude Code or Codex all come in **one open-source edition**, on Docker or your own Kubernetes | **Majordome** |
 
 ## Open-source platforms you can host
 
@@ -28,7 +28,7 @@ These are the closest to Majordome.
 
 | | License, and what is paid | Where agents run | What can run a turn | Team administration |
 | :--- | :--- | :--- | :--- | :--- |
-| **Majordome** | GPL-3.0. Nothing is paid | A container per conversation on your Docker host, or a pod on your Kubernetes cluster | Its own loop, Claude Code, Codex | SSO, roles, teams, spend limits, audit log, several organizations |
+| **Majordome** | GPL-3.0. Nothing is paid | A container per conversation on your Docker host, or a pod on your Kubernetes cluster | Its own loop, Claude Code, Codex | SSO, roles, teams, spend limits, audit log ([tenancy](#one-installation-many-teams)) |
 | **OpenHands** | Open-source local and VM editions; Cloud and Enterprise are commercial | Your machine or a VM; isolated sandboxes in Cloud and Enterprise | Its own agent; others not stated | Sign-in, roles and multi-user organizations in Cloud and Enterprise; SAML and budgets in Enterprise |
 | **Open-Inspect** | MIT. No paid tier stated | Control plane on Cloudflare; sandboxes on Modal, Daytona, E2B and others | OpenCode, Claude Agent SDK | Workspace roles. Designed for a single tenant |
 | **Open SWE** | MIT for its own code. No paid tier stated | LangSmith sandboxes by default; other providers can be configured | Its own agent, on Deep Agents | Not stated |
@@ -38,7 +38,7 @@ These are the closest to Majordome.
 
 | | Chat | Code hosting | Starts on its own |
 | :--- | :--- | :--- | :--- |
-| **Majordome** | Slack; Microsoft Teams and Mattermost without publishing | GitHub; GitLab with fewer tools ([details](#where-majordome-is-behind)) | Schedules, GitHub, GitLab, Jira and Linear events, signed webhooks |
+| **Majordome** | Slack; Microsoft Teams, Mattermost, Discord | GitHub; GitLab, including your own; Bitbucket Cloud | Schedules, GitHub, GitLab, Bitbucket, Jira and Linear events, signed webhooks |
 | **OpenHands** | Slack | GitHub, GitLab; self-hosted GitLab and Bitbucket Data Center in Enterprise | Schedules and polling; events except in the local edition |
 | **Open-Inspect** | Slack, Linear | GitHub, GitLab | Schedules, Sentry alerts, GitHub workflow runs, webhooks |
 | **Open SWE** | Slack, Linear | GitHub | Schedules; opted-in pull requests |
@@ -46,7 +46,23 @@ These are the closest to Majordome.
 | **Cyrus** | Linear, Slack, Zulip | GitHub, GitLab | Issues assigned to it |
 | **Coder Agents** | Not stated | GitHub; others not stated | Through its API |
 
-**OpenHands.** An established project, with a hosted edition and commercial support next to the open-source one. Choose it if you want a vendor you can call, or Bitbucket. Majordome differs by including multi-user organizations, roles, sign-in, budgets and a sandbox per conversation in its only edition.
+### One installation, many teams
+
+This is where the open-source platforms differ most, and where Majordome puts the most work.
+
+| | Several organizations, isolated, in one installation | Teams with things of their own |
+| :--- | :--- | :--- |
+| **Majordome** | Yes: separate members, keys, models, sandboxes, policies and audit log, kept apart by PostgreSQL row-level security | Yes: agents, skills, MCP servers, knowledge bases, provider keys, sandbox types and spend limits, run by the team's own administrators |
+| **OpenHands** | Multi-user organizations in Cloud and Enterprise | Not stated |
+| **Open-Inspect** | No: "designed for single-tenant deployment only" | Teams add access controls inside that tenant |
+| **Coder** | Multi-organization access control is Premium | Groups are Premium |
+| **Open SWE, Centaur, Cyrus** | Not stated | Not stated |
+
+If one small team shares everything, you will not need this. It matters when a platform group runs agents for a whole company or for several clients, and does not want one installation each. Two limits: [Teams, Mattermost and Discord](/use/teams-and-mattermost) serve one organization per installation, and organizations share the cluster their sandboxes run on, so give tenants who do not trust each other a [stronger sandbox boundary](/administer/sandboxes#runtime-of-a-sandbox-type).
+
+### One by one
+
+**OpenHands.** An established project, with a hosted edition and commercial support next to the open-source one. Choose it if you want a vendor you can call, or your own Bitbucket Data Center. Majordome differs by including multi-user organizations, roles, sign-in, budgets and a sandbox per conversation in its only edition.
 
 **Open-Inspect.** Widely used, with a web client, automations and a choice of sandbox providers. Choose it if you are happy on Cloudflare and would rather not run a cluster. Majordome differs by depending on no cloud service (it needs PostgreSQL and a container host) and by isolating several organizations in one installation.
 
@@ -82,9 +98,9 @@ These are the closest to Majordome.
 
 * **It is young.** It is at 0.x, with a smaller community than most projects on this page.
 * **You operate it.** There is no hosted edition and no support contract.
-* **GitLab is partial.** Agents clone, push, open merge requests and hear about their pipelines and comments. The tools that read review threads, reply to them, read CI logs and handle issues are GitHub only, and so are review and comment deliveries.
-* **Bitbucket, Azure DevOps, Gitea and Forgejo are not supported.**
-* **Microsoft Teams and Mattermost are basic.** People can ask, answer questions and approve. Accounts are not linked, so agents cannot push or open pull requests from there. Discord and Google Chat are not supported.
+* **GitLab and Bitbucket are younger than GitHub.** They cover pull requests, reviews, CI and missions, but commits are not signed by the forge, and code search, releases and skill sources are GitHub only ([what works where](/administer/forges#what-works-where)). They are tested against simulated services, not yet by many teams.
+* **Azure DevOps, Bitbucket Data Center, Gitea and Forgejo are not supported.**
+* **Microsoft Teams, Mattermost and Discord are simpler than Slack.** Approvals are typed, files are not read, and they serve one organization per installation. Google Chat is not supported.
 * **No editor plugin and no code completion.** Majordome is not trying to be either. Many teams will use a personal agent for flow and Majordome for the work they hand over.
 
 ## Sources

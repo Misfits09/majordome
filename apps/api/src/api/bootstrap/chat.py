@@ -24,6 +24,7 @@ from fastapi import FastAPI
 
 from api.bootstrap.core import CoreServices
 from api.db.session import current_tenant_org_id
+from api.db.store import TurnTraceStore
 from api.services import chat_links
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
@@ -109,18 +110,23 @@ class _Callbacks:
 
     async def pending_gate(self, session_id: str) -> PendingGate | None:
         """Read from the session's events, which every replica has, not from the replica that
-        happened to show the question."""
+        happened to show the question; after a restart, from the question's stored copy."""
         _, requester = await self._record(session_id)
         if not requester:
             return None
         history, _ = self._core.event_bus.replay_since(session_id, 0)
         gates = pending_gates(history)
-        if gates.decision is not None:
+        decision = gates.decision
+        if decision is None and gates.approval is None and self._core.db_manager is not None:
+            decision = await TurnTraceStore(self._core.db_manager).latest_pending_decision(
+                session_id, self.org_id
+            )
+        if decision is not None:
             return PendingGate(
                 "question",
-                str(gates.decision.get("question_id") or ""),
+                str(decision.get("question_id") or ""),
                 requester,
-                tuple(str(option) for option in gates.decision.get("options") or []),
+                tuple(str(option) for option in decision.get("options") or []),
             )
         if gates.approval is not None:
             return PendingGate("approval", str(gates.approval.get("action_id") or ""), requester)

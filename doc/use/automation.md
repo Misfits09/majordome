@@ -13,7 +13,7 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 
 * **When**: one to three triggers, or **Only when run by hand** (a new mission asks for one or the other).
   * a **schedule**: picked in plain words (every weekday, every day or every Monday at a time, every month on the first, second, third or fourth weekday of your choice at a time, or every hour) in a time zone, or, in Advanced, as a five-field cron such as `15 */6 * * *` (at most every five minutes; the monthly choice is written `0 9 * * 1#1`, the first Monday);
-  * a GitHub or GitLab event: an issue that gets a label, a comment that addresses the agent (`@majordome`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches;
+  * a GitHub, GitLab or Bitbucket event: an issue that gets a label, a comment that addresses the agent (`@majordome`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches;
   * the mission's own **webhook** (see below);
   * and always **Run now**, by hand, with an optional note on what this run is about.
 
@@ -24,8 +24,8 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
   * **Pull request**: the agent opens a pull request with its change (work missions; needs GitHub writes). The run's delivery is marked delivered with the pull request's link, or failed when it opened none;
   * **Chat**: a message in a Slack channel, through one of your organization's bots (the channel must be one your organization lets it post in). The agent is told it writes a Slack message: short Markdown, which the platform converts to Slack's format, under the mission's name, at most 1,500 characters, written for a reader who did not see the run, optionally with up to 10 files from its workspace posted under it (a chart, a CSV). The pull requests the run opened are linked under the message when it does not link them itself;
   * **Webhook**: a signed JSON request to an https URL, shaped by a **JSON Schema** you give (the result is checked against it before it is sent);
-  * **GitHub review**: one review with inline comments on the pull request the event is about;
-  * **GitHub comment**: a comment on the issue or pull request the event is about.
+  * **Review**: one review with inline comments on the pull or merge request the event is about, on GitHub, GitLab or Bitbucket;
+  * **Comment**: a comment on the issue or pull request the event is about, on the same three.
 
   Mark a delivery **Optional** when a run may have nothing for it: no pull request when there is nothing to change, no message when there is nothing to report. The agent may then leave it out, the delivery is shown as *skipped* and the run still succeeds.
 
@@ -71,6 +71,8 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 **Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn completes or fails, a pull request is opened, or a spend limit blocks a turn, whatever started it. Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
 
-## GitLab
+## GitLab and Bitbucket
 
-Repositories on GitLab (gitlab.com or your organization's own, set by the operator) work like GitHub ones: the agent clones them through the platform, publishes branches and opens merge requests with **your** GitLab token (Settings → Git identity → GitLab), and the session follows the merge request's pipeline and comments. GitLab has no App to sign commits: commits are pushed as they are, or signed with your GPG key. Review and comment deliveries post on GitHub only. The agent's tools for review threads, CI logs, issues and releases are GitHub only too.
+Repositories on GitLab (gitlab.com or your organization's own) and Bitbucket Cloud work with the same tools as GitHub ones. [GitLab and Bitbucket](/administer/forges) says how to connect them, what differs, and how to send their webhooks.
+
+Name a repository of theirs by its `https` address, in a request or in a mission's repositories: `owner/name` alone means GitHub. A mission's review or comment is posted on the forge its event came from.

@@ -23,7 +23,7 @@
 
 Hand over a task from the **browser**, from **Slack** or from a **GitHub event**. An agent does the work in its own **sandbox** on **your** servers, asks when a decision is yours, and comes back with a diff or a pull request with **signed commits**. Run it on Majordome's own agent loop, or on the official **Claude Code** or **Codex** program.
 
-There is one edition, under GPL-3.0. Single sign-on, roles, spend limits and the audit trail are in it.
+One installation serves **many teams**, and several organizations that cannot see each other. There is one edition, under GPL-3.0: single sign-on, teams, roles, spend limits and the audit trail are in it.
 
 ## Do you need another AI coding tool?
 
@@ -33,8 +33,9 @@ If you are one developer, happy with an agent in your terminal, probably not: ke
 | :--- | :--- |
 | Everyone runs agents on their own laptop, with their own credentials, and nobody sees what they did | One place for agents, sessions you can share, keys, spend limits and an audit trail |
 | You want agents to work unattended, but not as you, on your machine | A disposable sandbox per conversation, which never holds your GitHub credentials |
+| Each team wants its own agents, keys, tools and budget, and you do not want to run one installation per team | **Teams that own things**, inside **organizations isolated in the database** |
 | Your code may not be handed to a vendor's cloud | Everything runs on your Docker host or Kubernetes cluster; with a self-hosted model, prompts stay there too |
-| Work starts in a Slack thread, an issue or an alert, not in an editor | Bots that work in your threads, and **missions** that start on a schedule, a GitHub, GitLab, Jira or Linear event, or a webhook |
+| Work starts in a Slack thread, an issue or an alert, not in an editor | Bots that work in your threads, and **missions** that start on a schedule, a GitHub, GitLab, Bitbucket, Jira or Linear event, or a webhook |
 | The team wants Claude Code or Codex, and someone has to build the platform around it | Both run as an agent's engine, with the same sandboxes, approvals, Slack threads and pull requests |
 | The open-source tool you found keeps team features for its paid tier | No paid tier |
 
@@ -94,9 +95,18 @@ Mention a bot in a thread and it answers there, with its questions and approvals
 
 <p align="center"><img src="doc/assets/showcase/slack-thread.png" alt="A Slack thread opened in the cockpit: two people ask, the agent finds the bug and opens a pull request" width="820"></p>
 
+### Many teams, one installation
+
+Most self-hosted agent tools are built for one group of people who share everything. Majordome has two levels below the installation:
+
+- **Organizations** are separate tenants: their own members, sign-in rules, models, keys, sandboxes, Slack bots, policies and audit log. PostgreSQL itself keeps them apart with row-level security, so a bug in a query does not show one organization another's data. A person can belong to several and switch between them.
+- **Teams** own things inside an organization: agents, skills, MCP servers, knowledge bases, provider keys, sandbox types and spend limits. Their own administrators run them, without being administrators of everything else.
+
+So a platform group can run one Majordome for the whole company, or for several clients, and hand each team its own corner of it. [Teams](doc/administer/organization.md#teams) · [How isolation works](doc/administer/security.md)
+
 ### It stays with its pull request
 
-The session that opened a pull request follows it. When it is idle, a failed check, a review or a teammate's comment wakes the agent, which reads the job log or the thread, pushes a fix and replies. Automatic wake-ups are capped, so a flapping CI cannot keep it busy. [Following a pull request](doc/administer/github.md#sessions-that-follow-a-pull-request)
+The session that opened a pull request follows it. A failed check, a review or a teammate's comment wakes the agent, which reads the job log or the thread, pushes a fix and replies. Automatic wake-ups are capped, so a flapping CI cannot keep it busy. It works on GitHub, GitLab and Bitbucket. [Following a pull request](doc/administer/github.md#sessions-that-follow-a-pull-request)
 
 ### It starts work on its own
 
@@ -121,7 +131,7 @@ You pay for your servers and your model provider. Nothing goes to us.
 - **It is young.** Majordome is at 0.x: releases are frequent and things still change. Read the [changelog](CHANGELOG.md) before you upgrade.
 - **You operate it.** It needs PostgreSQL, a container host and someone to look after them. There is no hosted version.
 - **Docker Compose suits one trusted team.** It needs the host's Docker socket, which amounts to root on that machine. Use Kubernetes for many users or anything exposed to the internet.
-- **GitHub and Slack are the deepest integrations.** On GitLab, agents clone, push, open merge requests and hear about pipelines and comments, but the review, CI log and issue tools are GitHub only. From Microsoft Teams and Mattermost people can ask, answer and approve, but not publish. Bitbucket, Azure DevOps and Discord are not supported.
+- **GitHub and Slack are the deepest integrations.** [GitLab and Bitbucket Cloud](doc/administer/forges.md) cover pull requests, reviews, CI and missions, but commits are not signed by the forge. From [Microsoft Teams, Mattermost and Discord](doc/use/teams-and-mattermost.md) people work as themselves once they link their account, with typed approvals instead of buttons, for one organization per installation. GitLab, Bitbucket, Teams, Mattermost and Discord are tested against simulated services; tell us how they do on yours. Azure DevOps and Bitbucket Data Center are not supported.
 
 ## Install your way
 
@@ -153,7 +163,7 @@ Every setting, environment variable and Helm value is in the [configuration refe
 - **Shell and processes**: a real shell, background servers with their logs, a live **Preview** of a running app, an interactive terminal.
 - **Git**: branches, commits with co-author trailers (amend included), diffs, checkpoints and rewind, several repositories in one workspace.
 - **GitHub**: pull requests, review threads and replies, CI runs and failed-job logs, issues, releases, code search, and a watch that wakes the agent when CI finishes or a review lands.
-- **GitLab** (gitlab.com or your own): clone, push, open merge requests, and a watch on their pipelines and comments.
+- **GitLab** (gitlab.com or your own) and **Bitbucket Cloud**: the same for pull and merge requests, discussions, reviews and CI logs, plus issues on GitLab.
 - **Slack**: read threads, channels and user groups, find people, post and react under your policy, from any session.
 - **The web**: fetch and search; a browser that opens the page the agent built and reports console errors and failed requests.
 - **Working like an engineer**: a task checklist, durable waits for CI or a review, long-term memory, knowledge-base search, plan mode, questions as cards.
@@ -166,11 +176,12 @@ Every setting, environment variable and Helm value is in the [configuration refe
 <details>
 <summary><b>For a team</b>: sign-in, roles, spend, supervision, any model</summary>
 
-- **Sign-in and people**: your identity provider, people in several organizations, roles and capabilities, invitations, who may use each agent, shared sessions.
+- **Sign-in and people**: your identity provider, roles and capabilities, invitations, who may use each agent, shared sessions.
+- **Tenants**: several organizations in one installation, isolated by the database; in each, teams that own their agents, skills, MCP servers, knowledge, keys, sandboxes and budgets, run by their own administrators.
 - **Supervision**: from read-only *Plan* to *Ask* (approve every edit and command) to *Auto*, with checkpoints to rewind. Approvals wait as long as you need.
 - **Models and spend**: several keys per provider, members can bring theirs, an agent can be bound to its own; routing by task, fallbacks, and spend limits per organization, person, agent or Slack workspace.
 - **Long work**: a turn can run for hours, waits for CI and reviews without burning tokens, and resumes after a restart.
-- **Chat platforms**: several Slack bots, each mapped to an agent with its own slash command, working in the open or privately. Microsoft Teams and Mattermost [take requests too](doc/use/teams-and-mattermost.md), without publishing. [Slack](doc/use/slack.md) · [Connect Slack](doc/administer/slack.md).
+- **Chat platforms**: several Slack bots, each mapped to an agent with its own slash command, working in the open or privately. [Microsoft Teams, Mattermost and Discord](doc/use/teams-and-mattermost.md) too, with linked accounts. [Slack](doc/use/slack.md) · [Connect Slack](doc/administer/slack.md).
 - **GitHub**: an organization GitHub App for the platform's own work, each member's linked account to act as them, and commits signed by GitHub (Verified) or by the member's own key, which never enters the sandbox. [GitHub](doc/administer/github.md).
 
 </details>

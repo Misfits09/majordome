@@ -15,6 +15,7 @@ The **Git Engine** governs all repository interactions, branch management, commi
   * Automated Session Resume: Wakes hibernated sandbox containers, mounts persistent volumes, and triggers agent turns without duplicating resources.
 * **Push events:** `GitEngine.parse_push_event` reports the branch a signed `push` webhook moved (tags and deleted branches are ignored), for the external sources that follow it.
 * **Repository sources:** `source_reader.GitHubSourceReader` lists a commit's tree and reads blobs over the REST API with a token the caller resolved (no clone, no sandbox); `GitHubSourceWriter` proposes a change to one file as a member: a branch, a commit and a pull request, refused when the file changed since it was read.
+* **GitLab and Bitbucket Cloud:** each a `ForgeApiProtocol` (merge and pull requests, discussions, reviews, CI logs, issues, webhooks), pushed to with the turn's own credential.
 * **100% Optional Integration:** The platform operates seamlessly with local repositories and scratchpads when GitHub credentials are not present.
 
 ---

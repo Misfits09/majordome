@@ -5,26 +5,40 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from api.events import AsyncIOEventBus
-from chat_bridges.bridge import DENIED_TOOLS, BridgeCallbacks, ChatBridge, _split
+from api.services.pending_gates import pending_gates
+from chat_bridges.bridge import (
+    PUBLISH_TOOLS,
+    BridgeCallbacks,
+    ChatBridge,
+    PendingGate,
+    _split,
+)
+from chat_bridges.discord import DiscordPlatform
 from chat_bridges.mattermost import MattermostPlatform
 from chat_bridges.teams import TeamsAuthError, TeamsPlatform, service_url_allowed
 
-from specifications.interfaces.chat import IncomingChatMessage
+from specifications.interfaces.chat import ChatMember, IncomingChatMessage
 from specifications.interfaces.events import EventType, SessionEvent
 
 
 class _Platform:
     name = "mattermost"
     max_message_chars = 500
+    threads_in_direct = True
 
     def __init__(self) -> None:
         self.replies: list[str] = []
         self.edits: list[str] = []
+
+    def admits_guest(self, message: IncomingChatMessage) -> bool:
+        return True
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         self.replies.append(text)
@@ -55,9 +69,30 @@ def _bridge(script: Any, **overrides: Any) -> tuple[ChatBridge, _Platform, dict[
     async def answer(session_id: str, gate: str, options: list[str]) -> None:
         seen["answers"].append((gate, options))
 
+    async def ensure(session_id: str, owner: str, title: str, metadata: dict[str, Any]) -> str:
+        return owner
+
+    async def note(session_id: str, user: str) -> None:
+        seen["requester"] = user
+
+    async def pending(session_id: str) -> PendingGate | None:
+        """What the platform reads from the session's events, on any replica."""
+        found = pending_gates(bus.replay_since(session_id, 0)[0])
+        if found.approval is None:
+            return None
+        return PendingGate("approval", found.approval["action_id"], seen["requester"])
+
     fields: dict[str, Any] = {
         "guest": AsyncMock(return_value="mattermost:t:u1"),
-        "ensure_session": AsyncMock(),
+        "member": AsyncMock(return_value=None),
+        "link": AsyncMock(return_value=None),
+        "discard_code": AsyncMock(),
+        "unlink": AsyncMock(),
+        "direct_session": AsyncMock(return_value="direct"),
+        "note_requester": note,
+        "pending_gate": pending,
+        "stop_turn": AsyncMock(return_value=False),
+        "ensure_session": ensure,
         "run_turn": run_turn,
         "hold_message": AsyncMock(return_value=False),
         "submit_approval": approve,
@@ -98,7 +133,7 @@ async def test_a_turn_runs_as_the_guest_without_publishing_and_its_answer_replac
         and "majordome.example/chat/" in platform.edits[-1]
     )
     assert seen["turn"]["author_user_id"] == "mattermost:t:u1"
-    assert seen["turn"]["overlay"].denied_tools == DENIED_TOOLS
+    assert seen["turn"]["overlay"].denied_tools == PUBLISH_TOOLS
     assert seen["turn"]["prompt"].startswith("[Speaker: Ada]")
 
 
@@ -220,3 +255,67 @@ async def test_teams_refuses_a_request_without_a_valid_token() -> None:
 
 def test_the_teams_endpoint_is_off_without_configuration(client: Any) -> None:
     assert client.post("/v1/chat/teams/messages", json={}).status_code == 404
+
+
+async def _finished(bus: AsyncIOEventBus, session_id: str) -> None:
+    await _publish(bus, session_id, EventType.STATUS_CHANGED, {"final": True})
+
+
+@pytest.mark.parametrize(
+    ("member", "direct", "denied", "gated", "publishes_as"),
+    [
+        (None, False, PUBLISH_TOOLS, frozenset(), None),
+        (ChatMember("ada", may_publish=False), False, PUBLISH_TOOLS, frozenset(), None),
+        (ChatMember("ada"), False, frozenset(), PUBLISH_TOOLS, "ada"),
+        (ChatMember("ada"), True, frozenset(), frozenset(), None),
+    ],
+    ids=["guest", "read-only member", "member in a channel", "member's own chat"],
+)
+async def test_what_a_turn_may_publish_follows_who_asked_and_where(
+    member: ChatMember | None,
+    direct: bool,
+    denied: frozenset[str],
+    gated: frozenset[str],
+    publishes_as: str | None,
+) -> None:
+    bridge, _, seen = _bridge(_finished, member=AsyncMock(return_value=member))
+    await bridge.handle(replace(_message(), direct=direct))
+    overlay = seen["turn"]["overlay"]
+    assert (overlay.denied_tools, overlay.gated_tools) == (denied, gated)
+    assert overlay.publish_as_user_id == publishes_as
+    assert overlay.forge_writes is (not denied)
+
+
+async def test_codes_cannot_be_guessed_at_speed() -> None:
+    link = AsyncMock(return_value="no")
+    bridge, platform, _ = _bridge(_finished, link=link)
+    bridge._clock = lambda: 100.0
+    for i in range(20):
+        await bridge.handle(replace(_message(f"connect GUESS-{i}"), direct=True))
+    assert link.await_count == 6 and platform.replies[-1].startswith("Too many requests")
+
+
+def test_two_threads_of_one_long_conversation_are_two_sessions() -> None:
+    """Teams' conversation ids alone fill the 64 characters a session id may have."""
+    bridge, _, _ = _bridge(_finished)
+    long = replace(_message(), conversation_id="19:" + "a" * 90)
+    ids = {bridge.session_id_of(replace(long, thread_id=thread)) for thread in ("1", "2")}
+    assert len(ids) == 2 and all(len(i) <= 64 for i in ids)
+
+
+async def test_discord_never_pings_and_admits_only_the_listed_servers() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "5"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://d.example")
+    platform = DiscordPlatform("t", guild_ids=frozenset({"ours"}), client=client)
+    await platform.reply("dm", "", "@everyone look")
+    assert sent == [{"content": "@everyone look", "allowed_mentions": {"parse": []}}]
+
+    asked = replace(_message(), platform="discord", tenant_id="ours")
+    assert platform.admits_guest(asked)
+    assert not platform.admits_guest(replace(asked, tenant_id="public"))
+    assert not platform.admits_guest(replace(asked, tenant_id="", direct=True))

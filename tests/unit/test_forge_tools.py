@@ -1,0 +1,252 @@
+"""The ``forge_*`` tools on GitLab and Bitbucket: bounded whatever the forge sends, refused
+without a credential, and classed like GitHub's for approvals and read-only runs."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from agent_core.context import ExecutionContext, current_execution_ctx
+from agent_core.permissions import approval_needed, changes_forge
+from agent_core.tools.forge import FORGE_TOOLS
+from agent_core.tools.registry import ToolRegistry
+from agent_core.tools.repository import InvalidRepositoryError, parse_any_repository
+from api.services.forge_access import forge_access_of
+from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
+from git_engine import forge_http
+from git_engine.bitbucket import BitbucketHost, BitbucketSettings
+from git_engine.config import GitEngineSettings
+from git_engine.engine import GitEngine
+from git_engine.gitlab import GitLabHost, GitLabSettings
+from sandbox_driver.fake_driver import FakeSandboxDriver
+
+from specifications.interfaces.agent import TurnCallbacks
+
+GITLAB = "https://gitlab.example.com/group/sub/app"
+BITBUCKET = "https://bitbucket.org/acme/app"
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+@pytest.fixture
+def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], None]:
+    def use(handler: Handler) -> None:
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            forge_http.httpx,
+            "AsyncClient",
+            lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs),
+        )
+
+    return use
+
+
+def _engine(token: str = "") -> GitEngine:
+    engine = GitEngine(settings=GitEngineSettings())
+    engine.forges = {
+        "gitlab": GitLabHost(GitLabSettings(url="https://gitlab.example.com", token=token)),
+        "bitbucket": BitbucketHost(BitbucketSettings(webhook_secret="s")),
+    }
+    return engine
+
+
+async def _call(tool: str, arguments: dict[str, Any], tokens: dict[str, str] | None = None) -> str:
+    bundle = GitCredentialBundle(None, "public", "A", "a@x.io")
+    bundle.forge_tokens = {"gitlab": "t", "bitbucket": "t"} if tokens is None else tokens
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s1")
+    registry.bind_git_engine(_engine())
+    context = ExecutionContext(
+        session_id="s1",
+        event_queue=asyncio.Queue(),
+        parent_model="m",
+        callbacks=TurnCallbacks(forge_access=forge_access_of(bundle)),
+    )
+    token = current_execution_ctx.set(context)
+    try:
+        offered = {t.name for t in registry.get_tool_definitions()}
+        assert bool(offered & FORGE_TOOLS) is bool(bundle.forge_tokens)
+        return str(await registry.call_tool(tool, arguments))
+    finally:
+        current_execution_ctx.reset(token)
+
+
+async def test_the_largest_answers_stay_bounded(serve: Callable[[Handler], None]) -> None:
+    huge = "x" * 30_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        page = int(request.url.params.get("page", 1))
+        if path.endswith("/trace"):
+            return httpx.Response(200, text=huge + "\nAssertionError: the cause")
+        if path.endswith("/diffs"):
+            many = [{"new_path": f"f{page}_{i}.py", "diff": huge} for i in range(100)]
+            return httpx.Response(200, json=many)
+        if path.endswith("/discussions"):
+            note = {"body": huge, "author": {"username": "eve"}}
+            many = [{"id": f"d{page}_{i}", "notes": [note] * 60} for i in range(100)]
+            return httpx.Response(200, json=many)
+        return httpx.Response(
+            200, json={"iid": 1, "title": huge, "description": huge, "sha": "c1", "state": "opened"}
+        )
+
+    serve(handler)
+    log = await _call("forge_ci", {"repository": GITLAB, "action": "job_log", "job_id": "9"})
+    assert log.endswith("AssertionError: the cause") and len(log) < 13_000
+    for action in ("view", "diff", "threads"):
+        text = await _call(
+            "forge_change_request", {"repository": GITLAB, "number": 1, "actions": [action]}
+        )
+        assert 0 < len(text) < 25_000, action
+    assert "10 of" in await _call(
+        "forge_change_request", {"repository": GITLAB, "number": 1, "actions": ["diff"]}
+    )
+
+
+async def test_a_bitbucket_page_elsewhere_never_gets_the_credential(
+    serve: Callable[[Handler], None],
+) -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        comment = {"id": 1, "content": {"raw": "hi"}, "user": {"nickname": "bob"}}
+        return httpx.Response(
+            200, json={"values": [comment], "next": "https://evil.example/2.0/steal"}
+        )
+
+    serve(handler)
+    text = await _call(
+        "forge_change_request", {"repository": BITBUCKET, "number": 1, "actions": ["threads"]}
+    )
+    assert "bob: hi" in text and set(asked) == {"api.bitbucket.org"}
+
+
+async def test_a_comment_on_an_unchanged_line_is_kept_in_the_review(
+    serve: Callable[[Handler], None],
+) -> None:
+    posted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"iid": 1, "diff_refs": {"head_sha": "h"}})
+        body = json.loads(request.content or b"{}")
+        if request.url.path.endswith("/discussions") and body["position"]["new_line"] == 99:
+            return httpx.Response(400, json={"message": "line_code can't be blank"})
+        posted.append(body.get("body", request.url.path))
+        return httpx.Response(201, json={"id": 1})
+
+    serve(handler)
+    comments = [{"path": "a.py", "line": n, "body": f"about {n}"} for n in (2, 99)]
+    said = await _call(
+        "forge_change_request",
+        {"repository": GITLAB, "number": 1, "actions": ["review"], "event": "request_changes",
+         "body": "Two things.", "review_comments": comments},
+    )  # fmt: skip
+    assert "1 inline; 1 on lines the diff does not change" in said
+    assert posted[0] == "about 2"
+    assert "Changes requested" in posted[1] and "`a.py:99` about 99" in posted[1]
+
+
+async def test_without_a_credential_nothing_is_sent(serve: Callable[[Handler], None]) -> None:
+    serve(lambda request: pytest.fail("a request left without a credential"))
+    read = {"repository": BITBUCKET, "number": 1, "actions": ["view"]}
+    assert "no Bitbucket credential" in await _call("forge_change_request", read, {"gitlab": "t"})
+    assert "not available" in await _call("forge_change_request", read, {})
+    github = {**read, "repository": "https://github.com/acme/app"}
+    assert "github_* tools" in await _call("forge_change_request", github)
+
+
+def test_a_batch_is_as_risky_as_its_riskiest_action() -> None:
+    def call(*actions: str) -> dict[str, Any]:
+        return {"repository": GITLAB, "actions": list(actions)}
+
+    tool = "forge_change_request"
+    assert not changes_forge(tool, call("view", "threads", "diff"))
+    assert changes_forge(tool, call("threads", "reply"))
+    assert approval_needed("ask", tool, call("threads")) is None
+    assert approval_needed("auto", tool, call("threads", "reply")) is None
+    merge = approval_needed("auto", tool, call("view", "merge"))
+    assert merge is not None and merge.risk_level == "critical"
+    assert changes_forge("forge_ci", {"action": "retry"})
+    assert not changes_forge("forge_issues", {"action": "view"})
+
+
+async def test_the_deployments_token_is_its_organizations_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def tokens(org: str) -> dict[str, str]:
+        bundle = await resolve_session_git_credentials("u1", org, _engine(token="shared"), None, {})
+        return bundle.forge_tokens
+
+    assert await tokens("org-a") == {"gitlab": "shared"}
+    monkeypatch.setenv("FORGE_TOKENS_ORG_ID", "org-a")
+    assert await tokens("org-a") == {"gitlab": "shared"}
+    assert await tokens("org-b") == {}
+
+
+def test_a_repository_is_taken_from_a_known_forge_only() -> None:
+    forge_of = _engine().forge_of
+    assert parse_any_repository(f"{GITLAB}.git", forge_of).slug == "group/sub/app"
+    assert parse_any_repository("acme/app", forge_of).url == "https://github.com/acme/app.git"
+    for refused in (
+        "https://evil.example/acme/app",
+        "http://gitlab.example.com/group/app",
+        "https://u:p@gitlab.example.com/group/app",
+        "https://gitlab.example.com/group/app?x=1",
+        "https://gitlab.example.com/../../etc/passwd",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(InvalidRepositoryError):
+            parse_any_repository(refused, forge_of)
+
+
+def _bitbucket_event(key: str, payload: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
+    body = json.dumps(payload).encode()
+    signature = hmac.new(b"s", body, hashlib.sha256).hexdigest()
+    return body, {"X-Event-Key": key, "X-Hub-Signature": f"sha256={signature}"}
+
+
+def _pull(source: str = "acme/app", head: str = "c1") -> dict[str, Any]:
+    return {
+        "actor": {"nickname": "ada"},
+        "repository": {"full_name": "Acme/App", "is_private": True},
+        "pullrequest": {
+            "id": 4,
+            "title": "T",
+            "source": {
+                "branch": {"name": "feat"},
+                "commit": {"hash": head},
+                "repository": {"full_name": source},
+            },
+        },
+    }
+
+
+def test_bitbucket_events_start_work_once_per_commit_and_never_from_a_fork() -> None:
+    host = BitbucketHost(BitbucketSettings(webhook_secret="s"))
+
+    def event(**kwargs: str) -> Any:
+        return host.trigger_event(*_bitbucket_event("pullrequest:updated", _pull(**kwargs)))
+
+    assert event().trusted and event().repository_url == "https://bitbucket.org/acme/app"
+    assert event().delivery_id == event().delivery_id != event(head="c2").delivery_id
+    assert not event(source="mallory/app").trusted
+    body, headers = _bitbucket_event("pullrequest:updated", _pull())
+    with pytest.raises(ValueError, match="Invalid"):
+        host.trigger_event(body + b" ", headers)
+    with pytest.raises(ValueError, match="not configured"):
+        BitbucketHost(BitbucketSettings()).trigger_event(body, headers)
+
+
+def test_an_api_token_goes_with_its_e_mail() -> None:
+    from git_engine.bitbucket_api import authorization
+
+    basic = base64.b64encode(b"ada@x.io:ATATT").decode()
+    assert authorization("ada@x.io:ATATT") == {"Authorization": f"Basic {basic}"}
+    assert authorization("repo-token") == {"Authorization": "Bearer repo-token"}
