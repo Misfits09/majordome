@@ -45,3 +45,8 @@
 @keyframes mj-bar{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
 
 @media (prefers-reduced-motion:reduce){.mj *,.mj-orbit,.mj-dot,.mj-puff,.mj-bar{animation:none!important}}
+.mj-exhaust{display:none}
+.mj--exhaust .mj-exhaust{display:inline}
+.mj-exhaust circle{transform-box:fill-box;transform-origin:50% 50%;animation:mj-exhaust .95s ease-out infinite backwards}
+@keyframes mj-exhaust{0%{transform:translate(0,0) scale(1);opacity:.95}100%{transform:translate(var(--s),var(--d)) scale(.3);opacity:0}}
+@media (prefers-reduced-motion:reduce){.mj--exhaust .mj-exhaust{display:none}}

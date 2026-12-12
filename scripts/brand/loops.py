@@ -30,6 +30,7 @@ TARGETS = {  # css class -> rest value (a transform, or a dict of properties)
     "mj-spark": {"transform": "scale(0.3)", "opacity": "0"},
     "mj-f-normal": {"opacity": "1"},
     "mj-f-flip": {"opacity": "0"},
+    "mj-exhaust": {"opacity": "1"},
 }
 
 
@@ -54,6 +55,18 @@ def grin(start, end):
             (end, {"opacity": "1"}),
             (end + 2, {"opacity": "0"}),
         ],
+    }
+
+
+def airborne(start, end):
+    """The sparks stay under the nozzle's resting place, so they go out while he is off it."""
+    return {
+        "mj-exhaust": [
+            (start, {"opacity": "1"}),
+            (start + 3, {"opacity": "0"}),
+            (end - 3, {"opacity": "0"}),
+            (end, {"opacity": "1"}),
+        ]
     }
 
 
@@ -152,6 +165,7 @@ ACTS = {
                 (96, {"transform": "scale(1.5)", "opacity": "0"}),
             ],
             **grin(22, 76),
+            **airborne(20, 80),
         },
     ),
     "boost": (
@@ -188,6 +202,7 @@ ACTS = {
                 (93, {"transform": "scaleX(1)", "opacity": "0.2"}),
             ],
             **grin(22, 82),
+            **airborne(12, 92),
         },
     ),
     "hat": (

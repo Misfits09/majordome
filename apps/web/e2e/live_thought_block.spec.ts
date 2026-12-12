@@ -87,6 +87,68 @@ test("a thought still being written looks different from a finished one", async 
   await expect(page.getByTestId("activity-step").filter({ hasText: "Thinking…" })).toHaveCount(0);
 });
 
+test("Rocky keeps one size from pose to pose, and does not flash between two quick steps", async ({ page }) => {
+  // Without motion a pose is a still picture, so what is measured is the drawing's frame.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { socket, sessionId } = await openSession(page);
+  const send = (event_type: string, payload: object) => socket.send(JSON.stringify({ event_type, session_id: sessionId, payload }));
+  const rocky = page.getByTestId("processing-indicator").getByTestId("majordome-loader");
+  const body = () =>
+    rocky.evaluate((loader) => {
+      const [box, frame] = [loader.querySelector(".mj-body")!.getBoundingClientRect(), loader.getBoundingClientRect()];
+      // Not the width: an arm held out, with or without the tray, belongs to the pose.
+      return [box.x - frame.x, box.y - frame.y, box.height].map((value) => Math.round(value));
+    });
+
+  await pushUntil(socket, { event_type: "status_changed", session_id: sessionId, payload: { status: "running" } }, () => rocky.isVisible());
+  await expect(rocky).toHaveAttribute("data-pose", "loading");
+  const resting = await body();
+
+  await rocky.evaluate((loader) => {
+    const poses: string[] = [];
+    (window as unknown as { poses: string[] }).poses = poses;
+    new MutationObserver(() => poses.push(loader.getAttribute("data-pose")!)).observe(loader, { attributeFilter: ["data-pose"] });
+  });
+  for (const id of ["a", "b", "c"]) {
+    send("tool_started", { id, name: "bash_exec", arguments: { command: "make test" } });
+    await page.waitForTimeout(400);
+    send("tool_completed", { id, name: "bash_exec", result: "ok", status: "success" });
+    await page.waitForTimeout(200);
+  }
+  expect(await page.evaluate(() => (window as unknown as { poses: string[] }).poses)).toEqual(["working"]);
+  expect(await body()).toEqual(resting);
+  // Nothing more to do for a while: back to the loading show.
+  await expect(rocky).toHaveAttribute("data-pose", "loading");
+});
+
+test("the sparks fall from Rocky's nozzle, and go out while he is in the air", async ({ page }) => {
+  const { socket, sessionId } = await openSession(page);
+  const rocky = page.getByTestId("processing-indicator").getByTestId("majordome-loader");
+  await pushUntil(socket, { event_type: "status_changed", session_id: sessionId, payload: { status: "running" } }, () => rocky.isVisible());
+  await expect(rocky).toHaveAttribute("data-pose", "loading");
+  const at = (ms: number) =>
+    rocky.evaluate((loader, time) => {
+      for (const animation of loader.getAnimations({ subtree: true })) {
+        animation.pause();
+        animation.currentTime = time;
+      }
+      const [flame, spark] = [".mj-flame", ".mj-exhaust circle"].map((part) => loader.querySelector(part)!.getBoundingClientRect());
+      return {
+        aside: Math.abs(spark.x + spark.width / 2 - flame.x - flame.width / 2),
+        below: spark.y + spark.height / 2 - flame.y,
+        lit: Number(getComputedStyle(loader.querySelector(".mj-exhaust")!).opacity),
+      };
+    }, ms);
+
+  const resting = await at(0);
+  expect(resting.lit).toBe(1);
+  expect(resting.aside).toBeLessThan(1);
+  expect(resting.below).toBeGreaterThan(0);
+  expect(resting.below).toBeLessThan(4);
+  // The top of the backflip.
+  expect((await at(4700)).lit).toBe(0);
+});
+
 test("command output in the agent terminal starts every line at the left edge", async ({ page }) => {
   const { socket, sessionId } = await openSession(page);
   await page.getByTitle(/Expand Right Panel|Show Panel/i).click();
