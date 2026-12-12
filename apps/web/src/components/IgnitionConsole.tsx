@@ -415,7 +415,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   );
 
   return (
-    <div className="relative shrink-0 border-t border-border bg-surface/90 backdrop-blur-md p-3.5 select-none transition-colors">
+    <div data-composer className="relative shrink-0 border-t border-border bg-surface/90 backdrop-blur-md p-3.5 select-none transition-colors">
       <div
         data-testid="composer"
         className={`bg-surface-card border rounded-2xl shadow-xl transition-all p-3 ${

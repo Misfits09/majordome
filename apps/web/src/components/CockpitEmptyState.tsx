@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookMarked, Bug, FileSearch, FlaskConical, GitPullRequest } from "lucide-react";
+import { BookMarked, Bug, FileSearch, FlaskConical, GitPullRequest, Sparkles } from "lucide-react";
 import { useMissionStore } from "../lib/store";
 import { MajordomeRobot } from "./brand/MajordomeRobot";
 import { Kbd } from "./ui/Kbd";
@@ -11,6 +11,13 @@ interface TemplateSummary {
   id: string;
   name: string;
 }
+
+/** For someone with no conversation yet: it needs no repository of theirs and no credential. */
+const FIRST_TRY = {
+  icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
+  title: "Try it on a public repository",
+  prompt: "Clone pallets/click, run its tests, and explain how the project is organized.",
+};
 
 const STARTERS: { icon: React.ReactNode; title: string; prompt: string }[] = [
   {
@@ -39,6 +46,8 @@ const STARTERS: { icon: React.ReactNode; title: string; prompt: string }[] = [
 export const CockpitEmptyState: React.FC = () => {
   const router = useRouter();
   const seedComposer = useMissionStore((state) => state.seedComposer);
+  const firstTime = useMissionStore((state) => state.sessions.length === 0);
+  const starters = firstTime ? [FIRST_TRY, ...STARTERS.slice(0, 3)] : STARTERS;
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
 
   useEffect(() => {
@@ -74,7 +83,7 @@ export const CockpitEmptyState: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        {STARTERS.map((starter) => (
+        {starters.map((starter) => (
           <button
             key={starter.title}
             type="button"
