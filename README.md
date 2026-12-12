@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="doc/assets/banner.svg" alt="Majordome: your engineering butler. Software-engineering agents for your team, each with its own sandbox, on your infrastructure." width="100%">
+  <img src="doc/assets/banner.svg" alt="Majordome: your engineering butler. Open-source coding agents for your whole team, each in its own sandbox, on your infrastructure." width="100%">
 </p>
 
 <p align="center">
@@ -8,7 +8,7 @@
   <a href="https://artifacthub.io/packages/helm/majordome/majordome"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fartifacthub.io%2Fbadge%2Frepository%2Fmajordome&style=flat-square" alt="Artifact Hub"></a>
 </p>
 
-<h3 align="center">Software-engineering agents for your team, each with its own sandbox, on your infrastructure.</h3>
+<h3 align="center">Open-source coding agents for your whole team, each in its own sandbox, on your infrastructure.</h3>
 
 <p align="center">
   <a href="https://majordome.mintlify.site/"><img src="https://img.shields.io/badge/Read_the_docs-c2410c?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Read the docs"></a>
@@ -21,9 +21,24 @@
   <img src="doc/assets/demo.gif" alt="A request typed in the cockpit, the agent working in its sandbox, the result and its diff" width="860">
 </p>
 
-> Majordome is your engineering butler: an agent that does software work in its own sandbox, and that your team talks to from the browser, Slack or GitHub.
+Hand over a task from the **browser**, from **Slack** or from a **GitHub event**. An agent does the work in its own **sandbox** on **your** servers, asks when a decision is yours, and comes back with a diff or a pull request with **signed commits**. Run it on Majordome's own agent loop, or on the official **Claude Code** or **Codex** program.
 
-Ask for work the way you would ask a colleague with a terminal: *fix this failing test and open a pull request*. Majordome gives the conversation its own **sandbox**, a disposable machine with your toolchains, where an agent reads the code, runs the tests, edits files and publishes **signed commits** while you watch, steer and approve. From the **browser** or **Slack**, on **your** Docker host or Kubernetes cluster, with **your** models.
+There is one edition, under GPL-3.0. Single sign-on, roles, spend limits and the audit trail are in it.
+
+## Do you need another AI coding tool?
+
+If you are one developer, happy with an agent in your terminal, probably not: keep it. Majordome is for when agents stop being personal.
+
+| When this happens | What Majordome gives you |
+| :--- | :--- |
+| Everyone runs agents on their own laptop, with their own credentials, and nobody sees what they did | One place for agents, sessions you can share, keys, spend limits and an audit trail |
+| You want agents to work unattended, but not as you, on your machine | A disposable sandbox per conversation, which never holds your GitHub credentials |
+| Your code may not be handed to a vendor's cloud | Everything runs on your Docker host or Kubernetes cluster; with a self-hosted model, prompts stay there too |
+| Work starts in a Slack thread, an issue or an alert, not in an editor | Bots that work in your threads, and **missions** that start on a schedule, a GitHub, GitLab, Jira or Linear event, or a webhook |
+| The team wants Claude Code or Codex, and someone has to build the platform around it | Both run as an agent's engine, with the same sandboxes, approvals, Slack threads and pull requests |
+| The open-source tool you found keeps team features for its paid tier | No paid tier |
+
+Still deciding? [Why it exists](doc/why-majordome.md), and [how it compares](doc/compare.md) with OpenHands, Open-Inspect, Open SWE, Centaur, Coder, Claude Code, Codex and others, including where they are the better choice.
 
 ## Get started
 
@@ -52,47 +67,61 @@ This stack uses throwaway secrets, for trying Majordome on your own machine. Ste
 
 ## What you can ask it
 
-Anything you would hand to a capable engineer who has a terminal and a morning:
-
 > *Fix this failing test and open a pull request.*<br>
 > *Review this PR for bugs and missing tests, and reply on the threads you are sure about.*<br>
 > *Upgrade the framework in these three services and tell me what broke.*<br>
-> *Every Monday, check the repos for dependency advisories and summarise.*
+> *Every Monday, check the repos for dependency advisories and post a summary in #platform.*
 
-## Why teams pick it
+## How it works
 
-### 🚀 Every conversation gets its own sandbox
+### A sandbox for every conversation
 
-A disposable machine built from an image you control, with your toolchains and your repositories prepared. The agent clones, tests, edits, starts the app and checks it in a browser. It never holds your GitHub token: commits leave through a signing step on the platform.
+A disposable machine built from an image you control, with your toolchains and your repositories prepared. The agent clones, tests, edits, starts the app and checks it in a browser. On Kubernetes each sandbox is a pod with its own volume: it starts on demand, sleeps when idle, and its storage is released after a delay you set.
+
+The sandbox never holds your GitHub token. Code comes in through a read-only gateway, and commits leave through a signing step on the platform.
 
 <p align="center"><img src="doc/assets/showcase/architecture.png" alt="Browser and Slack talk to the control plane, which runs one sandbox per conversation; code comes in through a read-only gateway and leaves as signed commits" width="820"></p>
 
-### 🧭 It asks instead of guessing
+### It asks instead of guessing
 
-When a choice is yours, the agent shows a card with its options and a recommendation, and waits. In the browser, in Slack, or on your phone.
+When a choice is yours, the agent shows a card with its options and a recommendation, and waits, for hours if need be. Answer in the browser, in Slack, or on your phone.
 
 <p align="center"><img src="doc/assets/showcase/question.png" alt="A question card: the build is blocked, three options, one recommended" width="820"></p>
 
-### 💬 It works in your Slack threads
+### It works in your Slack threads
 
-Mention a bot in a thread and it answers there. Everyone in the thread sees the work, and the same conversation opens in the browser with each person's name on their messages.
+Mention a bot in a thread and it answers there, with its questions and approvals as buttons. Everyone in the thread sees the work, and the same conversation opens in the browser with each person's name on their messages. [Slack](doc/use/slack.md)
 
 <p align="center"><img src="doc/assets/showcase/slack-thread.png" alt="A Slack thread opened in the cockpit: two people ask, the agent finds the bug and opens a pull request" width="820"></p>
 
-### 🛠️ Agents shaped to your team
+### It stays with its pull request
 
-Start from the built-in engineer, reviewer, architect or security auditor, or make your own: instructions, model, tools, skills, knowledge, sandbox and limits. Bind an agent to its own provider key.
+The session that opened a pull request follows it. When it is idle, a failed check, a review or a teammate's comment wakes the agent, which reads the job log or the thread, pushes a fix and replies. Automatic wake-ups are capped, so a flapping CI cannot keep it busy. [Following a pull request](doc/administer/github.md#sessions-that-follow-a-pull-request)
+
+### It starts work on its own
+
+A **mission** runs an agent on a schedule, on an event or on a signed webhook, and delivers the result as a pull request, a review, a comment, a Slack message or a JSON payload. Presets cover pull request review, CI fixes, labelled issues, dependency audits, digests and alert triage. [Missions](doc/use/automation.md)
+
+### Agents shaped to your team
+
+Start from the built-in engineer, backend developer, reviewer, architect or security auditor, or make your own: instructions, model, tools, skills, knowledge, sandbox and limits. Choose what runs it: Majordome's loop, [Claude Code or Codex](doc/use/external-harnesses.md). Keep skills in a Git repository and Majordome [follows it](doc/use/skill-sources.md); an edit made in the cockpit goes back as a pull request.
 
 <p align="center"><img src="doc/assets/showcase/agent-editor.png" alt="The agent editor: identity, model and credentials, tools, sandbox, access and limits" width="820"></p>
 
-### 🔒 Yours to run
+## One edition, all of it open
 
-Your servers, your models (a self-hosted one works, even air-gapped), your rules: single sign-on, roles, spend limits and an audit trail, all in the one GPL-3.0 edition.
+Self-hosted tools often keep sign-in, roles or audit logs for a commercial version. Majordome has no commercial version: no paid tier, no license key, no feature that is switched off until you call someone. What is in this repository is what there is, and it is meant to stay that way.
 
-<p align="center">
-  <a href="doc/why-majordome.md"><b>Why it exists</b></a> ·
-  <a href="doc/compare.md"><b>How it compares</b></a> with Claude Code, Codex, OpenCode, Cursor, Copilot's agent, Devin and OpenHands
-</p>
+The license backs this up. Majordome is GPL-3.0, so a modified version that is distributed must stay open. Contributions come in under the same license, with no agreement that would let anyone, the maintainers included, move contributors' code into a closed edition.
+
+You pay for your servers and your model provider. Nothing goes to us.
+
+## Know before you start
+
+- **It is young.** Majordome is at 0.x: releases are frequent and things still change. Read the [changelog](CHANGELOG.md) before you upgrade.
+- **You operate it.** It needs PostgreSQL, a container host and someone to look after them. There is no hosted version.
+- **Docker Compose suits one trusted team.** It needs the host's Docker socket, which amounts to root on that machine. Use Kubernetes for many users or anything exposed to the internet.
+- **GitHub and Slack are the deepest integrations.** On GitLab, agents clone, push, open merge requests and hear about pipelines and comments, but the review, CI log and issue tools are GitHub only. From Microsoft Teams and Mattermost people can ask, answer and approve, but not publish. Bitbucket, Azure DevOps and Discord are not supported.
 
 ## Install your way
 
@@ -111,8 +140,8 @@ Every setting, environment variable and Helm value is in the [configuration refe
 
 - **Customized.** An image with your languages and CLIs, encrypted secrets and variables, and every repository prepared right after it is cloned (`.majordome/setup.sh`, a dev container, or setups you define). [Build your agents' sandbox](doc/administer/custom-sandboxes.md).
 - **Powerful.** CPU, memory and disk per sandbox type, which each agent picks; node pools and placement profiles; gVisor or Kata for a stronger boundary; a real shell, live previews of the apps it starts, and a browser to check them.
-- **Ephemeral.** It starts with the first command that needs it, sleeps when idle, and releases its volume when the work is long over.
-- **Autoscalable.** On Kubernetes a sandbox is a pod with its own volume; autoscalers never evict one that is mid-command.
+- **Ephemeral.** It starts with the first command that needs it, sleeps when idle, and releases its volume after a delay you set. Sessions, traces, attachments, memories and audit events each have their own [retention](doc/administer/organization.md#security--data).
+- **Autoscalable.** On Kubernetes a sandbox is a pod with its own volume, so capacity follows your cluster autoscaler, which is told never to evict one that is mid-command. The control plane scales too.
 - **Contained.** No GitHub credentials, non-root, and only the network you allow.
 
 </details>
@@ -123,12 +152,14 @@ Every setting, environment variable and Helm value is in the [configuration refe
 - **Code**: read, search, edit and patch files; builds, tests, lint and type checks; a package manager.
 - **Shell and processes**: a real shell, background servers with their logs, a live **Preview** of a running app, an interactive terminal.
 - **Git**: branches, commits with co-author trailers (amend included), diffs, checkpoints and rewind, several repositories in one workspace.
-- **GitHub and GitLab**: pull requests, review threads and replies, CI runs and failed-job logs, issues, releases, code search, and a watch that wakes the agent when CI finishes or a review lands.
+- **GitHub**: pull requests, review threads and replies, CI runs and failed-job logs, issues, releases, code search, and a watch that wakes the agent when CI finishes or a review lands.
+- **GitLab** (gitlab.com or your own): clone, push, open merge requests, and a watch on their pipelines and comments.
 - **Slack**: read threads, channels and user groups, find people, post and react under your policy, from any session.
 - **The web**: fetch and search; a browser that opens the page the agent built and reports console errors and failed requests.
 - **Working like an engineer**: a task checklist, durable waits for CI or a review, long-term memory, knowledge-base search, plan mode, questions as cards.
 - **Delegation**: parallel subagents, each in its own git worktree.
-- **Extensions**: skills, knowledge bases, **MCP servers** (remote, or command-line servers on a locked-down runner), your own agents.
+- **Your own agents**: Claude Code, Cursor or any MCP client can [use the same sandboxes](doc/use/sandbox-mcp.md).
+- **Extensions**: skills (written in the cockpit, uploaded, or followed from a Git repository), knowledge bases, **MCP servers** (remote, or command-line servers on a locked-down runner), your own agents.
 
 </details>
 
@@ -139,7 +170,7 @@ Every setting, environment variable and Helm value is in the [configuration refe
 - **Supervision**: from read-only *Plan* to *Ask* (approve every edit and command) to *Auto*, with checkpoints to rewind. Approvals wait as long as you need.
 - **Models and spend**: several keys per provider, members can bring theirs, an agent can be bound to its own; routing by task, fallbacks, and spend limits per organization, person, agent or Slack workspace.
 - **Long work**: a turn can run for hours, waits for CI and reviews without burning tokens, and resumes after a restart.
-- **Chat platforms**: several Slack bots, each mapped to an agent with its own slash command, working in the open or privately; Microsoft Teams and Mattermost too. [Slack](doc/use/slack.md) · [Connect Slack](doc/administer/slack.md).
+- **Chat platforms**: several Slack bots, each mapped to an agent with its own slash command, working in the open or privately. Microsoft Teams and Mattermost [take requests too](doc/use/teams-and-mattermost.md), without publishing. [Slack](doc/use/slack.md) · [Connect Slack](doc/administer/slack.md).
 - **GitHub**: an organization GitHub App for the platform's own work, each member's linked account to act as them, and commits signed by GitHub (Verified) or by the member's own key, which never enters the sandbox. [GitHub](doc/administer/github.md).
 
 </details>
@@ -158,7 +189,7 @@ Organised by what you are doing, on **[the documentation site](https://majordome
 
 ## Contributing and security
 
-Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md); the working rules are in [AGENTS.md](AGENTS.md). Report security issues privately to `contact@nathp.fr`, not in a public issue.
+Contributions are welcome, and so are reports of what did not work for you: [open an issue](https://github.com/Misfits09/majordome/issues). To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md); the working rules are in [AGENTS.md](AGENTS.md). Report security issues privately to `contact@nathp.fr`, not in a public issue.
 
 ## License
 

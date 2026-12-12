@@ -1,6 +1,6 @@
 apiVersion: v2
 name: majordome
-description: Production-grade Helm chart for Majordome - Autonomous AI pair-programming platform with isolated Kubernetes sandboxes, WebSocket flight telemetry, and BYOK LLM gateway
+description: Open-source coding agents for your whole team, each in its own sandbox pod. Browser, Slack and GitHub, with Claude Code or Codex if you like, on your own cluster.
 type: application
 version: 0.15.1
 appVersion: "0.15.1"
@@ -10,10 +10,13 @@ sources:
 icon: https://raw.githubusercontent.com/Misfits09/majordome/master/apps/web/public/favicon.svg
 keywords:
   - ai
-  - pair-programming
-  - coding-assistant
-  - react-agent
-  - kubernetes-sandboxes
+  - coding-agents
+  - background-agents
+  - claude-code
+  - codex
+  - slack
+  - sandbox
+  - self-hosted
   - developer-tools
 maintainers:
   - name: Majordome Team

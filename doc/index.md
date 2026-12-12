@@ -1,11 +1,13 @@
 ---
 title: Majordome
-description: "Agents that engineer for your team, in the browser and in Slack, each in its own ready-made sandbox, on your infrastructure."
+description: "Open-source coding agents for your whole team, each in its own sandbox, on your infrastructure."
 ---
 
 # Majordome
 
-Majordome is a platform of **software-engineering agents** your team talks to in the browser or in Slack. Every conversation gets its own **sandbox**, a disposable machine that already has the tools the work needs, where the agent reads code, runs commands and tests, edits files, starts the apps it builds and publishes signed commits and pull requests, while you watch, steer and approve. You run it on your own Docker host or Kubernetes cluster, with your own models.
+Majordome runs **coding agents for your whole team**, on your own Docker host or Kubernetes cluster. Hand over a task from the browser, from Slack or from a GitHub event. An agent does the work in its own **sandbox**, a disposable machine with your tools installed, asks when a decision is yours, and comes back with a diff or a pull request with signed commits.
+
+It is open source, in one edition: sign-in, roles, spend limits and the audit trail are included.
 
 ![Majordome working on a request](assets/demo.gif)
 
@@ -46,7 +48,7 @@ Majordome is a platform of **software-engineering agents** your team talks to in
   </Card>
 </CardGroup>
 
-Not sure it fits? Read [why it exists](/why-majordome) and [how it compares](/compare) with Claude Code, Codex, Cursor, Devin and others.
+Not sure you need it? Read [why it exists](/why-majordome), and [how it compares](/compare) with other open-source platforms, Claude Code, Codex and others.
 
 ## Key ideas in one minute
 
@@ -54,13 +56,16 @@ Not sure it fits? Read [why it exists](/why-majordome) and [how it compares](/co
 | :--- | :--- |
 | **Session** | One conversation with an agent, in the browser or a Slack thread. It keeps its history, its files and its sandbox, and you can share it. [Your first session](/use/index) |
 | **Sandbox** | The disposable machine a session works in, built from an image your organization controls. It sleeps when idle and never holds your GitHub credentials. [Sandboxes](/administer/sandboxes) |
-| **Agent** | Instructions, a model, tools, skills and limits. Use the built-in ones or shape your own. [Agents and extensions](/use/extend) |
+| **Agent** | Instructions, a model, tools, skills and limits, run by Majordome's own loop, Claude Code or Codex. Use the built-in ones or shape your own. [Agents and extensions](/use/extend) |
+| **Mission** | An agent run that starts on its own: on a schedule, an event or a webhook. [Missions](/use/automation) |
 | **Permission mode** | How closely you supervise: read-only *Plan*, *Ask* before every edit and command, or *Auto*. [Supervision](/use/sessions#supervision) |
 | **Questions and approvals** | When the agent needs you, it shows a card with options instead of guessing, in the browser or in Slack. |
 
 ## What you get
 
-* **A team of agents, shaped to your work.** Ship with built-in agents (a general engineer, a backend specialist, a security auditor), edit them, or define your own: each has its own instructions, model, tools, skills, knowledge, step budget and sandbox. Agents can delegate to parallel subagents.
+* **A team of agents, shaped to your work.** Ship with built-in agents (a general engineer, a backend developer, a reviewer, an architect, a security auditor), edit them, or define your own: each has its own instructions, model, tools, skills, knowledge, step budget and sandbox. Agents can delegate to parallel subagents.
+* **Claude Code or Codex, if you prefer.** An agent can run on the official program instead of Majordome's own loop, with the same sandboxes, approvals and Slack threads. [Claude Code and Codex agents](/use/external-harnesses).
+* **Work that starts on its own.** Missions run an agent on a schedule, an event or a webhook, and deliver a pull request, a review or a message. [Missions](/use/automation).
 * **A sandbox that is ready when the agent arrives.** Each conversation starts in its own isolated environment, built from an image you control, with your toolchains installed, your variables set and your repositories prepared. It sleeps when idle, scales with your cluster, and is released when the work is done. [Build your agents' sandbox](/administer/custom-sandboxes).
 * **You stay in control.** Choose how closely an agent is supervised, from read-only planning to approving every edit and command. Questions and approvals appear as cards you can answer in the browser or in Slack.
 * **See the work.** Changes as diffs, the workspace as files, running servers in a Preview tab, background processes with their logs, an interactive shell, and a trace of every turn.

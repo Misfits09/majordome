@@ -188,6 +188,8 @@ A session can follow a pull request (or a branch) and hear about it without poll
 * An event reaches a session only if that session follows the pull request or branch, belongs to the organization that mapped the App installation, and is not archived. An archived or deleted session stops following.
 * The event appears as a line in the session. If the session is idle and the event comes from a repository insider (owner, member, collaborator, or CI), it also starts a turn; otherwise it is kept and shown to the agent at its next turn. Text written by anyone else is passed to the agent as information, never as instructions.
 * Each watch wakes the agent at most five times, so a flapping CI cannot keep it busy forever; following ends by itself when the pull request is merged or closed.
+* Activity that arrives while the agent is working, or after its fifth wake-up, does not start a turn of its own: the agent sees it at its next turn. If a review came in meanwhile, send the session a message to have it picked up.
+* A reviewer that is not a member or collaborator of the repository, which includes many review bots, does not wake the agent.
 * Needs the webhook events above (Pull request, Pull request review, Pull request review comment, Issue comment, Check suite).
 
 ## How an agent gets the code
