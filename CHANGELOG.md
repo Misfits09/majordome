@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deploy`: the published quickstart did not work: without a second file it did not mention, the database had no application role and the API kept everything in memory; the web image ignored `BACKEND_URL`, so signing in failed; and the web container never reported healthy.
 - `api`: a conversation opened at the moment its turn ended stayed on "Working" until the page was reloaded.
 - `web`: Rocky keeps one size beside a running conversation and no longer flashes to another pose between two steps, and his sparks stay under his thruster; a button's label no longer wraps out of it.
-- `doc`: the Kubernetes guide's command could not install the chart, which needs secrets it did not mention. Every page has one title, and `pnpm run docs:dev` works again.
+- `doc`, `helm`: the Kubernetes guide and the chart's page on Artifact Hub gave a command that could not install the chart, which needs secrets they did not mention; both now install the published OCI package with a values file that works. Every page has one title, and `pnpm run docs:dev` works again.
 - `web`: an event from GitLab or Bitbucket is no longer announced as GitHub's; the composer's shortcuts panel is not cut off in a narrow window.
 
 ### Security
