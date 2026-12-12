@@ -42,6 +42,7 @@ def service_url_allowed(url: str) -> bool:
 class TeamsPlatform:
     name = "teams"
     max_message_chars = MAX_MESSAGE_CHARS
+    threads_in_direct = False
 
     def __init__(
         self, app_id: str, app_password: str, client: httpx.AsyncClient | None = None
@@ -136,6 +137,10 @@ class TeamsPlatform:
                 "No activity of this conversation was received; nothing to reply to"
             )
         return url
+
+    def admits_guest(self, message: IncomingChatMessage) -> bool:
+        # Only people of the Azure tenants the bot was installed in reach the bot.
+        return True
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         url = f"{self._service(conversation_id)}/v3/conversations/{conversation_id}/activities/{thread_id}"

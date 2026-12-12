@@ -1,5 +1,5 @@
-"""Chat platforms besides Slack (Microsoft Teams, Mattermost) through one bridge."""
+"""Chat platforms besides Slack (Microsoft Teams, Mattermost, Discord) through one bridge."""
 
-from chat_bridges.bridge import BridgeCallbacks, ChatBridge
+from chat_bridges.bridge import BridgeCallbacks, ChatBridge, PendingGate, guest_overlay
 
-__all__ = ["BridgeCallbacks", "ChatBridge"]
+__all__ = ["BridgeCallbacks", "ChatBridge", "PendingGate", "guest_overlay"]

@@ -14,6 +14,7 @@ const ROUTES_TO_WARM = [
   "/settings/github",
   "/settings/mcp",
   "/settings/slack",
+  "/settings/chat",
   "/settings/user/preferences",
   "/settings/user/keys",
   "/settings/org/models",

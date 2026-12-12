@@ -29,6 +29,7 @@ MAX_MESSAGE_CHARS = 15_000
 class MattermostPlatform:
     name = "mattermost"
     max_message_chars = MAX_MESSAGE_CHARS
+    threads_in_direct = True
 
     def __init__(self, url: str, token: str, client: httpx.AsyncClient | None = None) -> None:
         self.url = url.rstrip("/")
@@ -46,6 +47,10 @@ class MattermostPlatform:
     async def identify(self) -> None:
         me = (await self._client.get("/users/me")).raise_for_status().json()
         self.bot_user_id, self.bot_username = str(me["id"]), str(me.get("username") or "")
+
+    def admits_guest(self, message: IncomingChatMessage) -> bool:
+        # Only people of the organization's own server reach the bot.
+        return True
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         body = {"channel_id": conversation_id, "message": text, "root_id": thread_id}

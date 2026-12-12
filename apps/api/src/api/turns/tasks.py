@@ -5,6 +5,7 @@ import logging
 
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
+from chat_bridges import guest_overlay
 from fastapi import (
     FastAPI,
 )
@@ -23,12 +24,14 @@ from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
     TurnOverlay,
 )
+from specifications.interfaces.chat import CHAT_PLATFORMS
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import (
     SandboxDriverProtocol,
 )
 from specifications.interfaces.session import (
+    SessionRecord,
     SessionStoreProtocol,
 )
 
@@ -151,6 +154,16 @@ def _spawn_background_turn(
     return task
 
 
+def owner_overlay(record: SessionRecord) -> TurnOverlay | None:
+    """The limits a turn nobody asked for keeps from its session's owner.
+
+    A chat platform's guest may not publish when they ask; a pull request event waking their
+    session must not do it for them.
+    """
+    platform, separator, _ = record.tenant_user_id.partition(":")
+    return guest_overlay() if separator and platform in CHAT_PLATFORMS else None
+
+
 async def start_turn_on_session(
     app: FastAPI,
     org_id: str,
@@ -166,7 +179,8 @@ async def start_turn_on_session(
     state = app.state
     token = current_tenant_org_id.set(org_id)
     try:
-        if await state.session_store.get_session(session_id) is None:
+        record = await state.session_store.get_session(session_id)
+        if record is None:
             return False
         _spawn_background_turn(
             session_id=session_id,
@@ -185,6 +199,7 @@ async def start_turn_on_session(
             synthetic_prompt=synthetic_prompt,
             message_id=message_id,
             author_user_id=author_user_id,
+            overlay=owner_overlay(record),
         )
     finally:
         current_tenant_org_id.reset(token)

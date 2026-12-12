@@ -8,6 +8,9 @@ const port = (name: string, fallback: number): number => Number(process.env[name
 
 export const WEB_PORT = port("E2E_WEB_PORT", 3000);
 export const API_PORT = port("E2E_API_PORT", 8000);
+/** GitLab, Bitbucket, Mattermost and Discord as the suite fakes them (`fake_services.py`). */
+export const SERVICES_PORT = port("E2E_SERVICES_PORT", 8200);
 
 export const WEB_URL = process.env.PLAYWRIGHT_TEST_BASE_URL || `http://localhost:${WEB_PORT}`;
 export const API_URL = `http://localhost:${API_PORT}`;
+export const SERVICES_URL = `http://127.0.0.1:${SERVICES_PORT}`;

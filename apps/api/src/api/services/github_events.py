@@ -9,9 +9,11 @@ from typing import Any
 from fastapi import FastAPI
 
 from api.db.session import current_tenant_org_id
+from api.services.credentials import get_user_credential
 from api.services.github_watches import (
     AUTO_FIX_KEY,
     MAX_WAKES_PER_WATCH,
+    MISSED_KEY,
     GithubWatch,
     GithubWatchStore,
     next_step_hint,
@@ -21,6 +23,7 @@ from api.turns.tasks import start_turn_on_session
 from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git import RepoEvent
+from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +70,14 @@ async def _deliver(
         return False
     locks = getattr(state, "session_write_locks", None)
     idle = locks is None or not locks.is_locked(watch.session_id)
-    may_wake = (
+    wakes = (
         watch.wake
         and event.trusted
-        and idle
         and watch.wakes_used < MAX_WAKES_PER_WATCH
         and not _about_an_older_commit(record.metadata, event)
     )
+    may_wake = wakes and idle
+    missed = wakes and not idle and not await _may_be_its_own(state, record, event)
     pr_number = (
         watch.pr_number if watch.pr_number is not None else next(iter(event.pr_numbers), None)
     )
@@ -107,7 +111,8 @@ async def _deliver(
             payload=dict(entry, woke=woke),
         )
     )
-    await store.record_delivery(watch, dict(entry), woke=woke, finished=event.ends_watch)
+    kept: dict[str, Any] = {**entry, MISSED_KEY: True} if missed else dict(entry)
+    await store.record_delivery(watch, kept, woke=woke, finished=event.ends_watch)
     await _notify_listeners(app, watch.org_id, watch.session_id, dict(entry, woke=woke))
     return True
 
@@ -121,6 +126,26 @@ async def _notify_listeners(
             await listener(org_id, session_id, payload)
         except Exception as err:
             logger.warning("A GitHub event listener failed for %s: %s", session_id, err)
+
+
+async def _may_be_its_own(state: Any, record: SessionRecord, event: RepoEvent) -> bool:
+    """A comment or review made, during the turn, by the account the agent acts with there.
+
+    The forge cannot tell the agent's own reply from one its member typed meanwhile, and waking
+    on the former would have it answer itself until its wakes run out. Such a comment is still
+    shown at the next turn.
+    """
+    if event.kind.startswith("check"):
+        return False
+    credential = await get_user_credential(
+        getattr(state, "db_manager", None),
+        record.tenant_user_id,
+        event.forge,
+        org_id=record.tenant_org_id,
+    )
+    known = credential.metadata if credential is not None else {}
+    own = str(known.get("login") or known.get("username") or "")
+    return bool(own) and own.lower() == event.actor.lower()
 
 
 def _about_an_older_commit(metadata: dict[str, Any] | None, event: RepoEvent) -> bool:

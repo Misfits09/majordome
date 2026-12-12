@@ -46,6 +46,8 @@ QUESTION_MARKER = "[stub:question]"
 BASH_MARKER = "[stub:bash]"
 # A file write: what the cockpit's list of changes shows.
 WRITE_MARKER = "[stub:write]"
+# Any tool with the JSON arguments a test gives: ``[stub:call git_push {"branch": "x"}]``.
+CALL_MARKER = re.compile(r"\[stub:call ([a-z_]+) (\{.*?\})\](?=\s|$)", re.DOTALL)
 STUB_WRITTEN_PATH = "notes/written_by_agent.md"
 
 # marker -> (tool, JSON arguments, what the stub says it is doing)
@@ -149,7 +151,10 @@ class DeterministicStubGateway(LLMGatewayProtocol):
         fingerprint = _fingerprint(prompt)
         summary = " ".join(prompt.split())[:120]
 
-        for marker, (name, arguments, intent) in _MARKER_CALLS.items():
+        scripted = dict(_MARKER_CALLS)
+        if asked := CALL_MARKER.search(prompt):
+            scripted[asked.group(0)] = (asked.group(1), asked.group(2), "calling a tool")
+        for marker, (name, arguments, intent) in scripted.items():
             if marker in prompt:
                 call: dict[str, object] = {
                     "index": 0,

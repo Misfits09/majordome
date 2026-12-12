@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { API_PORT, WEB_PORT, WEB_URL } from "./e2e/support/env";
+import { API_PORT, SERVICES_PORT, SERVICES_URL, WEB_PORT, WEB_URL } from "./e2e/support/env";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -32,6 +32,13 @@ export default defineConfig({
     ? undefined
     : [
         {
+          command: `uv run python apps/web/e2e/support/fake_services.py ${SERVICES_PORT}`,
+          url: `${SERVICES_URL}/health`,
+          reuseExistingServer: false,
+          timeout: 60000,
+          cwd: "../..",
+        },
+        {
           command: `PYTHONPATH=apps/api/src uv run uvicorn api.main:app --port ${API_PORT}`,
           url: `http://127.0.0.1:${API_PORT}/v1/models`,
           // Always start our own server locally: a stale dev server would run with
@@ -57,6 +64,15 @@ export default defineConfig({
             // The MCP runner started below: command (stdio) servers are exercised for real.
             MCP_RUNNER_URL: "http://127.0.0.1:8100",
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
+            // The forges and chat platforms, faked by the server above.
+            GITLAB_URL: SERVICES_URL,
+            GITLAB_WEBHOOK_SECRET: "e2e-gitlab-secret",
+            BITBUCKET_API_URL: `${SERVICES_URL}/2.0`,
+            BITBUCKET_WEBHOOK_SECRET: "e2e-bitbucket-secret",
+            MATTERMOST_URL: `${SERVICES_URL}/mattermost`,
+            MATTERMOST_BOT_TOKEN: "e2e-chat-token",
+            DISCORD_API_URL: `${SERVICES_URL}/discord`,
+            DISCORD_BOT_TOKEN: "e2e-chat-token",
           },
         },
         {
