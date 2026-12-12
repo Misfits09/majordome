@@ -45,7 +45,7 @@ from api.services.settings import load_org_config
 from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptStore
 from api.services.turn_limits import deployment_max_turns
 from api.services.usage import UsageLedger
-from api.services.waits import InMemoryWaitStore, PostgresWaitStore
+from api.services.waits import get_wait_store
 from specifications.interfaces.compaction import CompactionStoreProtocol
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -127,7 +127,7 @@ async def assemble_core(app: FastAPI) -> CoreServices:
     app.state.transcript_store = transcript_store
     app.state.compaction_store = compaction_store
     app.state.goal_store = PostgresGoalStore(db_manager) if db_manager else InMemoryGoalStore()
-    app.state.wait_store = PostgresWaitStore(db_manager) if db_manager else InMemoryWaitStore()
+    app.state.wait_store = get_wait_store(db_manager)
     if db_manager:
         app.state.db_manager = db_manager
 

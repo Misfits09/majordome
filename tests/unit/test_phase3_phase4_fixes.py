@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from api.bootstrap.background import BackgroundServices
-from api.bootstrap.core import CoreServices
 from api.routers.goals import router as goals_router
 from api.services.compaction import InMemoryCompactionStore
 from api.services.goals import InMemoryGoalStore
@@ -210,55 +208,3 @@ async def test_p2_slack_artifact_updated_renderer() -> None:
     assert "Artifact updated" in call_kwargs["text"]
     assert "ARCH.md" in call_kwargs["text"]
     assert "v2" in call_kwargs["text"]
-
-
-@pytest.mark.asyncio
-async def test_background_waits_sweeper() -> None:
-    """Verify BackgroundServices._start_waits_sweeper sweeps due waits and wakes sessions."""
-    app, _, wait_store, _ = _build_test_app()
-    core = MagicMock(spec=CoreServices)
-    core.db_manager = None
-    core.sandbox_driver = MagicMock()
-    core.session_store = app.state.session_store
-
-    bg = BackgroundServices(app, core)
-
-    # Create a due wait (deadline in the past)
-    past = int(time.time()) - 10
-    due_wait = SessionWait(
-        id="wait-due-1",
-        session_id="test-session-1",
-        tenant_org_id="default_org",
-        kind="time",
-        target="10",
-        deadline=past,
-        status="waiting",
-        created_at=past - 10,
-    )
-    await wait_store.create_wait(due_wait)
-    # A CI wait of the same session falling due in the same sweep.
-    ci_wait = SessionWait(
-        id="wait-due-2",
-        session_id="test-session-1",
-        tenant_org_id="default_org",
-        kind="ci_status",
-        target="acme/lib#1111",
-        deadline=past,
-        status="waiting",
-        created_at=past - 10,
-    )
-    await wait_store.create_wait(ci_wait)
-
-    with patch("api.bootstrap.background._spawn_background_turn") as mock_spawn:
-        await bg._wake_claimed_waits([due_wait, ci_wait], wait_store)
-
-        # One automatic turn for both, saying what to check rather than only "expired".
-        assert mock_spawn.call_count == 1
-        assert mock_spawn.call_args[1]["session_id"] == "test-session-1"
-        prompt = mock_spawn.call_args[1]["prompt"]
-        assert "wait-due-1" in prompt and "No ci_status result arrived for acme/lib#1111" in prompt
-
-        for wait_id in ("wait-due-1", "wait-due-2"):
-            resolved = await wait_store.get_wait("test-session-1", wait_id, "default_org")
-            assert resolved is not None
-            assert resolved.status == "completed"

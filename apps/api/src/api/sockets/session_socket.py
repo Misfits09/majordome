@@ -44,7 +44,7 @@ from api.services.turn_trace import session_running_turn
 from api.turns.context import TurnSelection
 from api.turns.gates import _forget_pending_decisions, take_stored_question
 from api.turns.running import running_turn_snapshot
-from api.turns.tasks import _spawn_background_turn
+from api.turns.tasks import start_turn
 from specifications.interfaces.agent import APPROVAL_RULE_SCOPES
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -340,22 +340,13 @@ class SessionSocket:
     async def _forget_decisions(self) -> None:
         await _forget_pending_decisions(self._db, self._session_id, self._session.tenant_org_id)
 
-    def _start_turn(self, prompt: str, **extra: Any) -> None:
-        state = self._ws.app.state
-        _spawn_background_turn(
-            session_id=self._session_id,
-            prompt=prompt,
-            orchestrator=self._orchestrator,
-            event_bus=self._event_bus,
-            driver=self._driver,
-            registry=self._registry,
-            store=self._store,
-            git_engine=getattr(state, "git_engine", None),
-            db_mgr=self._db,
+    def _start_turn(self, prompt: str, **choices: Any) -> None:
+        start_turn(
+            self._ws.app.state,
+            self._session_id,
+            prompt,
             author_user_id=self._user_id,
-            concurrency_gate=getattr(state, "global_concurrency_gate", None),
-            session_locks=getattr(state, "session_write_locks", None),
-            **extra,
+            **choices,
         )
 
     async def _publish_decision(self, data: dict[str, Any]) -> None:
@@ -389,7 +380,6 @@ class SessionSocket:
             # The submitter's identity and optimistic message id, so a collaborator's
             # instruction is attributed to them and deduped against their local entry.
             message_id=data.get("message_id"),
-            attachment_service=getattr(self._ws.app.state, "attachment_service", None),
             attachment_ids=data.get("attachment_ids") or [],
             reasoning_effort=data.get("reasoning_effort"),
         )

@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from dataclasses import fields, replace
+from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
@@ -18,7 +20,7 @@ from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.queued_messages import QueuedMessageStore
 from api.services.turn_resume import RESUME_NOTICE
-from api.turns.context import TurnSelection
+from api.turns.context import TurnRequest, TurnSelection
 from api.turns.runner import execute_turn_background
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
@@ -154,6 +156,66 @@ def _spawn_background_turn(
     return task
 
 
+def start_turn(state: Any, session_id: str, prompt: str, **choices: Any) -> asyncio.Task[None]:
+    """Start a turn with the services the application holds (``app.state``): the one place that
+    knows their names, so no caller can miss the session's lock or the concurrency gate."""
+    return _spawn_background_turn(
+        session_id=session_id,
+        prompt=prompt,
+        orchestrator=state.orchestrator,
+        event_bus=state.event_bus,
+        driver=getattr(state, "sandbox_driver", None),
+        registry=getattr(state, "tool_registry", None),
+        store=state.session_store,
+        git_engine=getattr(state, "git_engine", None),
+        db_mgr=getattr(state, "db_manager", None),
+        attachment_service=getattr(state, "attachment_service", None),
+        concurrency_gate=getattr(state, "global_concurrency_gate", None),
+        session_locks=getattr(state, "session_write_locks", None),
+        **choices,
+    )
+
+
+def spawn_follow_up(req: TurnRequest, prompt: str, **changes: Any) -> asyncio.Task[None]:
+    """Start a turn that carries on from ``req``: same services, same requester, same limits.
+
+    What belonged to that turn alone stays with it: its message, its files, its choices."""
+    following = replace(
+        req,
+        **{
+            "prompt": prompt,
+            "model": None,
+            "message_id": None,
+            "attachment_ids": None,
+            "resume_attempt": 0,
+            "selection": None,
+            "synthetic_prompt": True,
+            "overlay": replace(req.overlay, attachments=()) if req.overlay else None,
+            **changes,
+        },
+    )
+    return _spawn_background_turn(**{f.name: getattr(following, f.name) for f in fields(following)})
+
+
+def overlay_for_author(req: TurnRequest, author_user_id: str | None) -> TurnOverlay | None:
+    """The limits of a message kept during ``req`` and run after it. Another person's message
+    never publishes as the one who asked ``req``."""
+    overlay = req.overlay
+    if overlay is None:
+        return None
+    overlay = replace(overlay, attachments=())
+    if author_user_id == req.author_user_id or not overlay.publish_as_user_id:
+        return overlay
+    guest = guest_overlay()
+    return replace(
+        overlay,
+        publish_as_user_id=None,
+        gated_tools=frozenset(),
+        denied_tools=frozenset(overlay.denied_tools or ()) | frozenset(guest.denied_tools or ()),
+        forge_writes=False,
+    )
+
+
 def owner_overlay(record: SessionRecord) -> TurnOverlay | None:
     """The limits a turn nobody asked for keeps from its session's owner.
 
@@ -182,19 +244,10 @@ async def start_turn_on_session(
         record = await state.session_store.get_session(session_id)
         if record is None:
             return False
-        _spawn_background_turn(
-            session_id=session_id,
-            prompt=prompt,
-            orchestrator=state.orchestrator,
-            event_bus=state.event_bus,
-            driver=getattr(state, "sandbox_driver", None),
-            registry=getattr(state, "tool_registry", None),
-            store=state.session_store,
-            git_engine=getattr(state, "git_engine", None),
-            db_mgr=getattr(state, "db_manager", None),
-            attachment_service=getattr(state, "attachment_service", None),
-            concurrency_gate=getattr(state, "global_concurrency_gate", None),
-            session_locks=getattr(state, "session_write_locks", None),
+        start_turn(
+            state,
+            session_id,
+            prompt,
             resume_attempt=resume_attempt,
             synthetic_prompt=synthetic_prompt,
             message_id=message_id,

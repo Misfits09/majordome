@@ -813,16 +813,6 @@ class TurnRunner:
         resets_at = err.resets_at if isinstance(err, HarnessUnavailableError) else None
         resets = {"resets_at": resets_at} if resets_at else {}
         await self._publish(EventType.ERROR, {"error": str(err), "error_kind": kind, **resets})
-        await self._publish(
-            EventType.STATUS_CHANGED,
-            {
-                "status": "error",
-                "message": f"The turn failed: {err!s}",
-                "final": True,
-                "error_kind": kind,
-                **resets,
-            },
-        )
         try:
             failure = ChatMessage(role="assistant", content=f"{FAILED_ANSWER_PREFIX} {err!s}")
             noted = {"kind": kind, "error": str(err), "at": failure.created_at, **resets}
@@ -836,7 +826,18 @@ class TurnRunner:
             if self._org_id is not None:
                 await req.store.mutate_session(req.session_id, self._org_id, record_failure)
         except Exception:
-            pass
+            logger.exception("Could not store why the turn of %s failed", req.session_id)
+        # Last, like a finished turn's: a client that reads the session on it finds the failure.
+        await self._publish(
+            EventType.STATUS_CHANGED,
+            {
+                "status": "error",
+                "message": f"The turn failed: {err!s}",
+                "final": True,
+                "error_kind": kind,
+                **resets,
+            },
+        )
 
     async def _report_outcome(
         self, ctx: TurnContext | None, event: str, details: dict[str, Any]
@@ -939,22 +940,15 @@ class TurnRunner:
             return
         if not missed:
             return
-        from api.turns.tasks import _spawn_background_turn, owner_overlay
+        from api.turns.tasks import owner_overlay, spawn_follow_up
 
         record = await req.store.get_session(req.session_id)
-        _spawn_background_turn(
-            session_id=req.session_id,
-            prompt=MISSED_EVENTS_PROMPT,
-            orchestrator=req.orchestrator,
-            event_bus=req.event_bus,
-            driver=req.driver,
-            registry=req.registry,
-            store=req.store,
-            git_engine=req.git_engine,
-            db_mgr=req.db_mgr,
-            attachment_service=req.attachment_service,
-            concurrency_gate=req.concurrency_gate,
-            session_locks=req.session_locks,
+        # Nobody asked for this one: it is the owner's, under the owner's limits.
+        spawn_follow_up(
+            req,
+            MISSED_EVENTS_PROMPT,
+            synthetic_prompt=False,
+            author_user_id=None,
             overlay=owner_overlay(record) if record is not None else None,
         )
 
@@ -974,25 +968,17 @@ class TurnRunner:
         except Exception:
             logger.exception("Could not read the messages queued on %s", req.session_id)
             return False
-        from api.turns.tasks import _spawn_background_turn
+        from api.turns.tasks import overlay_for_author, spawn_follow_up
 
         for group in claimed:
             message = group.message
-            _spawn_background_turn(
-                session_id=req.session_id,
-                prompt=message.content,
-                orchestrator=req.orchestrator,
-                event_bus=req.event_bus,
-                driver=req.driver,
-                registry=req.registry,
-                store=req.store,
-                git_engine=req.git_engine,
-                db_mgr=req.db_mgr,
+            spawn_follow_up(
+                req,
+                message.content,
+                synthetic_prompt=False,
                 message_id=message.id,
                 author_user_id=message.author_user_id,
-                concurrency_gate=req.concurrency_gate,
-                session_locks=req.session_locks,
-                overlay=req.overlay,
+                overlay=overlay_for_author(req, message.author_user_id),
             )
         return bool(claimed)
 

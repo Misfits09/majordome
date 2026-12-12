@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from api.services.settings import save_org_config
+from api.turns.context import TurnRequest
 from api.turns.continuation import check_and_schedule_continuation, get_goal_store
 from api.turns.shared import _turn_service
 
@@ -46,18 +47,7 @@ def _unfinished_ctx(org: str, session_id: str) -> Any:
             is_continuation=False,
             trace=SimpleNamespace(prompt_tokens=10, completion_tokens=5, cost_usd=0.01),
         ),
-        req=SimpleNamespace(
-            db_mgr=None,
-            event_bus=bus,
-            orchestrator=None,
-            driver=None,
-            registry=None,
-            store=None,
-            git_engine=None,
-            concurrency_gate=None,
-            session_locks=None,
-            overlay=None,
-        ),
+        req=TurnRequest(session_id, "Go on", None, bus, None, None, None),  # type: ignore[arg-type]
         session=SessionRecord(
             session_id=session_id,
             tenant_org_id=org,

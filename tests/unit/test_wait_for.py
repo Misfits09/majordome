@@ -22,8 +22,18 @@ def _ctx(pushed: dict[str, str] | None = None) -> Any:
         return record
 
     return SimpleNamespace(
-        session_id="s", req=SimpleNamespace(store=SimpleNamespace(get_session=get_session))
+        session_id="s",
+        session=SimpleNamespace(tenant_org_id="org"),
+        req=SimpleNamespace(
+            store=SimpleNamespace(get_session=get_session), git_engine=None, db_mgr=None
+        ),
     )
+
+
+def _on_github() -> Any:
+    from api.turns.waits import _Target
+
+    return _Target("ci_status", "acme/api#7", 1800, repo="acme/api", number=7)
 
 
 @pytest.mark.asyncio
@@ -76,7 +86,7 @@ async def test_orchestrator_terminates_turn_on_wait_for() -> None:
 async def test_check_github_ci_poll_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from api.services.git_credentials import GitCredentialBundle
-    from api.turns.callbacks import _check_github_ci_poll
+    from api.turns.waits import _check_github_ci_poll
 
     ctx = _ctx()
     bundle = GitCredentialBundle(
@@ -92,10 +102,10 @@ async def test_check_github_ci_poll_scenarios(monkeypatch: pytest.MonkeyPatch) -
 
     access = GithubAccess("ghp_test", "https://api.github.com", "user")
 
-    async def fake_access_fn(repo: str) -> GithubAccess:
+    async def fake_access_fn(*_args: Any) -> GithubAccess:
         return access
 
-    monkeypatch.setattr("api.turns.callbacks._github_read_access", lambda _c, _b: fake_access_fn)
+    monkeypatch.setattr("api.turns.waits.github_read_access", fake_access_fn)
 
     # 1. Any check failed -> should wake immediately
     async def mock_gh_request_fail(
@@ -181,30 +191,30 @@ async def test_waiting_on_settled_or_absent_ci_answers_at_once_instead_of_parkin
     CI never runs (no checks at all, or a branch behind its base)."""
     from unittest.mock import MagicMock
 
-    from api.turns import callbacks
-    from api.turns.callbacks import _ci_already_settled
+    from api.turns import waits
+    from api.turns.waits import _ci_already_settled
 
     from specifications.interfaces.agent import GithubAccess
 
-    async def access(repo: str) -> GithubAccess:
+    async def access(*_args: Any) -> GithubAccess:
         return GithubAccess("ghp_test", "https://api.github.com", "user")
 
-    monkeypatch.setattr("api.turns.callbacks._github_read_access", lambda _c, _b: access)
-    monkeypatch.setattr(callbacks, "NO_CHECKS_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr("api.turns.waits.github_read_access", access)
+    monkeypatch.setattr(waits, "NO_CHECKS_GRACE_SECONDS", 0.0)
     bundle = MagicMock()
 
     failed = [{"name": "build", "status": "completed", "conclusion": "failure"}]
     monkeypatch.setattr("agent_core.tools.github_client.request", _github(failed))
-    answer = await _ci_already_settled(_ctx(), bundle, "acme/api", 7)
+    answer = await _ci_already_settled(_ctx(), bundle, _on_github())
     assert answer is not None and "CI failed" in answer and "No wait was registered" in answer
 
     monkeypatch.setattr("agent_core.tools.github_client.request", _github([], "behind"))
-    answer = await _ci_already_settled(_ctx(), bundle, "acme/api", 7)
+    answer = await _ci_already_settled(_ctx(), bundle, _on_github())
     assert answer is not None and "No CI check" in answer and "behind its base" in answer
 
     running = [{"name": "build", "status": "in_progress", "conclusion": None}]
     monkeypatch.setattr("agent_core.tools.github_client.request", _github(running))
-    assert await _ci_already_settled(_ctx(), bundle, "acme/api", 7) is None
+    assert await _ci_already_settled(_ctx(), bundle, _on_github()) is None
 
 
 @pytest.mark.asyncio
@@ -215,16 +225,16 @@ async def test_right_after_a_push_the_previous_heads_result_is_never_reported(
     commit, whose CI had failed, and the agent was told "CI failed" about a commit it had fixed."""
     from unittest.mock import MagicMock
 
-    from api.turns import callbacks
-    from api.turns.callbacks import _check_github_ci_poll, _ci_already_settled
+    from api.turns import waits
+    from api.turns.waits import _check_github_ci_poll, _ci_already_settled
 
     from specifications.interfaces.agent import GithubAccess
 
-    async def access(repo: str) -> GithubAccess:
+    async def access(*_args: Any) -> GithubAccess:
         return GithubAccess("ghp_test", "https://api.github.com", "user")
 
-    monkeypatch.setattr("api.turns.callbacks._github_read_access", lambda _c, _b: access)
-    monkeypatch.setattr(callbacks, "NO_CHECKS_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr("api.turns.waits.github_read_access", access)
+    monkeypatch.setattr(waits, "NO_CHECKS_GRACE_SECONDS", 0.0)
     failed_old = [{"name": "build", "status": "completed", "conclusion": "failure"}]
     monkeypatch.setattr(
         "agent_core.tools.github_client.request", _github(failed_old, head="fc301bbc6aa")
@@ -233,7 +243,7 @@ async def test_right_after_a_push_the_previous_heads_result_is_never_reported(
 
     status, summary, settled = await _check_github_ci_poll(pushed, MagicMock(), "acme/api", 7)
     assert (status, settled) == ("stale", False) and "not 2955ddfd" in summary
-    assert await _ci_already_settled(pushed, MagicMock(), "acme/api", 7) is None, "wait instead"
+    assert await _ci_already_settled(pushed, MagicMock(), _on_github()) is None, "wait instead"
 
     named = await _check_github_ci_poll(_ctx(), MagicMock(), "acme/api", 7, "2955ddfd3ef")
     assert named[0] == "stale", "an explicit sha is honoured the same way"
@@ -244,12 +254,12 @@ async def test_a_wait_that_settles_at_once_lets_the_turn_go_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The settled answer used to end the turn anyway: the session sat idle until a person typed."""
-    from api.turns import callbacks
+    from api.turns import waits
 
     async def settled(*_args: Any) -> str:
         return "CI failed on acme/api#7 (build). No wait was registered: act on this result now."
 
-    monkeypatch.setattr(callbacks, "_ci_already_settled", settled)
+    monkeypatch.setattr(waits, "_ci_already_settled", settled)
 
     outcome = await run_turn(
         "org_wait_settled",
@@ -263,3 +273,73 @@ async def test_a_wait_that_settles_at_once_lets_the_turn_go_on(
     assert "Reading the failed job now." in outcome.text_of_events(), "the next step ran"
     history = outcome.session.conversation_history
     assert not any("Waiting for" in (m.content or "") for m in history)
+
+
+@pytest.mark.parametrize(
+    ("identifier", "forge", "repo", "number"),
+    [
+        ("https://github.com/Acme/Api/pull/42", "github", "acme/api", 42),
+        ("acme/api#42", "github", "acme/api", 42),
+        ("https://gitlab.com/group/sub/app/-/merge_requests/12", "gitlab", "group/sub/app", 12),
+        ("group/sub/app!12", "gitlab", "group/sub/app", 12),
+        ("https://bitbucket.org/team/app/pull-requests/3", "bitbucket", "team/app", 3),
+        # The short form of the session's own repository is on that repository's forge.
+        ("group/own#5", "gitlab", "group/own", 5),
+        ("#5", "gitlab", "group/own", 5),
+    ],
+)
+def test_a_wait_names_a_pull_request_on_any_forge(
+    identifier: str, forge: str, repo: str, number: int
+) -> None:
+    from types import SimpleNamespace
+
+    from api.turns.waits import _target_of
+    from git_engine.engine import GitEngine
+
+    session = SimpleNamespace(
+        metadata={"git_repo": "group/own"}, git_repo="https://gitlab.com/group/own.git"
+    )
+    ctx: Any = SimpleNamespace(session=session, req=SimpleNamespace(git_engine=GitEngine()))
+
+    target = _target_of(ctx, "ci_status", identifier, None, None)
+
+    assert (target.forge, target.repo, target.number) == (forge, repo, number)
+    assert target.identifier == f"{repo}#{number}", "what a webhook's event is matched with"
+
+
+@pytest.mark.parametrize(
+    ("states", "settled", "says"),
+    [
+        (("success", "failure"), True, "CI failed on group/app#12 (job1)"),
+        (("success", "pending"), False, ""),
+        (("success", "success"), True, "All 2 CI job(s) passed"),
+    ],
+)
+async def test_ci_on_gitlab_that_already_ended_is_a_result_not_a_wait(
+    states: tuple[str, ...], settled: bool, says: str
+) -> None:
+    from types import SimpleNamespace
+
+    from api.services.git_credentials import GitCredentialBundle
+    from api.turns.waits import _ci_already_settled, _Target
+
+    from specifications.interfaces.git_host import ChangeDetails, CiJob
+
+    class _GitLab:
+        async def change(self, _repo: str, number: int, _token: str) -> ChangeDetails:
+            return ChangeDetails(number, "Fix", "open", "fix", "main", head_sha="abc1234567")
+
+        async def jobs(self, _repo: str, _sha: str, _token: str) -> list[CiJob]:
+            return [CiJob(str(i), f"job{i}", state) for i, state in enumerate(states)]
+
+    ctx = _ctx()
+    ctx.req.git_engine = SimpleNamespace(forges={"gitlab": _GitLab()})
+    bundle = GitCredentialBundle(
+        token="", mode="member", author_name="", author_email="", forge_tokens={"gitlab": "glpat"}
+    )
+    target = _Target("ci_status", "group/app#12", 60, forge="gitlab", repo="group/app", number=12)
+
+    answer = await _ci_already_settled(ctx, bundle, target)
+
+    assert (answer is not None) is settled
+    assert says in (answer or "")
