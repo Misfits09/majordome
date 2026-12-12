@@ -260,6 +260,11 @@ class SessionSocket:
         catch_up_from = min(seq_before_read, in_flight_cursor)
         catch_up, continuous = bus.replay_since(session_id, catch_up_from)
         session_dict = asdict(self._session)
+        if _ended_before(history, seq_before_read):
+            # The turn marks its record idle just after its closing event: a record read in
+            # between says it still runs, and no event is left to tell this client otherwise.
+            session_dict["is_processing"] = False
+            running_turn = None
         full_history = session_dict.get("conversation_history") or []
         total_tools = sum(
             len(m.get("tool_calls") or []) for m in full_history if isinstance(m, dict)
@@ -563,6 +568,19 @@ def _in_flight_turn_cursor(history: list[SessionEvent], latest: int) -> int:
             # between still needs the whole turn.
             start = None
     return latest if start is None else start
+
+
+def _ended_before(history: list[SessionEvent], seq: int) -> bool:
+    """Whether the latest turn published its closing event by ``seq``, and none began since."""
+    for event in reversed(history):
+        if event.event_type is not EventType.STATUS_CHANGED:
+            continue
+        status = event.payload.get("status")
+        if status == "running":
+            return False
+        if status in _TURN_OVER_STATUSES and event.payload.get("final"):
+            return event.seq <= seq
+    return False
 
 
 def _event_frame(event: SessionEvent) -> dict[str, Any]:
