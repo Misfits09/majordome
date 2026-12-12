@@ -4,12 +4,13 @@ Every source ends in ``start_run``: a schedule, an event a trigger took, the mis
 webhook, or a person's *Run now*. A run about an item (a pull request, an issue) reuses that
 item's session for this mission, so a follow-up continues the same conversation and a review
 of new commits reviews only them; any other run gets a fresh session. The turn runs in the
-background; when it ends, ``complete_run`` hands its result to the deliveries
-(``mission_delivery``).
+background; once the session has nothing left to do (``mission_settling``), ``complete_run``
+hands its result to the deliveries (``mission_delivery``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -28,7 +29,7 @@ from api.db.store import ensure_tenant_identity
 from api.services.github_watches import AUTO_FIX_KEY
 from api.services.memberships import ensure_membership
 from api.services.mission_delayed import event_json
-from api.services.mission_delivery import complete_run_soon, mission_store
+from api.services.mission_delivery import mission_store
 from api.services.mission_records import (
     GITHUB_WRITE_KEY,
     MISSION_ID_KEY,
@@ -39,6 +40,7 @@ from api.services.mission_records import (
     SCHEMA_KEY,
     RunStore,
 )
+from api.services.mission_settling import run_turn_ended
 from api.services.missions import MissionStore, service_member_id
 from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
@@ -62,6 +64,8 @@ REVIEWER_AGENT_ID = "persona-reviewer"
 # The event text an agent reads is the event's own (an issue body, a comment): bounded.
 MAX_EVENT_BODY_CHARS = 8000
 SYNC_TIMEOUT_SECONDS = 120
+# Session ids name sandboxes, whose names are bounded.
+MAX_SESSION_ID_CHARS = 64
 
 
 @dataclass(frozen=True)
@@ -168,9 +172,14 @@ def session_id_for(mission: Mission, event: TriggerEvent) -> str:
     slug = re.sub(r"[^a-z0-9_]+", "_", scoped.lower()).strip("_")
     if mission.id.startswith(("default_", "trg_")):
         prefix = "review" if mission.mode == "review" else _LEGACY_PREFIXES.get(event.source, "trg")
-        return f"{prefix}_{slug}"[:64]
-    short = mission.id.removeprefix("mission_")[:8]
-    return f"m{short}_{slug}"[:64]
+    else:
+        prefix = f"m{mission.id.removeprefix('mission_')[:8]}"
+    session_id = f"{prefix}_{slug}"
+    if len(session_id) <= MAX_SESSION_ID_CHARS:
+        return session_id
+    # Cut, a long path loses its number: two merge requests would share one session.
+    digest = hashlib.sha256(session_id.encode()).hexdigest()[:12]
+    return f"{session_id[: MAX_SESSION_ID_CHARS - 13]}_{digest}"
 
 
 def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: str) -> str:
@@ -427,8 +436,10 @@ async def start_run(
     return RunOutcome("resumed" if existing else "created", session_id, mission.id, run_id)
 
 
-def _item(event: TriggerEvent, owner: str) -> dict[str, Any]:
+def _item(event: TriggerEvent, owner: str, reviewed_sha: str) -> dict[str, Any]:
     return {
+        # The commit the session's review had reached, given back when this run fails.
+        "reviewed_before": reviewed_sha,
         # The whole event and who the run ran as: a run that could not start is tried again
         # exactly as it was received (``mission_delayed.postpone_run``).
         "event": event_json(event),
@@ -464,7 +475,7 @@ async def _record_and_spawn(
             title=event.title or mission.name,
             started_at=int(time.time()),
         ),
-        _item(event, owner),
+        _item(event, owner, reviewed_sha),
     )
     prompt = prompt_for(
         mission,
@@ -481,4 +492,4 @@ async def _record_and_spawn(
         model=f"tier:{mission.model_tier}" if mission.model_tier else None,
         author_user_id=owner,
     )
-    task.add_done_callback(lambda _done: complete_run_soon(app, mission.org_id, run_id))
+    task.add_done_callback(lambda _done: run_turn_ended(app, mission.org_id, run_id))

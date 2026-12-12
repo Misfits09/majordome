@@ -213,7 +213,7 @@ async def test_a_trusted_event_wakes_an_idle_session_and_is_announced(app: _App)
     await app.create_session()
     await _follow()
 
-    assert await deliver_repo_event(app, ORG, _event()) == ["s1"]  # type: ignore[arg-type]
+    assert (await deliver_repo_event(app, ORG, _event())).sessions == ("s1",)  # type: ignore[arg-type]
 
     ((session_id, prompt),) = app.started
     assert session_id == "s1" and "failure" in prompt and "not from the user" in prompt
@@ -249,7 +249,7 @@ async def test_an_archived_or_deleted_session_stops_following(app: _App) -> None
     await app.create_session(archived=True)
     store = await _follow()
 
-    assert await deliver_repo_event(app, ORG, _event()) == []  # type: ignore[arg-type]
+    assert (await deliver_repo_event(app, ORG, _event())).sessions == ()  # type: ignore[arg-type]
     assert app.started == [] and await store.for_session(ORG, "s1") == []
 
 

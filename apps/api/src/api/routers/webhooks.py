@@ -9,14 +9,15 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request, status
 from git_engine.engine import GitEngine
 
-from api.services.github_events import deliver_repo_event
+from api.services.github_events import Delivered, deliver_repo_event
+from api.services.mission_runs import RunOutcome
 from api.services.source_management import bring_forward
 from api.services.ticket_trackers import TrackerSignatureError, jira_event, linear_event
 from api.services.trigger_intake import receive_trigger_event, webhook_identity
-from specifications.interfaces.automation import TriggerEvent
+from specifications.interfaces.automation import COMMENT_SOURCES, TriggerEvent
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +32,25 @@ def _git_engine(request: Request) -> GitEngine:
 
 async def _deliver_to_followers(
     request: Request, git_engine: GitEngine, raw_body: bytes, headers: dict[str, Any]
-) -> list[str]:
+) -> Delivered:
     """Pass a repository event on to the sessions that follow that pull request or branch."""
     event = git_engine.parse_repo_event(raw_body, headers)
     if event is None:
-        return []
+        return Delivered()
     org_id, _ = await webhook_identity(request.app, event.actor, event.installation_id)
     return await deliver_repo_event(request.app, org_id, event)
+
+
+async def _start_missions(
+    app: FastAPI, event: TriggerEvent | None, delivered: Delivered, org_id: str | None = None
+) -> RunOutcome | None:
+    """The missions that take ``event``. A comment on a pull request whose session takes it up is
+    that session's: a mission would put a second agent on the same branch."""
+    if event is None:
+        return None
+    if event.source in COMMENT_SOURCES and delivered.taken_by:
+        return RunOutcome("ignored", reason="The session that follows this pull request has it")
+    return await receive_trigger_event(app, event, org_id=org_id)
 
 
 async def _bring_sources_forward(
@@ -78,10 +91,10 @@ async def github_webhook_endpoint(
 
     delivered = await _deliver_to_followers(request, git_engine, raw_body, headers)
     sources = await _bring_sources_forward(request, git_engine, raw_body, headers)
-    outcome = await receive_trigger_event(request.app, event) if event is not None else None
+    outcome = await _start_missions(request.app, event, delivered)
     if outcome is None or outcome.status == "ignored":
-        if delivered:
-            return {"status": "delivered", "sessions": delivered}
+        if delivered.sessions:
+            return {"status": "delivered", "sessions": list(delivered.sessions)}
         if sources:
             return {"status": "scheduled", "sources": sources}
         return {
@@ -128,12 +141,14 @@ async def _forge_webhook(request: Request, kind: str) -> dict[str, Any]:
     except ValueError as err:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(err)) from err
     org_id = request.query_params.get("org") or (await webhook_identity(request.app, "", None))[0]
-    delivered = await deliver_repo_event(request.app, org_id, repo_event) if repo_event else []
-    outcome = await receive_trigger_event(request.app, event, org_id=org_id) if event else None
+    delivered = (
+        await deliver_repo_event(request.app, org_id, repo_event) if repo_event else Delivered()
+    )
+    outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is not None and outcome.status not in ("ignored", "duplicate"):
         return {"status": outcome.status, "session_id": outcome.session_id}
-    if delivered:
-        return {"status": "delivered", "sessions": delivered}
+    if delivered.sessions:
+        return {"status": "delivered", "sessions": list(delivered.sessions)}
     return {"status": "ignored", "reason": outcome.reason if outcome else "No actionable event"}
 
 

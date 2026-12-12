@@ -46,6 +46,7 @@ from api.services.mission_delayed import postpone_run
 from api.services.mission_records import (
     MISSION_TOOLSET,
     OUTPUT_KEY,
+    REVIEWED_SHA_KEY,
     RUN_ID_KEY,
     SCHEMA_KEY,
     RunStore,
@@ -197,17 +198,6 @@ def schema_problem(output: Any, schema: dict[str, Any]) -> str | None:
 # -- the end of a run ------------------------------------------------------------------------
 
 
-def complete_run_soon(app: FastAPI, org_id: str, run_id: str) -> None:
-    """Settle a run once its turn ended (called from the turn task's done callback)."""
-    task = asyncio.create_task(_complete_quietly(app, org_id, run_id))
-    _background.add(task)
-    task.add_done_callback(_background.discard)
-
-
-async def _complete_quietly(app: FastAPI, org_id: str, run_id: str) -> None:
-    await complete_run(app, org_id, run_id)
-
-
 def _answer_of(record: SessionRecord | None) -> str:
     answers = [m for m in (record.conversation_history if record else []) if m.role == "assistant"]
     return str(answers[-1].content or "") if answers else ""
@@ -262,6 +252,7 @@ async def _settle_failure(
             when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(retry_at))
             error = f"{error} The run starts again at {when}."
     status = "failed" if retry_at is None else "postponed"
+    await _forget_review(app, run, item)
     runs = RunStore(getattr(app.state, "db_manager", None))
     await runs.finish(run.org_id, run.id, status, [], error=error, error_kind=failure.kind)
     if mission is None:
@@ -271,6 +262,27 @@ async def _settle_failure(
         failed = replace(run, status="failed", error=error, error_kind=failure.kind)
         await alert_owner(app, mission, failed, error, failure.kind)
     return status
+
+
+async def _forget_review(app: FastAPI, run: MissionRun, item: dict[str, Any]) -> None:
+    """A review that failed reviewed nothing: its commit is left to review, from the last one
+    that was. The session marks the commit when the run starts, so two events about one commit
+    start one review."""
+    sha = item.get("head_sha")
+    if not sha:
+        return
+
+    def restore(record: SessionRecord) -> None:
+        known = dict(record.metadata) if isinstance(record.metadata, dict) else {}
+        if known.get(REVIEWED_SHA_KEY) != sha:
+            return
+        if before := item.get("reviewed_before"):
+            known[REVIEWED_SHA_KEY] = before
+        else:
+            known.pop(REVIEWED_SHA_KEY)
+        record.metadata = known
+
+    await app.state.session_store.mutate_session(run.session_id, run.org_id, restore)
 
 
 @dataclass(frozen=True)

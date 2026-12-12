@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from typing import Any, ClassVar
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from api.db.models import MissionRunModel
 from specifications.interfaces.automation import MissionRun
@@ -83,6 +83,10 @@ def _run(row: MissionRunModel) -> MissionRun:
     )
 
 
+# How long a replica may take to settle a run it claimed the end of.
+STALE_END_SECONDS = 300
+
+
 class RunStore:
     """Mission runs in PostgreSQL (tenant-scoped); a process-local dict without a database."""
 
@@ -134,6 +138,48 @@ class RunStore:
                 .limit(limit)
             )
             return [_run(row) for row in rows.scalars()]
+
+    async def unfinished(self, admin_db: Any, older_than: int) -> list[tuple[str, str]]:
+        """(organization, run) of every run still marked running, on the schema-owner connection."""
+        cutoff = int(time.time()) - older_than
+        if self._db is None or admin_db is None:
+            return [
+                (run.org_id, run.id)
+                for run, _ in self._MEMORY.values()
+                if run.status == "running" and run.started_at <= cutoff
+            ]
+        async with admin_db.session() as session:
+            rows = await session.execute(
+                select(MissionRunModel.org_id, MissionRunModel.id).where(
+                    MissionRunModel.status == "running", MissionRunModel.started_at <= cutoff
+                )
+            )
+            return [(str(org), str(run)) for org, run in rows.all()]
+
+    async def claim_end(self, org_id: str, run_id: str) -> bool:
+        """Take the run's completion, so its result is delivered once. A claim whose process
+        stopped before the run was settled lapses."""
+        now = int(time.time())
+        if self._db is None:
+            held = self._MEMORY.get(run_id)
+            if held is None or held[0].status != "running" or held[0].finished_at:
+                return False
+            self._MEMORY[run_id] = (replace(held[0], finished_at=now), held[1])
+            return True
+        async with self._db.session(tenant_org_id=org_id) as session:
+            claimed = await session.execute(
+                update(MissionRunModel)
+                .where(
+                    MissionRunModel.id == run_id,
+                    MissionRunModel.status == "running",
+                    or_(
+                        MissionRunModel.finished_at.is_(None),
+                        MissionRunModel.finished_at < now - STALE_END_SECONDS,
+                    ),
+                )
+                .values(finished_at=now)
+            )
+            return bool(getattr(claimed, "rowcount", 0))
 
     async def finish(
         self,

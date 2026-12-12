@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI
@@ -41,8 +42,17 @@ _WAKE_PREAMBLE = (
 )
 
 
-async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> list[str]:
-    """Hand ``event`` to every live session following it; returns the sessions it reached.
+@dataclass(frozen=True)
+class Delivered:
+    """Where an event went: the sessions it was shown in, and those that work on it (woken now,
+    or once their running turn ends)."""
+
+    sessions: tuple[str, ...] = ()
+    taken_by: tuple[str, ...] = ()
+
+
+async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> Delivered:
+    """Hand ``event`` to every live session following it.
 
     A session that is archived or gone stops following. A trusted event wakes an idle session
     (a limited number of times per watch, so a flapping CI cannot keep an agent busy forever);
@@ -53,22 +63,25 @@ async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> lis
     token = current_tenant_org_id.set(org_id)
     try:
         watches = await store.matching(org_id, event.repo_full_name, event.pr_numbers, event.branch)
-        reached = [
-            watch.session_id for watch in watches if await _deliver(app, store, watch, event)
-        ]
+        reached = {watch.session_id: await _deliver(app, store, watch, event) for watch in watches}
     finally:
         current_tenant_org_id.reset(token)
-    return reached
+    return Delivered(
+        tuple(session for session, taken in reached.items() if taken is not None),
+        tuple(session for session, taken in reached.items() if taken),
+    )
 
 
 async def _deliver(
     app: FastAPI, store: GithubWatchStore, watch: GithubWatch, event: RepoEvent
-) -> bool:
+) -> bool | None:
+    """Show the event in the session; whether the agent takes it up, ``None`` when the session
+    is gone."""
     state = app.state
     record = await state.session_store.get_session(watch.session_id)
     if record is None or record.is_archived:
         await store.record_delivery(watch, {}, woke=True, finished=True)
-        return False
+        return None
     locks = getattr(state, "session_write_locks", None)
     idle = locks is None or not locks.is_locked(watch.session_id)
     wakes = (
@@ -121,7 +134,7 @@ async def _deliver(
     kept: dict[str, Any] = {**entry, MISSED_KEY: True} if missed else dict(entry)
     await store.record_delivery(watch, kept, woke=woke, finished=event.ends_watch)
     await _notify_listeners(app, watch.org_id, watch.session_id, dict(entry, woke=woke))
-    return True
+    return woke or missed
 
 
 async def _end_waits(state: Any, watch: GithubWatch, event: RepoEvent) -> None:
