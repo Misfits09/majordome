@@ -105,7 +105,7 @@ test.describe("Agent Cockpit E2E Verification", () => {
   test("renders login cockpit with enterprise portal and identity form", async ({ page }) => {
     await page.goto("/login");
     await expect(page.getByRole("heading", { name: "majordome." })).toBeVisible();
-    await expect(page.getByPlaceholder("e.g. jdoe")).toBeVisible();
+    await expect(page.getByLabel("Your name")).toBeVisible();
     await expect(page.getByTestId("dev-login").getByRole("button", { name: "Sign in" })).toBeVisible();
   });
 });
