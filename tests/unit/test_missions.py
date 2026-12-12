@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 import pytest
 from api.main import app
-from api.services import mission_delivery
+from api.services import mission_delivery, mission_runs
 from api.services.mission_delivery import accept_output, complete_run, schema_problem
 from api.services.mission_records import OUTPUT_KEY, SCHEMA_KEY, RunStore
 from api.services.missions import (
@@ -916,3 +916,17 @@ async def test_a_run_a_harness_limit_kept_from_starting_is_tried_again_at_the_re
     assert len(await DelayedRunStore(None).of_mission("org1", mission.id)) == 1
     assert len(bot.sent) == 1 and "usage limit" in bot.sent[0]["text"]
     DelayedRunStore._MEMORY.clear()
+
+
+def test_a_gitlab_event_names_its_repository_by_address() -> None:
+    """``group/app`` alone is a GitHub repository to the agent's clone tool."""
+    event = TriggerEvent(
+        source="gitlab_mr",
+        repository="group/app",
+        repository_url="https://gitlab.example.com/group/app",
+        number=4,
+        branch="feat",
+    )
+    mission = Mission(id="m", org_id="o", name="n", instructions="Fix it.", git_repos=("acme/x",))
+    prompt = mission_runs.prompt_for(mission, event, follow_up=False)
+    assert "`https://gitlab.example.com/group/app` (branch `feat`), `acme/x`" in prompt

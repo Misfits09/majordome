@@ -13,6 +13,7 @@ from agent_core.tools.git_tools import parse_pull_request_url
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
 from api.services import github_events
+from api.services.credentials import store_user_credential
 from api.services.github_events import deliver_repo_event
 from api.services.github_watches import (
     MAX_WAKES_PER_WATCH,
@@ -24,6 +25,7 @@ from api.services.github_watches import (
 )
 from api.services.metrics import SessionWriteLocks
 from api.store import InMemorySessionStore
+from api.turns import tasks
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 from sandbox_driver.fake_driver import FakeSandboxDriver
@@ -32,6 +34,7 @@ from specifications.interfaces.agent import TurnCallbacks
 from specifications.interfaces.events import EventType
 from specifications.interfaces.git import RepoEvent
 from specifications.interfaces.session import SessionRecord
+from tests.turn_harness import ScriptedModel, run_turn
 
 ORG = "org-1"
 
@@ -368,3 +371,61 @@ def test_a_publication_is_remembered_per_repository_and_branch() -> None:
     assert pushed_head(record.metadata, "acme/api", "agent/fix") == "2955ddfd"
     assert pushed_head(record.metadata, "acme/api", "missing") == ""
     assert pushed_head(None, "acme/api", "agent/fix") == ""
+
+
+async def _turn_interrupted_by(event: RepoEvent, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The prompts of the turns that start by themselves after one during which ``event`` came."""
+    org = "org_missed"
+    store, locks = InMemorySessionStore(), SessionWriteLocks(8)
+    state = SimpleNamespace(
+        session_store=store, event_bus=AsyncIOEventBus(), session_write_locks=locks
+    )
+    started: list[str] = []
+    monkeypatch.setattr(
+        tasks, "_spawn_background_turn", lambda **kwargs: started.append(kwargs["prompt"])
+    )
+    session_id = f"session_{org}"
+    await GithubWatchStore(None).watch(org, session_id, "acme/api", pr_number=7)
+    await store_user_credential(None, "u1", org, "github", "t", {"login": "ada"})
+
+    class Interrupted(ScriptedModel):
+        async def chat_stream(self, request: Any) -> Any:
+            if not self.requests:
+                await deliver_repo_event(SimpleNamespace(state=state), org, event)  # type: ignore[arg-type]
+            async for chunk in super().chat_stream(request):
+                yield chunk
+
+    async with locks.lock(session_id):
+        await run_turn(org, store=store, model=Interrupted())
+    return started
+
+
+async def test_a_review_that_came_during_a_turn_starts_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It was kept for a "next turn" that nothing started until a person wrote."""
+    review = _event(kind="review.submitted", summary="bob: rename this", actor="bob")
+    assert len(await _turn_interrupted_by(review, monkeypatch)) == 1
+    store = GithubWatchStore(None)
+    (watch,) = await store.for_session("org_missed", "session_org_missed")
+    assert watch.wakes_used == 1 and len(watch.pending_events) == 1
+    assert await store.claim_missed("org_missed", "session_org_missed") == 0, "only once"
+
+
+async def test_the_agents_own_reply_does_not_wake_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It replies as the member who linked GitHub: waking on that would have it answer itself."""
+    own = _event(kind="comment.created", summary="Ada: done", actor="Ada")
+    assert await _turn_interrupted_by(own, monkeypatch) == []
+    failed = _event(actor="ada")  # CI on the commit she pushed is news whoever pushed it
+    assert len(await _turn_interrupted_by(failed, monkeypatch)) == 1
+
+
+def test_a_turn_nobody_asked_for_keeps_a_chat_guests_limits() -> None:
+    def owned_by(user: str) -> Any:
+        return tasks.owner_overlay(
+            SessionRecord(session_id="s", tenant_org_id=ORG, tenant_user_id=user, title="t")
+        )
+
+    guest = owned_by("teams:t:someone")
+    assert guest is not None and "git_push" in guest.denied_tools and not guest.forge_writes
+    assert owned_by("member-ada") is None

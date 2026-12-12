@@ -80,6 +80,7 @@
               "administer/external-harnesses",
               "administer/sso",
               "administer/github",
+              "administer/forges",
               "administer/slack",
               "administer/security",
               "administer/settings-reference"

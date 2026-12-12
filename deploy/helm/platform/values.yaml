@@ -271,11 +271,15 @@ github:
 # Other forges, trackers and chat platforms (each is off until configured). Secrets go into the
 # chart's Secret, or come from `existingSecret` (a Secret holding any of GITLAB_TOKEN,
 # GITLAB_WEBHOOK_SECRET, JIRA_API_TOKEN, JIRA_WEBHOOK_SECRET, LINEAR_API_KEY,
-# LINEAR_WEBHOOK_SECRET, TEAMS_APP_PASSWORD, MATTERMOST_BOT_TOKEN).
+# LINEAR_WEBHOOK_SECRET, TEAMS_APP_PASSWORD, MATTERMOST_BOT_TOKEN,
+# BITBUCKET_TOKEN, BITBUCKET_WEBHOOK_SECRET, DISCORD_BOT_TOKEN).
 integrations:
   existingSecret: ""
-  # The organization Teams and Mattermost work for (empty: MAJORDOME_WEBHOOK_ORG_ID).
+  # The organization Teams, Mattermost and Discord work for (empty: MAJORDOME_WEBHOOK_ORG_ID).
   chatOrgId: ""
+  # The only organization the gitlab.token and bitbucket.token below may be used for (empty: every
+  # one). Set it when the deployment serves several organizations.
+  forgeTokensOrgId: ""
   gitlab:
     url: ""  # empty: https://gitlab.com
     webhookSecret: ""
@@ -294,6 +298,12 @@ integrations:
   mattermost:
     url: ""
     botToken: ""
+  bitbucket:
+    webhookSecret: ""
+    token: ""  # a workspace or repository access token, or "e-mail:API token"
+  discord:
+    botToken: ""
+    guildIds: ""  # servers whose people may ask without linking an account, comma separated
 
 # Dedicated pod for command (stdio) MCP servers - programs such as `npx -y <package>` or a release
 # binary that members' agents use as tools. They run here, not in the API pod (which holds the

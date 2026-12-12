@@ -766,6 +766,30 @@ Undo one changed region of a file; the rest of the file is kept.
 
 ## Chat platforms
 
+### `GET /v1/chat/accounts`
+
+Who the signed-in member is on each chat platform the deployment connected.
+
+**Responses:** `200`
+
+### `DELETE /v1/chat/accounts/{platform}`
+
+Forget who the signed-in member is on ``platform``.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| platform | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/chat/link-codes`
+
+A one-time code (ten minutes) that links whoever sends it to the bot to the caller.
+
+**Responses:** `200`
+
 ### `POST /v1/chat/teams/messages`
 
 A Bot Framework activity: its token is checked, then it is answered in the background

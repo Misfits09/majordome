@@ -44,6 +44,8 @@ An administrator invites you with a link for your e-mail address. Open it, sign 
 
 The page shows which credential the sandbox will actually use (yours, or the app's read-only token), so a failed push is never a mystery.
 
+**GitLab and Bitbucket.** On the same page, add an access token for either: the agent clones, publishes and answers reviews there with it. [GitLab and Bitbucket](/administer/forges#tokens) lists the scopes.
+
 ## My keys
 
 If your role holds `bring_own_keys` you can add **your own provider keys** (Anthropic, OpenRouter, OpenAI, Gemini, DeepSeek, Ollama), each with a label: they are stored encrypted, never shown again, and what they spend is yours (it counts against no spend limit of yours). Your organization decides when they are used (before its own key, only where it has none, or never). You can **share** a key with an organization agent, so an administrator can bind it to that agent; stop sharing it at any time, and the agent's next call on it fails as *credential withdrawn*. Calls an agent makes on a key you shared count against that agent's limits.
@@ -66,6 +68,10 @@ If your role holds `bring_own_keys` you can add **your own provider keys** (Anth
 * **Use.** Send `Authorization: Bearer rcpat_…` with any REST request, or `?token=rcpat_…` when opening the WebSocket. A token acts as you with the role you hold when it is used, and cannot create another token. The [API reference](/api/rest) lists every endpoint.
 * **Revoke.** The trash button stops a token at once. The table shows when each token was created, expires and was last used.
 * **Guest tokens (administrators).** For a client that has no account here, such as a bot. Each guest token acts as its own guest member, which can hold conversations and nothing else. They are listed and revoked in the second section of the same page.
+
+## Chat accounts
+
+**Settings → Chat accounts** links who you are on Microsoft Teams, Mattermost or Discord, when your operator connected one, so the bot works for you there as your account. [Link your account](/use/teams-and-mattermost#link-your-account)
 
 ## Slack
 

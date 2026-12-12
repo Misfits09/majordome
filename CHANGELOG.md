@@ -12,21 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `slack`, `api`, `web`: **Connect Slack and bind missions to channels** [#SVC-22463]. Members connect their own Slack account through Slack's OAuth (**Settings → Slack → Connect Slack**, user scopes read-only plus `search:read`); a session only its owner sees reads and searches Slack as that person (`slack_search`), any other session reads public channels and its mission's bound channels. `/<command> bind <mission id>` in a channel binds it to a mission (by someone who may change it; up to 10 channels, one bot); when one is private, the runs post only to the bound channels (read two private channels, report in a third), and a Slack thread in a private channel posts only there. Administrators add the app's OAuth client on the bot's **Connection** tab and the redirect URL `/v1/slack/connect/callback` (migration `078`).
 - `slack`, `api`: **Slack files.** Transcripts list each message's files; `slack_read_file` saves a file shared in a conversation the session may read into the workspace; `slack_send_message` and a mission's chat delivery attach workspace files (a mission's are stored when delivered, so they are posted after its sandbox stopped). Binary attachments are now copied into a running sandbox (`sandbox_driver.blobs.write_bytes`); before, only text files were.
-- `orchestrator`:
-- `sandboxes`:
-- `api`:
-- `web`:
-- `settings`:
-- `git`:
-- `helm`:
+- `git`, `orchestrator`, `api`, `web`: **Bitbucket Cloud, and GitLab at parity with GitHub's reviews and CI.** Members add a token for either under **Settings → Git identity** (`/v1/user/credentials/gitlab`, `/bitbucket`). The agent clones, publishes and opens pull or merge requests on both, and `forge_change_request`, `forge_ci`, `forge_issues` and `forge_read_file` read discussions and job logs, reply, resolve, review with inline comments, edit, close and merge; they are offered only to a session with a credential for one. Signed Bitbucket webhooks (`POST /v1/webhooks/bitbucket`) feed followed pull requests and three mission triggers, and a mission's review or comment is posted on the forge its event came from.
+- `chat`, `api`, `web`: **Discord, and linked accounts on Microsoft Teams, Mattermost and Discord.** **Settings → Chat accounts** makes a one-time code to send the bot directly; a linked member's one-to-one chat is their own session, and in a channel they publish under their own Git identity after approving each time. `stop` stops your turn, and `new` starts another session in a one-to-one chat (migration `079`).
+- `helm`: `integrations.bitbucket`, `integrations.discord` and `integrations.forgeTokensOrgId`.
 
 ### Changed
-- `doc`: the README, the *Why Majordome* page and the comparison are rewritten around when a team needs Majordome. The comparison covers the open-source platforms closest to it (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and says where Majordome is behind; the GitLab, Microsoft Teams and Mattermost limits, and when a followed pull request does not wake the agent, are stated.
+- `doc`: the README, the *Why Majordome* page and the comparison are rewritten around when a team needs Majordome. The comparison covers the open-source platforms closest to it (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and says where Majordome is behind, and what one installation offers several teams and organizations.
 - `slack`, `api`, `web`: **The bot's `pair` command is replaced by Connect Slack.** Its codes and the `/link-slack` page are gone (migration `078` drops `slack_pairing_codes`), and so are `POST /v1/slack/pair`, `GET /v1/slack/pair/preview`, `GET /v1/slack/pairing-context` and `POST /v1/slack/pairing-requests`. A Slack guest's direct message is now claimed with **Connect Slack** (`GET /v1/slack/session-owner`). Existing links are kept.
 
 ### Fixed
+- `orchestrator`, `api`: `clone_repository` refused GitLab addresses, and a mission started by a GitLab event named its repository `group/app`, which is a GitHub one; events and missions carry the repository's address.
+- `api`: a review, comment or CI result that arrived while the agent was working waited for a person to write; it now starts a turn when the current one ends.
+- `chat`: in a one-to-one Teams chat, the answer to a question or an approval opened a new session instead of reaching the one that asked; with several API replicas, or after a restart, an answer could be lost; two long Teams conversation ids could share a session.
 
 ### Security
+- `chat`: a pull request event that wakes a session started by an unlinked Teams or Mattermost user no longer runs with rights that person does not have.
+- `git`: `FORGE_TOKENS_ORG_ID` restricts the deployment's `GITLAB_TOKEN` and `BITBUCKET_TOKEN` to one organization; without it every organization of a shared deployment can use them, as before.
 - `slack`: What was read in a private channel or private thread is never posted elsewhere by the same run, and a shared session never reads Slack as one person.
 
 ## [0.15.1] - 2026-12-11
