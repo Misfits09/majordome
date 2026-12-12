@@ -44,6 +44,25 @@ def svg(inner, size, cls, label, vb="0 0 64 64"):
 
 # ---------- 4B parts ----------
 FLAME = f'<g class="mj-thrust"><g class="mj-flame">{flame(32, 53, 5.5, 63.8)}</g></g>'
+# Sparks falling from the nozzle: distance, sideways drift, delay and radius, in drawing units.
+# Only a loader shows them. They are drawn beside the body, not in it: parts turn around their own
+# bounding box, which falling sparks would stretch.
+EXHAUST = (
+    '<g class="mj-exhaust">'
+    + "".join(
+        f'<circle cx="32" cy="54.5" r="{radius}" fill="{fill}" '
+        f'style="--d:{fall}px;--s:{drift}px;animation-delay:{delay}s"/>'
+        for fall, drift, delay, radius, fill in (
+            (24, -3, 0, 1.8, "#FF8A4C"),
+            (34, 3.6, 0.16, 1.3, "#FFC857"),
+            (29, -5, 0.32, 1.3, "#FF6B3D"),
+            (22, 4.3, 0.48, 1.8, "#FFC857"),
+            (37, -1.4, 0.64, 1.1, "#FF6B3D"),
+            (27, 2.2, 0.8, 1.4, "#FF8A4C"),
+        )
+    )
+    + "</g>"
+)
 PILOT = f'<g class="mj-flame">{flame(32, 53, 2.2, 57.5)}</g>'.replace("#FF6B3D", "#9CC9F5").replace(
     "#FFC857", "#E8F4FF"
 )
@@ -268,4 +287,4 @@ LAND = (
 
 def jumper(**kw):
     """The robot inside a jump wrapper, with its shadow and landing dust, for the backflip loaders."""
-    return GROUND + LAND + f'<g class="mj-jump">{robot(face="flip", **kw)}</g>'
+    return GROUND + LAND + EXHAUST + f'<g class="mj-jump">{robot(face="flip", **kw)}</g>'

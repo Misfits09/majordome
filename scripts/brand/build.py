@@ -102,6 +102,8 @@ DESIGN_ONLY = re.compile(
 def robot_art_ts() -> str:
     entries = []
     for pose, (cls, vb, markup) in POSES.items():
+        if vb == VB_STATE:
+            markup = r.EXHAUST + markup
         entries.append(
             f"  {pose}: {{ className: {json.dumps(cls)}, viewBox: {json.dumps(vb)}, markup: {json.dumps(r.paint(markup, THEMED))} }},"
         )

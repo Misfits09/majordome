@@ -9,6 +9,8 @@ export interface MajordomeRobotProps {
   pose?: RobotPose;
   size?: number;
   className?: string;
+  /** The pose whose frame to draw in, so poses that replace each other keep one size and place. */
+  frameOf?: RobotPose;
   /** Spoken name of the picture; without one the robot is decoration and hidden from screen readers. */
   title?: string;
 }
@@ -18,11 +20,11 @@ export interface MajordomeRobotProps {
  * by majordome-motion.css, both loaded once by the root layout; the colours follow the theme
  * through the --mj-* variables in globals.css.
  */
-export const MajordomeRobot: React.FC<MajordomeRobotProps> = ({ pose = "mark", size = 24, className, title }) => {
+export const MajordomeRobot: React.FC<MajordomeRobotProps> = ({ pose = "mark", size = 24, className, frameOf = pose, title }) => {
   const art = ROBOT_ART[pose];
   return (
     <svg
-      viewBox={art.viewBox}
+      viewBox={ROBOT_ART[frameOf].viewBox}
       width={size}
       height={size}
       className={cn(art.className, className)}
