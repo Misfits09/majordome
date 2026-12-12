@@ -44,6 +44,7 @@ from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
 from api.turns.tasks import _spawn_background_turn
 from specifications.interfaces.automation import (
+    CI_SOURCES,
     OWN_SOURCES,
     REVIEW_SOURCES,
     Mission,
@@ -149,6 +150,9 @@ _LEGACY_PREFIXES = {
     "gitlab_mr": "gl",
     "gitlab_note": "gl",
     "gitlab_pipeline_failed": "ci",
+    "bitbucket_pr": "bb",
+    "bitbucket_comment": "bb",
+    "bitbucket_pipeline_failed": "ci",
     "jira_issue": "jira",
     "linear_issue": "linear",
 }
@@ -180,7 +184,7 @@ def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: 
         return body
     if follow_up:
         return f"Follow-up from @{event.actor} on {where}:\n\n{body}"
-    if event.source in ("github_workflow_failed", "gitlab_pipeline_failed"):
+    if event.source in CI_SOURCES:
         return (
             f"CI failed: {event.title}. Find the cause in the run's logs ({event.url}), fix it on "
             f"branch `{event.branch}` and push the fix.\n\n{body}"
@@ -244,12 +248,14 @@ def outcome_instructions(mission: Mission) -> str:
 
 
 def _repositories(mission: Mission, event: TriggerEvent) -> tuple[str, ...]:
-    """The event's own repository first, then the mission's (a review reads only the event's)."""
+    """The event's own repository first, then the mission's (a review reads only the event's).
+    One on a forge besides GitHub goes by its address: a bare ``group/app`` means GitHub."""
+    own = event.repository_url or event.repository
     if mission.mode == "review":
-        return (event.repository,) if event.repository else mission.git_repos[:1]
-    if not event.repository:
+        return (own,) if own else mission.git_repos[:1]
+    if not own:
         return mission.git_repos
-    return (event.repository, *(r for r in mission.git_repos if r != event.repository))
+    return (own, *(r for r in mission.git_repos if r.lower() != own.lower()))
 
 
 def prompt_for(

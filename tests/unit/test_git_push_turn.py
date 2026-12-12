@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from api.services.credentials import store_user_credential
@@ -16,6 +16,8 @@ FINGERPRINT = "ABCD" * 10
 
 
 class _Engine:
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
+
     def __init__(self) -> None:
         self.specs: list[PublishSpec] = []
 

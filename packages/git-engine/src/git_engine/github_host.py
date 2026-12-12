@@ -21,13 +21,15 @@ _STATES = {"success": "success", "failure": "failure", "error": "failure", "pend
 
 class GitHubHost:
     kind = "github"
-    basic_user = "x-access-token"
 
     def __init__(self, engine: GitEngine) -> None:
         self._engine = engine
         self.api_url = engine.settings.github_api_url.rstrip("/")
         self.web_url = github_web_url(self.api_url)
         self._host = (urlparse(self.web_url).hostname or "github.com").lower()
+
+    def git_login(self, token: str) -> tuple[str, str]:
+        return "x-access-token", token
 
     def owns(self, remote_url: str) -> bool:
         text = remote_url.strip()

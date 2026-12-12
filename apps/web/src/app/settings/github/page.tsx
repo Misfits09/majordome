@@ -16,7 +16,7 @@ import {
   GitPullRequest,
 } from "lucide-react";
 import { GitSigningPanel } from "../../../components/settings/GitSigningPanel";
-import { GitLabTokenPanel } from "../../../components/settings/GitLabTokenPanel";
+import { ForgeTokenPanel } from "../../../components/settings/ForgeTokenPanel";
 import { UserScopeSection } from "../../../components/settings/ScopedSettingsSection";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
@@ -240,7 +240,8 @@ function GitHubSettingsContent() {
 
           <GitSigningPanel />
 
-          <GitLabTokenPanel />
+          <ForgeTokenPanel kind="gitlab" />
+          <ForgeTokenPanel kind="bitbucket" />
 
           {/* Personal Access Token (PAT) Fallback */}
           <div className="p-4 rounded-lg border border-border bg-surface-card space-y-3">

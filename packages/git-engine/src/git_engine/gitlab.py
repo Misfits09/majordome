@@ -16,14 +16,12 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlparse
 
-import httpx
-
+from git_engine.gitlab_api import GitLabApi
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import RepoEvent
 from specifications.interfaces.git_host import ChangeRequest, CiState
 
-GITLAB_TIMEOUT_SECONDS = 15.0
 _PIPELINE_STATES = {
     "success": "success",
     "failed": "failure",
@@ -35,10 +33,6 @@ _PIPELINE_STATES = {
 }
 AGENT_MENTIONS = ("@majordome", "@bot", "/agent", "/fix", "/review")
 _MERGE_REQUEST_URL = re.compile(r"https://[^\s]+?/(.+?)/-/merge_requests/(\d+)")
-
-
-class GitLabError(RuntimeError):
-    """GitLab refused a request; the message says why."""
 
 
 @dataclass(frozen=True)
@@ -62,15 +56,21 @@ def merge_request_of(text: str) -> tuple[str, int] | None:
     return (match.group(1), int(match.group(2))) if match else None
 
 
-class GitLabHost:
+class GitLabHost(GitLabApi):
     kind = "gitlab"
-    basic_user = "oauth2"
 
     def __init__(self, settings: GitLabSettings | None = None) -> None:
         self.settings = settings or GitLabSettings.from_env()
         self.web_url = self.settings.url
         self.api_url = f"{self.web_url}/api/v4"
         self._host = (urlparse(self.web_url).hostname or "gitlab.com").lower()
+
+    @property
+    def deployment_token(self) -> str:
+        return self.settings.token
+
+    def git_login(self, token: str) -> tuple[str, str]:
+        return "oauth2", token
 
     # -- repositories ----------------------------------------------------------------------
 
@@ -84,18 +84,6 @@ class GitLabHost:
         return repository_of(remote_url, self._host, nested=True)
 
     # -- API -------------------------------------------------------------------------------
-
-    async def _request(
-        self, method: str, path: str, token: str, body: dict[str, Any] | None = None
-    ) -> Any:
-        async with httpx.AsyncClient(timeout=GITLAB_TIMEOUT_SECONDS) as client:
-            response = await client.request(
-                method, f"{self.api_url}{path}", headers={"PRIVATE-TOKEN": token}, json=body
-            )
-        if response.status_code >= 400:
-            detail = response.text[:300]
-            raise GitLabError(f"GitLab answered {response.status_code}: {detail}")
-        return response.json() if response.content else None
 
     async def open_change_request(
         self, repository: str, *, head: str, base: str, title: str, body: str, token: str
@@ -137,7 +125,8 @@ class GitLabHost:
         event = parser(payload) if parser else None
         if event is None:
             return None
-        return _with_common(event, payload, delivery)
+        common = _with_common(event, payload, delivery)
+        return replace(common, repository_url=f"{self.web_url}/{common.repository}")
 
     def repo_event(self, raw_body: bytes, headers: dict[str, str]) -> RepoEvent | None:
         self.verify_webhook(raw_body, headers)
@@ -278,6 +267,7 @@ def _repo_merge_request(payload: dict[str, Any]) -> RepoEvent | None:
     number = int(attributes.get("iid") or 0)
     merged = action == "merge"
     return RepoEvent(
+        forge="gitlab",
         kind="pull_request.closed",
         repo_full_name=_project(payload),
         summary=f"Merge request !{number} was {'merged' if merged else 'closed without merging'}.",
@@ -300,6 +290,7 @@ def _repo_pipeline(payload: dict[str, Any]) -> RepoEvent | None:
     number = int(merge_request.get("iid") or 0)
     outcome = "success" if status == "success" else "failure"
     return RepoEvent(
+        forge="gitlab",
         kind="check_suite.completed",
         repo_full_name=_project(payload),
         summary=f"Pipeline {status} on {attributes.get('ref')} ({str(attributes.get('sha'))[:12]}).",
@@ -321,6 +312,7 @@ def _repo_note(payload: dict[str, Any]) -> RepoEvent | None:
     number = int(merge_request.get("iid") or 0)
     author = str((payload.get("user") or {}).get("username") or "")
     return RepoEvent(
+        forge="gitlab",
         kind="comment.created",
         repo_full_name=_project(payload),
         summary=f"@{author} commented on !{number}: {str(attributes.get('note') or '')[:500]}",

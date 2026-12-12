@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_core.edit_preview import CUT_NOTICE, clamp_text, edit_preview
+from agent_core.tools.forge import CHANGE_READ_ACTIONS, CI_READ_ACTIONS, ISSUE_READ_ACTIONS
 from agent_core.tools.github_ci import ACTIONS_READ, RELEASES_READ
 from agent_core.tools.github_generic import call_is_critical, call_is_read
 from agent_core.tools.github_prs import PR_READ_ACTIONS
@@ -78,6 +79,7 @@ READ_TOOLS: frozenset[str] = frozenset(
         "github_find_repositories",
         "github_read_file",
         "github_search",
+        "forge_read_file",
         # Recording that the session follows a pull request; nothing on GitHub changes.
         "github_watch",
         "github_unwatch",
@@ -130,15 +132,20 @@ PUBLISH_TOOLS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-# GitHub tools whose calls are reads or changes depending on their action (or method).
-_GITHUB_READ_ACTIONS: dict[str, frozenset[str]] = {
+# Forge tools whose calls are reads or changes depending on their action (or method).
+_FORGE_READ_ACTIONS: dict[str, frozenset[str]] = {
     "github_pull_request": PR_READ_ACTIONS,
     "github_actions": ACTIONS_READ,
     "github_releases": RELEASES_READ,
+    "forge_change_request": CHANGE_READ_ACTIONS,
+    "forge_ci": CI_READ_ACTIONS,
+    "forge_issues": ISSUE_READ_ACTIONS,
 }
 # Changes a person must approve in every mode but bypass: they cannot be taken back.
-_CRITICAL_GITHUB_ACTIONS = frozenset({("github_pull_request", "merge")})
-ACTION_CLASSIFIED_TOOLS = frozenset({*_GITHUB_READ_ACTIONS, "github_issues", "github_api"})
+_CRITICAL_FORGE_ACTIONS = frozenset(
+    {("github_pull_request", "merge"), ("forge_change_request", "merge")}
+)
+ACTION_CLASSIFIED_TOOLS = frozenset({*_FORGE_READ_ACTIONS, "github_issues", "github_api"})
 # Tools whose ``command`` runs in a shell, where a destructive command is critical.
 _SHELL_TOOLS = frozenset({"bash_exec", "process_start", "repo_foreach"})
 # Commands that wipe the workspace or the machine: no checkpoint brings them back. Deliberately
@@ -193,15 +200,15 @@ def requested_actions(arguments: dict[str, Any]) -> list[str]:
 def _classify_action(name: str, action: str) -> tuple[str, str]:
     if name == "github_issues":
         return ("read", "low") if not action else ("publish", "high")
-    if action in _GITHUB_READ_ACTIONS[name]:
+    if action in _FORGE_READ_ACTIONS[name]:
         return "read", "low"
-    return "publish", "critical" if (name, action) in _CRITICAL_GITHUB_ACTIONS else "high"
+    return "publish", "critical" if (name, action) in _CRITICAL_FORGE_ACTIONS else "high"
 
 
 _RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
-def _classify_github(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
+def _classify_forge(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
     if name == "github_api":
         if call_is_read(arguments):
             return "read", "low"
@@ -226,13 +233,13 @@ def changes_forge(name: str, arguments: dict[str, Any]) -> bool:
     """Whether this call changes something on the forge (``GitPolicy.forge_writes`` refuses it)."""
     if name in FORGE_PUBLISH_TOOLS:
         return True
-    return name in ACTION_CLASSIFIED_TOOLS and _classify_github(name, arguments)[0] == "publish"
+    return name in ACTION_CLASSIFIED_TOOLS and _classify_forge(name, arguments)[0] == "publish"
 
 
 def _classify(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
     """(kind, risk_level) of a tool call; unknown tools are treated as commands."""
     if name in ACTION_CLASSIFIED_TOOLS:
-        return _classify_github(name, arguments)
+        return _classify_forge(name, arguments)
     if name in READ_TOOLS:
         return "read", "low"
     if name in EDIT_TOOLS or name in SELF_GATED_EDIT_TOOLS:

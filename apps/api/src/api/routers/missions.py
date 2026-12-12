@@ -18,6 +18,7 @@ import hmac
 import json
 import secrets as token_source
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -48,7 +49,7 @@ from api.services.ownership import (
 from api.services.personas import get_persona
 from api.services.repository_validation import (
     InvalidRepositoryError,
-    parse_repository,
+    parse_any_repository,
     validate_branch,
 )
 from api.services.settings import effective_settings
@@ -66,6 +67,7 @@ from specifications.interfaces.automation import (
     TriggerEvent,
     TriggerFilter,
 )
+from specifications.interfaces.git_host import ForgeApiProtocol
 from specifications.interfaces.harness import HarnessSpec
 from specifications.interfaces.ownership import Viewer
 
@@ -326,14 +328,24 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
 # -- checks ----------------------------------------------------------------------------------
 
 
-def _check_fields(body: MissionBody) -> None:
+def _repository_name(raw: str, forge_of: Callable[[str], ForgeApiProtocol | None] | None) -> str:
+    """``owner/name`` on GitHub, the https address on another forge."""
+    repository = parse_any_repository(raw, forge_of)
+    return repository.slug if repository.forge == "github" else repository.url.removesuffix(".git")
+
+
+def _check_fields(
+    body: MissionBody, forge_of: Callable[[str], ForgeApiProtocol | None] | None
+) -> None:
     if body.permission_mode and body.permission_mode not in PERMISSION_MODES:
         raise HTTPException(
             status_code=422, detail=f"permission_mode must be one of: {', '.join(PERMISSION_MODES)}"
         )
     try:
         body.git_repos = [
-            parse_repository(repository).slug for repository in body.git_repos if repository.strip()
+            _repository_name(repository, forge_of)
+            for repository in body.git_repos
+            if repository.strip()
         ]
         if body.git_branch:
             body.git_branch = validate_branch(body.git_branch)
@@ -473,7 +485,7 @@ async def create_mission(body: MissionBody, request: Request) -> CreatedMissionV
     if not can_write(roles):
         raise HTTPException(status_code=403, detail="Forbidden: viewers cannot create missions")
     _, viewer = await request_viewer(request)
-    _check_fields(body)
+    _check_fields(body, getattr(getattr(request.app.state, "git_engine", None), "forge_of", None))
     mission = _mission_from(body, org_id, None)
     try:
         owner = await owner_for_write(
@@ -509,7 +521,7 @@ async def replace_mission(
     """Replace a mission; naming another owner moves it (managing both sides)."""
     org_id, viewer, current = await _managed(request, mission_id)
     _, _, roles = _get_request_identity(request)
-    _check_fields(body)
+    _check_fields(body, getattr(getattr(request.app.state, "git_engine", None), "forge_of", None))
     try:
         owner = await owner_for_write(
             getattr(request.app.state, "db_manager", None), org_id, viewer,

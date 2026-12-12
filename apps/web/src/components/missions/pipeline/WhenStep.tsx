@@ -52,6 +52,9 @@ const SOURCE_ICONS: Record<string, LucideIcon> = {
   gitlab_issue_label: Tag,
   gitlab_note: MessageSquare,
   gitlab_pipeline_failed: TriangleAlert,
+  bitbucket_pr: GitPullRequest,
+  bitbucket_comment: MessageSquare,
+  bitbucket_pipeline_failed: TriangleAlert,
   jira_issue: Ticket,
   linear_issue: Ticket,
 };

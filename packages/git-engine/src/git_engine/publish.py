@@ -22,7 +22,7 @@ import re
 import shlex
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -34,6 +34,7 @@ from git_engine.config import github_web_url
 from git_engine.host_repo import HostGitError, HostRepository
 from git_engine.trailers import format_commit_message
 from specifications.interfaces.git import CoAuthor, PublishResult, PublishSpec, SigningMode
+from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 API_TIMEOUT_SECONDS = 30.0
@@ -193,14 +194,14 @@ class _Sandbox:
 
 @dataclass(frozen=True)
 class OtherForge:
-    """A forge besides GitHub the publisher pushes to (GitLab), chosen by the origin's host.
-    It has no App to re-create commits: they are pushed as they are (or signed with the
-    member's key), with the member's token or ``token``."""
+    """A forge besides GitHub the publisher pushes to, chosen by the origin's host. It has no
+    App to re-create commits: they are pushed as they are (or signed with the member's key),
+    with the turn's credential for it (``PublishSpec.forge_tokens``)."""
 
     kind: str
     web_url: str
-    basic_user: str
-    token: str | None = field(default=None, repr=False)
+    # The user name and password git sends a credential as.
+    git_login: Callable[[str], tuple[str, str]]
 
 
 @dataclass(frozen=True)
@@ -208,12 +209,15 @@ class _Target:
     kind: str
     host: str
     base_url: str
-    basic_user: str
-    fallback_token: str | None = field(default=None, repr=False)
+    git_login: Callable[[str], tuple[str, str]]
 
     @property
     def label(self) -> str:
-        return "GitLab" if self.kind == "gitlab" else "GitHub"
+        return FORGE_LABELS.get(self.kind, self.kind)
+
+
+def _github_login(token: str) -> tuple[str, str]:
+    return "x-access-token", token
 
 
 class BranchPublisher:
@@ -237,7 +241,7 @@ class BranchPublisher:
             "github",
             urlparse(web).hostname or "github.com",
             (git_base_url or web).rstrip("/"),
-            "x-access-token",
+            _github_login,
         )
         self._others = others
 
@@ -247,9 +251,7 @@ class BranchPublisher:
         host = (scp.group(1) if scp else urlparse(remote_url.strip()).hostname or "").lower()
         for other in self._others:
             if host and host == (urlparse(other.web_url).hostname or "").lower():
-                return _Target(
-                    other.kind, host, other.web_url.rstrip("/"), other.basic_user, other.token
-                )
+                return _Target(other.kind, host, other.web_url.rstrip("/"), other.git_login)
         return self._github
 
     async def publish(self, session_id: str, spec: PublishSpec) -> PublishResult:
@@ -277,10 +279,11 @@ class BranchPublisher:
         token, notice = await self._write_token(repository, spec, target)
         notices = [notice] if notice else []
         rewritten: list[tuple[str, str]] = []
+        git_user, git_password = target.git_login(token)
         bundle = await sandbox.bundle(plan.base)
         try:
             async with HostRepository(
-                f"{target.base_url}/{repository}.git", token, basic_user=target.basic_user
+                f"{target.base_url}/{repository}.git", git_password, basic_user=git_user
             ) as host:
                 if plan.base:
                     await host.fetch_base(plan.base)
@@ -443,12 +446,12 @@ class BranchPublisher:
         self, repository: str, spec: PublishSpec, target: _Target
     ) -> tuple[str, str | None]:
         """The credential to publish with, and a notice when it is not the usual one."""
-        if target.kind == "gitlab":
-            token = spec.gitlab_token or target.fallback_token
+        if target.kind != "github":
+            token = spec.forge_tokens.get(target.kind)
             if not token:
                 raise PublishError(
-                    f"No GitLab credential can write to {repository}: add a GitLab token under "
-                    "Settings > Git & version control."
+                    f"No {target.label} credential can write to {repository}: add a {target.label} "
+                    "token under Settings > Git identity."
                 )
             return token, None
         if spec.token:

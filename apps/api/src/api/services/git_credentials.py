@@ -31,6 +31,7 @@ from api.services.github_identity import (
 )
 from api.services.github_installations import installations_for_org
 from api.services.settings import effective_settings
+from specifications.interfaces.git_host import FORGE_KINDS, FORGE_LABELS, ForgeApiProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -56,9 +57,11 @@ class GitCredentialBundle:
     signing: MemberSigning | None = None
     # Something the member should know about their git access, e.g. an expired link.
     warning: str | None = None
-    # The member's GitLab token (``gitlab`` user credential), for repositories on GitLab: used
-    # by the git gateway and publishing only, like ``user_token``.
-    gitlab_token: str | None = field(default=None, repr=False)
+    # Forge kind -> the credential used on it, for the forges besides GitHub (``_forge_tokens``):
+    # kept on the platform like ``user_token``.
+    forge_tokens: dict[str, str] = field(default_factory=dict, repr=False)
+    # Forge kind -> who that credential acts as.
+    forge_actors: dict[str, str] = field(default_factory=dict)
 
 
 TOKEN_CHECK_TTL_SECONDS = 300
@@ -345,10 +348,32 @@ async def resolve_session_git_credentials(
     user_overrides: dict[str, Any] | None = None,
     repo: str | None = None,
 ) -> GitCredentialBundle:
-    """The member's git credentials: GitHub (below), and their GitLab token if they added one."""
+    """The member's git credentials: GitHub (below), and one for each other forge."""
     bundle = await _github_credentials(user_id, org_id, git_engine, db_mgr, user_overrides, repo)
-    gitlab = await get_user_credential(db_mgr, user_id, "gitlab", org_id=org_id)
-    return replace(bundle, gitlab_token=gitlab.secret if gitlab else None)
+    tokens: dict[str, str] = {}
+    actors: dict[str, str] = {}
+    for kind in FORGE_KINDS:
+        own = await get_user_credential(db_mgr, user_id, kind, org_id=org_id)
+        forge = git_engine.forges.get(kind) if git_engine is not None else None
+        if own is not None and own.secret:
+            tokens[kind] = own.secret
+            actors[kind] = f"@{own.metadata.get('username') or user_id}"
+        elif shared := deployment_forge_token(forge, org_id):
+            tokens[kind] = shared
+            actors[kind] = f"the deployment's {FORGE_LABELS[kind]} token"
+    return replace(bundle, forge_tokens=tokens, forge_actors=actors)
+
+
+def deployment_forge_token(forge: ForgeApiProtocol | None, org_id: str) -> str:
+    """The deployment's token on ``forge`` when ``org_id`` may use it, else "".
+
+    One token reaches every repository it was given, whichever organization asks: an instance
+    with several organizations names the one it belongs to (``FORGE_TOKENS_ORG_ID``).
+    """
+    owner = os.getenv("FORGE_TOKENS_ORG_ID", "").strip()
+    if forge is None or (owner and owner != org_id):
+        return ""
+    return forge.deployment_token
 
 
 async def _github_credentials(

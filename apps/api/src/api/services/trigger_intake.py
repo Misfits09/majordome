@@ -36,7 +36,13 @@ from specifications.interfaces.automation import (
     matches,
 )
 
-_FORGE_PREFIX = {"github": "gh", "gitlab": "gl", "jira": "jira", "linear": "linear"}
+_FORGE_PREFIX = {
+    "github": "gh",
+    "gitlab": "gl",
+    "bitbucket": "bb",
+    "jira": "jira",
+    "linear": "linear",
+}
 # Deliveries are remembered this long: the forges retry a delivery for minutes, not days.
 DELIVERY_RETENTION_SECONDS = 24 * 3600
 # Without a database (development and tests): the claimed deliveries.

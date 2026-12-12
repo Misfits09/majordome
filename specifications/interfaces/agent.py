@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, Protocol, TypedDict
 
 from specifications.interfaces.git import SigningKey
+from specifications.interfaces.git_host import ForgeAccess
 from specifications.interfaces.harness import HarnessLaunch, HarnessQuota, HarnessSpec
 from specifications.interfaces.llm import (
     AttachmentRef,
@@ -582,6 +583,9 @@ class TurnCallbacks:
     # Credential for changes on GitHub (comments, reviews, merges, issues) in one repository,
     # resolved on the platform from the organization's policy; never given to a sandbox.
     github_write_access: Callable[[str], Awaitable[GithubAccess]] | None = None
+    # The credential of this turn on a forge besides GitHub, by kind; raises ``ForgeError`` when
+    # it has none. Held by the platform, never given to a sandbox.
+    forge_access: Callable[[str], Awaitable[ForgeAccess]] | None = None
     # Called with (session id, folder) after the agent cloned a repository; returns a note for
     # the agent (for example the outcome of the repository's own setup script) or None.
     repository_cloned: Callable[[str, str], Awaitable[str | None]] | None = None
@@ -730,6 +734,9 @@ class TurnOverlay:
     # The member whose git credentials and identity this turn publishes with, instead of the
     # session owner's (a linked member in a workspace-owned Slack thread). None: the owner's.
     publish_as_user_id: str | None = None
+    # ``False``: the turn may only read the forges, whatever tool or credential it would use (a
+    # person on a chat platform who is not linked to a member).
+    forge_writes: bool = True
 
 
 @dataclass(frozen=True)
@@ -814,8 +821,8 @@ class GitPolicy:
     user_name: str = ""
     user_email: str = ""
     user_token: str | None = field(default=None, repr=False)
-    # The member's GitLab token (a repository on the GitLab forge publishes with it).
-    gitlab_token: str | None = field(default=None, repr=False)
+    # Forge kind -> the credential a repository on it publishes with (``PublishSpec``).
+    forge_tokens: Mapping[str, str] = field(default_factory=dict, repr=False)
     # The GPG key (fingerprint) the member's commits are signed with, when they commit as
     # themselves under ``signing == "member_gpg"``.
     signing_key_id: str = ""

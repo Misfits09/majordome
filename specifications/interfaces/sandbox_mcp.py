@@ -76,6 +76,10 @@ SANDBOX_MCP_TOOLS: tuple[str, ...] = (
     "github_releases",
     "github_search",
     "github_api",
+    "forge_change_request",
+    "forge_ci",
+    "forge_issues",
+    "forge_read_file",
 )
 
 

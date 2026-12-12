@@ -36,6 +36,7 @@ from agent_core.standing import put_skill_in_effect
 from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of
 from agent_core.tools import git_tools, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
+from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.gate_repository import repository_of_folder
 from agent_core.tools.schema import definition_from_tool
 from specifications.interfaces.agent import (
@@ -49,6 +50,7 @@ from specifications.interfaces.agent import (
     GitPolicy,
     ServerGuidance,
 )
+from specifications.interfaces.git_host import ForgeApiProtocol
 from specifications.interfaces.llm import ToolDefinition
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
@@ -146,6 +148,7 @@ class ToolRegistry:
             "github_find_repositories",
             "github_read_file",
             "github_search",
+            "forge_read_file",
             *SLACK_READ_TOOLS,
             "recall",
             "web_fetch",
@@ -393,6 +396,10 @@ class ToolRegistry:
     def _register_tools(self) -> None:
         register_all(self)
 
+    def forge_of(self, repository_url: str) -> ForgeApiProtocol | None:
+        """The forge besides GitHub a repository's URL is on, if any."""
+        return self._git_engine.forge_of(repository_url) if self._git_engine is not None else None
+
     async def _github_access(self, repository: str | None = None) -> GithubAccess:
         """The credential for this turn's read-only GitHub tools (public access without one)."""
         provider = self._turn_callback("github_access")
@@ -538,9 +545,10 @@ class ToolRegistry:
         # Before any gate: a person is never asked to approve a call that is refused anyway.
         if ctx is not None and not ctx.policy.git.forge_writes and changes_forge(name, arguments):
             return (
-                f"Refused: '{name}' changes GitHub, and this run may only read it (the mission "
-                "does not allow GitHub writes). Do not retry: finish the work locally and say in "
-                "your answer what should be published."
+                f"Refused: '{name}' changes the forge, and this session may only read it (the "
+                "mission does not allow writes, or the person asking has not linked an account). "
+                "Do not retry: finish the work locally and say in your answer what should be "
+                "published."
             )
         mode = ctx.policy.permission_mode if ctx is not None else DEFAULT_PERMISSION_MODE
         always_gated = ctx is not None and name in ctx.policy.gated_tools
@@ -637,6 +645,13 @@ class ToolRegistry:
             and ctx.sandbox_capabilities is not None
             and needed in ctx.sandbox_capabilities
         )
+
+    @staticmethod
+    def _forge_unavailable(name: str) -> bool:
+        """A ``forge_*`` tool in a turn with no credential on any forge besides GitHub: naming
+        tools that could only refuse would cost every step of every GitHub-only session."""
+        ctx = current_execution_ctx.get()
+        return name in FORGE_TOOLS and ctx is not None and ctx.callbacks.forge_access is None
 
     def _capability_missing(self, name: str) -> str | None:
         """The capability this tool needs but the session's sandbox does not declare."""
@@ -991,7 +1006,7 @@ class ToolRegistry:
             *(
                 definition_from_tool(tool)
                 for name, tool in self._builtin_tools.items()
-                if self._capability_missing(name) is None
+                if self._capability_missing(name) is None and not self._forge_unavailable(name)
             ),
             *sorted(self.visible_dynamic_tools(), key=lambda definition: definition.name),
             *sorted(

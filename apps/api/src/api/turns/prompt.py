@@ -32,6 +32,7 @@ from api.services.skills_lookup import list_visible_skills
 from api.services.workspace_release import RELEASED_AT, released_notice
 from api.turns.context import TurnContext
 from specifications.interfaces.agent import CORE_TOOLS, GitPolicy, SystemPrompt, TurnPolicy
+from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
 
@@ -397,6 +398,13 @@ def git_guidance(git_bundle: GitCredentialBundle | None, policy: GitPolicy) -> l
         if git_bundle
         else "- Committer identity: the organization's bot.",
     ]
+    if git_bundle and git_bundle.forge_tokens:
+        labels = " and ".join(FORGE_LABELS[kind] for kind in git_bundle.forge_tokens)
+        lines.append(
+            f"- {labels}: clone by https URL, publish with the same `git_push` and `git_open_pr`; "
+            "reviews, CI and issues go through `forge_change_request`, `forge_ci` and "
+            "`forge_issues`."
+        )
     if git_bundle and git_bundle.mode == "public":
         lines.append(
             "- Private repositories need the member to link GitHub in Settings > Git & version "

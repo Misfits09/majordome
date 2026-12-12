@@ -121,13 +121,25 @@ export const TRIGGER_SOURCES: { value: string; label: string; group: string }[] 
   { value: "gitlab_issue_label", label: "An issue gets a label", group: "GitLab" },
   { value: "gitlab_note", label: "A comment addresses the agent", group: "GitLab" },
   { value: "gitlab_pipeline_failed", label: "A pipeline fails", group: "GitLab" },
+  { value: "bitbucket_pr", label: "A pull request is opened or updated", group: "Bitbucket" },
+  { value: "bitbucket_comment", label: "A comment addresses the agent", group: "Bitbucket" },
+  { value: "bitbucket_pipeline_failed", label: "A pipeline fails", group: "Bitbucket" },
   { value: "jira_issue", label: "A Jira issue", group: "Trackers" },
   { value: "linear_issue", label: "A Linear issue", group: "Trackers" },
 ];
 
 export const OWN_SOURCES = new Set(["schedule", "webhook", "api"]);
-export const REVIEW_SOURCES = new Set(["github_pr", "gitlab_mr"]);
-export const GITHUB_ITEM_SOURCES = new Set(["github_pr", "github_issue_label", "github_issue_comment", "github_pr_review_comment"]);
+export const REVIEW_SOURCES = new Set(["github_pr", "gitlab_mr", "bitbucket_pr"]);
+/** Events about a pull or merge request or an issue: what a review or a comment is posted on. */
+export const ITEM_SOURCES = new Set([
+  ...REVIEW_SOURCES,
+  "github_issue_label",
+  "github_issue_comment",
+  "github_pr_review_comment",
+  "gitlab_issue_label",
+  "gitlab_note",
+  "bitbucket_comment",
+]);
 
 export const DELIVERY_OPTIONS: { kind: Exclude<DeliveryKind, "session">; label: string }[] = [
   { kind: "pull_request", label: "A pull request" },
@@ -270,7 +282,8 @@ export interface MissionChoices {
   sessionOnly: boolean;
 }
 
-const REPOSITORY = /^[\w.-]+\/[\w.-]+$|^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(\.git)?\/?$/;
+/** `owner/name` on GitHub, or an https address (GitLab groups nest); the API checks the host. */
+const REPOSITORY = /^[\w.-]+\/[\w.-]+$|^https:\/\/[\w.-]+(:\d+)?(\/[\w.-]+){2,}\/?$/;
 
 function whenProblem(mission: MissionBody, choices: MissionChoices): string | null {
   const sources = new Set(mission.triggers.map((t) => t.source));
@@ -292,7 +305,7 @@ function taskProblem(mission: MissionBody): string | null {
   if (mission.mode === "work" && !mission.instructions.trim()) return "Say what the agent should do.";
   if (mission.git_repos.length > MAX_REPOSITORIES) return `A mission names at most ${MAX_REPOSITORIES} repositories.`;
   const wrong = mission.git_repos.find((r) => r.trim() && !REPOSITORY.test(r.trim()));
-  if (wrong) return `"${wrong}" is not a repository: use owner/name.`;
+  if (wrong) return `"${wrong}" is not a repository: use owner/name, or its https address on GitLab or Bitbucket.`;
   if (needsGithubWrite(mission) && !mission.github_write) return "Allow GitHub writes: the mission opens or follows up a pull request.";
   return null;
 }
@@ -303,9 +316,9 @@ function deliverProblem(mission: MissionBody, choices: MissionChoices): string |
   if (kinds.length === 0 && !choices.sessionOnly) return "Choose where the result goes, or that its session is enough.";
   if (new Set(kinds).size !== kinds.length) return "Each kind of delivery appears once.";
   if (kinds.includes("pull_request") && mission.mode === "review") return "A review mission changes no code, so it opens no pull request.";
-  if (kinds.includes("github_review") && !sources.has("github_pr")) return "A pull request review needs a GitHub pull request trigger.";
-  if (kinds.includes("github_comment") && ![...sources].some((s) => GITHUB_ITEM_SOURCES.has(s))) {
-    return "A GitHub comment needs a GitHub issue or pull request trigger.";
+  if (kinds.includes("github_review") && ![...sources].some((s) => REVIEW_SOURCES.has(s))) return "A review needs a pull request (or merge request) trigger.";
+  if (kinds.includes("github_comment") && ![...sources].some((s) => ITEM_SOURCES.has(s))) {
+    return "A comment needs an issue or pull request trigger.";
   }
   for (const delivery of mission.deliveries) {
     if (delivery.kind === "chat" && !/^[CGD][A-Z0-9]{2,31}$/.test(delivery.channel.trim())) {

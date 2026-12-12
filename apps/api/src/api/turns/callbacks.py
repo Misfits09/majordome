@@ -15,6 +15,7 @@ from agent_core.context import current_execution_ctx
 from api.services import repository_skills
 from api.services.agent_sessions import BoundAgentSessions, session_agents_store
 from api.services.artifacts import get_artifact_store
+from api.services.forge_access import forge_access_of
 from api.services.git_credentials import (
     GitCredentialBundle,
     inject_git_credentials_into_sandbox,
@@ -963,6 +964,7 @@ async def build_turn_callbacks(
         external_tools=mcp_tools,
         github_access=_github_read_access(ctx, git_bundle),
         github_write_access=_github_write_access(ctx, git_bundle),
+        forge_access=forge_access_of(git_bundle),
         github_watch=github_watch,
         github_unwatch=github_unwatch,
         wait_for=wait_for,

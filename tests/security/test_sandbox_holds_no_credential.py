@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -40,6 +40,8 @@ SCRIPT = [
 
 
 class _Engine:
+    forges: ClassVar[dict[str, Any]] = {}  # GitHub only
+
     settings = SimpleNamespace(
         github_api_url="https://api.github.com", bot_author_name="Bot", bot_author_email="b@x"
     )

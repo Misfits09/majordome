@@ -19,6 +19,7 @@ from api.services.git_gateway import (
     response_headers,
 )
 from api.services.git_gateway_env import CAPABILITY_HEADER, ROUTE_PREFIX
+from specifications.interfaces.git_host import FORGE_KINDS
 
 router = APIRouter(prefix=ROUTE_PREFIX, include_in_schema=False)
 
@@ -64,22 +65,29 @@ async def _proxy(
     )
 
 
-# GitLab first: the generic routes below would take ``gitlab/<group>/<name>`` as a GitHub owner.
-@router.get("/gitlab/{repository_path:path}/info/refs")
-async def gitlab_advertise_refs(repository_path: str, request: Request) -> Response:
-    if request.query_params.get("service") != UPLOAD_PACK:
+def _serve_forge(forge: str) -> None:
+    """The gateway's routes for the repositories of one forge besides GitHub."""
+
+    async def advertise(repository_path: str, request: Request) -> Response:
+        if request.query_params.get("service") != UPLOAD_PACK:
+            return PlainTextResponse(_PUSH_REFUSED, status_code=403)
+        return await _proxy(request, repository_path, "info/refs", forge)
+
+    async def upload(repository_path: str, request: Request) -> Response:
+        return await _proxy(request, repository_path, UPLOAD_PACK, forge)
+
+    async def receive(repository_path: str) -> Response:
         return PlainTextResponse(_PUSH_REFUSED, status_code=403)
-    return await _proxy(request, repository_path, "info/refs", "gitlab")
+
+    base = f"/{forge}/{{repository_path:path}}"
+    router.add_api_route(f"{base}/info/refs", advertise, methods=["GET"])
+    router.add_api_route(f"{base}/git-upload-pack", upload, methods=["POST"])
+    router.add_api_route(f"{base}/git-receive-pack", receive, methods=["POST"])
 
 
-@router.post("/gitlab/{repository_path:path}/git-upload-pack")
-async def gitlab_upload_pack(repository_path: str, request: Request) -> Response:
-    return await _proxy(request, repository_path, UPLOAD_PACK, "gitlab")
-
-
-@router.post("/gitlab/{repository_path:path}/git-receive-pack")
-async def gitlab_receive_pack(repository_path: str) -> Response:
-    return PlainTextResponse(_PUSH_REFUSED, status_code=403)
+# Before the generic routes, which would take ``gitlab/<group>/<name>`` as a GitHub owner.
+for _kind in FORGE_KINDS:
+    _serve_forge(_kind)
 
 
 @router.get("/{repository_path:path}/info/refs")

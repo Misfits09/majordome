@@ -596,7 +596,7 @@
     }
   },
   {
-    "description": "Clone a GitHub repository into /workspace/<name> and describe it (branch, last commit, top-level files). The sandbox starts BLANK and many tasks need no repository: find the one you need first (the request, `kb_search`, skills, `github_find_repositories`), then clone. Idempotent (an existing clone is refreshed); authentication is automatic. A fresh clone's result includes the repository's own AGENTS.md / CLAUDE.md: follow it.",
+    "description": "Clone a repository into /workspace/<name> and describe it (branch, last commit, top-level files). The sandbox starts BLANK and many tasks need no repository: find the one you need first (the request, `kb_search`, skills, `github_find_repositories`), then clone. Idempotent (an existing clone is refreshed); authentication is automatic. A fresh clone's result includes the repository's own AGENTS.md / CLAUDE.md: follow it.",
     "name": "clone_repository",
     "parameters": {
       "properties": {
@@ -613,7 +613,7 @@
           "type": "string"
         },
         "repository": {
-          "description": "owner/name or an https://github.com/owner/name URL.",
+          "description": "owner/name on GitHub, or the https URL (GitLab and Bitbucket too).",
           "type": "string"
         }
       },
@@ -640,7 +640,7 @@
     }
   },
   {
-    "description": "Follow a pull request (or a branch) so this session hears about it: CI results, reviews, comments, merge or close. Use it to wait for CI or a review without polling or building a tool. Events reach you in a later turn on their own; a pull request you open with git_open_pr is followed automatically. Following stops by itself when the pull request is merged or closed.",
+    "description": "Follow a pull or merge request (or a branch) so this session hears about it: CI results, reviews, comments, merge or close. Use it to wait for CI or a review without polling or building a tool. Events reach you in a later turn on their own; a pull request you open with git_open_pr is followed automatically. Following stops by itself when the pull request is merged or closed.",
     "name": "github_watch",
     "parameters": {
       "properties": {
@@ -1122,6 +1122,204 @@
           "type": "object"
         }
       },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Work with a GitLab merge request or a Bitbucket pull request. Actions run in order. Reads: list, view, diff (paged by file), checks, threads. Writes: comment, reply and resolve (thread_id), review (event comment|approve|request_changes, with inline review_comments on changed lines), edit (title/body/base), close, merge. Open one with git_open_pr. For GitHub use github_pull_request.",
+    "name": "forge_change_request",
+    "parameters": {
+      "properties": {
+        "actions": {
+          "description": "What to do, in order.",
+          "items": {
+            "enum": [
+              "list",
+              "view",
+              "diff",
+              "checks",
+              "threads",
+              "comment",
+              "reply",
+              "resolve",
+              "review",
+              "edit",
+              "close",
+              "merge"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "base": {
+          "description": "New target branch (edit).",
+          "type": "string"
+        },
+        "body": {
+          "description": "Text: comment, reply, review or new description.",
+          "type": "string"
+        },
+        "event": {
+          "description": "comment, approve or request_changes (review).",
+          "type": "string"
+        },
+        "merge_method": {
+          "description": "squash (default) or merge.",
+          "type": "string"
+        },
+        "number": {
+          "description": "Its number.",
+          "type": "integer"
+        },
+        "page": {
+          "description": "Page of list or diff.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "description": "The repository's https URL, e.g. https://gitlab.com/group/app.",
+          "type": "string"
+        },
+        "review_comments": {
+          "description": "Inline comments of the review.",
+          "items": {
+            "$ref": "#/$defs/InlineComment"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "open, merged or closed (list).",
+          "type": "string"
+        },
+        "thread_id": {
+          "description": "Thread id, from threads.",
+          "type": "string"
+        },
+        "title": {
+          "description": "New title (edit).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "actions"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "CI on GitLab or Bitbucket. Read: jobs (of the latest run on a commit), job_log (the end of a job's log, where failures are). Change: retry. For GitHub use github_actions.",
+    "name": "forge_ci",
+    "parameters": {
+      "properties": {
+        "action": {
+          "description": "What to do.",
+          "enum": [
+            "jobs",
+            "job_log",
+            "retry"
+          ],
+          "type": "string"
+        },
+        "job_id": {
+          "description": "Job id, from jobs (job_log, retry).",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository's https URL, e.g. https://gitlab.com/group/app.",
+          "type": "string"
+        },
+        "sha": {
+          "description": "Full commit hash (jobs).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "action"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Issues of a GitLab project. Read: list (optionally a search), view. Change: create, comment, close, reopen. For GitHub use github_issues.",
+    "name": "forge_issues",
+    "parameters": {
+      "properties": {
+        "action": {
+          "description": "What to do.",
+          "enum": [
+            "list",
+            "view",
+            "create",
+            "comment",
+            "close",
+            "reopen"
+          ],
+          "type": "string"
+        },
+        "body": {
+          "description": "Description or comment.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Labels (create).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "number": {
+          "description": "Issue number.",
+          "type": "integer"
+        },
+        "query": {
+          "description": "Words to search for (list).",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository's https URL, e.g. https://gitlab.com/group/app.",
+          "type": "string"
+        },
+        "state": {
+          "description": "open, closed or all (list).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Title (create).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "action"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Read a file of a GitLab or Bitbucket repository without a sandbox or a clone. For GitHub use github_read_file.",
+    "name": "forge_read_file",
+    "parameters": {
+      "properties": {
+        "path": {
+          "description": "File path in the repository.",
+          "type": "string"
+        },
+        "ref": {
+          "description": "Branch, tag or commit (default branch).",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository's https URL, e.g. https://gitlab.com/group/app.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "path"
+      ],
       "type": "object"
     }
   },
