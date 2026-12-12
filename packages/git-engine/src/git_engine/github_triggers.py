@@ -13,10 +13,10 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+from git_engine.mentions import addresses_agent
 from specifications.interfaces.automation import TriggerEvent
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-AGENT_MENTIONS = ("@majordome", "@bot", "/agent", "/fix", "/review")
 _PULL_REQUEST_ACTIONS = ("opened", "reopened", "synchronize", "labeled", "ready_for_review")
 
 
@@ -76,7 +76,7 @@ def _issue_comment(payload: dict[str, Any]) -> TriggerEvent | None:
         url=str(comment.get("html_url") or ""),
         action="created",
         trusted=comment.get("author_association") in TRUSTED_ASSOCIATIONS,
-        mentions_agent=_mentions_agent(body),
+        mentions_agent=addresses_agent(body),
     )
 
 
@@ -119,7 +119,7 @@ def _review_comment(payload: dict[str, Any]) -> TriggerEvent | None:
         url=str(comment.get("html_url") or ""),
         action="created",
         trusted=comment.get("author_association") in TRUSTED_ASSOCIATIONS,
-        mentions_agent=_mentions_agent(body),
+        mentions_agent=addresses_agent(body),
     )
 
 
@@ -159,11 +159,6 @@ def _labels(item: dict[str, Any]) -> tuple[str, ...]:
         for label in item.get("labels") or []
         if isinstance(label, dict)
     )
-
-
-def _mentions_agent(body: str) -> bool:
-    lowered = body.lower()
-    return any(mention in lowered for mention in AGENT_MENTIONS)
 
 
 def _installation(payload: dict[str, Any]) -> int | None:

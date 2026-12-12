@@ -18,6 +18,7 @@ from git_engine.bitbucket import BitbucketHost
 from git_engine.config import GitEngineSettings
 from git_engine.github_triggers import parse_github_trigger
 from git_engine.gitlab import GitLabHost
+from git_engine.mentions import addresses_agent
 from git_engine.publish import BranchPublisher, OtherForge, PublishError
 from git_engine.trailers import format_commit_message
 from specifications.interfaces.automation import TriggerEvent
@@ -520,7 +521,7 @@ class GitEngine(GitEngineProtocol):
         issue_labels = [
             label.get("name", "") for label in issue.get("labels", []) if isinstance(label, dict)
         ]
-        is_addressed = any(trigger in comment_body.lower() for trigger in _COMMENT_TRIGGERS)
+        is_addressed = addresses_agent(comment_body)
         if not (is_addressed or self.settings.github_trigger_label in issue_labels):
             return None
         issue_number = issue.get("number", 0)
@@ -531,9 +532,6 @@ class GitEngine(GitEngineProtocol):
             branch_name=f"agent/issue-{issue_number}-fix",
             prompt_text=comment_body,
         )
-
-
-_COMMENT_TRIGGERS = ("@majordome", "@bot", "/agent", "/fix")
 
 
 def _github_trigger(
@@ -645,6 +643,7 @@ def _review_event(payload: dict[str, Any]) -> RepoEvent | None:
         url=review.get("html_url", ""),
         outcome=state,
         trusted=review.get("author_association") in _TRUSTED_ASSOCIATIONS,
+        mentions_agent=addresses_agent(str(review.get("body") or "")),
     )
 
 
@@ -664,6 +663,7 @@ def _comment_event(payload: dict[str, Any]) -> RepoEvent | None:
         pr_numbers=(int(issue.get("number", 0)),),
         url=comment.get("html_url", ""),
         trusted=comment.get("author_association") in _TRUSTED_ASSOCIATIONS,
+        mentions_agent=addresses_agent(str(comment.get("body") or "")),
     )
 
 

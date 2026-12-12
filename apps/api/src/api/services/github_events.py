@@ -19,6 +19,7 @@ from api.services.github_watches import (
     next_step_hint,
     pushed_head,
 )
+from api.services.settings import effective_settings
 from api.turns.tasks import start_turn_on_session
 from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
@@ -72,7 +73,7 @@ async def _deliver(
     idle = locks is None or not locks.is_locked(watch.session_id)
     wakes = (
         watch.wake
-        and event.trusted
+        and await _is_worth_waking_for(state, record, event)
         and watch.wakes_used < MAX_WAKES_PER_WATCH
         and not _about_an_older_commit(record.metadata, event)
     )
@@ -126,6 +127,20 @@ async def _notify_listeners(
             await listener(org_id, session_id, payload)
         except Exception as err:
             logger.warning("A GitHub event listener failed for %s: %s", session_id, err)
+
+
+async def _is_worth_waking_for(state: Any, record: SessionRecord, event: RepoEvent) -> bool:
+    """CI, the end of the pull request and, by the session owner's settings, what reviewers say:
+    everything, or only what speaks to the agent."""
+    if event.kind not in ("review.submitted", "comment.created"):
+        return event.trusted
+    settings = await effective_settings(
+        getattr(state, "db_manager", None), record.tenant_org_id, "github", record.tenant_user_id
+    )
+    bots = {str(login).strip().lower() for login in settings["pull_request_review_bots"]}
+    if not event.trusted and event.actor.lower() not in bots - {""}:
+        return False
+    return settings["pull_request_wake"] == "all" or event.mentions_agent
 
 
 async def _may_be_its_own(state: Any, record: SessionRecord, event: RepoEvent) -> bool:

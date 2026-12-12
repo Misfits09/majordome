@@ -24,6 +24,7 @@ from api.services.github_watches import (
     watch_callbacks,
 )
 from api.services.metrics import SessionWriteLocks
+from api.services.settings import save_org_config
 from api.store import InMemorySessionStore
 from api.turns import tasks
 from git_engine.config import GitEngineSettings
@@ -429,3 +430,62 @@ def test_a_turn_nobody_asked_for_keeps_a_chat_guests_limits() -> None:
     guest = owned_by("teams:t:someone")
     assert guest is not None and "git_push" in guest.denied_tools and not guest.forge_writes
     assert owned_by("member-ada") is None
+
+
+@pytest.mark.setting("github.pull_request_wake")
+@pytest.mark.setting("github.pull_request_review_bots")
+async def test_the_organization_chooses_what_reviewers_wake_the_agent_with(app: _App) -> None:
+    await app.create_session()
+    store = await _follow()
+
+    async def wakes(**about: Any) -> bool:
+        before = len(app.started)
+        (watch,) = await store.for_session(ORG, "s1")
+        watch.wakes_used = 0
+        await deliver_repo_event(app, ORG, _event(**{"kind": "comment.created", **about}))  # type: ignore[arg-type]
+        return len(app.started) > before
+
+    robot = {"actor": "CodeRabbitAI[bot]", "trusted": False}
+    assert await wakes() and not await wakes(**robot), "a person wakes it, a stranger does not"
+
+    bots = {"pull_request_review_bots": ["coderabbitai[bot]"]}
+    await save_org_config(None, ORG, "github", bots, [])
+    assert await wakes(**robot) and await wakes(**robot, kind="review.submitted")
+    assert not await wakes(actor="mallory", trusted=False)
+
+    await save_org_config(None, ORG, "github", {**bots, "pull_request_wake": "mentions"}, [])
+    assert not await wakes() and not await wakes(kind="review.submitted")
+    assert await wakes(mentions_agent=True)
+    assert not await wakes(**robot)
+    assert await wakes(kind="check_suite.completed"), "CI always does"
+    kept = await store.take_pending(ORG, "s1")
+    assert len(kept) == 5, "what did not wake it is shown at its next turn"
+
+
+@pytest.mark.parametrize(
+    ("text", "addressed"),
+    [
+        ("@majordome can you rename this?", True),
+        ("please @Majordome, look", True),
+        ("/fix the typo", True),
+        ("ok\n/review", True),
+        ("@acme-engineer take this", True),
+        ("see src/fixtures/a.py and docs/review/x", False),
+        ("ask @bottle or me@majordome.dev", False),
+        ("the fix is fine", False),
+    ],
+)
+def test_a_comment_speaks_to_the_agent_by_name_or_command(
+    text: str, addressed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_APP_SLUG", "acme-engineer")
+    event = _parse(
+        "issue_comment",
+        {
+            "action": "created",
+            "repository": {"full_name": "acme/api"},
+            "issue": {"number": 3, "pull_request": {}},
+            "comment": {"body": text, "user": {"login": "x"}, "author_association": "MEMBER"},
+        },
+    )
+    assert event is not None and event.mentions_agent is addressed

@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from git_engine.bitbucket_api import STATUS_STATES, BitbucketApi, split_token
-from git_engine.gitlab import AGENT_MENTIONS
+from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import RepoEvent
@@ -221,7 +221,7 @@ def _comment(payload: dict[str, Any], delivery: str) -> TriggerEvent:
         url=_url(comment),
         action="created",
         trusted=_insider(payload),
-        mentions_agent=any(mention in body.lower() for mention in AGENT_MENTIONS),
+        mentions_agent=addresses_agent(body),
     )
 
 
@@ -264,15 +264,16 @@ def _repo_closed(payload: dict[str, Any], *, merged: bool) -> RepoEvent:
 def _repo_comment(payload: dict[str, Any]) -> RepoEvent:
     pull, comment = payload.get("pullrequest") or {}, payload.get("comment") or {}
     number, author = int(pull.get("id") or 0), _actor(payload)
-    text = str((comment.get("content") or {}).get("raw") or "")[:500]
+    text = str((comment.get("content") or {}).get("raw") or "")
     return RepoEvent(
         kind="comment.created",
         repo_full_name=_repository(payload),
-        summary=f"{author} commented on pull request #{number}: {text}",
+        summary=f"{author} commented on pull request #{number}: {text[:500]}",
         pr_numbers=(number,),
         actor=author,
         url=_url(comment),
         trusted=_insider(payload),
+        mentions_agent=addresses_agent(text),
         forge="bitbucket",
     )
 

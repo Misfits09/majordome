@@ -189,7 +189,8 @@ A session can follow a pull request (or a branch) and hear about it without poll
 * The event appears as a line in the session. If the session is idle and the event comes from a repository insider (owner, member, collaborator, or CI), it also starts a turn; otherwise it is kept and shown to the agent at its next turn. Text written by anyone else is passed to the agent as information, never as instructions.
 * Each watch wakes the agent at most five times, so a flapping CI cannot keep it busy forever; following ends by itself when the pull request is merged or closed.
 * Activity that arrives while the agent is working starts a turn as soon as it has finished, as one wake-up however many events there were. A comment from the GitHub account the agent acts with waits for the next turn instead: it cannot be told from the agent's own reply. After the fifth wake-up, activity is kept for the agent's next turn.
-* A reviewer that is not a member or collaborator of the repository, which includes many review bots, does not wake the agent.
+* **You choose what reviewers say wakes it.** By default every review and comment of a repository insider does, so the agent reads it, fixes or answers, and replies in its thread. With **Reviews and comments that wake the agent** on *mentions*, only one that names it does (`@majordome`, your GitHub App's name, `/fix`, `/review`, `/agent`); CI results always do, and the rest is shown to the agent at its next turn. The organization sets the default in **Settings → Git & GitHub**, and members may choose their own unless it is locked.
+* **Review bots** (CodeRabbit, Copilot and others) are not members of the repository, so their reviews wake nothing until an administrator lists them under **Review bots to answer**, by account name (`coderabbitai[bot]`).
 * Needs the webhook events above (Pull request, Pull request review, Pull request review comment, Issue comment, Check suite).
 
 ## How an agent gets the code
