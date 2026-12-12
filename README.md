@@ -53,12 +53,13 @@ Happy alone with an agent in your terminal? Keep it: you do not need this.
 
 ## Run it for your team
 
-| | |
-| :--- | :--- |
-| **One server**, with HTTPS | `curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh \| sh -s -- server`<br>[Docker Compose guide](https://majordome.mintlify.site/install/docker-compose) |
-| **Kubernetes**, with autoscaling | [Helm chart guide](https://majordome.mintlify.site/install/kubernetes) |
-| **Self-hosted model, or no internet** | [Air-gapped guide](https://majordome.mintlify.site/install/air-gapped) |
-| **From source** | [Development guide](https://majordome.mintlify.site/install/from-source) |
+On one server, with HTTPS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- server
+```
+
+Guides: [one server](https://majordome.mintlify.site/install/docker-compose) · [Kubernetes, with autoscaling](https://majordome.mintlify.site/install/kubernetes) · [self-hosted model or no internet](https://majordome.mintlify.site/install/air-gapped) · [from source](https://majordome.mintlify.site/install/from-source)
 
 ## Contributing
 
