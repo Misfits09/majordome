@@ -35,6 +35,7 @@ jobs:
     outputs:
       sandbox: ${{ github.event_name != 'pull_request' || steps.filter.outputs.sandbox == 'true' }}
       mcp_runner: ${{ github.event_name != 'pull_request' || steps.filter.outputs.mcp_runner == 'true' }}
+      quickstart: ${{ github.event_name != 'pull_request' || steps.filter.outputs.quickstart == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -52,6 +53,18 @@ jobs:
               - 'tests/support/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+            quickstart:
+              - 'deploy/docker-compose*.yml'
+              - 'deploy/install.sh'
+              - 'deploy/docker/Dockerfile.backend'
+              - 'deploy/docker/Dockerfile.frontend'
+              - 'deploy/docker/*.sh'
+              - 'scripts/ci/smoke_quickstart.sh'
+              - 'apps/web/next.config.ts'
+              - 'apps/web/src/middleware.ts'
+              - 'apps/web/src/lib/backend-proxy.ts'
+              - 'migrations/**'
+              - '.github/workflows/ci.yml'
             sandbox:
               - 'deploy/docker/Dockerfile.sandbox*'
               - 'scripts/smoke_sandbox_image.sh'
@@ -278,8 +291,7 @@ jobs:
             exit 1
           fi
           POSTGRES_PASSWORD=ci MAJORDOME_APP_DB_PASSWORD=ci ENCRYPTION_MASTER_KEY=ci \
-          SESSION_SECRET=ci NEXTAUTH_URL=https://ci.example MCP_RUNNER_TOKEN=ci \
-          NEXT_PUBLIC_API_URL=https://ci.example/api NEXT_PUBLIC_WS_URL=wss://ci.example \
+          SESSION_SECRET=ci MAJORDOME_DOMAIN=ci.example MCP_RUNNER_TOKEN=ci \
             docker compose -f deploy/docker-compose.prod.yml config > /dev/null
           docker compose -f deploy/docker-compose.yml config > /dev/null
 
@@ -309,6 +321,23 @@ jobs:
 
   # Build the sandbox images and prove an agent can really use them: the devbox tools running
   # unprivileged with every capability dropped, and the headless browser.
+  quickstart:
+    name: The quickstart, from an empty folder
+    needs: changes
+    if: ${{ needs.changes.outputs.quickstart == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck deploy/install.sh scripts/ci/smoke_quickstart.sh
+      - name: Build this checkout's images
+        run: docker compose -f deploy/docker-compose.yml build backend frontend mcp-runner
+      - name: The sandbox image, under the tag the file names (a release being prepared has none yet)
+        run: |
+          image=$(docker compose -f deploy/docker-compose.yml config --images | grep 'majordome-sandbox:')
+          docker pull "$image" || { docker pull "${image%:*}:latest"; docker tag "${image%:*}:latest" "$image"; }
+      - run: scripts/ci/smoke_quickstart.sh
+
   sandbox-images:
     name: Sandbox image smoke tests
     needs: changes

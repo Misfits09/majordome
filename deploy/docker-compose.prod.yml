@@ -1,30 +1,59 @@
-# Single-node production stack. Unlike docker-compose.yml (an evaluation stack with throwaway
-# defaults) this file refuses to start without real secrets and runs the API in
-# ENVIRONMENT=production, where development logins and trusted proxy headers are off.
+# Majordome for a team, on one server. This file is all you need, with a .env beside it:
 #
-#   cp deploy/.env.example deploy/.env      # then fill every REQUIRED value
-#   docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml up -d
+#   curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- server
+#
+# writes both, or fill deploy/.env.example yourself, then: docker compose -f <this file> up -d --wait
+#
+# Unlike docker-compose.yml (a trial with public credentials) it refuses to start without real
+# secrets and runs the API in ENVIRONMENT=production, where development logins are off. Point your
+# domain at the server and open ports 80 and 443: the gateway obtains and renews the certificate.
 name: majordome
 
 services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      # Sandboxes clone through here; it serves nothing else, and only to a session's capability.
+      - "${MAJORDOME_GIT_PORT:-7071}:81"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: majordome_postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: majordome
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}
-      MAJORDOME_APP_DB_PASSWORD: ${MAJORDOME_APP_DB_PASSWORD:?set MAJORDOME_APP_DB_PASSWORD, the password of the unprivileged API role (openssl rand -hex 24)}
     # No published port: only the backend, on the compose network, talks to the database.
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./docker/init-rls.sh:/docker-entrypoint-initdb.d/init-rls.sh:ro
+    configs:
+      - source: init_database
+        target: /docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d majordome"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 30
+
+  # Fetches the image sandboxes start from, then ends: the first task does not wait for it.
+  sandbox-image:
+    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.15.1}
+    entrypoint: ["true"]
+    restart: "no"
+    network_mode: none
 
   # Runs command (stdio) MCP servers away from the API (database credentials, master key) and the
   # agent sandboxes. Not published on the host: only the backend reaches it.
@@ -32,8 +61,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/misfits09/majordome-mcp-runner:latest
-    container_name: majordome_mcp_runner
+    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.15.1}
     restart: unless-stopped
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
@@ -50,30 +78,29 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 30
 
   backend:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/misfits09/majordome-backend:latest
-    container_name: majordome_backend
+    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.15.1}
     restart: unless-stopped
-    ports:
-      - "8000:8000"
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD}@postgres:5432/majordome
+      DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD:?set MAJORDOME_APP_DB_PASSWORD, the password of the unprivileged API role (openssl rand -hex 24)}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/majordome
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY (openssl rand -hex 32)}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET, at least 32 characters (openssl rand -hex 32)}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       DEFAULT_SANDBOX_DRIVER: docker
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.15.1}
+      MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       MCP_RUNNER_URL: http://mcp-runner:8100
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
-      NEXTAUTH_URL: ${NEXTAUTH_URL:?set NEXTAUTH_URL to the public https URL of the web app}
+      NEXTAUTH_URL: https://${MAJORDOME_DOMAIN:?set MAJORDOME_DOMAIN to the host name people open, such as agents.example.com}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       # Password sign-in for installs without an identity provider (argon2id hashes, lock-out
       # after repeated failures). Set LOCAL_AUTH_ENABLED=false when you use only SSO.
@@ -105,50 +132,66 @@ services:
         condition: service_healthy
       mcp-runner:
         condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 30
 
   frontend:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.frontend
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (public URL of the API)}
-        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:?set NEXT_PUBLIC_WS_URL (public ws(s) URL of the API)}
-    image: ghcr.io/misfits09/majordome-frontend:latest
-    container_name: majordome_frontend
+    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.15.1}
     restart: unless-stopped
-    ports:
-      - "3000:3000"
     environment:
-      PORT: 3000
-      HOSTNAME: "0.0.0.0"
-      NEXTAUTH_URL: ${NEXTAUTH_URL}
-      # One secret signs the shared session cookie in both services.
-      NEXTAUTH_SECRET: ${SESSION_SECRET}
-      AUTH_TRUST_HOST: "true"
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
-      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL}
       BACKEND_URL: http://backend:8000
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/login || exit 1"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 30
 
 volumes:
   postgres_data:
   mcp_runner_cache:
+  caddy_data:
+
+configs:
+  caddyfile:
+    content: |
+      ${MAJORDOME_SITE_ADDRESS:-${MAJORDOME_DOMAIN}} {
+        encode zstd gzip
+        @api path /v1/* /api/* /health
+        handle @api {
+          reverse_proxy backend:8000
+        }
+        handle {
+          reverse_proxy frontend:3000
+        }
+      }
+      http://:81 {
+        handle /v1/git/* {
+          reverse_proxy backend:8000
+        }
+        handle {
+          respond 404
+        }
+      }
+
+  # First start only. The API's role is not a superuser, so PostgreSQL enforces row-level security,
+  # and it never changes the schema: Alembic does, as the owner.
+  init_database:
+    content: |
+      CREATE EXTENSION IF NOT EXISTS vector;
+      CREATE ROLE majordome_app WITH LOGIN PASSWORD '${MAJORDOME_APP_DB_PASSWORD}';
+      GRANT CONNECT ON DATABASE majordome TO majordome_app;
+      GRANT USAGE ON SCHEMA public TO majordome_app;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO majordome_app;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO majordome_app;

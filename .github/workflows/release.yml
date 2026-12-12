@@ -206,6 +206,7 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             deploy/docker-compose.prod.yml
+            deploy/install.sh
             sbom/*.json
             dist/majordome_runner-*.whl
           generate_release_notes: false
