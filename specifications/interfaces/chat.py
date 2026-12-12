@@ -1,9 +1,9 @@
-"""Chat platforms besides Slack (Microsoft Teams, Mattermost) behind one contract.
+"""Chat platforms besides Slack (Microsoft Teams, Mattermost, Discord) behind one contract.
 
 A platform adapter turns its events into ``IncomingChatMessage`` values and posts text into a
 thread (``ChatPlatformProtocol``); ``chat_bridges.ChatBridge`` does the rest the same way for every
-platform: admission, the session of the thread, the shared turn pipeline, and the turn's
-progress, questions, approvals and answer rendered as messages. Slack keeps its own richer
+platform: admission, linked accounts, the session of the thread, the shared turn pipeline, and the
+turn's progress, questions, approvals and answer rendered as messages. Slack keeps its own richer
 integration (``slack_assistant``).
 """
 
@@ -12,7 +12,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-CHAT_PLATFORMS: tuple[str, ...] = ("teams", "mattermost")
+CHAT_PLATFORMS: tuple[str, ...] = ("teams", "mattermost", "discord")
+CHAT_LABELS: dict[str, str] = {
+    "teams": "Microsoft Teams",
+    "mattermost": "Mattermost",
+    "discord": "Discord",
+}
 
 
 @dataclass(frozen=True)
@@ -27,16 +32,33 @@ class IncomingChatMessage:
     user_id: str
     user_name: str
     text: str
-    # The platform's tenant (a Teams tenant, a Mattermost team); "" when it has none.
+    # The platform's tenant (a Teams tenant, a Mattermost team, a Discord server); "" without one.
     tenant_id: str = ""
     # A one-to-one conversation with the bot.
     direct: bool = False
+
+
+@dataclass(frozen=True)
+class ChatMember:
+    """The member a person on a chat platform is linked to."""
+
+    member_id: str
+    # ``False``: their role only reads, so nothing is published for them.
+    may_publish: bool = True
 
 
 class ChatPlatformProtocol(Protocol):
     name: str
     # The longest message the platform accepts; longer text is split.
     max_message_chars: int
+    # Direct chats have threads of their own. Without them a direct chat is one continuing
+    # session, or an answer to a question would open a new one.
+    threads_in_direct: bool
+
+    def admits_guest(self, message: IncomingChatMessage) -> bool:
+        """Whether a person who is not linked may start work from where they wrote (a workspace
+        of the organization's own; not a public server anyone can join)."""
+        ...
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         """Post markdown ``text`` in the thread; the new message's id."""

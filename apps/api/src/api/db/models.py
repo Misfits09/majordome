@@ -697,6 +697,55 @@ class CustomSkillFileModel(Base):
     )
 
 
+class ChatLinkModel(Base):
+    """Which person on a chat platform (Teams, Mattermost, Discord) a member is. Forced RLS."""
+
+    __tablename__ = "chat_links"
+    __table_args__ = (
+        UniqueConstraint("org_id", "platform", "member_id", name="uq_chat_links_member"),
+    )
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    platform: Mapped[str] = mapped_column(String(16), primary_key=True)
+    chat_user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    member_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chat_user_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    linked_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ChatLinkCodeModel(Base):
+    """A one-time code a member sends the bot to link their chat account; its hash only."""
+
+    __tablename__ = "chat_link_codes"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    member_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ChatConversationModel(Base):
+    """The session a direct chat without threads continues. Forced RLS."""
+
+    __tablename__ = "chat_conversations"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    platform: Mapped[str] = mapped_column(String(16), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    last_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class McpServerEntityModel(Base):
     """Registered external and built-in Model Context Protocol servers."""
 

@@ -1,7 +1,7 @@
-"""Microsoft Teams and Mattermost through ``chat_bridges`` (Slack has its own integration).
+"""Microsoft Teams, Mattermost and Discord through ``chat_bridges`` (Slack has its own integration).
 
-Each platform is on when its operator variables are set. Mattermost's socket runs on the elected
-leader (one reply per message whatever the number of replicas); Teams posts each activity to
+Each platform is on when its operator variables are set. Mattermost's and Discord's sockets run on
+the elected leader (one reply per message whatever the number of replicas); Teams posts each activity to
 ``POST /v1/chat/teams/messages`` on any replica. Turns run through the same guarded pipeline as
 the web app and Slack.
 """
@@ -11,25 +11,36 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from typing import Any
 
-from chat_bridges import BridgeCallbacks, ChatBridge
+from chat_bridges import BridgeCallbacks, ChatBridge, PendingGate
+from chat_bridges.discord import API_URL as DISCORD_API_URL
+from chat_bridges.discord import DiscordPlatform
 from chat_bridges.mattermost import MattermostPlatform
 from chat_bridges.teams import TeamsPlatform
 from fastapi import FastAPI
 
 from api.bootstrap.core import CoreServices
 from api.db.session import current_tenant_org_id
+from api.services import chat_links
 from api.services.cluster import LeaderElection
+from api.services.decision_answer import decision_answer_prompt
+from api.services.pending_gates import pending_gates
 from api.services.queued_messages import hold_for_running_turn
 from api.services.slack_link import ensure_chat_guest
+from api.turns.gates import take_stored_question
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.chat import CHAT_PLATFORMS, ChatMember, IncomingChatMessage
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import SessionRecord, SessionSource
 
 logger = logging.getLogger(__name__)
+
+# Session metadata: the platform user whose request the session's latest turn is.
+REQUESTER_KEY = "chat_requester"
 
 
 class _Callbacks:
@@ -48,13 +59,88 @@ class _Callbacks:
             self._core.db_manager, self.org_id, platform, tenant, user_id, name
         )
 
+    async def member(self, platform: str, user_id: str) -> ChatMember | None:
+        self._bind()
+        link = await chat_links.link_of(self._core.db_manager, self.org_id, platform, user_id)
+        return ChatMember(link.member_id, link.may_publish) if link is not None else None
+
+    async def link(self, platform: str, user_id: str, name: str, code: str) -> str | None:
+        self._bind()
+        try:
+            await chat_links.link_with_code(
+                self._core.db_manager, self.org_id, platform, user_id, name, code
+            )
+        except chat_links.ChatLinkError as err:
+            return str(err)
+        return None
+
+    async def discard_code(self, code: str) -> None:
+        self._bind()
+        await chat_links.spend_code(self._core.db_manager, self.org_id, code)
+
+    async def unlink(self, platform: str, member_id: str) -> None:
+        self._bind()
+        await chat_links.unlink(self._core.db_manager, self.org_id, member_id, platform)
+
+    async def direct_session(
+        self, platform: str, conversation_id: str, fresh: str, restart: bool
+    ) -> str:
+        self._bind()
+        return await chat_links.direct_session(
+            self._core.db_manager, self.org_id, platform, conversation_id, fresh, restart=restart
+        )
+
+    async def note_requester(self, session_id: str, chat_user_id: str) -> None:
+        self._bind()
+
+        def note(record: SessionRecord) -> None:
+            known = record.metadata if isinstance(record.metadata, dict) else {}
+            record.metadata = {**known, REQUESTER_KEY: chat_user_id}
+
+        await self._core.session_store.mutate_session(session_id, self.org_id, note)
+
+    async def _record(self, session_id: str) -> tuple[SessionRecord | None, str]:
+        """The session and the platform user whose request its turn is."""
+        self._bind()
+        record = await self._core.session_store.get_session(session_id, include_history=False)
+        metadata = record.metadata if record is not None else None
+        requester = metadata.get(REQUESTER_KEY) if isinstance(metadata, dict) else None
+        return record, str(requester or "")
+
+    async def pending_gate(self, session_id: str) -> PendingGate | None:
+        """Read from the session's events, which every replica has, not from the replica that
+        happened to show the question."""
+        _, requester = await self._record(session_id)
+        if not requester:
+            return None
+        history, _ = self._core.event_bus.replay_since(session_id, 0)
+        gates = pending_gates(history)
+        if gates.decision is not None:
+            return PendingGate(
+                "question",
+                str(gates.decision.get("question_id") or ""),
+                requester,
+                tuple(str(option) for option in gates.decision.get("options") or []),
+            )
+        if gates.approval is not None:
+            return PendingGate("approval", str(gates.approval.get("action_id") or ""), requester)
+        return None
+
+    async def stop_turn(self, session_id: str, chat_user_id: str) -> bool:
+        record, requester = await self._record(session_id)
+        if record is None or not record.is_processing or requester != chat_user_id:
+            return False
+        await self._core.orchestrator.cancel_turn(session_id)
+        return True
+
     async def ensure_session(
         self, session_id: str, owner: str, title: str, metadata: dict[str, Any]
-    ) -> None:
+    ) -> str:
         self._bind()
         store = self._core.session_store
-        if await store.get_session(session_id, include_history=False) is not None:
-            return
+        existing = await store.get_session(session_id, include_history=False)
+        if existing is not None:
+            return str(existing.tenant_user_id)
         await store.create_session(
             SessionRecord(
                 session_id=session_id,
@@ -70,6 +156,7 @@ class _Callbacks:
                 },
             )
         )
+        return owner
 
     async def run_turn(
         self,
@@ -123,10 +210,23 @@ class _Callbacks:
             session_id=session_id, action_id=gate_id, approved=approved
         )
 
-    async def submit_answer(self, session_id: str, question_id: str, options: list[str]) -> None:
-        await self._core.orchestrator.submit_question_answer(
-            session_id=session_id, question_id=question_id, selected_options=options
-        )
+    async def submit_answer(
+        self, session_id: str, question_id: str, options: list[str]
+    ) -> str | None:
+        self._bind()
+        carry_on: str | None = None
+        try:
+            await self._core.orchestrator.submit_question_answer(
+                session_id=session_id, question_id=question_id, selected_options=options
+            )
+        except KeyError:
+            # The turn that asked ended with its server; its question was kept.
+            stored = await take_stored_question(
+                self._core.db_manager, session_id, self.org_id, question_id
+            )
+            if stored is None:
+                raise
+            carry_on = decision_answer_prompt(str(stored.get("question_text") or ""), options, None)
         await self._core.event_bus.publish(
             SessionEvent(
                 session_id=session_id,
@@ -138,6 +238,7 @@ class _Callbacks:
                 },
             )
         )
+        return carry_on
 
     async def stored_answer(self, session_id: str) -> str | None:
         self._bind()
@@ -152,6 +253,14 @@ class _Callbacks:
     def bridge_callbacks(self) -> BridgeCallbacks:
         return BridgeCallbacks(
             guest=self.guest,
+            member=self.member,
+            link=self.link,
+            discard_code=self.discard_code,
+            unlink=self.unlink,
+            direct_session=self.direct_session,
+            note_requester=self.note_requester,
+            pending_gate=self.pending_gate,
+            stop_turn=self.stop_turn,
             ensure_session=self.ensure_session,
             run_turn=self.run_turn,
             hold_message=self.hold_message,
@@ -165,12 +274,19 @@ class _Callbacks:
 
 
 class ChatBridges:
-    """The configured chat platforms; ``stop`` ends the Mattermost listener."""
+    """The configured chat platforms; ``stop`` ends their listeners."""
 
     def __init__(self) -> None:
         self.teams: ChatBridge | None = None
         self.mattermost: ChatBridge | None = None
+        self.discord: ChatBridge | None = None
+        # The organization they all work for.
+        self.org_id = ""
         self._tasks: list[asyncio.Task[None]] = []
+
+    def configured(self) -> tuple[str, ...]:
+        """The platforms that are on."""
+        return tuple(name for name in CHAT_PLATFORMS if getattr(self, name) is not None)
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -184,16 +300,48 @@ def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
     org_id = (
         os.getenv("CHAT_BRIDGE_ORG_ID") or os.getenv("MAJORDOME_WEBHOOK_ORG_ID") or "default_org"
     )
+    bridges.org_id = org_id
     callbacks = _Callbacks(core, org_id).bridge_callbacks()
     if (app_id := os.getenv("TEAMS_APP_ID")) and (password := os.getenv("TEAMS_APP_PASSWORD")):
         bridges.teams = ChatBridge(TeamsPlatform(app_id, password), callbacks)
     if (url := os.getenv("MATTERMOST_URL")) and (token := os.getenv("MATTERMOST_BOT_TOKEN")):
         platform = MattermostPlatform(url, token)
-        bridge = ChatBridge(platform, callbacks)
-        bridges.mattermost = bridge
-        bridges._tasks.append(asyncio.create_task(_listen_mattermost(core, platform, bridge)))
+        bridges.mattermost = ChatBridge(platform, callbacks)
+        bridges._tasks.append(
+            asyncio.create_task(_listen_mattermost(core, platform, bridges.mattermost))
+        )
+    if discord_token := os.getenv("DISCORD_BOT_TOKEN"):
+        guilds = os.getenv("DISCORD_GUILD_IDS", "")
+        discord = DiscordPlatform(
+            discord_token,
+            guild_ids=frozenset(g.strip() for g in guilds.split(",") if g.strip()),
+            api_url=os.getenv("DISCORD_API_URL") or DISCORD_API_URL,
+        )
+        bridges.discord = ChatBridge(discord, callbacks)
+        bridges._tasks.append(asyncio.create_task(_listen_discord(core, discord, bridges.discord)))
     app.state.chat_bridges = bridges
     return bridges
+
+
+async def _lead(
+    core: CoreServices, name: str, listen: Callable[[], Coroutine[Any, Any, None]]
+) -> None:
+    """Listen on one replica at a time, or here when there is only this one."""
+
+    async def nothing() -> None:
+        return None
+
+    if core.cluster_dsn:
+        await LeaderElection(core.cluster_dsn, name).run(listen, nothing)
+    else:
+        await listen()
+
+
+async def _answer(bridge: ChatBridge, message: IncomingChatMessage) -> None:
+    try:
+        await bridge.handle(message)
+    except Exception:
+        logger.exception("A %s message could not be answered", message.platform)
 
 
 async def _listen_mattermost(
@@ -204,20 +352,23 @@ async def _listen_mattermost(
     def works_in(channel: str, root: str) -> bool:
         return f"mattermost_{channel}_{root}" in known
 
-    async def on_message(message: Any) -> None:
+    async def on_message(message: IncomingChatMessage) -> None:
         known.add(bridge.session_id_of(message))
-        try:
-            await bridge.handle(message)
-        except Exception:
-            logger.exception("A Mattermost message could not be answered")
+        await _answer(bridge, message)
 
     async def listen() -> None:
         await platform.listen(on_message, works_in)
 
-    async def nothing() -> None:
-        return None
+    await _lead(core, "chat-mattermost", listen)
 
-    if core.cluster_dsn:
-        await LeaderElection(core.cluster_dsn, "chat-mattermost").run(listen, nothing)
-    else:
-        await listen()
+
+async def _listen_discord(
+    core: CoreServices, platform: DiscordPlatform, bridge: ChatBridge
+) -> None:
+    async def on_message(message: IncomingChatMessage) -> None:
+        await _answer(bridge, message)
+
+    async def listen() -> None:
+        await platform.listen(on_message)
+
+    await _lead(core, "chat-discord", listen)

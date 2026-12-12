@@ -2541,6 +2541,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             if relay is None or not await relay.forward_approval(session_id, action_id, approved):
                 raise
 
+    def was_cancelled(self, session_id: str) -> bool:
+        """Whether the session's latest turn was stopped."""
+        return self._cancel_flags.get(session_id, False)
+
     async def cancel_turn(self, session_id: str, *, propagate: bool = True) -> None:
         """Halt the session's turn here and, unless this call came from a peer, everywhere."""
         if propagate and self.cluster_relay is not None:

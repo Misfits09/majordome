@@ -3,24 +3,35 @@ thread's session, run by the shared turn pipeline, and the turn is rendered back
 
 The bridge holds a placeholder message per turn and edits it with the step the turn is on (at
 most every ``PROGRESS_INTERVAL_SECONDS``), then with the answer; a question or an approval is a
-message the requester answers in the thread ("approve", "reject", an option's number). The
-platform calls back into the API only through ``BridgeCallbacks``, so this package never imports
-it. People are not linked to members here: every turn runs as the platform user's guest member,
-with the publishing tools denied, like an unlinked Slack user.
+message the requester answers in the thread ("approve", "reject", an option's number). Nothing
+about a pending gate is kept here: it is read back from the session, so any replica can take the
+answer. The platform calls back into the API only through ``BridgeCallbacks``, so this package
+never imports it.
+
+A person is a guest until they link their account (``connect <code>``, the code made in the
+cockpit). A guest's turn cannot publish or change a forge. A linked member's direct chat is their
+own session; in a shared thread they publish under their own git identity, each time after
+approving it, like a linked Slack member.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from specifications.interfaces.agent import TurnOverlay
-from specifications.interfaces.chat import ChatPlatformProtocol, IncomingChatMessage
+from specifications.interfaces.chat import (
+    CHAT_LABELS,
+    ChatMember,
+    ChatPlatformProtocol,
+    IncomingChatMessage,
+)
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 
 logger = logging.getLogger(__name__)
@@ -31,10 +42,38 @@ WATCH_TIMEOUT_SECONDS = 3600.0
 # Turns a person may start per minute (a bucket per platform user).
 TURNS_PER_MINUTE = 6
 MAX_PROMPT_CHARS = 20_000
-# Publishing leaves the sandbox under someone's identity: never for an unlinked chat user.
-DENIED_TOOLS = frozenset({"git_push", "git_open_pr", "git_revert"})
+# Publishing leaves the sandbox under someone's identity: never for an unlinked chat user, and
+# only after their own approval for a linked one in a shared thread.
+PUBLISH_TOOLS = frozenset({"git_push", "git_open_pr", "git_revert"})
+_CONNECT = re.compile(r"^\s*/?connect(?:\s+(\S+))?\s*$", re.I)
+_DISCONNECT = re.compile(r"^\s*/?disconnect\s*$", re.I)
+_STOP = re.compile(r"^\s*/?stop\s*$", re.I)
+_NEW = re.compile(r"^\s*/?new\s+(?=\S)", re.I)
 _APPROVE = re.compile(r"^\s*(approve|yes|ok)\b", re.I)
 _REJECT = re.compile(r"^\s*(reject|no|deny)\b", re.I)
+
+
+def guest_overlay(about: str = "") -> TurnOverlay:
+    """What a turn may do for a person who is not linked: read the forges, publish nothing."""
+    return TurnOverlay(
+        stable_suffix=(
+            f"{about} Publishing (push, pull requests) and changes on the Git forge are not "
+            "available to this person here; say what to publish instead."
+        ).strip(),
+        denied_tools=PUBLISH_TOOLS,
+        forge_writes=False,
+    )
+
+
+@dataclass(frozen=True)
+class PendingGate:
+    """What a session is waiting for, and from whom."""
+
+    kind: str  # approval or question
+    gate_id: str
+    # The platform user whose request the turn is.
+    requester: str
+    options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,27 +82,35 @@ class BridgeCallbacks:
 
     # (platform, tenant, user id, user name) -> the guest member that owns what they start.
     guest: Callable[[str, str, str, str], Awaitable[str]]
-    # (session id, owner, title, metadata) -> creates the session when it does not exist.
-    ensure_session: Callable[[str, str, str, dict[str, Any]], Awaitable[None]]
-    # Keyword arguments of the shared pipeline (session_id, prompt, overlay, author_user_id,
-    # message_id).
+    # (platform, user id) -> the member they are linked to, or None.
+    member: Callable[[str, str], Awaitable[ChatMember | None]]
+    # (platform, user id, user name, code) -> why it failed, or None once linked.
+    link: Callable[[str, str, str, str], Awaitable[str | None]]
+    # A code posted where others read it: spent, so nobody else can use it.
+    discard_code: Callable[[str], Awaitable[None]]
+    # (platform, member id): forget the link.
+    unlink: Callable[[str, str], Awaitable[None]]
+    # (platform, conversation, a new session id, start over) -> the session a direct chat
+    # without threads continues.
+    direct_session: Callable[[str, str, str, bool], Awaitable[str]]
+    # (session id, owner, title, metadata): create the session when it does not exist; its owner.
+    ensure_session: Callable[[str, str, str, dict[str, Any]], Awaitable[str]]
+    # (session id, platform user id): whose request the turn about to run is.
+    note_requester: Callable[[str, str], Awaitable[None]]
+    pending_gate: Callable[[str], Awaitable[PendingGate | None]]
     run_turn: Callable[..., Coroutine[Any, Any, None]]
-    # (session id, prompt, author, message id) -> whether a running turn's queue kept it.
+    # Whether the message was handed to the turn already running.
     hold_message: Callable[..., Awaitable[bool]]
     submit_approval: Callable[[str, str, bool], Awaitable[None]]
-    submit_answer: Callable[[str, str, list[str]], Awaitable[None]]
+    # (session id, question id, options): None once answered, or the prompt of the turn that
+    # carries on when the one that asked ended with its server.
+    submit_answer: Callable[[str, str, list[str]], Awaitable[str | None]]
+    # (session id, platform user id): stop the running turn when it is theirs; whether it was.
+    stop_turn: Callable[[str, str], Awaitable[bool]]
     stored_answer: Callable[[str], Awaitable[str | None]]
     event_bus: EventBusProtocol
     org_id: str
     web_base_url: str = ""
-
-
-@dataclass
-class _Gate:
-    kind: str  # approval or question
-    gate_id: str
-    requester: str
-    options: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -86,39 +133,68 @@ class ChatBridge:
         self.platform = platform
         self.callbacks = callbacks
         self._clock = clock
-        self._gates: dict[str, _Gate] = {}
         self._buckets: dict[str, tuple[float, float]] = {}
-        self._background: set[asyncio.Task[None]] = set()
 
     def session_id_of(self, message: IncomingChatMessage) -> str:
         """The thread's session (Docker-name safe, at most 64 characters)."""
         raw = f"{message.platform}_{message.conversation_id}_{message.thread_id}"
-        return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)[:64]
+        clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)
+        if len(clean) <= 64:
+            return clean
+        # Teams' conversation ids alone are longer: cut, two threads of one would be one session.
+        return f"{clean[:47]}_{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
 
     async def handle(self, message: IncomingChatMessage) -> None:
         """Answer one message addressed to the bot."""
-        session_id = self.session_id_of(message)
-        gate = self._gates.get(session_id)
-        if (
-            gate is not None
-            and gate.requester == message.user_id
-            and await self._answer_gate(gate, session_id, message)
-        ):
+        if await self._command(message):
+            return
+        restart = message.direct and _NEW.match(message.text) is not None
+        session_id = await self._session_for(message, restart)
+        if _STOP.match(message.text):
+            if not await self.callbacks.stop_turn(session_id, message.user_id):
+                await self._say(message, "You have nothing running here.")
+            return
+        if await self._answered_gate(session_id, message):
             return
         if not self._admit(message.user_id):
-            await self.platform.reply(
-                message.conversation_id,
-                message.thread_id,
-                "Too many requests: try again in a minute.",
-            )
+            await self._say(message, "Too many requests: try again in a minute.")
             return
-        owner = await self.callbacks.guest(
+        member = await self.callbacks.member(message.platform, message.user_id)
+        if member is None and not self.platform.admits_guest(message):
+            await self._say(message, f"I only work for linked members here. {self._how_to_link()}")
+            return
+        text = _NEW.sub("", message.text, count=1) if restart else message.text
+        prompt = f"[Speaker: {message.user_name}] {text[:MAX_PROMPT_CHARS]}"
+        await self._start(message, session_id, prompt, member)
+
+    async def _say(self, message: IncomingChatMessage, text: str) -> None:
+        await self.platform.reply(message.conversation_id, message.thread_id, text)
+
+    async def _session_for(self, message: IncomingChatMessage, restart: bool) -> str:
+        own = self.session_id_of(message)
+        if not message.direct or self.platform.threads_in_direct:
+            return own
+        fresh = self.session_id_of(replace(message, thread_id=message.message_id))
+        return await self.callbacks.direct_session(
+            message.platform, message.conversation_id, fresh, restart
+        )
+
+    async def _start(
+        self,
+        message: IncomingChatMessage,
+        session_id: str,
+        prompt: str,
+        member: ChatMember | None,
+    ) -> None:
+        """Hand the message to the turn that is running, or run one."""
+        guest = await self.callbacks.guest(
             message.platform, message.tenant_id, message.user_id, message.user_name
         )
-        await self.callbacks.ensure_session(
+        author = member.member_id if member is not None else guest
+        owner = await self.callbacks.ensure_session(
             session_id,
-            owner,
-            f"{message.platform.capitalize()}: {message.text[:40]}",
+            author if message.direct else guest,
+            f"{CHAT_LABELS.get(message.platform, message.platform)}: {message.text[:40]}",
             {
                 "chat_platform": message.platform,
                 "chat_conversation_id": message.conversation_id,
@@ -128,15 +204,66 @@ class ChatBridge:
                 "toolsets": [],
             },
         )
-        prompt = f"[Speaker: {message.user_name}] {message.text[:MAX_PROMPT_CHARS]}"
         if await self.callbacks.hold_message(
             session_id=session_id,
             prompt=prompt,
-            author_user_id=owner,
+            author_user_id=author,
             message_id=f"chat-{message.message_id}",
         ):
             return
-        await self._run(message, session_id, prompt, owner)
+        await self.callbacks.note_requester(session_id, message.user_id)
+        await self._run(message, session_id, prompt, author, self._overlay(member, owner))
+
+    # -- commands --------------------------------------------------------------------------
+
+    def _how_to_link(self) -> str:
+        base = self.callbacks.web_base_url.rstrip("/")
+        where = f"[Settings > Chat]({base}/settings/chat)" if base else "Settings > Chat"
+        return (
+            f"To link your Majordome account, make a code in {where} and send me "
+            "`connect <code>` in a direct message."
+        )
+
+    async def _command(self, message: IncomingChatMessage) -> bool:
+        """Whether the message was a command to the bridge itself."""
+        if connect := _CONNECT.match(message.text):
+            await self._connect(message, connect.group(1))
+            return True
+        if _DISCONNECT.match(message.text):
+            member = await self.callbacks.member(message.platform, message.user_id)
+            if member is not None:
+                await self.callbacks.unlink(message.platform, member.member_id)
+            await self._say(message, "Your account is not linked any more.")
+            return True
+        return False
+
+    async def _connect(self, message: IncomingChatMessage, code: str | None) -> None:
+        # Counted like a request, so codes cannot be guessed at speed.
+        if not self._admit(message.user_id):
+            await self._say(message, "Too many requests: try again in a minute.")
+            return
+        if code is None:
+            await self._say(message, self._how_to_link())
+            return
+        if not message.direct:
+            await self.callbacks.discard_code(code)
+            await self._say(
+                message,
+                "Send codes to me in a direct message. I cancelled this one, since others could "
+                "read it here: make another.",
+            )
+            return
+        refused = await self.callbacks.link(
+            message.platform, message.user_id, message.user_name, code
+        )
+        await self._say(
+            message,
+            refused
+            or "Linked. I now work for you as your Majordome account: your agents, your keys, your "
+            "Git identity. Send `disconnect` to undo it.",
+        )
+
+    # -- admission and limits --------------------------------------------------------------
 
     def _admit(self, user_id: str) -> bool:
         """A token bucket per user: ``TURNS_PER_MINUTE`` refilled over a minute."""
@@ -151,19 +278,34 @@ class ChatBridge:
             self._buckets.pop(next(iter(self._buckets)))
         return True
 
-    def _overlay(self) -> TurnOverlay:
+    def _overlay(self, member: ChatMember | None, owner: str) -> TurnOverlay:
+        """What the turn may do for the person who asked."""
+        label = CHAT_LABELS.get(self.platform.name, self.platform.name)
+        about = (
+            f"You are answering in a {label} thread. Each message is prefixed "
+            "'[Speaker: <name>]'. Your final answer is posted in the thread by the platform: write "
+            "it in Markdown, concise."
+        )
+        if member is None or not member.may_publish:
+            return guest_overlay(about)
+        if owner == member.member_id:
+            return TurnOverlay(stable_suffix=about)
         return TurnOverlay(
             stable_suffix=(
-                f"You are answering in a {self.platform.name.capitalize()} thread. Each message is "
-                "prefixed '[Speaker: <name>]'. Your final answer is posted in the thread by the "
-                "platform: write it in Markdown, concise. Publishing (push, pull requests) is not "
-                "available from this chat; say what to publish and from where instead."
+                f"{about} Others read this thread: each publication waits for the approval of the "
+                "person who asked."
             ),
-            denied_tools=DENIED_TOOLS,
+            gated_tools=PUBLISH_TOOLS,
+            publish_as_user_id=member.member_id,
         )
 
     async def _run(
-        self, message: IncomingChatMessage, session_id: str, prompt: str, owner: str
+        self,
+        message: IncomingChatMessage,
+        session_id: str,
+        prompt: str,
+        author: str,
+        overlay: TurnOverlay,
     ) -> None:
         placeholder = await self.platform.reply(
             message.conversation_id, message.thread_id, "Working on it…"
@@ -175,8 +317,8 @@ class ChatBridge:
             self.callbacks.run_turn(
                 session_id=session_id,
                 prompt=prompt,
-                overlay=self._overlay(),
-                author_user_id=owner,
+                overlay=overlay,
+                author_user_id=author,
                 message_id=f"chat-{message.message_id}",
             )
         )
@@ -237,48 +379,46 @@ class ChatBridge:
 
     async def _ask(self, turn: _Turn, payload: dict[str, Any]) -> None:
         options = [str(o) for o in payload.get("options") or []]
-        self._gates[turn.session_id] = _Gate(
-            "question", str(payload.get("question_id") or ""), turn.message.user_id, options
-        )
         listed = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
         text = (
             f"**{payload.get('question_text')}**\n{listed}\n\nReply with the number of your choice."
         )
-        await self.platform.reply(turn.message.conversation_id, turn.message.thread_id, text)
+        await self._say(turn.message, text)
 
     async def _ask_approval(self, turn: _Turn, payload: dict[str, Any]) -> None:
-        self._gates[turn.session_id] = _Gate(
-            "approval", str(payload.get("action_id") or ""), turn.message.user_id
-        )
         what = str(payload.get("command_or_path") or payload.get("action_type") or "an action")
-        text = f"**Approval needed** ({payload.get('risk_level', 'medium')} risk): `{what[:500]}`\n\nReply **approve** or **reject**."
-        await self.platform.reply(turn.message.conversation_id, turn.message.thread_id, text)
+        risk = payload.get("risk_level", "medium")
+        await self._say(
+            turn.message,
+            f"**Approval needed** ({risk} risk): `{what[:500]}`\n\nReply **approve** or **reject**.",
+        )
 
-    async def _answer_gate(
-        self, gate: _Gate, session_id: str, message: IncomingChatMessage
-    ) -> bool:
-        """Whether the message answered the thread's pending question or approval."""
+    async def _answered_gate(self, session_id: str, message: IncomingChatMessage) -> bool:
+        """Whether the message answered what the session waits for."""
         text = message.text.strip()
+        if not (text.isdigit() or _APPROVE.match(text) or _REJECT.match(text)):
+            return False
+        gate = await self.callbacks.pending_gate(session_id)
+        if gate is None or gate.requester != message.user_id:
+            return False
         try:
-            if gate.kind == "approval" and (_APPROVE.match(text) or _REJECT.match(text)):
+            if gate.kind == "approval" and not text.isdigit():
                 await self.callbacks.submit_approval(
                     session_id, gate.gate_id, bool(_APPROVE.match(text))
                 )
-            elif gate.kind == "question" and text.isdigit() and 1 <= int(text) <= len(gate.options):
-                await self.callbacks.submit_answer(
-                    session_id, gate.gate_id, [gate.options[int(text) - 1]]
-                )
+            elif gate.kind == "question" and 1 <= _number(text) <= len(gate.options):
+                chosen = [gate.options[_number(text) - 1]]
+                carry_on = await self.callbacks.submit_answer(session_id, gate.gate_id, chosen)
+                if carry_on is not None:
+                    member = await self.callbacks.member(message.platform, message.user_id)
+                    await self._start(message, session_id, carry_on, member)
             else:
                 return False
         except KeyError:
-            await self.platform.reply(
-                message.conversation_id, message.thread_id, "That was already answered or expired."
-            )
-        self._gates.pop(session_id, None)
+            await self._say(message, "That was already answered or expired.")
         return True
 
     async def _finish(self, turn: _Turn) -> None:
-        self._gates.pop(turn.session_id, None)
         if turn.error:
             text = "Something went wrong while I was working on this. Ask again, or open the session for the details."
         else:
@@ -301,6 +441,10 @@ class ChatBridge:
                 "Could not edit the %s message; posting instead: %s", self.platform.name, err
             )
             await self.platform.reply(turn.message.conversation_id, turn.message.thread_id, text)
+
+
+def _number(text: str) -> int:
+    return int(text) if text.isdigit() and len(text) < 6 else 0
 
 
 def _split(text: str, limit: int) -> list[str]:

@@ -17,6 +17,8 @@ from specifications.interfaces.session import SessionRecord
 # keep an agent working indefinitely.
 MAX_WAKES_PER_WATCH = 5
 MAX_PENDING_EVENTS = 20
+# On a kept event: it would have started a turn, had one not been running.
+MISSED_KEY = "missed"
 
 
 @dataclass
@@ -177,6 +179,25 @@ class GithubWatchStore:
         if finished:
             watch.active = False
         await self._save(watch)
+
+    async def claim_missed(self, org_id: str, session_id: str) -> int:
+        """Events that came while the agent worked and would have woken it: how many, counted as
+        one wake of each watch they are on. They stay pending, for the turn to read; a second
+        call finds none."""
+        missed = 0
+        for watch in await self.for_session(org_id, session_id, active_only=False):
+            due = [event for event in watch.pending_events if event.get(MISSED_KEY)]
+            if not due:
+                continue
+            watch.pending_events = [
+                {key: value for key, value in event.items() if key != MISSED_KEY}
+                for event in watch.pending_events
+            ]
+            if watch.wakes_used < MAX_WAKES_PER_WATCH:
+                watch.wakes_used += 1
+                missed += len(due)
+            await self._save(watch)
+        return missed
 
     async def take_pending(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
         """Events kept for the agent since its last turn (each is returned once)."""
