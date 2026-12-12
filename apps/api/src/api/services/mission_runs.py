@@ -42,7 +42,7 @@ from api.services.mission_records import (
 from api.services.missions import MissionStore, service_member_id
 from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
-from api.turns.tasks import _spawn_background_turn
+from api.turns.tasks import start_turn
 from specifications.interfaces.automation import (
     CI_SOURCES,
     OWN_SOURCES,
@@ -474,20 +474,11 @@ async def _record_and_spawn(
         and event.source not in REVIEW_SOURCES,
         reviewed_sha=reviewed_sha,
     )
-    task = _spawn_background_turn(
-        session_id=session_id,
-        prompt=prompt,
-        orchestrator=state.orchestrator,
-        event_bus=state.event_bus,
-        driver=getattr(state, "sandbox_driver", None),
-        registry=getattr(state, "tool_registry", None),
-        store=state.session_store,
+    task = start_turn(
+        state,
+        session_id,
+        prompt,
         model=f"tier:{mission.model_tier}" if mission.model_tier else None,
-        git_engine=getattr(state, "git_engine", None),
-        db_mgr=getattr(state, "db_manager", None),
         author_user_id=owner,
-        attachment_service=getattr(state, "attachment_service", None),
-        concurrency_gate=getattr(state, "global_concurrency_gate", None),
-        session_locks=getattr(state, "session_write_locks", None),
     )
     task.add_done_callback(lambda _done: complete_run_soon(app, mission.org_id, run_id))

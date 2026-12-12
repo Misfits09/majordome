@@ -4,13 +4,11 @@ import logging
 from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
-from agent_core.tools.registry import ToolRegistry
 from fastapi import (
     APIRouter,
     HTTPException,
     Request,
 )
-from git_engine.engine import GitEngine
 from pydantic import BaseModel, Field
 
 from api.auth.access import _check_session_access, _get_request_identity
@@ -32,9 +30,8 @@ from api.services.waits import get_wait_store, settle_waits
 from api.turns.context import TurnSelection
 from api.turns.gates import _forget_pending_decisions
 from api.turns.shared import _api_rate_limiter
-from api.turns.tasks import _spawn_background_turn
+from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
-from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -51,11 +48,7 @@ async def start_session_turn(
     store: SessionStoreProtocol = request.app.state.session_store
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol = request.app.state.event_bus
-    driver: SandboxDriverProtocol | None = getattr(request.app.state, "sandbox_driver", None)
-    registry: ToolRegistry | None = getattr(request.app.state, "tool_registry", None)
-    git_engine: GitEngine | None = getattr(request.app.state, "git_engine", None)
     db_mgr = getattr(request.app.state, "db_manager", None)
-    attachment_service = getattr(request.app.state, "attachment_service", None)
 
     req_org, req_user, roles = _get_request_identity(request)
     # Authenticated-path rate limit: bound turns per user and per
@@ -97,23 +90,14 @@ async def start_session_turn(
     ):
         status = "steering" if req.delivery == "steer" else "queued"
         return {"status": status, "session_id": session_id, "message_id": message_id}
-    _spawn_background_turn(
-        session_id=session_id,
-        prompt=req.prompt,
-        orchestrator=orchestrator,
-        event_bus=event_bus,
-        driver=driver,
-        registry=registry,
-        store=store,
+    start_turn(
+        request.app.state,
+        session_id,
+        req.prompt,
         model=req.model,
-        git_engine=git_engine,
-        db_mgr=db_mgr,
         message_id=message_id,
         author_user_id=req_user,
-        attachment_service=attachment_service,
         attachment_ids=req.attachment_ids,
-        concurrency_gate=getattr(request.app.state, "global_concurrency_gate", None),
-        session_locks=getattr(request.app.state, "session_write_locks", None),
         selection=(
             TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct")
             if req.mode is not None or req.agent_id

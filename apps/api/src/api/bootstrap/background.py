@@ -45,7 +45,9 @@ from api.services.turn_trace import (
     session_turn_activity,
 )
 from api.services.waits import (
+    SWEEP_GRACE_SECONDS,
     SessionWait,
+    WaitStoreProtocol,
     claim_due_waits,
     group_waits_by_session,
     wake_prompt_for,
@@ -56,11 +58,7 @@ from api.services.workspace_release import (
     release_idle_workspaces,
 )
 from api.services.workspace_snapshots import before_pause_hook
-from api.turns.tasks import (
-    _spawn_background_turn,
-    resume_claimed_turn,
-    start_queued_turns,
-)
+from api.turns.tasks import resume_claimed_turn, start_queued_turns, start_turn_on_session
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.events import EventType, SessionEvent
 
@@ -451,61 +449,51 @@ class BackgroundServices:
 
     def _start_waits_sweeper(self, admin_manager: DatabaseSessionManager | None) -> None:
         async def _sweep_waits() -> None:
-            wait_store = getattr(self._app.state, "wait_store", None)
-            if not wait_store:
-                return
-            claimed = await claim_due_waits(admin_manager, wait_store)
-            for session_id, waits in group_waits_by_session(claimed).items():
-                try:
-                    await self._wake_claimed_waits(waits, wait_store)
-                except Exception as err:
-                    logger.exception("Failed to wake session %s for its waits: %s", session_id, err)
+            await wake_due_waits(self._app, admin_manager)
 
         self._spawn(_run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits))
 
-    async def _wake_claimed_waits(self, waits: list[SessionWait], wait_store: Any) -> None:
-        """Resolve a session's due waits and wake it once for all of them.
 
-        Each used to start its own automatic turn, so two waits falling due together woke the
-        agent twice, seconds apart, each with the same history to re-read.
-        """
-        event_bus = getattr(self._app.state, "event_bus", None)
-        orchestrator = getattr(self._app.state, "orchestrator", None)
-        store = getattr(self._app.state, "session_store", None)
-        if event_bus is None or orchestrator is None or store is None:
-            return
-        for wait in waits:
-            await event_bus.publish(
-                SessionEvent(
-                    session_id=wait.session_id,
-                    event_type=EventType.WAIT_COMPLETED,
-                    payload={
-                        "wait_id": wait.id,
-                        "wait_type": wait.kind,
-                        "target": wait.target,
-                        "status": "completed",
-                        "summary": f"Wait {wait.id} reached deadline or completed.",
-                    },
-                )
+async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | None) -> None:
+    """Wake the sessions whose wait outlived the process that registered it, once for all the
+    waits of a session that are due: two automatic turns would each re-read the same history."""
+    store = getattr(app.state, "wait_store", None)
+    if store is None:
+        return
+    claimed = await claim_due_waits(admin_manager, store, time.time() - SWEEP_GRACE_SECONDS)
+    for session_id, waits in group_waits_by_session(claimed).items():
+        try:
+            await _wake_for_waits(app, store, waits)
+        except Exception:
+            logger.exception("Failed to wake session %s for its waits", session_id)
+
+
+async def _wake_for_waits(app: FastAPI, store: WaitStoreProtocol, waits: list[SessionWait]) -> None:
+    first = waits[0]
+    for wait in waits:
+        await app.state.event_bus.publish(
+            SessionEvent(
+                session_id=wait.session_id,
+                event_type=EventType.WAIT_COMPLETED,
+                payload={
+                    "wait_id": wait.id,
+                    "wait_type": wait.kind,
+                    "target": wait.target,
+                    "status": "completed",
+                    "summary": f"The wait for {wait.kind} on {wait.target} is over.",
+                },
             )
-            await wait_store.resolve_wait(
-                wait.session_id, wait.id, wait.tenant_org_id, status="completed"
-            )
-        _spawn_background_turn(
-            session_id=waits[0].session_id,
-            prompt=wake_prompt_for(waits),
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            driver=getattr(self._app.state, "sandbox_driver", None),
-            registry=getattr(self._app.state, "tool_registry", None),
-            store=store,
-            model=None,
-            git_engine=getattr(self._app.state, "git_engine", None),
-            db_mgr=getattr(self._app.state, "db_manager", None),
-            concurrency_gate=getattr(self._app.state, "concurrency_gate", None),
-            session_locks=getattr(self._app.state, "session_locks", None),
-            synthetic_prompt=True,
         )
+    await start_turn_on_session(
+        app,
+        first.tenant_org_id,
+        first.session_id,
+        wake_prompt_for(waits),
+        synthetic_prompt=True,
+        author_user_id=str(first.metadata.get("requester") or "") or None,
+    )
+    for wait in waits:
+        await store.resolve_wait(wait.session_id, wait.id, wait.tenant_org_id)
 
 
 async def retention_policy_for(manager: DatabaseSessionManager, org_id: str) -> RetentionPolicy:

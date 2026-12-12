@@ -54,7 +54,6 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
 ) -> None:
     from api.db.store import TurnTraceStore
     from api.services.turn_trace import TurnTraceAccumulator, begin_turn_trace
-    from api.sockets import session_socket
 
     question = {
         "question_id": "q_restart",
@@ -65,7 +64,7 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
     }
     started: list[str] = []
     monkeypatch.setattr(
-        session_socket, "_spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
     )
 
     with TestClient(app) as client:

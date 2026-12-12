@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from api.services import mission_runs, outbound_webhooks, trigger_intake
+from api.services import outbound_webhooks, trigger_intake
 from api.services.github_watches import GithubWatchStore, watch_callbacks
 from api.services.mission_records import RunStore
 from api.services.mission_runs import REVIEWER_AGENT_ID, prompt_for, session_id_for, start_run
@@ -225,7 +225,7 @@ def _spawning(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         spawned.append(kw)
         return _Task()
 
-    monkeypatch.setattr(mission_runs, "_spawn_background_turn", spawn)
+    monkeypatch.setattr("api.turns.tasks._spawn_background_turn", spawn)
     return spawned
 
 

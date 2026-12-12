@@ -79,11 +79,9 @@ def test_unsafe_templates_are_refused_when_saved(client: TestClient, patch: dict
 def test_starting_a_template_creates_a_configured_session(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from api.routers import session_crud as templates_router
-
     started_turns: list[str] = []
     monkeypatch.setattr(
-        templates_router, "_spawn_background_turn", lambda **kw: started_turns.append(kw["prompt"])
+        "api.turns.tasks._spawn_background_turn", lambda **kw: started_turns.append(kw["prompt"])
     )
     template_id = client.post(
         "/v1/templates", json={**BODY, "agent_id": "persona-general"}, headers=MEMBER

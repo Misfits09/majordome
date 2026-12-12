@@ -109,23 +109,12 @@ async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
             },
         )
     )
-    from api.turns.tasks import _spawn_background_turn
+    from api.turns.tasks import spawn_follow_up
 
-    _spawn_background_turn(
-        session_id=ctx.session_id,
-        prompt="Continue execution of unfinished tasks from .majordome/PLAN.md and .majordome/PROGRESS.md.",
-        orchestrator=ctx.req.orchestrator,
-        event_bus=ctx.req.event_bus,
-        driver=ctx.req.driver,
-        registry=ctx.req.registry,
-        store=ctx.req.store,
+    spawn_follow_up(
+        ctx.req,
+        "Continue execution of unfinished tasks from .majordome/PLAN.md and .majordome/PROGRESS.md.",
         model=ctx.effective_model,
-        git_engine=ctx.req.git_engine,
-        db_mgr=ctx.req.db_mgr,
-        concurrency_gate=ctx.req.concurrency_gate,
-        session_locks=ctx.req.session_locks,
-        synthetic_prompt=True,
-        overlay=ctx.req.overlay,
     )
     return True
 

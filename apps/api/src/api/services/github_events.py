@@ -112,10 +112,48 @@ async def _deliver(
             payload=dict(entry, woke=woke),
         )
     )
+    if woke:
+        try:
+            await _end_waits(state, watch, event)
+        except Exception:
+            # The session is already at work on the event; at worst the wait wakes it once more.
+            logger.exception("Could not close the waits of %s", watch.session_id)
     kept: dict[str, Any] = {**entry, MISSED_KEY: True} if missed else dict(entry)
     await store.record_delivery(watch, kept, woke=woke, finished=event.ends_watch)
     await _notify_listeners(app, watch.org_id, watch.session_id, dict(entry, woke=woke))
     return True
+
+
+async def _end_waits(state: Any, watch: GithubWatch, event: RepoEvent) -> None:
+    """Close the waits this event answered, or they would wake the session again at their
+    deadline to say that nothing came."""
+    kind = "ci_status" if event.kind.startswith("check") else "review"
+    store = getattr(state, "wait_store", None)
+    if store is None:
+        return
+    targets = {f"{event.repo_full_name.lower()}#{number}" for number in event.pr_numbers}
+    if watch.pr_number is not None:
+        targets.add(f"{watch.repo}#{watch.pr_number}")
+    targets.add(watch.repo)
+    for wait in await store.list_active_waits(watch.session_id, watch.org_id):
+        if wait.kind != kind or wait.target not in targets:
+            continue
+        if not await store.claim_wait(watch.session_id, wait.id, watch.org_id):
+            continue
+        await store.resolve_wait(watch.session_id, wait.id, watch.org_id)
+        await state.event_bus.publish(
+            SessionEvent(
+                session_id=watch.session_id,
+                event_type=EventType.WAIT_COMPLETED,
+                payload={
+                    "wait_id": wait.id,
+                    "wait_type": wait.kind,
+                    "target": wait.target,
+                    "status": event.outcome or "completed",
+                    "summary": event.summary,
+                },
+            )
+        )
 
 
 async def _notify_listeners(

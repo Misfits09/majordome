@@ -1,4 +1,4 @@
-"""Durable persistence and atomic claims for session waits (H1).
+"""Durable persistence and atomic claims for session waits.
 
 Persists wait conditions (timers, process exits, GitHub CI/reviews) with forced
 Row-Level Security so wait state and scheduled resumptions survive process restarts
@@ -10,15 +10,21 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 
 from api.db.models import SessionWaitModel
 from api.db.session import DatabaseSessionManager
 
 logger = logging.getLogger(__name__)
+
+# The process that registered a wait ends it at its deadline; the sweeper steps in only when
+# that process is gone, so it leaves it this long.
+SWEEP_GRACE_SECONDS = 10
+# A wait claimed by a process that stopped before it woke the session is claimed again.
+STALE_CLAIM_SECONDS = 120
 
 
 @dataclass
@@ -43,6 +49,10 @@ class WaitStoreProtocol(Protocol):
         self, session_id: str, wait_id: str, tenant_org_id: str
     ) -> SessionWait | None: ...
     async def list_active_waits(self, session_id: str, tenant_org_id: str) -> list[SessionWait]: ...
+    async def claim_wait(self, session_id: str, wait_id: str, tenant_org_id: str) -> bool:
+        """Take an open wait to wake its session; False when it is over or another has it."""
+        ...
+
     async def resolve_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str, status: str = "completed"
     ) -> SessionWait | None: ...
@@ -70,6 +80,13 @@ class InMemoryWaitStore(WaitStoreProtocol):
             for (org, sess, _), w in self._waits.items()
             if org == tenant_org_id and sess == session_id and w.status in ("waiting", "claimed")
         ]
+
+    async def claim_wait(self, session_id: str, wait_id: str, tenant_org_id: str) -> bool:
+        wait = self._waits.get((tenant_org_id, session_id, wait_id))
+        if wait is None or wait.status != "waiting":
+            return False
+        wait.status, wait.claimed_at = "claimed", int(time.time())
+        return True
 
     async def resolve_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str, status: str = "completed"
@@ -119,7 +136,7 @@ class PostgresWaitStore(WaitStoreProtocol):
             )
             res = await session.execute(stmt)
             row = res.scalar_one_or_none()
-            return self._to_wait(row) if row else None
+            return _to_wait(row) if row else None
 
     async def list_active_waits(self, session_id: str, tenant_org_id: str) -> list[SessionWait]:
         async with self.db_mgr.session(tenant_org_id=tenant_org_id) as session:
@@ -132,7 +149,20 @@ class PostgresWaitStore(WaitStoreProtocol):
                 .order_by(SessionWaitModel.created_at.asc())
             )
             res = await session.execute(stmt)
-            return [self._to_wait(row) for row in res.scalars()]
+            return [_to_wait(row) for row in res.scalars()]
+
+    async def claim_wait(self, session_id: str, wait_id: str, tenant_org_id: str) -> bool:
+        async with self.db_mgr.session(tenant_org_id=tenant_org_id) as session:
+            claimed = await session.execute(
+                update(SessionWaitModel)
+                .where(
+                    SessionWaitModel.session_id == session_id,
+                    SessionWaitModel.id == wait_id,
+                    SessionWaitModel.status == "waiting",
+                )
+                .values(status="claimed", claimed_at=int(time.time()))
+            )
+            return bool(getattr(claimed, "rowcount", 0))
 
     async def resolve_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str, status: str = "completed"
@@ -149,23 +179,24 @@ class PostgresWaitStore(WaitStoreProtocol):
             row.status = status
             row.completed_at = int(time.time())
             await session.commit()
-            return self._to_wait(row)
+            return _to_wait(row)
 
-    def _to_wait(self, row: SessionWaitModel) -> SessionWait:
-        return SessionWait(
-            id=row.id,
-            session_id=row.session_id,
-            tenant_org_id=row.org_id,
-            kind=row.kind,
-            target=row.target,
-            deadline=row.deadline,
-            status=row.status,
-            wake_prompt=row.wake_prompt,
-            metadata=dict(row.metadata_json) if row.metadata_json else {},
-            created_at=row.created_at,
-            claimed_at=row.claimed_at,
-            completed_at=row.completed_at,
-        )
+
+def _to_wait(row: SessionWaitModel) -> SessionWait:
+    return SessionWait(
+        id=row.id,
+        session_id=row.session_id,
+        tenant_org_id=row.org_id,
+        kind=row.kind,
+        target=row.target,
+        deadline=row.deadline,
+        status=row.status,
+        wake_prompt=row.wake_prompt,
+        metadata=dict(row.metadata_json) if row.metadata_json else {},
+        created_at=row.created_at,
+        claimed_at=row.claimed_at,
+        completed_at=row.completed_at,
+    )
 
 
 async def settle_waits(
@@ -204,62 +235,40 @@ async def claim_due_waits(
     store: WaitStoreProtocol,
     now: float | None = None,
 ) -> list[SessionWait]:
-    """Atomic claim for due waits across all tenants.
-
-    Uses the schema-owner connection to find waits whose deadline has passed or
-    whose status is 'waiting' and eligible for claim. A lost race gets rowcount == 0.
-    """
+    """Claim, across all tenants, the waits nobody ended: past their deadline, or claimed by a
+    process that stopped before waking the session. Runs on the schema-owner connection; a lost
+    race gets ``rowcount == 0``."""
     moment = int(now if now is not None else time.time())
-    claimed: list[SessionWait] = []
-
+    stale = moment - STALE_CLAIM_SECONDS
     if admin_db is None or isinstance(store, InMemoryWaitStore):
-        mem = getattr(store, "_waits", {})
-        for w in list(mem.values()):
-            if w.status == "waiting" and w.deadline <= moment:
-                w.status = "claimed"
-                w.claimed_at = moment
-                claimed.append(w)
-        return claimed
+        held = getattr(store, "_waits", {})
+        due = [
+            w
+            for w in held.values()
+            if (w.status == "waiting" and w.deadline <= moment)
+            or (w.status == "claimed" and (w.claimed_at or 0) < stale)
+        ]
+        for wait in due:
+            wait.status, wait.claimed_at = "claimed", moment
+        return due
 
+    claimable = or_(
+        and_(SessionWaitModel.status == "waiting", SessionWaitModel.deadline <= moment),
+        and_(SessionWaitModel.status == "claimed", SessionWaitModel.claimed_at < stale),
+    )
+    claimed: list[SessionWait] = []
     async with admin_db.session() as session:
-        due = (
-            (
-                await session.execute(
-                    select(SessionWaitModel).where(
-                        SessionWaitModel.status == "waiting",
-                        SessionWaitModel.deadline <= moment,
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-        for row in due:
-            res = await session.execute(
+        rows = (await session.execute(select(SessionWaitModel).where(claimable))).scalars().all()
+        for row in rows:
+            wait = replace(_to_wait(row), status="claimed", claimed_at=moment)
+            result = await session.execute(
                 update(SessionWaitModel)
-                .where(
-                    SessionWaitModel.id == row.id,
-                    SessionWaitModel.status == "waiting",
-                )
+                .where(SessionWaitModel.id == row.id, claimable)
                 .values(status="claimed", claimed_at=moment)
+                .execution_options(synchronize_session=False)
             )
-            if getattr(res, "rowcount", 0):
-                claimed.append(
-                    SessionWait(
-                        id=row.id,
-                        session_id=row.session_id,
-                        tenant_org_id=row.org_id,
-                        kind=row.kind,
-                        target=row.target,
-                        deadline=row.deadline,
-                        status="claimed",
-                        wake_prompt=row.wake_prompt,
-                        metadata=dict(row.metadata_json) if row.metadata_json else {},
-                        created_at=row.created_at,
-                        claimed_at=moment,
-                    )
-                )
+            if getattr(result, "rowcount", 0):
+                claimed.append(wait)
     return claimed
 
 

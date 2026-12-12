@@ -4,15 +4,12 @@ import logging
 import uuid
 from typing import Any
 
-from agent_core.orchestrator import AsyncReActOrchestrator
-from agent_core.tools.registry import ToolRegistry
 from fastapi import (
     APIRouter,
     HTTPException,
     Query,
     Request,
 )
-from git_engine.engine import GitEngine
 from pydantic import BaseModel
 
 from api.auth.access import _check_session_access, _get_request_identity, _require_admin
@@ -41,11 +38,10 @@ from api.services.settings import (
 )
 from api.services.title import TITLE_SOURCE_AUTO, TITLE_SOURCE_USER
 from api.turns.context import TurnSelection
-from api.turns.tasks import _spawn_background_turn
+from api.turns.tasks import start_turn
 from specifications.interfaces.agent import (
     PERMISSION_MODES,
 )
-from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import (
     SandboxDriverProtocol,
@@ -101,7 +97,6 @@ async def _choose_sandbox(
 async def create_session(req: CreateSessionRequest, request: Request) -> SessionResponse:
     """Create a new agent session with optional sandbox provisioning."""
     store: SessionStoreProtocol = request.app.state.session_store
-    driver: SandboxDriverProtocol | None = getattr(request.app.state, "sandbox_driver", None)
 
     req_org, req_user, roles = _get_request_identity(request)
     if not can_write(roles):
@@ -176,24 +171,12 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
     await store.create_session(record)
 
     if req.initial_prompt:
-        orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
-        event_bus: EventBusProtocol = request.app.state.event_bus
-        registry: ToolRegistry | None = getattr(request.app.state, "tool_registry", None)
-        git_engine: GitEngine | None = getattr(request.app.state, "git_engine", None)
-        db_mgr = getattr(request.app.state, "db_manager", None)
-        _spawn_background_turn(
-            session_id=session_id,
-            prompt=req.initial_prompt,
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            driver=driver,
-            registry=registry,
-            store=store,
+        start_turn(
+            request.app.state,
+            session_id,
+            req.initial_prompt,
             model=req.model,
-            git_engine=git_engine,
-            db_mgr=db_mgr,
-            concurrency_gate=getattr(request.app.state, "global_concurrency_gate", None),
-            session_locks=getattr(request.app.state, "session_write_locks", None),
+            author_user_id=effective_user,
             selection=TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct"),
         )
 

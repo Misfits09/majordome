@@ -33,7 +33,7 @@ def test_m8_agents_hold_no_sandbox_resources() -> None:
 
 def test_m9_parse_repo_pr() -> None:
     """Verify _parse_repo_pr parses full URLs, shorthand, and handles normalization."""
-    from api.turns.callbacks import _parse_repo_pr
+    from api.turns.waits import _parse_repo_pr
 
     # Full GitHub PR URL
     assert _parse_repo_pr("https://github.com/org/repo/pull/42", "default/repo") == ("org/repo", 42)
@@ -48,15 +48,15 @@ def test_m9_parse_repo_pr() -> None:
 
 @pytest.mark.asyncio
 async def test_m10_clamped_timeouts() -> None:
-    """Verify timeouts are clamped by wait kind in _build_wait_for."""
+    """Verify timeouts are clamped by wait kind in build_wait_for."""
     from api.events import AsyncIOEventBus
-    from api.turns.callbacks import _build_wait_for
+    from api.turns.waits import build_wait_for
 
     bus = AsyncIOEventBus()
     events = []
     bus.publish = AsyncMock(side_effect=lambda e: events.append(e))  # type: ignore[method-assign]
 
-    wait_for = _build_wait_for("s1", bus, AsyncMock())
+    wait_for = build_wait_for("s1", bus, AsyncMock())
 
     # Time wait max 86400 (1 day)
     await wait_for("time", "100000", None)
