@@ -83,6 +83,9 @@ def test_update_file_versions_dry_run(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("scripts.release.OPS_INDEX_MD", tmp_path / "nonexistent.md")
     monkeypatch.setattr("scripts.release.SANDBOX_IMAGES_PY", tmp_path / "nonexistent.py")
     monkeypatch.setattr("scripts.release.CONFIGURATION_MD", tmp_path / "nonexistent.md")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("image: example/api:${MAJORDOME_VERSION:-0.1.0}\n", encoding="utf-8")
+    monkeypatch.setattr("scripts.release.COMPOSE_FILES", (compose,))
 
     update_file_versions("0.2.0")
 
@@ -95,3 +98,4 @@ def test_update_file_versions_dry_run(tmp_path: Path, monkeypatch):
 
     readme_content = readme_md.read_text()
     assert "--version 0.2.0" in readme_content
+    assert compose.read_text(encoding="utf-8") == "image: example/api:${MAJORDOME_VERSION:-0.2.0}\n"
