@@ -69,6 +69,12 @@ class DiscordPlatform:
         self._resume_url = ""
         self._sequence: int | None = None
 
+    def address_of(self, conversation_id: str) -> str:
+        return ""
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        """The ids are enough here."""
+
     def admits_guest(self, message: IncomingChatMessage) -> bool:
         # A direct message names no server: only a linked person may start work from one.
         return bool(message.tenant_id) and message.tenant_id in self.guild_ids

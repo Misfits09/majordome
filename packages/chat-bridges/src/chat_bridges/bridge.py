@@ -3,9 +3,11 @@ thread's session, run by the shared turn pipeline, and the turn is rendered back
 
 The bridge holds a placeholder message per turn and edits it with the step the turn is on (at
 most every ``PROGRESS_INTERVAL_SECONDS``), then with the answer; a question or an approval is a
-message the requester answers in the thread ("approve", "reject", an option's number). Nothing
-about a pending gate is kept here: it is read back from the session, so any replica can take the
-answer. The platform calls back into the API only through ``BridgeCallbacks``, so this package
+message the requester answers in the thread ("approve", "reject", an option's number or their own
+words). Nothing about a pending gate is kept here: it is read back from the session, so any
+replica can take the answer. A turn no message of the thread started (a wait that ended, a
+reviewer's comment, a message queued behind another) is followed and its answer posted too
+(``follow``). The platform calls back into the API only through ``BridgeCallbacks``, so this package
 never imports it.
 
 A person is a guest until they link their account (``connect <code>``, the code made in the
@@ -45,6 +47,8 @@ MAX_PROMPT_CHARS = 20_000
 # Publishing leaves the sandbox under someone's identity: never for an unlinked chat user, and
 # only after their own approval for a linked one in a shared thread.
 PUBLISH_TOOLS = frozenset({"git_push", "git_open_pr", "git_revert"})
+# The message id of a turn this bridge runs and shows itself; ``follow`` shows the others.
+OWN_TURN_PREFIX = "chat-run-"
 _CONNECT = re.compile(r"^\s*/?connect(?:\s+(\S+))?\s*$", re.I)
 _DISCONNECT = re.compile(r"^\s*/?disconnect\s*$", re.I)
 _STOP = re.compile(r"^\s*/?stop\s*$", re.I)
@@ -101,11 +105,13 @@ class BridgeCallbacks:
     run_turn: Callable[..., Coroutine[Any, Any, None]]
     # Whether the message was handed to the turn already running.
     hold_message: Callable[..., Awaitable[bool]]
-    submit_approval: Callable[[str, str, bool], Awaitable[None]]
-    # (session id, question id, options): None once answered, or the prompt of the turn that
-    # carries on when the one that asked ended with its server.
-    submit_answer: Callable[[str, str, list[str]], Awaitable[str | None]]
-    # (session id, platform user id): stop the running turn when it is theirs; whether it was.
+    # (session id, approval id, yes or no, platform, the platform user who said it)
+    submit_approval: Callable[[str, str, bool, str, str], Awaitable[None]]
+    # (session id, question id, options, own words): None once answered, or the prompt of the
+    # turn that carries on when the one that asked ended with its server.
+    submit_answer: Callable[[str, str, list[str], str | None], Awaitable[str | None]]
+    # (session id, platform user id): stop the turn that runs, or what would resume a paused
+    # one, when it is theirs; whether there was any.
     stop_turn: Callable[[str, str], Awaitable[bool]]
     stored_answer: Callable[[str], Awaitable[str | None]]
     event_bus: EventBusProtocol
@@ -121,6 +127,10 @@ class _Turn:
     chunks: list[str] = field(default_factory=list)
     last_progress: float = 0.0
     error: str = ""
+    # The turn paused for something (CI, a timer): it carries on by itself in a later turn.
+    waiting: bool = False
+    # Started by no message here: there is no placeholder to edit.
+    followed: bool = False
 
 
 class ChatBridge:
@@ -201,6 +211,7 @@ class ChatBridge:
                 "chat_thread_id": message.thread_id,
                 "chat_permalink": self.platform.permalink(message) or "",
                 "chat_direct": message.direct,
+                "chat_address": self.platform.address_of(message.conversation_id),
                 "toolsets": [],
             },
         )
@@ -319,7 +330,7 @@ class ChatBridge:
                 prompt=prompt,
                 overlay=overlay,
                 author_user_id=author,
-                message_id=f"chat-{message.message_id}",
+                message_id=f"{OWN_TURN_PREFIX}{message.message_id}",
             )
         )
         try:
@@ -328,23 +339,65 @@ class ChatBridge:
             close()
         await self._finish(turn)
 
+    async def follow(self, session_id: str, metadata: dict[str, Any]) -> None:
+        """Show, in the session's thread, a turn that no message of the thread started."""
+        conversation = str(metadata.get("chat_conversation_id") or "")
+        if not conversation:
+            return
+        self.platform.restore_address(conversation, str(metadata.get("chat_address") or ""))
+        queue, close = self.callbacks.event_bus.open_queue(session_id)
+        try:
+            events = _latest_turn(self.callbacks.event_bus.replay_since(session_id, 0)[0])
+            if not events or str(events[0].payload.get("message_id") or "").startswith(
+                OWN_TURN_PREFIX
+            ):
+                return
+            turn = _Turn(
+                IncomingChatMessage(
+                    platform=self.platform.name,
+                    conversation_id=conversation,
+                    thread_id=str(metadata.get("chat_thread_id") or ""),
+                    message_id="",
+                    user_id="",
+                    user_name="",
+                    text="",
+                ),
+                session_id,
+                placeholder="",
+                followed=True,
+            )
+            seen = 0
+            for event in events:
+                seen = max(seen, event.seq)
+                if await self._render(turn, event):
+                    break
+            else:
+                await self._watch(turn, queue, None, after=seen)
+        finally:
+            close()
+        await self._finish(turn)
+
     async def _watch(
-        self, turn: _Turn, queue: asyncio.Queue[SessionEvent], runner: asyncio.Task[None]
+        self,
+        turn: _Turn,
+        queue: asyncio.Queue[SessionEvent],
+        runner: asyncio.Task[None] | None,
+        after: int = 0,
     ) -> None:
+        """Render the turn until it ends (``runner`` is the turn, when this process runs it)."""
         while True:
             getter = asyncio.ensure_future(queue.get())
+            waited: set[asyncio.Future[Any]] = {getter, *({runner} if runner else ())}
             done, _ = await asyncio.wait(
-                {getter, runner}, timeout=WATCH_TIMEOUT_SECONDS, return_when=asyncio.FIRST_COMPLETED
+                waited, timeout=WATCH_TIMEOUT_SECONDS, return_when=asyncio.FIRST_COMPLETED
             )
             if getter not in done:
                 getter.cancel()
-                if runner in done and runner.exception() is not None:
+                if runner is not None and runner in done and runner.exception() is not None:
                     turn.error = str(runner.exception())
-                if runner in done or not done:
-                    return
-                continue
+                return
             event = getter.result()
-            if await self._render(turn, event):
+            if event.seq > after and await self._render(turn, event):
                 return
 
     async def _render(self, turn: _Turn, event: SessionEvent) -> bool:
@@ -366,12 +419,13 @@ class ChatBridge:
         ):
             await self._ask_approval(turn, payload)
         elif kind == EventType.STATUS_CHANGED and payload.get("final"):
+            turn.waiting = payload.get("status") == "waiting"
             return True
         return False
 
     async def _progress(self, turn: _Turn, tool: str) -> None:
         now = self._clock()
-        if now - turn.last_progress < PROGRESS_INTERVAL_SECONDS:
+        if turn.followed or now - turn.last_progress < PROGRESS_INTERVAL_SECONDS:
             return
         turn.last_progress = now
         step = tool.replace("_", " ")
@@ -380,9 +434,8 @@ class ChatBridge:
     async def _ask(self, turn: _Turn, payload: dict[str, Any]) -> None:
         options = [str(o) for o in payload.get("options") or []]
         listed = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
-        text = (
-            f"**{payload.get('question_text')}**\n{listed}\n\nReply with the number of your choice."
-        )
+        how = "the number of your choice, or your own answer" if options else "your answer"
+        text = f"**{payload.get('question_text')}**\n{listed}\n\nReply with {how}."
         await self._say(turn.message, text)
 
     async def _ask_approval(self, turn: _Turn, payload: dict[str, Any]) -> None:
@@ -395,43 +448,78 @@ class ChatBridge:
 
     async def _answered_gate(self, session_id: str, message: IncomingChatMessage) -> bool:
         """Whether the message answered what the session waits for."""
-        text = message.text.strip()
-        if not (text.isdigit() or _APPROVE.match(text) or _REJECT.match(text)):
-            return False
         gate = await self.callbacks.pending_gate(session_id)
         if gate is None or gate.requester != message.user_id:
             return False
         try:
-            if gate.kind == "approval" and not text.isdigit():
-                await self.callbacks.submit_approval(
-                    session_id, gate.gate_id, bool(_APPROVE.match(text))
-                )
-            elif gate.kind == "question" and 1 <= _number(text) <= len(gate.options):
-                chosen = [gate.options[_number(text) - 1]]
-                carry_on = await self.callbacks.submit_answer(session_id, gate.gate_id, chosen)
-                if carry_on is not None:
-                    member = await self.callbacks.member(message.platform, message.user_id)
-                    await self._start(message, session_id, carry_on, member)
-            else:
-                return False
+            if gate.kind == "approval":
+                return await self._answer_approval(session_id, gate, message)
+            return await self._answer_question(session_id, gate, message)
         except KeyError:
             await self._say(message, "That was already answered or expired.")
         return True
+
+    async def _answer_approval(
+        self, session_id: str, gate: PendingGate, message: IncomingChatMessage
+    ) -> bool:
+        yes, no = _APPROVE.match(message.text), _REJECT.match(message.text)
+        if not (yes or no):
+            # Kept for the agent, which cannot read it before the approval is settled.
+            await self._say(message, "First reply **approve** or **reject** to the step above.")
+            return False
+        await self.callbacks.submit_approval(
+            session_id, gate.gate_id, bool(yes), message.platform, message.user_id
+        )
+        return True
+
+    async def _answer_question(
+        self, session_id: str, gate: PendingGate, message: IncomingChatMessage
+    ) -> bool:
+        """An option by its number, else the person's own words."""
+        text = message.text.strip()
+        chosen: list[str] = []
+        if gate.options and text.isdigit():
+            if not 1 <= _number(text) <= len(gate.options):
+                await self._say(
+                    message,
+                    f"Reply with a number from 1 to {len(gate.options)}, or your own answer.",
+                )
+                return True
+            chosen = [gate.options[_number(text) - 1]]
+        carry_on = await self.callbacks.submit_answer(
+            session_id, gate.gate_id, chosen, None if chosen else text[:MAX_PROMPT_CHARS]
+        )
+        if carry_on is not None:
+            member = await self.callbacks.member(message.platform, message.user_id)
+            await self._start(message, session_id, carry_on, member)
+        return True
+
+    async def _answer_text(self, turn: _Turn) -> str:
+        streamed = "".join(turn.chunks).strip()
+        # A turn no message started may have said nothing: the stored answer is then an older one.
+        stored = None if turn.followed else await self.callbacks.stored_answer(turn.session_id)
+        text = (stored or streamed).strip()
+        if turn.waiting:
+            return f"{text}\n\n⏳ Paused: I will carry on here when it is over.".strip()
+        return text or ("" if turn.followed else "Done.")
 
     async def _finish(self, turn: _Turn) -> None:
         if turn.error:
             text = "Something went wrong while I was working on this. Ask again, or open the session for the details."
         else:
-            text = (
-                await self.callbacks.stored_answer(turn.session_id) or "".join(turn.chunks)
-            ).strip() or "Done."
+            text = await self._answer_text(turn)
+        if not text:
+            return
         base = self.callbacks.web_base_url.rstrip("/")
         if base:
             text += f"\n\n[Open in Majordome]({base}/chat/{turn.session_id})"
         first, *rest = _split(text, self.platform.max_message_chars)
-        await self._safely_edit(turn, first)
+        if turn.followed:
+            await self._say(turn.message, first)
+        else:
+            await self._safely_edit(turn, first)
         for part in rest:
-            await self.platform.reply(turn.message.conversation_id, turn.message.thread_id, part)
+            await self._say(turn.message, part)
 
     async def _safely_edit(self, turn: _Turn, text: str) -> None:
         try:
@@ -441,6 +529,16 @@ class ChatBridge:
                 "Could not edit the %s message; posting instead: %s", self.platform.name, err
             )
             await self.platform.reply(turn.message.conversation_id, turn.message.thread_id, text)
+
+
+def _latest_turn(events: list[SessionEvent]) -> list[SessionEvent]:
+    """The events of the session's latest turn, from the status that began it."""
+    starts = [
+        index
+        for index, event in enumerate(events)
+        if event.event_type is EventType.STATUS_CHANGED and event.payload.get("turn_start")
+    ]
+    return events[starts[-1] :] if starts else []
 
 
 def _number(text: str) -> int:

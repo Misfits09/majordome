@@ -240,6 +240,43 @@ async def test_a_question_whose_turn_died_continues_the_work_in_the_thread() -> 
 
 
 @pytest.mark.asyncio
+async def test_a_typed_answer_after_a_restart_also_continues_the_work() -> None:
+    stack = Stack(ScriptedModel())
+    await stack.send()
+    asked: list[tuple[Any, ...]] = []
+    continued: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+
+    async def stored_question(*args: Any) -> str | None:
+        asked.append(args)
+        return "The user answered: SQLite. Carry on."
+
+    async def fake_process(**kwargs: Any) -> None:
+        continued.set_result(kwargs)
+
+    stack.assistant._answer_stored_question_fn = stored_question
+    stack.assistant.process_incoming_request = fake_process  # type: ignore[method-assign]
+    channel, thread = THREAD
+    meta = {
+        "session_id": SESSION_ID,
+        "question_id": "q_old",
+        "channel_id": channel,
+        "thread_ts": thread,
+        "message_ts": "9.9",
+        "team_id": "T1",
+    }
+    await stack.assistant._submit_other_answer(
+        {"user": {"id": "U1"}},
+        {
+            "private_metadata": json.dumps(meta),
+            "state": {"values": {"answer": {"text": {"value": "SQLite"}}}},
+        },
+    )
+
+    assert (await asyncio.wait_for(continued, 5))["thread_ts"] == thread
+    assert asked == [(SESSION_ID, "q_old", [], "SQLite")]
+
+
+@pytest.mark.asyncio
 async def test_a_channel_profile_sets_persona_rules_and_tools() -> None:
     from slack_assistant.policy import ChannelProfile, SlackOrgPolicy
 

@@ -72,8 +72,8 @@ async def test_the_stored_question_is_found_and_its_answer_carries_on() -> None:
 
     gate = await callbacks.pending_gate(session_id)
     assert gate is not None and (gate.gate_id, gate.requester) == ("q1", "ada")
-    carry_on = await callbacks.submit_answer(session_id, "q1", ["US"])
+    carry_on = await callbacks.submit_answer(session_id, "q1", ["US"], None)
     assert carry_on is not None and "Which region?" in carry_on and "US" in carry_on
     with pytest.raises(KeyError):
-        await callbacks.submit_answer(session_id, "q1", ["EU"])
+        await callbacks.submit_answer(session_id, "q1", ["EU"], None)
     await db.close()

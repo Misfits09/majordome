@@ -37,6 +37,12 @@ class _Platform:
         self.replies: list[str] = []
         self.edits: list[str] = []
 
+    def address_of(self, conversation_id: str) -> str:
+        return ""
+
+    def restore_address(self, conversation_id: str, address: str) -> None:
+        return None
+
     def admits_guest(self, message: IncomingChatMessage) -> bool:
         return True
 
@@ -63,11 +69,11 @@ def _bridge(script: Any, **overrides: Any) -> tuple[ChatBridge, _Platform, dict[
         seen["turn"] = kwargs
         await script(bus, kwargs["session_id"])
 
-    async def approve(session_id: str, gate: str, approved: bool) -> None:
+    async def approve(session_id: str, gate: str, approved: bool, platform: str, user: str) -> None:
         seen["approvals"].append((gate, approved))
 
-    async def answer(session_id: str, gate: str, options: list[str]) -> None:
-        seen["answers"].append((gate, options))
+    async def answer(session_id: str, gate: str, options: list[str], text: str | None) -> None:
+        seen["answers"].append((gate, options, text))
 
     async def ensure(session_id: str, owner: str, title: str, metadata: dict[str, Any]) -> str:
         return owner

@@ -98,9 +98,14 @@ class SlackGatesMixin(SlackAssistantState):
             await _tell(respond, "Only the person who asked can answer this approval.")
             return
         try:
-            await self.orchestrator.submit_human_approval(
-                session_id=session_id, action_id=action_id, approved=approved
-            )
+            if self._answer_approval_fn is not None:
+                await self._answer_approval_fn(
+                    session_id, action_id, approved, clicker, _team_of(body) or self.team_id or ""
+                )
+            else:
+                await self.orchestrator.submit_human_approval(
+                    session_id=session_id, action_id=action_id, approved=approved
+                )
         except KeyError:
             await _decided(respond, "This approval has already been answered or expired.")
             return
@@ -145,7 +150,17 @@ class SlackGatesMixin(SlackAssistantState):
         chosen = ", ".join(f"*{option}*" for option in options)
         if await self._answer_question(session_id, question_id, options, None, body):
             await _decided(respond, f"Selected {chosen} (<@{clicker}>)")
-        elif await self._continue_after_restart(body, session_id, question_id, options, say):
+        elif await self._continue_after_restart(
+            session_id,
+            question_id,
+            options,
+            None,
+            channel_id=str((body.get("channel") or {}).get("id", "")),
+            thread_ts=self._gate_context(body)[2],
+            user_id=clicker,
+            team_id=str((body.get("team") or {}).get("id", "")),
+            say=say,
+        ):
             await _decided(respond, f"Selected {chosen} — picking the work back up.")
         else:
             await _decided(respond, "This question has already been answered or expired.")
@@ -232,11 +247,21 @@ class SlackGatesMixin(SlackAssistantState):
         self._bind_tenant(await self._workspace_org(str(meta.get("team_id") or self.team_id or "")))
         if not (answer and session_id and await self._may_answer(question_id, session_id, clicker)):
             return
+        channel, message_ts = str(meta.get("channel_id", "")), str(meta.get("message_ts", ""))
         if not await self._answer_question(
             session_id, question_id, [], answer, {"team": {"id": meta.get("team_id")}}
+        ) and not await self._continue_after_restart(
+            session_id,
+            question_id,
+            [],
+            answer,
+            channel_id=channel,
+            thread_ts=str(meta.get("thread_ts") or message_ts),
+            user_id=clicker,
+            team_id=str(meta.get("team_id") or ""),
+            say=self._thread_say(channel),
         ):
             return
-        channel, message_ts = str(meta.get("channel_id", "")), str(meta.get("message_ts", ""))
         if channel and message_ts:
             try:
                 await self.app.client.chat_update(
@@ -250,33 +275,36 @@ class SlackGatesMixin(SlackAssistantState):
 
     async def _continue_after_restart(
         self,
-        body: dict[str, Any],
         session_id: str,
         question_id: str,
         options: list[str],
-        say: AsyncSay,
+        text: str | None,
+        *,
+        channel_id: str,
+        thread_ts: str,
+        user_id: str,
+        team_id: str,
+        say: Any,
     ) -> bool:
         """Answer a question whose turn died with the server by continuing the work with it."""
         if self._answer_stored_question_fn is None:
             return False
         try:
-            prompt = await self._answer_stored_question_fn(session_id, question_id, options, None)
+            prompt = await self._answer_stored_question_fn(session_id, question_id, options, text)
         except Exception as err:
             logger.warning("Continuing from stored question %s failed: %s", question_id, err)
             return False
         if not prompt:
             return False
-        channel_id = str((body.get("channel") or {}).get("id", ""))
-        _, _, thread_ts, clicker = self._gate_context(body)
         task = asyncio.create_task(
             self.process_incoming_request(
                 channel_id=channel_id,
                 thread_ts=thread_ts,
                 raw_text=prompt,
                 say_fn=say,
-                user_id=clicker,
+                user_id=user_id,
                 channel_type="im" if channel_id.startswith("D") else "channel",
-                team_id=str((body.get("team") or {}).get("id", "")) or None,
+                team_id=team_id or None,
             )
         )
         self._background.add(task)
@@ -331,11 +359,29 @@ class SlackGatesMixin(SlackAssistantState):
             ):
                 await self._stop_session(session_id, user)
                 return True
+            if await self._stop_waiting(session_id, user):
+                await self._tell_in_thread(
+                    channel, user, thread_ts, "⏹️ Stopped: I will not resume this on my own."
+                )
+                return True
         if addressed:
             await self._tell_in_thread(
                 channel, user, thread_ts, "Nothing of yours is running here."
             )
         return addressed
+
+    async def _stop_waiting(self, session_id: str, user: str) -> bool:
+        """Cancel what would resume a session that is paused (a wait for CI, a timer), for the
+        person who asked; whether there was anything."""
+        if self._stop_session_fn is None or session_id in self._active_turns:
+            return False
+        if await self._durable_requester(session_id) != user:
+            return False
+        try:
+            return bool(await self._stop_session_fn(session_id))
+        except Exception as err:
+            logger.warning("Could not cancel the waits of %s: %s", session_id, err)
+            return False
 
     def _stoppable_sessions(
         self, event: dict[str, Any], channel: str, thread_ts: str, user: str

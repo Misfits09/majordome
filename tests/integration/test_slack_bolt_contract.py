@@ -392,6 +392,26 @@ async def test_a_stop_message_stops_the_requesters_turn_and_is_never_queued(
 
 
 @pytest.mark.asyncio
+async def test_a_stop_message_cancels_what_would_resume_a_paused_thread(bolt: BoltStack) -> None:
+    """Between two turns, waiting for CI, nothing runs: "stop" still has something to stop."""
+    await bolt.dispatch(payload("event_app_mention"))
+    await bolt.settle()
+    cleared: list[str] = []
+
+    async def stop_session(session_id: str) -> int:
+        cleared.append(session_id)
+        return 1
+
+    bolt.assistant._stop_session_fn = stop_session
+    await bolt.dispatch(_in_thread("message", "Ev_S4", "1700000504.0", user="U2", text="stop"))
+    assert cleared == [], "not theirs to stop"
+    await bolt.dispatch(_in_thread("message", "Ev_S5", "1700000505.0", user="U1", text="stop"))
+
+    assert cleared == [_SESSION]
+    assert "will not resume" in bolt.client.sent("chat.postEphemeral")[-1]["text"]
+
+
+@pytest.mark.asyncio
 async def test_a_bare_stop_with_nothing_running_is_left_to_the_people(bolt: BoltStack) -> None:
     await bolt.dispatch(payload("event_app_mention"))
     await bolt.settle()

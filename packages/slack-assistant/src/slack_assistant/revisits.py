@@ -117,6 +117,9 @@ class SlackRevisitsMixin(SlackAssistantState):
             return
         session_id = found[0]
         self._stop_notices[session_id] = "⏹️ Stopped: the request was deleted."
+        if self._stop_session_fn is not None:
+            # What was queued behind the turn would otherwise start as it ends.
+            await self._stop_session_fn(session_id)
         await self.orchestrator.cancel_turn(session_id)
 
     async def _session_of_request(
