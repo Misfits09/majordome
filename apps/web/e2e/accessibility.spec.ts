@@ -15,6 +15,7 @@ const PAGES = [
   "/settings/knowledge",
   "/settings/proposals",
   "/settings/slack",
+  "/settings/chat",
   "/settings/org",
   "/settings/org/automation",
   "/settings/user",

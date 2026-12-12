@@ -46,7 +46,6 @@ async def test_the_stored_question_is_found_and_its_answer_carries_on() -> None:
                 id=f"trace_{suffix}",
                 org_id=org,
                 session_id=session_id,
-                user_id=user,
                 turn_index=1,
                 status="interrupted",
                 started_at=now,
