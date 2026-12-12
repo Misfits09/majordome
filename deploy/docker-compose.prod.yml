@@ -36,6 +36,8 @@ services:
       POSTGRES_DB: majordome
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 24)}
+      # Read by nothing here: it makes Compose refuse to start without the API role's password.
+      MAJORDOME_APP_DB_PASSWORD: ${MAJORDOME_APP_DB_PASSWORD:?set MAJORDOME_APP_DB_PASSWORD (openssl rand -hex 24)}
     # No published port: only the backend, on the compose network, talks to the database.
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -88,7 +90,7 @@ services:
     restart: unless-stopped
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD:?set MAJORDOME_APP_DB_PASSWORD, the password of the unprivileged API role (openssl rand -hex 24)}@postgres:5432/majordome
+      DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/majordome
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY (openssl rand -hex 32)}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET, at least 32 characters (openssl rand -hex 32)}
