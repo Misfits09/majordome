@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+
+### Security
+
+## [0.16.4] - 2026-12-13
+
+### Fixed
 - `llm-gateway`: a call the provider refused (a wrong key, an unknown model) is no longer recorded as spend. It was priced by estimate, shown on the conversation and counted against spend limits.
 - `web`: a turn that fails is shown once, with its ways out, instead of three times.
 - `llm-gateway`: a refused key names the variable of the provider that refused it, not always `OPENROUTER_API_KEY`.
