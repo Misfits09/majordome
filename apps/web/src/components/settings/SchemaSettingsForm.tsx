@@ -167,7 +167,11 @@ export function SchemaSettingsForm({
   // Loads overlap (the effect runs twice in development, a save reloads): only the latest one
   // is applied, or an earlier reply arriving later overwrites what was typed since.
   const loadSeq = useRef(0);
-  const load = useCallback(async () => {
+  const shown = useRef(values);
+  shown.current = values;
+  // `replacing`: the values the answer stands for. A field changed since is being edited (after a
+  // save, the person may already type the next value) and keeps what was typed.
+  const load = useCallback(async (replacing: FieldValues = shown.current) => {
     const seq = ++loadSeq.current;
     const isLatest = () => seq === loadSeq.current;
     try {
@@ -218,7 +222,13 @@ export function SchemaSettingsForm({
         if (byKey[key]) editable[key] = toEditable(byKey[key], raw);
       }
       setSchema(allFields);
-      setValues(editable);
+      setValues((current) => {
+        const next = { ...editable };
+        for (const key of Object.keys(current)) {
+          if (JSON.stringify(current[key]) !== JSON.stringify(replacing[key])) next[key] = current[key];
+        }
+        return next;
+      });
       setInitial(editable);
       setLoaded(true);
     } catch (err) {
@@ -308,7 +318,7 @@ export function SchemaSettingsForm({
       if (!res.ok) throw new Error(`Request failed with HTTP ${res.status}`);
       setIssues([]);
       setBanner({ kind: "ok", text: `${title} saved.` });
-      await load();
+      await load(values);
       return true;
     } catch (err) {
       setBanner({ kind: "error", text: err instanceof Error ? err.message : "Save failed" });

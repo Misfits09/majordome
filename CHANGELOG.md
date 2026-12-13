@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`: the agent's own comment, reported back by the forge once its turn is over, no longer wakes it to answer itself.
 - `git`: GitLab job logs reach the agent without the runner's timestamps, section marks and colour codes.
 - `git`: the Bitbucket token's scopes are the ones Atlassian lists, reading included, and a token that lacks one is told which.
+- `web`: a setting typed while the previous save is still being read back is no longer replaced by the saved value.
 - `web`: the agent and model lists are read again when the first try fails or is slow, instead of staying empty until the page is reloaded.
 
 ### Security
