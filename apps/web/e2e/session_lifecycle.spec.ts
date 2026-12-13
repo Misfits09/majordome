@@ -14,6 +14,37 @@ const userMessage = (target: Page, text: string) =>
 test.describe("Session Lifecycle, Multi-User Sync & Navigation Integrity", () => {
   test.describe.configure({ mode: "serial" });
 
+  test("what is typed in a new conversation survives a late answer about the one just left", async ({ page }) => {
+    const created = await page.request.post(`${API_URL}/v1/sessions`, { data: { title: "Just left" } });
+    const left = (await created.json()).session_id as string;
+    let leaving = false;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let late = 0;
+    await page.route(new RegExp(`/v1/sessions/${left}\\?tail=`), async (route) => {
+      const askedWhileLeaving = leaving;
+      const response = await route.fetch();
+      if (askedWhileLeaving) {
+        late += 1;
+        await held;
+      }
+      await route.fulfill({ response }).catch(() => undefined);
+    });
+    await page.goto(`/chat/${left}`);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Just left");
+
+    leaving = true;
+    await page.getByTestId("new-conversation-btn").click();
+    await expect(page).toHaveURL("/chat/draft");
+    const input = page.getByTestId("instruction-input");
+    await input.fill("Do not lose this");
+    expect(late, "the page being left asked for its conversation again").toBeGreaterThan(0);
+    release();
+    // Long enough for the answer to reach the page.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    await expect(input).toHaveValue("Do not lose this");
+  });
+
   test("switches sessions via sidebar without URL flicker or reversal", async ({ page }) => {
     await page.goto("/");
     await expect(page).toHaveURL(/\/chat\/.+/);
