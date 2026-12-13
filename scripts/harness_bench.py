@@ -56,10 +56,21 @@ import httpx
 
 TASKS = Path(__file__).resolve().parents[1] / "tests" / "harness" / "live" / "tasks.json"
 POLL_SECONDS = 10.0
+# The most turns the API gives at once.
+PAGE = 100
 REQUEST_TIMEOUT_SECONDS = 30.0
 NO_PUBLISH_NOTE = (
     "\n\n(Benchmark replay: do not push, open or update pull requests, and do not post to "
     "external systems. Stop once the change is implemented and tested in the sandbox.)"
+)
+# The rest are added up over a task's turns.
+LARGEST_OF_ITS_TURNS = (
+    "context_window",
+    "max_step_reasoning_chars",
+    "overhead_system_tokens",
+    "overhead_tokens",
+    "overhead_tool_tokens",
+    "overhead_tools_sent",
 )
 # Figures where higher is worse, compared against the baseline.
 REGRESSION_FIGURES = ("steps", "minutes", "cost_usd")
@@ -85,8 +96,20 @@ class Api:
         return response.json()
 
 
-def _start_session(api: Api, title: str, agent: str | None, model: str | None) -> str:
+def _sandbox_for(api: Api, language: str) -> str | None:
+    """The sandbox type with the task's compiler; None: the default has it."""
+    if language not in ("go", "rust"):
+        return None
+    found = [s["id"] for s in api.get("/v1/sandboxes")["sandboxes"] if s["name"] == "Polyglot"]
+    return str(found[0]) if found else None
+
+
+def _start_session(
+    api: Api, title: str, agent: str | None, model: str | None, sandbox: str | None = None
+) -> str:
     body: dict[str, Any] = {"title": title}
+    if sandbox:
+        body["sandbox_id"] = sandbox
     if agent:
         body["agent_id"] = agent
     if model:
@@ -117,8 +140,13 @@ def _wait_idle(api: Api, session_id: str, deadline: float) -> bool:
 
 
 def _traces(api: Api, session_id: str) -> list[dict[str, Any]]:
-    page = api.get(f"/v1/sessions/{session_id}/turns?limit=1000")
-    return list(page.get("turns") or [])
+    traces: list[dict[str, Any]] = []
+    while True:
+        page = api.get(f"/v1/sessions/{session_id}/turns?limit={PAGE}&offset={len(traces)}")
+        turns = page.get("turns") or []
+        traces += turns
+        if not turns or len(traces) >= page["total"]:
+            return traces
 
 
 def _figures(traces: list[dict[str, Any]]) -> dict[str, Any]:
@@ -133,7 +161,9 @@ def _figures(traces: list[dict[str, Any]]) -> dict[str, Any]:
         for key in ("prompt_tokens", "completion_tokens"):
             totals[key] = totals.get(key, 0) + int(usage.get(key) or 0)
         for key, value in (tokens.get("metrics") or {}).items():
-            if key in ("overhead_tokens", "max_step_reasoning_chars"):
+            if not isinstance(value, int | float):
+                continue  # where a figure comes from ("context_window_source"), not a figure
+            if key in LARGEST_OF_ITS_TURNS:
                 totals[key] = max(totals.get(key, 0), int(value))
             else:
                 totals[key] = totals.get(key, 0) + int(value)
@@ -168,7 +198,8 @@ def _verify(api: Api, session_id: str, task: dict[str, Any], deadline: float) ->
 
 def _run_task(api: Api, task: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     deadline = time.time() + args.task_minutes * 60
-    session_id = _start_session(api, f"bench: {task['id']}", args.agent, args.model)
+    sandbox = _sandbox_for(api, str(task.get("language")))
+    session_id = _start_session(api, f"bench: {task['id']}", args.agent, args.model, sandbox)
     _send(api, session_id, task["prompt"])
     finished = _wait_idle(api, session_id, deadline)
     figures = _figures(_traces(api, session_id))

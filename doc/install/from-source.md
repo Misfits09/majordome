@@ -39,7 +39,7 @@ uv run alembic upgrade head
 In one terminal, the API with hot reload:
 
 ```bash
-DEFAULT_SANDBOX_DRIVER=docker uv run uvicorn api.main:app --app-dir apps/api/src --reload --port 8000
+DEFAULT_SANDBOX_DRIVER=docker uv run python -m uvicorn api.main:app --app-dir apps/api/src --reload --port 8000
 ```
 
 In another, the cockpit:

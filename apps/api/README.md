@@ -22,7 +22,7 @@ uv sync
 ## Running the Server
 
 ```bash
-uv run uvicorn api.main:app --host 0.0.0.0 --port 8000
+uv run python -m uvicorn api.main:app --app-dir apps/api/src --port 8000
 ```
 
 ## Running Tests
