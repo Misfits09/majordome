@@ -17,7 +17,7 @@
     "docs:demo": "pnpm --filter web docs:demo && uv run --with pillow python scripts/make_demo_gif.py"
   },
   "devDependencies": {
-    "mintlify": "^4.2.988"
+    "mintlify": "^4.3.167"
   },
   "pnpm": {
     "overrides": {
@@ -30,6 +30,7 @@
       "front-matter>js-yaml": "^3.14.2",
       "qs": ">=6.16.1",
       "fflate": ">=0.8.3",
+      "@mintlify/cli>sharp": ">=0.35.5",
       "@mintlify/prebuild>sharp": ">=0.35.5",
       "favicons>sharp": ">=0.35.5",
       "sharp-ico>sharp": ">=0.35.5",
