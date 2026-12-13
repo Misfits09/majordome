@@ -198,8 +198,9 @@ jobs:
 
   # The same Playwright suite against the in-memory stack and against what production runs: the
   # migrated schema with forced row-level security and the unprivileged application role (it is
-  # what caught the races that in-memory stores cannot show). Each runs in four shards. E2E starts
-  # `next dev`, so it does not need the production build above.
+  # what caught the races that in-memory stores cannot show). Each runs in four shards, on the
+  # production build (playwright.config.ts makes it): `next dev` compiled pages mid-test, and a slow
+  # machine failed a different test each time.
   e2e:
     name: E2E ${{ matrix.store }} ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
@@ -229,6 +230,13 @@ jobs:
           DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/majordome \
           ADMIN_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/majordome \
             uv run alembic upgrade head
+      - name: Restore the Next.js build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/src/**', 'apps/web/*.ts', 'apps/web/*.mjs') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: Run the Playwright suite
         env:
           E2E_DATABASE_URL: ${{ matrix.store == 'postgres' && 'postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome' || '' }}
