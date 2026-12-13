@@ -54,6 +54,8 @@ class ChatPlatformProtocol(Protocol):
     # Direct chats have threads of their own. Without them a direct chat is one continuing
     # session, or an answer to a question would open a new one.
     threads_in_direct: bool
+    # How to answer a question in a shared thread, when typing there is not enough.
+    thread_note: str
 
     def admits_guest(self, message: IncomingChatMessage) -> bool:
         """Whether a person who is not linked may start work from where they wrote (a workspace

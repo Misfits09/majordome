@@ -29,6 +29,9 @@ REQUEST_TIMEOUT_SECONDS = 15.0
 MAX_BACKOFF_SECONDS = 60.0
 MAX_MESSAGE_CHARS = 2000
 MAX_RATE_LIMIT_WAIT_SECONDS = 10.0
+THREAD_NAME_CHARS = 80
+# Messages that never opened a thread (a refused command) are forgotten past this.
+MAX_TITLES = 1000
 # Servers, messages in them, direct messages.
 INTENTS = (1 << 0) | (1 << 9) | (1 << 12)
 _DISPATCH, _HEARTBEAT, _IDENTIFY, _RESUME, _RECONNECT, _INVALID = 0, 1, 2, 6, 7, 9
@@ -43,6 +46,8 @@ class DiscordPlatform:
     name = "discord"
     max_message_chars = MAX_MESSAGE_CHARS
     threads_in_direct = False
+    # Without the message-content intent, Discord sends the bot nothing else typed in a thread.
+    thread_note = "(Use Discord's *Reply* on this message, or mention me.)"
 
     def __init__(
         self,
@@ -63,6 +68,8 @@ class DiscordPlatform:
         # channel id -> the parent of a thread, "" for a channel that is not one.
         self._parents: dict[str, str] = {}
         self._opened: set[str] = set()
+        # What to call the thread a message will open: what it asked.
+        self._titles: dict[str, str] = {}
         self._handling: set[asyncio.Task[None]] = set()
         # What resuming a dropped connection needs, so messages sent meanwhile are replayed.
         self._session_id = ""
@@ -95,7 +102,10 @@ class DiscordPlatform:
             made = await self._request(
                 "POST",
                 f"/channels/{channel_id}/messages/{message_id}/threads",
-                {"name": "Majordome", "auto_archive_duration": 1440},
+                {
+                    "name": self._titles.pop(message_id, "") or "Majordome",
+                    "auto_archive_duration": 1440,
+                },
             )
             if made.status_code != 400 or made.json().get("code") != _THREAD_EXISTS:
                 made.raise_for_status()
@@ -159,6 +169,10 @@ class DiscordPlatform:
         parent = await self._parent_of(channel) if guild else ""
         message_id = str(event.get("id") or "")
         text = re.sub(rf"<@!?{re.escape(self.bot_user_id)}>", "", str(event.get("content") or ""))
+        if guild and not parent:
+            self._titles[message_id] = " ".join(text.split())[:THREAD_NAME_CHARS]
+            if len(self._titles) > MAX_TITLES:
+                self._titles.pop(next(iter(self._titles)))
         return IncomingChatMessage(
             platform=self.name,
             conversation_id=parent or channel,

@@ -294,6 +294,8 @@ integrations:
     webhookSecret: ""
   teams:
     appId: ""
+    # The bot's Microsoft Entra tenant; empty only for an older multi-tenant bot.
+    tenantId: ""
     appPassword: ""
   mattermost:
     url: ""

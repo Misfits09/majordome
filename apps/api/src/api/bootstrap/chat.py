@@ -16,6 +16,7 @@ from contextlib import suppress
 from typing import Any
 
 from chat_bridges import BridgeCallbacks, ChatBridge, PendingGate
+from chat_bridges.bridge import StopOutcome
 from chat_bridges.discord import API_URL as DISCORD_API_URL
 from chat_bridges.discord import DiscordPlatform
 from chat_bridges.mattermost import MattermostPlatform
@@ -134,10 +135,10 @@ class _Callbacks:
             return PendingGate("approval", str(gates.approval.get("action_id") or ""), requester)
         return None
 
-    async def stop_turn(self, session_id: str, chat_user_id: str) -> bool:
+    async def stop_turn(self, session_id: str, chat_user_id: str) -> StopOutcome:
         record, requester = await self._record(session_id)
         if record is None or requester != chat_user_id:
-            return False
+            return "nothing"
         withdrawn = await withdraw_what_follows(
             db_mgr=self._core.db_manager,
             orchestrator=self._core.orchestrator,
@@ -148,7 +149,8 @@ class _Callbacks:
         )
         if record.is_processing:
             await self._core.orchestrator.cancel_turn(session_id)
-        return bool(withdrawn) or record.is_processing
+            return "running"
+        return "paused" if withdrawn else "nothing"
 
     async def ensure_session(
         self, session_id: str, owner: str, title: str, metadata: dict[str, Any]
@@ -323,7 +325,8 @@ def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
     bridges.org_id = org_id
     callbacks = _Callbacks(core, org_id).bridge_callbacks()
     if (app_id := os.getenv("TEAMS_APP_ID")) and (password := os.getenv("TEAMS_APP_PASSWORD")):
-        bridges.teams = ChatBridge(TeamsPlatform(app_id, password), callbacks)
+        teams = TeamsPlatform(app_id, password, tenant_id=os.getenv("TEAMS_TENANT_ID", "").strip())
+        bridges.teams = ChatBridge(teams, callbacks)
     if (url := os.getenv("MATTERMOST_URL")) and (token := os.getenv("MATTERMOST_BOT_TOKEN")):
         platform = MattermostPlatform(url, token)
         bridges.mattermost = ChatBridge(platform, callbacks)

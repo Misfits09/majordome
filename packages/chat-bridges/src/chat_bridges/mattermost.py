@@ -30,6 +30,7 @@ class MattermostPlatform:
     name = "mattermost"
     max_message_chars = MAX_MESSAGE_CHARS
     threads_in_direct = True
+    thread_note = ""
 
     def __init__(self, url: str, token: str, client: httpx.AsyncClient | None = None) -> None:
         self.url = url.rstrip("/")

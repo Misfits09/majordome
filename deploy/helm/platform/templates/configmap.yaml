@@ -91,6 +91,7 @@ data:
   JIRA_BASE_URL: {{ .jira.baseUrl | default "" | quote }}
   JIRA_EMAIL: {{ .jira.email | default "" | quote }}
   TEAMS_APP_ID: {{ .teams.appId | default "" | quote }}
+  TEAMS_TENANT_ID: {{ .teams.tenantId | default "" | quote }}
   MATTERMOST_URL: {{ .mattermost.url | default "" | quote }}
   DISCORD_GUILD_IDS: {{ .discord.guildIds | default "" | quote }}
   FORGE_TOKENS_ORG_ID: {{ .forgeTokensOrgId | default "" | quote }}

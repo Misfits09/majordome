@@ -7,7 +7,7 @@ from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
-from chat_bridges import guest_overlay
+from chat_bridges import guest_overlay, turn_overlay
 from fastapi import (
     FastAPI,
 )
@@ -16,6 +16,7 @@ from git_engine.engine import GitEngine
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import ResumableTurn, TurnTraceStore
 from api.services.attachments import AttachmentService
+from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.queued_messages import QueuedMessageStore
@@ -26,7 +27,7 @@ from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
     TurnOverlay,
 )
-from specifications.interfaces.chat import CHAT_PLATFORMS
+from specifications.interfaces.chat import CHAT_PLATFORMS, ChatMember
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import (
@@ -226,6 +227,36 @@ def owner_overlay(record: SessionRecord) -> TurnOverlay | None:
     return guest_overlay() if separator and platform in CHAT_PLATFORMS else None
 
 
+async def overlay_after_restart(
+    state: Any, record: SessionRecord, author_user_id: str | None
+) -> TurnOverlay | None:
+    """The limits of a turn rebuilt from what is stored, for the person who asked it.
+
+    A shared chat thread belongs to the platform's guest: under the owner's limits, the work a
+    linked member asked for there would be refused once a restart resumed it. Their link is read
+    again, so one undone meanwhile gives nothing, and a turn without an author stays the owner's.
+    """
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    platform = str(metadata.get("chat_platform") or "")
+    if platform in CHAT_PLATFORMS and author_user_id:
+        links = await links_of_member(
+            getattr(state, "db_manager", None), record.tenant_org_id, author_user_id
+        )
+        for link in links:
+            if link.platform == platform:
+                member = ChatMember(link.member_id, link.may_publish)
+                return turn_overlay(platform, member, record.tenant_user_id)
+    return owner_overlay(record)
+
+
+def _who_asked(record: SessionRecord | None) -> str | None:
+    """Who wrote the message the session's last turn answered (None: the platform did)."""
+    for message in reversed(record.conversation_history if record is not None else []):
+        if message.role == "user":
+            return message.author_user_id
+    return None
+
+
 async def start_turn_on_session(
     app: FastAPI,
     org_id: str,
@@ -252,7 +283,7 @@ async def start_turn_on_session(
             synthetic_prompt=synthetic_prompt,
             message_id=message_id,
             author_user_id=author_user_id,
-            overlay=owner_overlay(record),
+            overlay=await overlay_after_restart(state, record, author_user_id),
         )
     finally:
         current_tenant_org_id.reset(token)
@@ -350,6 +381,12 @@ async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableT
 async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
     """Start the follow-up turn for an interrupted turn this replica has claimed."""
     instruction = await _resume_instruction(app, turn)
+    # Before what others sent meanwhile joins the conversation.
+    token = current_tenant_org_id.set(turn.org_id)
+    try:
+        author = _who_asked(await app.state.session_store.get_session(turn.session_id))
+    finally:
+        current_tenant_org_id.reset(token)
     if await _take_messages_sent_during_interruption(app, turn):
         instruction = f"{instruction}\n\n{SENT_DURING_INTERRUPTION_NOTICE}"
     await start_turn_on_session(
@@ -359,4 +396,5 @@ async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
         instruction,
         resume_attempt=turn.resume_attempt + 1,
         synthetic_prompt=True,
+        author_user_id=author,
     )

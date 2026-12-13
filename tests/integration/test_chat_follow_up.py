@@ -17,10 +17,13 @@ import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.bootstrap.chat import ChatBridges, _Callbacks, _follow_sessions
+from api.db.store import ResumableTurn
 from api.events import AsyncIOEventBus
+from api.services import chat_links
 from api.services.audit import AuditService
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.store import InMemorySessionStore
+from api.turns.tasks import resume_claimed_turn
 from chat_bridges import ChatBridge
 from chat_bridges.teams import TeamsPlatform
 from sandbox_driver.fake_driver import FakeSandboxDriver
@@ -33,6 +36,7 @@ class _Platform:
     name = "mattermost"
     max_message_chars = 4000
     threads_in_direct = True
+    thread_note = ""
 
     def __init__(self) -> None:
         self.posts: dict[str, str] = {}
@@ -126,9 +130,39 @@ async def test_stop_cancels_what_a_paused_session_would_resume(chat: _Chat) -> N
     await chat.says("stop", user="eve")
     assert any("nothing running" in p for p in chat.platform.posts.values()), "not hers to stop"
     await chat.says("stop")
+    await chat.posted("I will not carry on")
     await asyncio.sleep(1.5)
 
     assert not any("I carried on." in p for p in chat.platform.posts.values())
+
+
+@pytest.mark.parametrize("asker", ["linked", "guest"])
+async def test_work_resumed_after_a_restart_keeps_the_rights_of_who_asked(
+    chat: _Chat, asker: str
+) -> None:
+    """The thread is the guest's: resumed under the owner's limits, a push its linked requester
+    may approve was refused as an unknown person's."""
+    if asker == "linked":
+        code, _ = await chat_links.issue_code(None, chat.org, "member-ada")
+        await chat_links.link_with_code(None, chat.org, "mattermost", "ada", "ada", code)
+    chat.model.final_text = "Looked at it."
+    await chat.says("ship it")
+    (session,) = await chat.core.session_store.list_sessions(chat.org)
+    chat.model.steps = [("call", "git_push", {"branch": "feat/x", "title": "X"})]
+    chat.model.final_text = "Carried on."
+
+    app: Any = SimpleNamespace(state=SimpleNamespace(**vars(chat.core)))
+    turn = ResumableTurn(
+        trace_id="t", session_id=session.session_id, org_id=chat.org, resume_attempt=0
+    )
+    await resume_claimed_turn(app, turn)
+
+    if asker == "linked":
+        await chat.posted("Approval needed")
+        await chat.says("reject")
+    await chat.posted("Carried on.")
+    asked = any("Approval needed" in p for p in chat.platform.posts.values())
+    assert asked == (asker == "linked")
 
 
 async def test_a_question_is_answered_in_ones_own_words(chat: _Chat) -> None:
@@ -144,6 +178,9 @@ async def test_a_question_is_answered_in_ones_own_words(chat: _Chat) -> None:
     await asking
 
     await chat.posted("Deploying to Asia.")
+    posts = list(chat.platform.posts.values())
+    asked = next(i for i, post in enumerate(posts) if "Which region?" in post)
+    assert "Deploying to Asia." in posts[-1] and asked < len(posts) - 1, "below the question"
     read = " ".join(m.content or "" for r in chat.model.requests for m in r.messages)
     assert "Asia, please" in read, "the agent got the words, not a choice"
 

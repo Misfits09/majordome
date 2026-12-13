@@ -4,7 +4,8 @@ replies out.
 Every inbound request is checked before it is read: an RS256 token from the Bot Framework's
 published keys, for this bot's app id, from the Bot Framework issuer. Replies go only to a
 ``serviceUrl`` on Microsoft's Bot Framework hosts, so a request cannot point the platform's
-credentialed calls elsewhere. Configured by ``TEAMS_APP_ID`` and ``TEAMS_APP_PASSWORD``.
+credentialed calls elsewhere. Configured by ``TEAMS_APP_ID``, ``TEAMS_APP_PASSWORD`` and, for a
+single-tenant bot (the only kind Azure still creates with a secret), ``TEAMS_TENANT_ID``.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from specifications.interfaces.chat import IncomingChatMessage
 REQUEST_TIMEOUT_SECONDS = 15.0
 OPENID_CONFIG = "https://login.botframework.com/v1/.well-known/openidconfiguration"
 ISSUER = "https://api.botframework.com"
-TOKEN_URL = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
+TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+# Where a multi-tenant bot, created before Azure stopped offering them, gets its token.
+MULTI_TENANT = "botframework.com"
 TOKEN_SCOPE = "https://api.botframework.com/.default"
 # Teams accepts about 28 KB per message; kept well below it.
 MAX_MESSAGE_CHARS = 12_000
@@ -43,12 +46,19 @@ class TeamsPlatform:
     name = "teams"
     max_message_chars = MAX_MESSAGE_CHARS
     threads_in_direct = False
+    thread_note = ""
 
     def __init__(
-        self, app_id: str, app_password: str, client: httpx.AsyncClient | None = None
+        self,
+        app_id: str,
+        app_password: str,
+        client: httpx.AsyncClient | None = None,
+        *,
+        tenant_id: str = "",
     ) -> None:
         self.app_id = app_id
         self._password = app_password
+        self._token_url = TOKEN_URL.format(tenant=tenant_id or MULTI_TENANT)
         self._client = client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
         self._token: tuple[str, float] = ("", 0.0)
         self._keys: tuple[jwt.PyJWKSet | None, float] = (None, 0.0)
@@ -115,7 +125,7 @@ class TeamsPlatform:
         if token and time.time() < expires - 60:
             return token
         response = await self._client.post(
-            TOKEN_URL,
+            self._token_url,
             data={
                 "grant_type": "client_credentials",
                 "client_id": self.app_id,
