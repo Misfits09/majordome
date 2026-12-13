@@ -15,9 +15,11 @@ When your operator has connected one of them, you can ask the agent from it. Eac
 
 The bot posts **Working on it…** and updates that message with the step it is on, then replaces it with the answer and a link to the session. A message sent while it works is taken into account at its next step.
 
-**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice. When something needs your approval, reply **approve** or **reject**. Only the person who asked can answer, and the answer still counts if the server restarted in between.
+**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. When something needs your approval, reply **approve** or **reject**. Only the person who asked can answer, and the answer still counts if the server restarted in between.
 
-**Stop.** Send `stop` in the thread to stop what you have running there.
+**Work that continues later.** When the agent pauses for CI, a review or a timer, its message says so, and what it does next is posted in the same thread. So is anything else that moves the work on, such as a reviewer's comment on its pull request.
+
+**Stop.** Send `stop` in the thread to stop what you have running there. While the agent is paused, it cancels the wait.
 
 **One-to-one chats on Teams and Discord** have no threads, so your messages continue one session until the chat has been quiet for an hour. Start a message with `new` to begin another: `new look at the flaky test`.
 

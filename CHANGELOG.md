@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deploy`: **one-command install.** `deploy/install.sh` starts a trial on your machine, or with `server` a team's server with HTTPS, generated secrets and a first administrator; run it again to update.
 - `github`, `api`: `github.pull_request_wake` chooses whether every review and comment wakes the agent that opened a pull request, or only one that mentions it; `github.pull_request_review_bots` names the review bots it listens to.
 - `web`: an empty first conversation offers a task on a public repository, which needs no credential.
+- `web`: **Stop waiting** on a paused session's wait, which is also still shown as open after a reload.
+- `orchestrator`: the agent can wait for CI and reviews on GitLab and Bitbucket, by link or `group/app!12`.
 
 ### Changed
 - `doc`: the README, the *Why Majordome* page and the comparison are rewritten around when a team needs Majordome. The comparison covers the open-source platforms closest to it (OpenHands, Open-Inspect, Open SWE, Centaur, Cyrus, Coder) and says where Majordome is behind, and what one installation offers several teams and organizations.
@@ -27,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deploy`: the trial stack is one file, on http://localhost:7070, reachable from this machine only.
 - `web`: the server that renders the web app forwards API calls to `BACKEND_URL` as set at run time, not when the image was built.
 - `doc`: the README is cut down to what Majordome is, why you would want it and how to try it; the rest is on the documentation site. New demo, images and architecture diagram.
+- `deploy`: the web app and the API keep idle connections open for 125 seconds, longer than the proxies in front, which otherwise got an occasional reset.
 
 ### Fixed
 - `orchestrator`, `api`: `clone_repository` refused GitLab addresses, and a mission started by a GitLab event named its repository `group/app`, which is a GitHub one; events and missions carry the repository's address.
@@ -37,11 +40,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`: Rocky keeps one size beside a running conversation and no longer flashes to another pose between two steps, and his sparks stay under his thruster; a button's label no longer wraps out of it.
 - `doc`, `helm`: the Kubernetes guide and the chart's page on Artifact Hub gave a command that could not install the chart, which needs secrets they did not mention; both now install the published OCI package with a values file that works. Every page has one title, and `pnpm run docs:dev` works again.
 - `web`: an event from GitLab or Bitbucket is no longer announced as GitHub's; the composer's shortcuts panel is not cut off in a narrow window.
+- `api`: **a session that waits is woken once, and always.** After a restart it was never woken (on PostgreSQL); a wait that had ended, or that someone cancelled, woke it again at its deadline; and a wait for CI that timed out stopped the session following its pull request.
+- `api`, `git`: a mention of the agent on a pull request its session follows also started a second agent on the same branch.
+- `missions`: a run that paused, for CI for example, was closed at the pause and its result never delivered; a review that failed or was postponed left its commit marked as reviewed; two merge requests of a project with a long path could share one session.
+- `chat`: on Teams, Mattermost and Discord, what the agent did after a pause was never posted in the thread; an answer in one's own words to a question was ignored; `stop` did nothing while the agent was paused (Slack too).
+- `slack`: a typed answer (**Other…**) to a question asked before a restart was lost.
+- `api`: answering a question over REST after a restart returned 404; a failed turn was announced before its failure was stored.
+- `web`: a form whose data arrived late replaced what had just been chosen (who may use an agent, the organization's name, the default agent), and a new Slack bot could be saved without the agent shown; a session paused as it was opened showed its wait twice.
+- `api`: of several replicas starting together on an empty database, one crashed and had to restart.
 
 ### Security
 - `chat`: a pull request event that wakes a session started by an unlinked Teams or Mattermost user no longer runs with rights that person does not have.
 - `git`: `FORGE_TOKENS_ORG_ID` restricts the deployment's `GITLAB_TOKEN` and `BITBUCKET_TOKEN` to one organization; without it every organization of a shared deployment can use them, as before.
 - `slack`: What was read in a private channel or private thread is never posted elsewhere by the same run, and a shared session never reads Slack as one person.
+- `api`, `slack`, `chat`: **approvals given in the cockpit, in Slack or in a chat are in the audit trail**, with who gave them. Only those given through the REST API were.
+- `api`: a turn that follows another (a wait, a long task's next step) keeps its requester instead of becoming the session owner's, and a message queued in a shared thread no longer runs with the publishing rights of the person before it.
 
 ## [0.15.1] - 2026-12-11
 
