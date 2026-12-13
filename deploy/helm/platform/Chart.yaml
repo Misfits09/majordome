@@ -2,8 +2,8 @@ apiVersion: v2
 name: majordome
 description: Open-source coding agents for your whole team, each in its own sandbox pod. Browser, Slack and GitHub, with Claude Code or Codex if you like, on your own cluster.
 type: application
-version: 0.16.1
-appVersion: "0.16.1"
+version: 0.16.2
+appVersion: "0.16.2"
 home: https://github.com/Misfits09/majordome
 sources:
   - https://github.com/Misfits09/majordome
@@ -31,5 +31,5 @@ annotations:
     - name: Source
       url: https://github.com/Misfits09/majordome
   artifacthub.io/changes: |
-    - kind: added
-      description: integrations.teams.tenantId, the tenant of a single-tenant Microsoft Teams bot
+    - kind: fixed
+      description: What is typed right after New conversation is no longer erased
