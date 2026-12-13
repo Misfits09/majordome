@@ -52,7 +52,7 @@ TURN_STATUS_ERROR = "error"
 TURN_STATUS_INTERRUPTED = "interrupted"
 
 
-def _auto_provision_tenants_enabled() -> bool:
+def auto_provision_tenants_enabled() -> bool:
     """Whether unknown tenant identities may be created on demand.
 
     Off by default: in production a tenant identity comes from the identity provider,
@@ -644,7 +644,7 @@ class PostgresSessionStore(SessionStoreProtocol):
     async def create_session(self, record: SessionRecord) -> None:
         """Persist a new session record into PostgreSQL under the tenant RLS context."""
         async with self.manager.session(tenant_org_id=record.tenant_org_id) as session:
-            if _auto_provision_tenants_enabled():
+            if auto_provision_tenants_enabled():
                 await ensure_tenant_identity(session, record.tenant_org_id, record.tenant_user_id)
             history_data = [self._chat_message_to_dict(m) for m in record.conversation_history]
             model = SessionModel(

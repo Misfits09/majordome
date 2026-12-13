@@ -1,5 +1,6 @@
 import type { OwnerKey, OwnerScope } from "./ownership";
 import { ownerFields } from "./ownership";
+import { detailOf } from "./responseDetail";
 
 /** A repository connected as a source of skills (`/v1/external-sources`). */
 export interface ExternalSource {
@@ -68,11 +69,6 @@ export interface ImportConflict {
 export interface ImportResult {
   imported: { id: string; name: string }[];
   conflicts: ImportConflict[];
-}
-
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
-  return typeof body.detail === "string" ? body.detail : fallback;
 }
 
 export async function listSources(): Promise<ExternalSource[]> {

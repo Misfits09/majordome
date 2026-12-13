@@ -69,7 +69,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS" or any(path.startswith(p) for p in self.exempt_paths):
             return cast(Response, await call_next(request))
 
+        db_mgr = getattr(request.app.state, "db_manager", None)
         context = resolve_identity(request, self.validator)
+        if context is not None:
+            context = await with_live_roles(context, db_mgr)
         if context is None:
             _record_rejection(request)
             return JSONResponse(
@@ -77,8 +80,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 content={"detail": "Authentication required"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        db_mgr = getattr(request.app.state, "db_manager", None)
-        request.state.context = await with_live_roles(context, db_mgr)
+        request.state.context = context
         await bind_caller_teams(db_mgr, context.org_id, context.user_id)
         return cast(Response, await call_next(request))
 

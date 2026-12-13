@@ -280,9 +280,9 @@ async def _provision_identity_if_enabled(request: Request, org_id: str, user_id:
     that arrives with tenant headers should not have to be pre-seeded. Disabled by
     default: in production identities come from the identity provider.
     """
-    from api.db.store import _auto_provision_tenants_enabled, ensure_tenant_identity
+    from api.db.store import auto_provision_tenants_enabled, ensure_tenant_identity
 
-    if not _auto_provision_tenants_enabled():
+    if not auto_provision_tenants_enabled():
         return
     pair = (org_id, user_id)
     if pair in _provisioned_tenant_pairs:

@@ -110,23 +110,19 @@ async def _stored_role(db_mgr: Any, user_id: str, org_id: str) -> tuple[bool, st
     if cached is not None and cached[0] > now:
         stored = cached[1]
         return (stored is not None, stored[0] if stored and stored[0] else None)
-    try:
-        from api.db.models import UserModel
-        from api.services.memberships import role_in
+    from api.db.models import UserModel
+    from api.services.memberships import role_in
 
-        async with db_mgr.session(tenant_org_id=org_id) as session:
-            exists = await session.get(UserModel, user_id) is not None
-            role = await role_in(session, user_id, org_id) if exists else None
-    except Exception as err:
-        # A database blip must not lock everybody out; fall back to the token's roles.
-        logger.warning("Live role lookup failed for %s: %s", user_id, err)
-        return False, None
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        exists = await session.get(UserModel, user_id) is not None
+        role = await role_in(session, user_id, org_id) if exists else None
     _cache[key] = (now + ROLE_CACHE_TTL_SECONDS, (role or "", org_id) if exists else None)
     return exists, role
 
 
-async def with_live_roles(ctx: RequestContext, db_mgr: Any) -> RequestContext:
-    """Return ``ctx`` with the role the person holds now in the token's organization.
+async def with_live_roles(ctx: RequestContext, db_mgr: Any) -> RequestContext | None:
+    """Return ``ctx`` with the role the person holds now in the token's organization, or ``None``
+    when the installation has no such person: the sign-in is from before it was reinstalled.
 
     A role belongs to one organization (``memberships``): a person who is not a member of the
     token's organization (removed since, or never) gets no role there at all.
@@ -137,9 +133,16 @@ async def with_live_roles(ctx: RequestContext, db_mgr: Any) -> RequestContext:
         or getattr(db_mgr, "session_factory", None) is None
     ):
         return ctx
-    exists, role = await _stored_role(db_mgr, ctx.user_id, ctx.org_id)
-    if not exists:
+    try:
+        exists, role = await _stored_role(db_mgr, ctx.user_id, ctx.org_id)
+    except Exception as err:
+        # A database blip must not lock everybody out; fall back to the token's roles.
+        logger.warning("Live role lookup failed for %s: %s", ctx.user_id, err)
         return ctx
+    if not exists:
+        from api.db.store import auto_provision_tenants_enabled
+
+        return ctx if auto_provision_tenants_enabled() else None
     if role is None:
         logger.warning("Person %s is not a member of their token's %s", ctx.user_id, ctx.org_id)
         return replace(ctx, roles=[])

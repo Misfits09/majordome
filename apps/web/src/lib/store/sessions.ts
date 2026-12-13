@@ -1,6 +1,7 @@
 import type { StateCreator } from "zustand";
 import { postAttachment } from "../attachmentUpload";
 import { newMessageId } from "../message-id";
+import { detailOf } from "../responseDetail";
 import type {
   FlightLogEntry,
   PermissionMode,
@@ -470,13 +471,22 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         }
         return newSession;
       }
-      throw new Error("Backend session creation failed");
+      throw new Error(
+        res.status === 401
+          ? "you are signed out. Sign in again."
+          : await detailOf(res, `the server answered with an error (${res.status}).`),
+      );
     } catch (err) {
       console.error("Failed to create session with prompt:", err);
       set({
         isExecuting: false,
         statusMessage: "Failed to initialize session",
-        ...(files.length ? restoreStagedFiles(files, err) : {}),
+        // Nothing was sent: the message goes back in the box, with the reason beside it.
+        flightLog: get().flightLog.filter((entry) => entry.messageId !== promptMessageId),
+        composerSeed: cleanPrompt ? { text: cleanPrompt, nonce: Date.now() } : null,
+        ...(files.length
+          ? restoreStagedFiles(files, err)
+          : { attachmentError: `Your message was not sent: ${err instanceof Error ? err.message : String(err)}` }),
       });
       return null;
     }
