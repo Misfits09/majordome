@@ -17,6 +17,13 @@ LOG_TAIL_LINES = 300
 MAX_FAILURE_LINES = 120
 FAILURE_CONTEXT_LINES = 3
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def plain_log(text: str) -> str:
+    """A CI log without its colour codes, which cost the agent context and say nothing."""
+    return _ANSI.sub("", text)
+
+
 # What test runners and Actions print where something failed (go test, goblin, pytest, jest,
 # cargo, the runner itself); the tail alone misses a failure printed before the summary.
 _FAILURE = re.compile(
@@ -83,7 +90,7 @@ def failure_excerpt(lines: list[str]) -> list[str]:
 async def job_logs(access: GithubAccess, slug: str, job_id: int) -> str:
     """Where a job's log reports failures, then its end (where the outcome is summarised)."""
     text = await request(access, "GET", f"/repos/{slug}/actions/jobs/{job_id}/logs", accept="*/*")
-    lines = _ANSI.sub("", str(text or "")).splitlines()
+    lines = plain_log(str(text or "")).splitlines()
     tail_start = max(0, len(lines) - LOG_TAIL_LINES)
     failures = failure_excerpt(lines[:tail_start])
     parts = []

@@ -28,7 +28,7 @@ Bitbucket Data Center has a different API and is not supported, and neither is A
 **Each member** adds theirs under **Settings → Git identity**. It is checked with the forge, stored encrypted and never enters a sandbox.
 
 * **GitLab:** a personal access token with `api`, `read_repository` and `write_repository`.
-* **Bitbucket:** an [API token](https://support.atlassian.com/bitbucket-cloud/docs/api-tokens/) with read access to your user and write access to repositories, pull requests and pipelines, and the e-mail of your Atlassian account.
+* **Bitbucket:** an [API token](https://support.atlassian.com/bitbucket-cloud/docs/api-tokens/) **with scopes**, for the app *Bitbucket*, and the e-mail of your Atlassian account. Writing does not include reading there, so select all seven: `read:user:bitbucket`, and both `read:` and `write:` of `repository:bitbucket`, `pullrequest:bitbucket` and `pipeline:bitbucket`.
 
 **The deployment** may hold one for members without their own and for missions of a team or the organization (`GITLAB_TOKEN`, `BITBUCKET_TOKEN`). It reaches every repository it was given, whoever asks: when the deployment serves several organizations, set `FORGE_TOKENS_ORG_ID` to the one it belongs to. See the [configuration reference](/install/configuration).
 

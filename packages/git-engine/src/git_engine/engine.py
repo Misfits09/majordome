@@ -644,6 +644,7 @@ def _review_event(payload: dict[str, Any]) -> RepoEvent | None:
         outcome=state,
         trusted=review.get("author_association") in _TRUSTED_ASSOCIATIONS,
         mentions_agent=addresses_agent(str(review.get("body") or "")),
+        text=str(review.get("body") or ""),
     )
 
 
@@ -664,6 +665,7 @@ def _comment_event(payload: dict[str, Any]) -> RepoEvent | None:
         url=comment.get("html_url", ""),
         trusted=comment.get("author_association") in _TRUSTED_ASSOCIATIONS,
         mentions_agent=addresses_agent(str(comment.get("body") or "")),
+        text=str(comment.get("body") or ""),
     )
 
 

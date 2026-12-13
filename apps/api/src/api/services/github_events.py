@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +29,9 @@ from specifications.interfaces.git import RepoEvent
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
+
+# How far back a comment the forge reports may have been posted by the session itself.
+RECENT_TURNS = 20
 
 # A session a trigger started with ``auto_fix``: what to do with a failure or a review comment.
 _AUTO_FIX = (
@@ -63,6 +67,7 @@ async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> Del
     token = current_tenant_org_id.set(org_id)
     try:
         watches = await store.matching(org_id, event.repo_full_name, event.pr_numbers, event.branch)
+        watches += await _following_the_commit(state, store, org_id, event, watches)
         reached = {watch.session_id: await _deliver(app, store, watch, event) for watch in watches}
     finally:
         current_tenant_org_id.reset(token)
@@ -70,6 +75,32 @@ async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> Del
         tuple(session for session, taken in reached.items() if taken is not None),
         tuple(session for session, taken in reached.items() if taken),
     )
+
+
+async def _following_the_commit(
+    state: Any, store: GithubWatchStore, org_id: str, event: RepoEvent, found: list[GithubWatch]
+) -> list[GithubWatch]:
+    """The watches a CI event concerns without saying so, one per session.
+
+    GitLab's pipelines of a push and Bitbucket's build statuses name the branch and the commit,
+    not the pull request a session follows; the session knows which commits it pushed.
+    """
+    if event.pr_numbers or not event.head_sha or not event.branch:
+        return []
+    reached = {watch.session_id for watch in found}
+    # The latest opened of a session's several pull requests on the repository.
+    others = {
+        watch.session_id: watch
+        for watch in await store.on(org_id, event.repo_full_name)
+        if watch.session_id not in reached
+    }
+    following = []
+    for session_id, watch in others.items():
+        record = await state.session_store.get_session(session_id, include_history=False)
+        metadata = record.metadata if record is not None else None
+        if pushed_head(metadata, event.repo_full_name, event.branch) == event.head_sha:
+            following.append(watch)
+    return following
 
 
 async def _deliver(
@@ -82,6 +113,10 @@ async def _deliver(
     if record is None or record.is_archived:
         await store.record_delivery(watch, {}, woke=True, finished=True)
         return None
+    if _the_agent_wrote(record, event):
+        # Its reply, back from the forge once its turn is over. It has the discussion: woken on
+        # it, the agent answered itself until its wakes ran out.
+        return True
     locks = getattr(state, "session_write_locks", None)
     idle = locks is None or not locks.is_locked(watch.session_id)
     wakes = (
@@ -192,6 +227,29 @@ async def _is_worth_waking_for(state: Any, record: SessionRecord, event: RepoEve
     if not event.trusted and event.actor.lower() not in bots - {""}:
         return False
     return settings["pull_request_wake"] == "all" or event.mentions_agent
+
+
+def _the_agent_wrote(record: SessionRecord, event: RepoEvent) -> bool:
+    """Whether the comment or review is one a recent turn of the session posted, whoever's
+    account it was posted with."""
+    said = " ".join(event.text.split())
+    if not said:
+        return False
+    acted = [m for m in record.conversation_history or [] if m.tool_calls]
+    return any(
+        " ".join(text.split()) == said
+        for message in acted[-RECENT_TURNS:]
+        for tool_call in message.tool_calls or []
+        for text in _texts(tool_call.get("arguments"))
+    )
+
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict | list):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _texts(item)
 
 
 async def _may_be_its_own(state: Any, record: SessionRecord, event: RepoEvent) -> bool:

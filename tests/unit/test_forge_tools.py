@@ -76,6 +76,55 @@ async def _call(tool: str, arguments: dict[str, Any], tokens: dict[str, str] | N
         current_execution_ctx.reset(token)
 
 
+# As gitlab.com's runner 19.7 writes it.
+GITLAB_TRACE = (
+    "2026-12-13T09:56:23.594824Z 01O \x1b[32;1mSkipping Git submodules setup\x1b[0;m\n"
+    "2026-12-13T09:56:23.870504Z 00O section_end:1797155783:get_sources\r\x1b[0K\n"
+    "2026-12-13T09:56:23.871188Z 00O+section_start:1797155783:step_script\r\x1b[0K\n"
+    '2026-12-13T09:56:23.871196Z 00O+\x1b[0K\x1b[36;1mExecuting "step_script"\x1b[0;m\x1b[0;m\n'
+    "2026-12-13T09:56:24.070099Z 01O \x1b[32;1m$ pytest\x1b[0;m\n"
+    "2026-12-13T09:56:24.070100Z 01E     indented 2026-12-13T09:56:24Z stays\n"
+    "2026-12-13T09:56:24.504244Z 00O \x1b[31;1mERROR: Job failed: exit code 1\x1b[0;m\n"
+)
+
+
+async def test_a_gitlab_log_is_only_what_the_job_said(
+    serve: Callable[[Handler], None],
+) -> None:
+    serve(lambda _request: httpx.Response(200, text=GITLAB_TRACE))
+    log = await _call("forge_ci", {"repository": GITLAB, "action": "job_log", "job_id": "9"})
+    assert log.splitlines() == [
+        "Skipping Git submodules setup",
+        'Executing "step_script"',
+        "$ pytest",
+        "    indented 2026-12-13T09:56:24Z stays",
+        "ERROR: Job failed: exit code 1",
+    ]
+
+
+async def test_a_token_without_a_scope_is_told_which_one(
+    serve: Callable[[Handler], None],
+) -> None:
+    """Bitbucket's write scopes do not include reading, which its answer says."""
+    error = {
+        "message": "Your credentials lack one or more required privilege scopes.",
+        "detail": {
+            "required": ["read:repository:bitbucket"],
+            "granted": ["write:repository:bitbucket", "read:user:bitbucket"],
+        },
+    }
+    answers = [
+        httpx.Response(403, json={"type": "error", "error": error}),
+        httpx.Response(403, text="<html>blocked</html>"),
+    ]
+    serve(lambda _request: answers.pop(0))
+    said = await _call("forge_read_file", {"repository": BITBUCKET, "path": "README.md"})
+    assert "the token lacks read:repository:bitbucket" in said
+
+    said = await _call("forge_read_file", {"repository": BITBUCKET, "path": "README.md"})
+    assert "missing, expired or not allowed" in said
+
+
 async def test_the_largest_answers_stay_bounded(serve: Callable[[Handler], None]) -> None:
     huge = "x" * 30_000
 

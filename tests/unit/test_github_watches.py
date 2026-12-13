@@ -34,6 +34,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from specifications.interfaces.agent import TurnCallbacks
 from specifications.interfaces.events import EventType
 from specifications.interfaces.git import RepoEvent
+from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
 from tests.turn_harness import ScriptedModel, run_turn
 
@@ -364,6 +365,21 @@ async def test_ci_of_an_older_commit_is_shown_but_does_not_wake_the_session(app:
     assert len(app.started) == 1
 
 
+async def test_ci_that_names_only_the_commit_wakes_the_session_that_pushed_it(app: _App) -> None:
+    """GitLab's pipeline of a push has no merge request: gitlab.com's failed pipeline reached
+    nobody, while the session followed that very merge request."""
+    await app.create_session(pushed="1bba9960b5a6")
+    await _follow()
+    failed = {"pr_numbers": (), "branch": "agent/fix", "forge": "gitlab"}
+
+    elsewhere = await deliver_repo_event(app, ORG, _event(**failed, head_sha="0ther"))  # type: ignore[arg-type]
+    assert elsewhere.sessions == () and app.started == []
+
+    delivered = await deliver_repo_event(app, ORG, _event(**failed, head_sha="1bba9960b5a6"))  # type: ignore[arg-type]
+    assert delivered.taken_by == ("s1",)
+    assert "number 7" in app.started[0][1], "the agent is told which merge request to look at"
+
+
 def test_a_publication_is_remembered_per_repository_and_branch() -> None:
     record = SessionRecord(session_id="s1", tenant_org_id=ORG, tenant_user_id="u", title="t")
     remember_pushed_head("Acme/API", "agent/fix", "2955ddfd")(record)
@@ -419,6 +435,39 @@ async def test_the_agents_own_reply_does_not_wake_it(monkeypatch: pytest.MonkeyP
     assert await _turn_interrupted_by(own, monkeypatch) == []
     failed = _event(actor="ada")  # CI on the commit she pushed is news whoever pushed it
     assert len(await _turn_interrupted_by(failed, monkeypatch)) == 1
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"number": 7, "actions": ["reply"], "body": "Yes, kept as\nfloat."},
+        {"number": 7, "event": "comment", "review_comments": [{"body": "Yes, kept as\nfloat."}]},
+    ],
+)
+async def test_the_agents_reply_that_comes_back_after_its_turn_does_not_wake_it(
+    app: _App, arguments: dict[str, Any]
+) -> None:
+    """Bitbucket reported the reply a second after the turn ended, and the agent took it up."""
+    await app.create_session()
+    await _follow()
+
+    def answered(record: SessionRecord) -> None:
+        call = {"name": "forge_change_request", "arguments": arguments, "status": "completed"}
+        record.conversation_history.append(
+            ChatMessage(role="assistant", content="Replied.", tool_calls=[call])
+        )
+
+    await app.store.mutate_session("s1", ORG, answered)
+
+    async def hears(text: str) -> bool:
+        before = len(app.started)
+        told = _event(kind="comment.created", actor="Ada", text=text)
+        delivered = await deliver_repo_event(app, ORG, told)  # type: ignore[arg-type]
+        assert delivered.taken_by == ("s1",), "no mission may take it up either"
+        return len(app.started) > before
+
+    assert not await hears("Yes, kept as float.\n")
+    assert await hears("And odd numbers?"), "the same account, typed by the person"
 
 
 def test_a_turn_nobody_asked_for_keeps_a_chat_guests_limits() -> None:

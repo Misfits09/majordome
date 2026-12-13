@@ -158,15 +158,20 @@ class GithubWatchStore:
         self, org_id: str, repo: str, pr_numbers: tuple[int, ...], branch: str | None
     ) -> list[GithubWatch]:
         """The active watches an event for ``repo`` (and these pull requests / branch) concerns."""
+        return [w for w in await self.on(org_id, repo) if w.matches(repo, pr_numbers, branch)]
+
+    async def on(self, org_id: str, repo: str) -> list[GithubWatch]:
+        """Every active watch of ``repo``, oldest first."""
         if self._db is None:
-            candidates = [w for w in self._MEMORY.values() if w.org_id == org_id]
+            found = [w for w in self._MEMORY.values() if w.org_id == org_id and w.active]
+            found = [w for w in found if w.repo == repo.lower()]
         else:
             async with self._db.session(tenant_org_id=org_id) as session:
                 query = select(GithubWatchModel).where(
                     GithubWatchModel.repo == repo.lower(), GithubWatchModel.active.is_(True)
                 )
-                candidates = [_from_row(r) for r in (await session.execute(query)).scalars()]
-        return [w for w in candidates if w.matches(repo, pr_numbers, branch)]
+                found = [_from_row(r) for r in (await session.execute(query)).scalars()]
+        return sorted(found, key=lambda watch: watch.created_at)
 
     async def record_delivery(
         self, watch: GithubWatch, event: dict[str, Any], *, woke: bool, finished: bool

@@ -47,7 +47,7 @@ An agent on your laptop is enough for one person. Majordome is for when a **team
 
 - **It is young** (0.x) and changes often. You operate it: there is no hosted version.
 - **Docker Compose suits one trusted team**, because it needs the host's Docker socket, which amounts to root on that machine. Use Kubernetes for many users or anything on the internet.
-- **GitHub and Slack are the deepest integrations.** GitLab, Bitbucket, Teams, Mattermost and Discord are newer, and tested against simulated services only. [What each supports](https://majordome.mintlify.site/compare)
+- **GitHub and Slack are the deepest integrations.** GitLab, Bitbucket, Mattermost and Discord are newer: each was tried against the real service, and simulated ones guard them on every change. Teams has only run against a simulated one. [What each supports](https://majordome.mintlify.site/compare)
 
 Happy alone with an agent in your terminal? Keep it: you do not need this.
 
