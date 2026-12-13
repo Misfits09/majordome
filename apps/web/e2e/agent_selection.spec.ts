@@ -88,3 +88,29 @@ test("an answer keeps the agent that wrote it when the selection changes", async
   expect(sent[0]).toMatchObject({ mode: "direct", model: "openrouter/acme/thinker-pro" });
   expect(sent[0]).not.toHaveProperty("agent_id");
 });
+
+test("the agents are listed even when the first read of them fails", async ({ page, request }) => {
+  const id = `second-try-${Date.now()}`;
+  const name = `Second try ${id}`;
+  const created = await request.post(`${API_URL}/v1/agents`, {
+    data: { id, name, role_title: "Helper", model: "openrouter/deepseek/deepseek-v4.1-flash", system_prompt: "Help." },
+  });
+  expect(created.ok()).toBeTruthy();
+  let refused = 0;
+  await page.route(/\/v1\/agents$/, async (route) => {
+    // Every read of the page's start: React's strict mode runs it twice.
+    if (refused < 2) {
+      refused += 1;
+      await route.abort();
+    } else {
+      await route.fallback();
+    }
+  });
+  try {
+    await page.goto("/chat/draft");
+    await page.getByTestId("agent-model-picker").click();
+    await expect(page.getByRole("button", { name: new RegExp(name) }).first()).toBeVisible();
+  } finally {
+    await request.delete(`${API_URL}/v1/agents/${id}`);
+  }
+});

@@ -20,7 +20,8 @@ export default defineConfig({
     baseURL: WEB_URL,
     actionTimeout: 15_000,
     navigationTimeout: 45_000,
-    trace: "on-first-retry",
+    // There are no retries: what a failure on CI did on the network is only in its trace.
+    trace: process.env.CI ? "retain-on-failure" : "off",
   },
   projects: [
     {

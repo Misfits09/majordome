@@ -5,6 +5,7 @@ import type {
   SessionData,
 } from "../../types/mission";
 import { fetchDefaultAgent } from "../default-agent";
+import { fetchPatiently } from "../fetchPatiently";
 import { DEFAULT_AGENTS, usableDefaultAgent } from "./helpers";
 import type { MissionStore, AgentsSlice } from "./types";
 
@@ -126,11 +127,12 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   fetchAgents: async () => {
     try {
       const [res, defaultAgent] = await Promise.all([
-        fetch("/v1/agents", { signal: AbortSignal.timeout(5000) }),
-        fetchDefaultAgent(AbortSignal.timeout(5000)),
+        fetchPatiently("/v1/agents"),
+        fetchDefaultAgent(AbortSignal.timeout(15_000)),
       ]);
       const knownDefault = get().defaultAgentId;
-      const defaultAgentId = defaultAgent?.agent_id ?? "";
+      // Not read this time: what was known stands.
+      const defaultAgentId = defaultAgent ? (defaultAgent.agent_id ?? "") : knownDefault;
       set({ defaultAgentId });
       if (res.ok) {
         const data = await res.json();
@@ -166,7 +168,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   },
   fetchModels: async () => {
     try {
-      const res = await fetch("/v1/models", { signal: AbortSignal.timeout(5000) });
+      const res = await fetchPatiently("/v1/models");
       if (res.ok) {
         const data = await res.json();
         if (data.models && Array.isArray(data.models) && data.models.length > 0) {
