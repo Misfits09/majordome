@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useMissionStore } from "../lib/store";
+import { LAST_SESSION_KEY } from "../lib/store/sessions";
 import { SessionLoadingScreen } from "../components/SessionLoadingScreen";
 
 export default function MissionControlPage() {
@@ -27,7 +28,7 @@ export default function MissionControlPage() {
     // 2. Check cached last session id in localStorage for instant restore
     try {
       const cachedId =
-        typeof window !== "undefined" ? localStorage.getItem("majordome_last_session_id") : null;
+        typeof window !== "undefined" ? localStorage.getItem(LAST_SESSION_KEY) : null;
       if (cachedId && cachedId !== "draft" && cachedId !== "new") {
         router.replace(`/chat/${cachedId}`);
         return;

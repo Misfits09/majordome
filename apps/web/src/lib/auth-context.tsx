@@ -45,6 +45,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return data;
       }
       setUser(null);
+      // The browser held a sign-in this installation does not know (its cookie is gone now).
+      const refused = (await res.json().catch(() => null)) as { code?: string } | null;
+      if (refused?.code === "signed_out" && window.location.pathname !== "/login") window.location.replace("/login");
       return null;
     } catch (err) {
       console.warn("[Auth] Failed to resolve active session:", err);
