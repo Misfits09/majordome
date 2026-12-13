@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `orchestrator`:
+- `sandboxes`:
+- `api`:
+- `web`:
+- `settings`:
+- `git`:
+- `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.16.0] - 2026-12-13
+
+### Added
 - `slack`, `api`, `web`: **Connect Slack and bind missions to channels** [#SVC-22463]. Members connect their own Slack account through Slack's OAuth (**Settings → Slack → Connect Slack**, user scopes read-only plus `search:read`); a session only its owner sees reads and searches Slack as that person (`slack_search`), any other session reads public channels and its mission's bound channels. `/<command> bind <mission id>` in a channel binds it to a mission (by someone who may change it; up to 10 channels, one bot); when one is private, the runs post only to the bound channels (read two private channels, report in a third), and a Slack thread in a private channel posts only there. Administrators add the app's OAuth client on the bot's **Connection** tab and the redirect URL `/v1/slack/connect/callback` (migration `078`).
 - `slack`, `api`: **Slack files.** Transcripts list each message's files; `slack_read_file` saves a file shared in a conversation the session may read into the workspace; `slack_send_message` and a mission's chat delivery attach workspace files (a mission's are stored when delivered, so they are posted after its sandbox stopped). Binary attachments are now copied into a running sandbox (`sandbox_driver.blobs.write_bytes`); before, only text files were.
 - `git`, `orchestrator`, `api`, `web`: **Bitbucket Cloud, and GitLab at parity with GitHub's reviews and CI.** Members add a token for either under **Settings → Git identity** (`/v1/user/credentials/gitlab`, `/bitbucket`). The agent clones, publishes and opens pull or merge requests on both, and `forge_change_request`, `forge_ci`, `forge_issues` and `forge_read_file` read discussions and job logs, reply, resolve, review with inline comments, edit, close and merge; they are offered only to a session with a credential for one. Signed Bitbucket webhooks (`POST /v1/webhooks/bitbucket`) feed followed pull requests and three mission triggers, and a mission's review or comment is posted on the forge its event came from.
