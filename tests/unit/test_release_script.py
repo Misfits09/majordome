@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from scripts.release import (
+    build_release_body,
     extract_version_notes,
     get_current_versions,
     normalize_version,
@@ -99,3 +101,11 @@ def test_update_file_versions_dry_run(tmp_path: Path, monkeypatch):
     readme_content = readme_md.read_text()
     assert "--version 0.2.0" in readme_content
     assert compose.read_text(encoding="utf-8") == "image: example/api:${MAJORDOME_VERSION:-0.2.0}\n"
+
+
+def test_the_notes_name_images_as_the_release_workflow_tags_them():
+    """The notes of 0.16.0 said ":v0.16.0", a tag that was never pushed."""
+    workflow = (Path(__file__).parents[2] / ".github/workflows/release.yml").read_text()
+    assert 'version="${GITHUB_REF_NAME#v}"' in workflow, "images are tagged without the v"
+    pulled = re.findall(r"docker pull \S+:(\S+)", build_release_body("1.2.3", "notes"))
+    assert pulled and set(pulled) == {"1.2.3"}

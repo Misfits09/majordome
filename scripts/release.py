@@ -377,12 +377,12 @@ def build_release_body(version: str, notes: str) -> str:
 
 * **Backend Image (Multi-Arch `linux/amd64`, `linux/arm64`)**:
   ```bash
-  docker pull ghcr.io/misfits09/majordome-backend:v{version}
+  docker pull ghcr.io/misfits09/majordome-backend:{version}
   ```
 
 * **Frontend Web Cockpit (`linux/amd64`, `linux/arm64`)**:
   ```bash
-  docker pull ghcr.io/misfits09/majordome-frontend:v{version}
+  docker pull ghcr.io/misfits09/majordome-frontend:{version}
   ```
 
 * **Kubernetes Helm Chart (OCI Registry)**:
