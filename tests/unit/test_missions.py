@@ -145,9 +145,23 @@ async def test_only_due_enabled_missions_are_claimed_and_each_firing_moves_the_s
             "object",
         ),
         ({"triggers": tuple(MissionTrigger("api") for _ in range(4))}, "at most 3"),
+        ({"deliveries": (Delivery("pull_request"),)}, "needs GitHub writes"),
+        ({"auto_fix": True}, "allow GitHub writes"),
+        (
+            {
+                "mode": "review",
+                "github_write": True,
+                "triggers": (MissionTrigger("github_pr"),),
+                "deliveries": (Delivery("pull_request"),),
+            },
+            "opens no pull request",
+        ),
+        ({"git_repos": tuple(f"acme/r{i}" for i in range(11))}, "at most 10 repositories"),
     ],
 )
-async def test_a_delivery_must_fit_its_mission(changes: dict[str, Any], error: str) -> None:
+async def test_what_a_mission_delivers_and_writes_must_fit_it(
+    changes: dict[str, Any], error: str
+) -> None:
     with pytest.raises(MissionError, match=error):
         await MissionStore(None).create(_mission(**changes), {})
 
@@ -534,30 +548,6 @@ async def test_a_whole_mission_turn_hands_its_result_to_deliver_and_retries_a_mi
 
 
 # --- repositories, GitHub writes, pull requests and optional deliveries ---------------------
-
-
-@pytest.mark.parametrize(
-    "changes, error",
-    [
-        ({"deliveries": (Delivery("pull_request"),)}, "needs GitHub writes"),
-        ({"auto_fix": True}, "allow GitHub writes"),
-        (
-            {
-                "mode": "review",
-                "github_write": True,
-                "triggers": (MissionTrigger("github_pr"),),
-                "deliveries": (Delivery("pull_request"),),
-            },
-            "opens no pull request",
-        ),
-        ({"git_repos": tuple(f"acme/r{i}" for i in range(11))}, "at most 10 repositories"),
-    ],
-)
-async def test_writes_and_pull_requests_must_fit_the_mission(
-    changes: dict[str, Any], error: str
-) -> None:
-    with pytest.raises(MissionError, match=error):
-        await MissionStore(None).create(_mission(**changes), {})
 
 
 async def test_a_mission_keeps_its_repositories_once_each_and_its_writes() -> None:

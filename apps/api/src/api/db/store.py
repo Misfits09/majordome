@@ -863,17 +863,6 @@ class PostgresSessionStore(SessionStoreProtocol):
             await session.delete(model)
             return True
 
-    async def clear_all(self, tenant_org_id: str | None = None) -> None:
-        """Purge all sessions from the database store."""
-        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
-            stmt = select(SessionModel)
-            if tenant_org_id and session.bind and session.bind.dialect.name != "postgresql":
-                stmt = stmt.where(SessionModel.org_id == tenant_org_id)
-            result = await session.execute(stmt)
-            models = result.scalars().all()
-            for m in models:
-                await session.delete(m)
-
 
 def _with_sharing(record: SessionRecord) -> dict[str, Any]:
     """The record's metadata with its sharing, which this store reads from the metadata only.

@@ -104,10 +104,6 @@ def configured_embedding_model(settings: dict[str, Any] | None) -> str:
     return chosen or embedding_model_for(providers_from_environment())
 
 
-class MemorySecretError(Exception):
-    """Raised when content looks like a credential and must never be persisted."""
-
-
 @dataclass(frozen=True)
 class MemoryPolicy:
     """Per-org memory governance.

@@ -1,4 +1,4 @@
-"""Unit tests verifying Phase 2 fixes (M1 through M18)."""
+"""The limits on what a turn waits for and reads, and the shapes it must understand."""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from llm_gateway.gateway import LiteLLMGateway
 from specifications.interfaces.events import EventType
 
 
-def test_m7_dead_events_removed() -> None:
+def test_dead_events_removed() -> None:
     """Verify TASK_STARTED and TASK_COMPLETED are no longer in EventType enum."""
     assert not hasattr(EventType, "TASK_STARTED")
     assert not hasattr(EventType, "TASK_COMPLETED")
 
 
-def test_m8_agents_hold_no_sandbox_resources() -> None:
+def test_agents_hold_no_sandbox_resources() -> None:
     """Agents pick a sandbox type; the type holds the image, CPU and memory (decision D7)."""
     from api.db.models import AgentPersonaEntityModel
 
@@ -31,7 +31,7 @@ def test_m8_agents_hold_no_sandbox_resources() -> None:
     assert "sandbox_image" not in columns and "sandbox_id" in columns
 
 
-def test_m9_parse_repo_pr() -> None:
+def test_parse_repo_pr() -> None:
     """Verify _parse_repo_pr parses full URLs, shorthand, and handles normalization."""
     from api.turns.waits import _parse_repo_pr
 
@@ -47,7 +47,7 @@ def test_m9_parse_repo_pr() -> None:
 
 
 @pytest.mark.asyncio
-async def test_m10_clamped_timeouts() -> None:
+async def test_clamped_timeouts() -> None:
     """Verify timeouts are clamped by wait kind in build_wait_for."""
     from api.events import AsyncIOEventBus
     from api.turns.waits import build_wait_for
@@ -71,7 +71,7 @@ async def test_m10_clamped_timeouts() -> None:
     assert events[-1].payload["timeout_seconds"] == 7200
 
 
-def test_m11_execution_context_turn_index() -> None:
+def test_execution_context_turn_index() -> None:
     """Verify ExecutionContext has turn_index field initialized."""
     ctx = ExecutionContext(
         session_id="s1",
@@ -82,7 +82,7 @@ def test_m11_execution_context_turn_index() -> None:
     assert ctx.turn_index == 3
 
 
-def test_m13_checklist_normalizes_calls() -> None:
+def test_checklist_normalizes_calls() -> None:
     """Verify checklist handles both call['function'] and direct call shapes."""
     from specifications.interfaces.llm import ChatMessage
 
@@ -119,7 +119,7 @@ def test_m13_checklist_normalizes_calls() -> None:
     assert tasks_direct[0]["title"] == "step 2"
 
 
-def test_m15_interaction_atomic_pop() -> None:
+def test_interaction_atomic_pop() -> None:
     """Verify submit_question_answer and submit_human_approval pop atomically."""
     from agent_core.interaction import DecisionGateManager
 
@@ -157,7 +157,7 @@ def test_m15_interaction_atomic_pop() -> None:
         gates.submit_human_approval("session-1", "a1", True)
 
 
-def test_m16_rotating_log_wrapper() -> None:
+def test_rotating_log_wrapper() -> None:
     """Verify background processes wrapper caps log with python rotator and drops ulimit -f."""
     from agent_core.tools.processes import _START, _WRAPPER
 
@@ -167,7 +167,7 @@ def test_m16_rotating_log_wrapper() -> None:
 
 
 @pytest.mark.asyncio
-async def test_m17_stream_idle_timeout() -> None:
+async def test_stream_idle_timeout() -> None:
     """Verify gateway yields error chunk on stream idle timeout exceeding threshold."""
     from specifications.interfaces.llm import ChatMessage, ModelRequest
 
@@ -210,7 +210,7 @@ async def test_m17_stream_idle_timeout() -> None:
         assert "idle timeout" in (error_chunks[0].error or "").lower()
 
 
-def test_m18_executable_mode_check() -> None:
+def test_executable_mode_check() -> None:
     """Verify _check_representable catches executable bit on modified files."""
     notices: list[str] = []
     # Added executable file
@@ -234,7 +234,7 @@ def test_m18_executable_mode_check() -> None:
 
 
 @pytest.mark.asyncio
-async def test_m18_ambiguous_installations() -> None:
+async def test_ambiguous_installations() -> None:
     """Verify engine refuses installation fallback if multiple installations exist."""
     settings = GitEngineSettings(
         github_app_id="12345",

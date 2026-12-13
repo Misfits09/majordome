@@ -5,6 +5,8 @@ import logging
 import os
 from dataclasses import dataclass
 
+from sqlalchemy.dialects.postgresql import insert
+
 from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import bootstrap_initial_admin
 from api.bootstrap.runtime import cluster_bus_enabled
@@ -72,24 +74,28 @@ async def _prepare_schema(manager: DatabaseSessionManager) -> None:
 
 async def _seed_default_identity(manager: DatabaseSessionManager) -> None:
     """Ensure the default organization (and the dev identity, when enabled) exist for foreign keys."""
+    # Replicas starting together on an empty database all come here: the first one's rows stand.
     async with manager.session() as session:
-        if await session.get(OrganizationModel, DEFAULT_ORG_ID) is None:
-            session.add(
-                OrganizationModel(
-                    id=DEFAULT_ORG_ID, name="Default Organization", slug="default-org"
-                )
+        await session.execute(
+            insert(OrganizationModel)
+            .values(
+                id=DEFAULT_ORG_ID,
+                name="Default Organization",
+                slug=DEFAULT_ORG_ID.replace("_", "-"),
             )
-            await session.flush()
-        if await session.get(UserModel, DEV_USER_ID) is None and dev_identity_enabled():
-            session.add(
-                UserModel(
+            .on_conflict_do_nothing()
+        )
+        if dev_identity_enabled():
+            await session.execute(
+                insert(UserModel)
+                .values(
                     id=DEV_USER_ID,
                     org_id=DEFAULT_ORG_ID,
                     email="dev@majordome.fly",
                     name="Developer",
                 )
+                .on_conflict_do_nothing()
             )
-            await session.flush()
 
 
 async def _recover_interrupted_turns(recovery_url: str) -> None:

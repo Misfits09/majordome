@@ -198,15 +198,15 @@ async def test_a_message_is_not_queued_for_a_turn_that_is_not_running(
         return object()
 
     monkeypatch.setattr(queued_messages, "session_running_turn", none)
-    assert not await queued_messages._turn_running(
+    assert not await queued_messages.turn_running(
         sessions, _Orchestrator(), object(), ORG, SESSION
     )
 
     monkeypatch.setattr(queued_messages, "session_running_turn", running)
-    assert await queued_messages._turn_running(sessions, _Orchestrator(), object(), ORG, SESSION)
+    assert await queued_messages.turn_running(sessions, _Orchestrator(), object(), ORG, SESSION)
 
     # Without a database the flag is all there is.
-    assert await queued_messages._turn_running(sessions, _Orchestrator(), None, ORG, SESSION)
+    assert await queued_messages.turn_running(sessions, _Orchestrator(), None, ORG, SESSION)
 
 
 def test_two_resume_attempts_by_default() -> None:

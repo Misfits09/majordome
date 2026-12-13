@@ -1,4 +1,4 @@
-"""Unit tests for Phase 1 high-impact fixes (H1 - H7)."""
+"""Work that outlives a turn: waits, goals, artifacts, rewinds and forks."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from specifications.interfaces.session import (
 
 
 @pytest.mark.asyncio
-async def test_h1_durable_waits_and_claim_due() -> None:
+async def test_durable_waits_and_claim_due() -> None:
     """H1: Wait store registers waits and claim_due atomically claims only expired waits."""
     store = InMemoryWaitStore()
     now = int(time.time())
@@ -69,7 +69,7 @@ async def test_h1_durable_waits_and_claim_due() -> None:
     assert res.status == "completed"
 
 
-def test_h2_process_id_validation() -> None:
+def test_process_id_validation() -> None:
     """H2: Validate process identifiers adhere to p<6-hex-digits>."""
     assert is_valid_id("p123456")
     assert is_valid_id("pabcdef")
@@ -81,7 +81,7 @@ def test_h2_process_id_validation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_h3_rewind_locked_session_refused() -> None:
+async def test_rewind_locked_session_refused() -> None:
     """H3: Rewind is refused with 409 if a turn is currently locked/live."""
     request = MagicMock()
     session = SessionRecord(
@@ -115,7 +115,7 @@ async def test_h3_rewind_locked_session_refused() -> None:
 
 
 @pytest.mark.asyncio
-async def test_h4_goal_ceilings_and_wall_time_enforcement() -> None:
+async def test_goal_ceilings_and_wall_time_enforcement() -> None:
     """H4: Goal ceilings enforce max_wall_time_seconds and flag non-ACTIVE goals as exceeded."""
     store = InMemoryGoalStore()
     now = int(time.time())
@@ -149,7 +149,7 @@ async def test_h4_goal_ceilings_and_wall_time_enforcement() -> None:
 
 
 @pytest.mark.asyncio
-async def test_h5_artifact_atomic_update_and_content_cap() -> None:
+async def test_artifact_atomic_update_and_content_cap() -> None:
     """H5: Artifact store enforces content caps, deletes artifacts, and increments version."""
     store = InMemoryArtifactStore()
 
@@ -179,7 +179,7 @@ async def test_h5_artifact_atomic_update_and_content_cap() -> None:
 
 
 @pytest.mark.asyncio
-async def test_h6_fork_metadata_sanitization() -> None:
+async def test_fork_metadata_sanitization() -> None:
     """H6: Fork cleanses sensitive and session-bound metadata keys."""
     request = MagicMock()
     parent = SessionRecord(
@@ -227,7 +227,7 @@ async def test_h6_fork_metadata_sanitization() -> None:
 
 
 @pytest.mark.asyncio
-async def test_h7_diagnostics_probe_hardening() -> None:
+async def test_diagnostics_probe_hardening() -> None:
     """H7: Diagnostics probe quotes file paths and resolves local binaries safely."""
     # Command builder quotes paths
     cmd_info = _build_diagnostic_command(".py", "bad file'name.py", "/workspace/dir with spaces")

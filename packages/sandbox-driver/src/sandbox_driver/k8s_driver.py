@@ -316,10 +316,6 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         """Record interaction timestamp to calculate idle duration for pause and cleanup."""
         self._last_activity[session_id] = time.time()
 
-    def get_last_activity(self, session_id: str) -> float | None:
-        """Return the last recorded timestamp for a session."""
-        return self._last_activity.get(session_id)
-
     async def _ensure_clients(self) -> tuple[client.CoreV1Api, client.CoreV1Api]:
         """Lazily initialize Kubernetes API and WebSocket clients within an active event loop."""
         if self._core_v1 is not None and self._ws_core_v1 is not None:

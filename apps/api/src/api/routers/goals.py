@@ -7,9 +7,9 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.access import session_for_caller
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
-from specifications.interfaces.session import GoalStatus, SessionStoreProtocol
+from specifications.interfaces.session import GoalStatus
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Goals & Waits"])
@@ -67,12 +67,8 @@ class CompactSessionResponse(BaseModel):
 @router.get("/sessions/{session_id}/goals", response_model=GoalResponse)
 async def get_session_goal(session_id: str, request: Request) -> GoalResponse:
     """Retrieve the current autonomous goal and budget caps for a session."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=False)
+    record, _ = await session_for_caller(request, session_id)
+    req_org = record.tenant_org_id
 
     goal_store = getattr(request.app.state, "goal_store", None)
     if not goal_store:
@@ -104,12 +100,8 @@ async def get_session_goal(session_id: str, request: Request) -> GoalResponse:
 @router.post("/sessions/{session_id}/goals/cancel")
 async def cancel_session_goal(session_id: str, request: Request) -> dict[str, str]:
     """Halt an autonomous goal and its continuation chain immediately."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, _ = await session_for_caller(request, session_id, write=True)
+    req_org = record.tenant_org_id
 
     goal_store = getattr(request.app.state, "goal_store", None)
     if not goal_store:
@@ -137,12 +129,8 @@ async def cancel_session_goal(session_id: str, request: Request) -> dict[str, st
 @router.get("/sessions/{session_id}/waits", response_model=list[WaitResponse])
 async def list_session_waits(session_id: str, request: Request) -> list[WaitResponse]:
     """List active asynchronous waits (time, process, CI, or review) for a session."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=False)
+    record, _ = await session_for_caller(request, session_id)
+    req_org = record.tenant_org_id
 
     wait_store = getattr(request.app.state, "wait_store", None)
     if not wait_store:
@@ -169,12 +157,8 @@ async def list_session_waits(session_id: str, request: Request) -> list[WaitResp
 @router.post("/sessions/{session_id}/waits/{wait_id}/cancel")
 async def cancel_session_wait(session_id: str, wait_id: str, request: Request) -> dict[str, str]:
     """Cancel a pending wait and release any associated timers or watches."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, _ = await session_for_caller(request, session_id, write=True)
+    req_org = record.tenant_org_id
 
     wait_store = getattr(request.app.state, "wait_store", None)
     if not wait_store:
@@ -205,12 +189,8 @@ async def cancel_session_wait(session_id: str, wait_id: str, request: Request) -
 @router.post("/sessions/{session_id}/compact", response_model=CompactSessionResponse)
 async def trigger_session_compaction(session_id: str, request: Request) -> CompactSessionResponse:
     """Manually compact a session's history into a durable summary checkpoint."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, _ = await session_for_caller(request, session_id, write=True)
+    req_org = record.tenant_org_id
 
     orchestrator = getattr(request.app.state, "orchestrator", None)
     if not orchestrator:
@@ -249,12 +229,8 @@ async def list_session_compactions(
     session_id: str, request: Request
 ) -> list[CompactionSummaryResponse]:
     """List historical compaction checkpoints for a session."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    req_org, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=False)
+    record, _ = await session_for_caller(request, session_id)
+    req_org = record.tenant_org_id
 
     compaction_store = getattr(request.app.state, "compaction_store", None)
     if not compaction_store or not hasattr(compaction_store, "list_compactions"):

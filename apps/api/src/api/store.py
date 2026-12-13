@@ -168,7 +168,3 @@ class InMemorySessionStore(SessionStoreProtocol):
             del self._sessions[session_id]
             return True
         return False
-
-    async def clear_all(self) -> None:
-        """Purge all sessions from the in-memory store."""
-        self._sessions.clear()

@@ -12,7 +12,11 @@ from fastapi import (
 )
 from pydantic import BaseModel
 
-from api.auth.access import _check_session_access, _get_request_identity, _require_admin
+from api.auth.access import (
+    _get_request_identity,
+    _require_admin,
+    session_for_caller,
+)
 from api.auth.roles import can_write, is_admin
 from api.models import (
     CreateSessionRequest,
@@ -204,18 +208,7 @@ async def get_session(
     ),
 ) -> SessionResponse:
     """Retrieve session record and metadata."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, req_user, roles, require_write=False)
+    record, _ = await session_for_caller(request, session_id)
 
     history = record.conversation_history or []
     total = len(history)
@@ -248,18 +241,7 @@ async def get_session_messages(
     ),
 ) -> SessionMessagesPage:
     """Fetch a page of earlier messages from a session's conversation history."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, req_user, roles, require_write=False)
+    record, _ = await session_for_caller(request, session_id)
 
     history = record.conversation_history or []
     total = len(history)
@@ -295,17 +277,8 @@ async def update_session(
 ) -> SessionResponse:
     """Update an existing session's bound agent persona, title, sharing status, or metadata."""
     store: SessionStoreProtocol = request.app.state.session_store
-    req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, req_user = await session_for_caller(request, session_id, write=True)
+    _, _, roles = _get_request_identity(request)
 
     _check_patch_rights(req, is_admin(roles) or record.tenant_user_id == req_user)
     await _usable_agent(request, record.tenant_org_id, req_user, roles, req.agent_id)

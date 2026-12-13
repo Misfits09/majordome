@@ -78,7 +78,3 @@ def prices_for(model: str) -> tuple[float, float, float, float]:
         return facts.input_usd, facts.output_usd, facts.cache_read_usd, facts.cache_write_usd
     name = normalised_name(model)
     return next((prices for family, prices in _FAMILY_PRICES if family in name), UNKNOWN_PRICES)
-
-
-def known_models() -> tuple[str, ...]:
-    return tuple(_FACTS)

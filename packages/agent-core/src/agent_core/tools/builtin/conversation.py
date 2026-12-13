@@ -203,27 +203,6 @@ def _register_dialogue_tools(registry: ToolRegistry) -> None:
             return f"Session successfully renamed to: {title}"
         return f"Session title update requested: {title}"
 
-    # update_status was deprecated: model step text is auto-derived as STATUS_CHANGED.
-    # The function is kept for reference but NOT registered.
-    async def _deprecated_update_status(
-        message: Annotated[
-            str,
-            Field(
-                description="Short human-readable status message describing your current action."
-            ),
-        ],
-    ) -> str:
-        ctx = current_execution_ctx.get()
-        if ctx and ctx.event_queue:
-            ctx.event_queue.put_nowait(
-                AgentEvent(
-                    event_type="status",
-                    session_id=ctx.session_id,
-                    payload={"status": "running", "message": message},
-                )
-            )
-        return f"Status updated: {message}"
-
     @registry._tool(
         description=(
             "Record an explicit reasoning checkpoint (scratchpad) before the next "
