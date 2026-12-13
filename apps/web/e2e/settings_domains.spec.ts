@@ -51,26 +51,37 @@ test.describe("Schema-driven settings forms", () => {
   });
 
   test("a stored value arriving late does not overwrite what was typed", async ({ page }) => {
-    // The form loads more than once (twice in development, again after a save); the first
-    // reply is held until the field has been edited, so only a superseded load could undo it.
-    let releaseFirst: () => void = () => {};
-    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
-    let replies = 0;
+    // The form reads the stored values again after a save; that answer is held until the field
+    // has been edited once more.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let saved = false;
+    let late = 0;
     await page.route("**/v1/admin/settings/sandboxes", async (route) => {
-      if (route.request().method() !== "GET") return route.continue();
+      if (route.request().method() !== "GET") {
+        saved = true;
+        return route.continue();
+      }
       const response = await route.fetch();
-      if (replies++ === 0) await firstHeld;
+      if (saved) {
+        late += 1;
+        await held;
+      }
       await route.fulfill({ response });
     });
     await page.goto("/settings/org/sandboxes");
     const memory = page.getByTestId("settings-field-sandboxes-memory_limit");
+    await memory.fill("5Gi");
+    await page.getByTestId("settings-save-all").click();
+    await expect.poll(() => late).toBeGreaterThan(0);
     await memory.fill("6Gi");
-    expect(replies).toBeGreaterThan(1);
-    const lateReply = page.waitForResponse((res) => res.url().endsWith("/v1/admin/settings/sandboxes"));
-    releaseFirst();
+    const lateReply = page.waitForResponse(
+      (res) => res.url().endsWith("/v1/admin/settings/sandboxes") && res.request().method() === "GET",
+    );
+    release();
     await lateReply;
-    await expect(memory).toHaveValue("6Gi");
     await expect(page.getByTestId("settings-unsaved")).toContainText("1 unsaved change");
+    await expect(memory).toHaveValue("6Gi");
   });
 
   test("a locked member default is shown as locked on the member's page", async ({ page }) => {
