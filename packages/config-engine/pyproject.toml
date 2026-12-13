@@ -1,6 +1,6 @@
 [project]
 name = "config-engine"
-version = "0.16.3"
+version = "0.16.4"
 description = "Hierarchical Configuration & Policy Engine for Majordome"
 readme = "README.md"
 requires-python = ">=3.12"
