@@ -79,6 +79,8 @@ uv run pytest tests/
 
 ### The end-to-end suite also runs against real PostgreSQL
 
+On CI the suite runs on the production build; locally it uses `next dev`, which compiles pages as they open (`E2E_PRODUCTION=1` runs it as CI does). A failure on CI keeps its trace in the job's artifact: read it first.
+
 In-memory stores share one object between a writer and a reader; PostgreSQL does not, and some races only show there. CI job `frontend-postgres` runs Playwright against a **migrated** database with forced row-level security. Locally: create the `majordome_app` role and `vector` extension as above, `alembic upgrade head` with `DATABASE_URL`/`ADMIN_DATABASE_URL` on the throwaway database, reset the schema between runs, then run `pnpm --filter web test:e2e` with `E2E_DATABASE_URL` (the `majordome_app` role) and `E2E_ADMIN_DATABASE_URL`. To hunt a flake, loop the suite until it fails, then run the one spec with `--repeat-each=200 --workers=4` and a throwaway spec that logs the WebSocket frames and store calls.
 
 ### Live infrastructure tests

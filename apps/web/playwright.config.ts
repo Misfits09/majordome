@@ -1,6 +1,18 @@
 import { defineConfig, devices } from "@playwright/test";
 import { API_PORT, SERVICES_PORT, SERVICES_URL, WEB_PORT, WEB_URL } from "./e2e/support/env";
 
+// The development server compiles a page when it is first opened. On a CI machine that outlasted
+// what a test waits for, each time on another test: there, the suite runs on the production build,
+// served as the image serves it. `E2E_PRODUCTION=1` does the same locally.
+const PRODUCTION = Boolean(process.env.CI || process.env.E2E_PRODUCTION);
+const SERVE_PRODUCTION = [
+  "pnpm build",
+  "mkdir -p .next/standalone/apps/web/.next/static .next/standalone/apps/web/public",
+  "cp -R .next/static/. .next/standalone/apps/web/.next/static/",
+  "cp -R public/. .next/standalone/apps/web/public/",
+  `PORT=${WEB_PORT} HOSTNAME=0.0.0.0 node .next/standalone/apps/web/server.js`,
+].join(" && ");
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
@@ -89,12 +101,12 @@ export default defineConfig({
           },
         },
         {
-          command: `pnpm exec next dev -p ${WEB_PORT}`,
+          command: PRODUCTION ? SERVE_PRODUCTION : `pnpm exec next dev -p ${WEB_PORT}`,
           url: `http://localhost:${WEB_PORT}`,
           // Also always fresh: the app must run with PLAYWRIGHT_TEST=true, so a
           // pre-existing dev server without it would redirect every test to /login.
           reuseExistingServer: false,
-          timeout: 60000,
+          timeout: PRODUCTION ? 300_000 : 60_000,
           env: {
             PLAYWRIGHT_TEST: "true",
             NEXTAUTH_URL: `http://localhost:${WEB_PORT}`,
