@@ -53,6 +53,7 @@ ALLOWED_MARKDOWN = {
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "README.md",
+    "SECURITY.md",
     "dev/architecture.md",
     "dev/security-and-tenancy.md",
 }
