@@ -43,12 +43,18 @@ test("a change heard while the list is being read is not undone by the list", as
   // answer, made before the change, is held until the change has been shown.
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  let reads = 0;
+  let ready = false;
   let waiting = 0;
+  page.on("websocket", (ws) => {
+    if (!ws.url().includes("/v1/sidebar/ws")) return;
+    ws.on("framereceived", ({ payload }) => {
+      if (String(payload).includes('"ready"')) ready = true;
+    });
+  });
   await page.route(/\/v1\/sessions\?/, async (route) => {
+    const catchingUp = ready;
     const response = await route.fetch();
-    reads += 1;
-    if (reads > 1) {
+    if (catchingUp) {
       waiting += 1;
       await held;
     }
