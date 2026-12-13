@@ -14,7 +14,9 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   availableAgents: DEFAULT_AGENTS,
   agentsLoaded: false,
   inferenceMode: "agent",
-  selectedModel: "openrouter/deepseek/deepseek-v4.1-flash",
+  // Nothing until the server names its default: a model written here was sent for agents that
+  // have none, over the organization's default and whichever provider it has a key for.
+  selectedModel: "",
   permissionMode: "",
   selectedSandboxId: (() => {
     try { return localStorage.getItem("majordome_selected_sandbox_id") || ""; } catch { return ""; }

@@ -117,8 +117,11 @@ def _start_session(
     return str(api.post("/v1/sessions", body)["session_id"])
 
 
-def _send(api: Api, session_id: str, prompt: str) -> None:
-    api.post(f"/v1/sessions/{session_id}/turns", {"prompt": prompt})
+def _send(api: Api, session_id: str, prompt: str, model: str | None = None) -> None:
+    # The model is the turn's: a session started without a first message keeps none.
+    api.post(
+        f"/v1/sessions/{session_id}/turns", {"prompt": prompt} | ({"model": model} if model else {})
+    )
 
 
 def _wait_idle(api: Api, session_id: str, deadline: float) -> bool:
@@ -200,7 +203,7 @@ def _run_task(api: Api, task: dict[str, Any], args: argparse.Namespace) -> dict[
     deadline = time.time() + args.task_minutes * 60
     sandbox = _sandbox_for(api, str(task.get("language")))
     session_id = _start_session(api, f"bench: {task['id']}", args.agent, args.model, sandbox)
-    _send(api, session_id, task["prompt"])
+    _send(api, session_id, task["prompt"], args.model)
     finished = _wait_idle(api, session_id, deadline)
     figures = _figures(_traces(api, session_id))
     passed = finished and _verify(api, session_id, task, deadline + 600)
