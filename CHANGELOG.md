@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- `LICENSE` is the official text of the GPL-3.0, the license this project has always named. The file held one clause of the Affero GPL in place of its own.
 
 ### Fixed
 - `web`: **a message to an agent uses the server's model.** The page sent one of its own for an agent without a model, over the organization's default and the provider it has a key for: with only an Anthropic, OpenAI, Gemini or DeepSeek key, the first message failed.
