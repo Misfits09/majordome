@@ -321,7 +321,8 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
       });
     }
 
-    const targetModel = inferenceMode === "agent" ? activeAgent?.model || selectedModel : selectedModel;
+    // An agent's model is the server's to decide: its own, the member's, the organization's default.
+    const targetModel = inferenceMode === "agent" ? undefined : selectedModel;
     onIgnite(
       trimmed,
       targetModel,

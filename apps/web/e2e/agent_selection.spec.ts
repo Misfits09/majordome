@@ -114,3 +114,27 @@ test("the agents are listed even when the first read of them fails", async ({ pa
     await request.delete(`${API_URL}/v1/agents/${id}`);
   }
 });
+
+test("a message to an agent names no model: the server's default applies", async ({ page }) => {
+  // The page used to send a model of its own for an agent without one. With only an Anthropic or
+  // OpenAI key, the first message then asked for a provider nobody had set up.
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/v1\/sessions$/.test(request.url())) sent.push(request.postDataJSON());
+  });
+  const frames: string[] = [];
+  page.on("websocket", (ws) => ws.on("framesent", ({ payload }) => frames.push(String(payload))));
+
+  await page.goto("/chat/draft");
+  await page.getByTestId("instruction-input").fill("first");
+  await page.getByTestId("ignite-button").click();
+  await expect(page).toHaveURL(/\/chat\/session_/);
+  expect(sent[0]).toMatchObject({ mode: "agent" });
+  expect(sent[0]).not.toHaveProperty("model");
+
+  await expect(page.getByText(/Stub answer/).first()).toBeVisible();
+  await page.getByTestId("instruction-input").fill("second");
+  await page.getByTestId("ignite-button").click();
+  await expect.poll(() => frames.some((frame) => frame.includes('"second"'))).toBe(true);
+  expect(frames.find((frame) => frame.includes('"second"'))).not.toMatch(/"model":\s*"/);
+});

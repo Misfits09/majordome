@@ -22,7 +22,8 @@ function listingParams(scope: SessionsScope, view: SessionsView): URLSearchParam
 
 interface FirstTurn {
   prompt: string;
-  model: string;
+  /** Only in direct mode: an agent's model is the server's to decide. */
+  model?: string;
   agentId: string;
   mode: string;
 }
@@ -142,7 +143,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     const targetModel =
       session.selected_model ||
       (meta.selected_model as string) ||
-      (mode === "agent" && targetAgent ? targetAgent.model : get().selectedModel);
+      (mode === "agent" && targetAgent?.model ? targetAgent.model : get().selectedModel);
 
     // Rehydrate flight log from conversation history with reasoning and tool calls
     const history = session.conversation_history || [];
@@ -163,7 +164,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       permissionMode: (meta.permission_mode as PermissionMode | undefined) ?? "",
       inferenceMode: mode,
       activeAgent: targetAgent || get().activeAgent,
-      selectedModel: mode === "agent" && targetAgent ? targetAgent.model : targetModel,
+      selectedModel: mode === "agent" && targetAgent?.model ? targetAgent.model : targetModel,
       flightLog: initialLogs,
       reasoningStream: "",
       isReasoningActive: false,
@@ -396,6 +397,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     const targetAgentId = active.id;
     const cleanPrompt = prompt.trim();
     const promptMessageId = messageId || newMessageId();
+    const rawModel = get().inferenceMode === "direct" ? model || get().selectedModel : undefined;
     set({ isExecuting: true, statusMessage: "Initializing mission session and dispatching..." });
     try {
       const res = await fetch("/v1/sessions", {
@@ -408,7 +410,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
           ...(files.length ? {} : { initial_prompt: cleanPrompt }),
           agent_id: targetAgentId,
           mode: get().inferenceMode,
-          model: model || active.model || get().selectedModel,
+          ...(rawModel ? { model: rawModel } : {}),
           message_id: promptMessageId,
           ...(get().permissionMode ? { permission_mode: get().permissionMode } : {}),
           ...(get().selectedSandboxId ? { sandbox_id: get().selectedSandboxId } : {}),
@@ -419,7 +421,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         if (files.length) {
           await startFirstTurnWithFiles(newSession.session_id, files, {
             prompt: cleanPrompt,
-            model: model || active.model || get().selectedModel,
+            model: rawModel,
             agentId: targetAgentId,
             mode: get().inferenceMode,
           });
