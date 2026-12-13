@@ -18,7 +18,16 @@ const FORGES: Record<ForgeKind, { label: string; placeholder: string; scopes: st
   bitbucket: {
     label: "Bitbucket",
     placeholder: "ATATT…",
-    scopes: ["read:user", "repository:write", "pullrequest:write", "pipeline"],
+    // Atlassian's own names; a write scope does not include reading.
+    scopes: [
+      "read:user:bitbucket",
+      "read:repository:bitbucket",
+      "write:repository:bitbucket",
+      "read:pullrequest:bitbucket",
+      "write:pullrequest:bitbucket",
+      "read:pipeline:bitbucket",
+      "write:pipeline:bitbucket",
+    ],
     needsEmail: true,
   },
 };
