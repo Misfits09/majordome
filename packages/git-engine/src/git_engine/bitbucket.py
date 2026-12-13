@@ -264,6 +264,7 @@ def _repo_comment(payload: dict[str, Any]) -> RepoEvent:
         url=_url(comment),
         trusted=_insider(payload),
         mentions_agent=addresses_agent(text),
+        text=text,
         forge="bitbucket",
     )
 

@@ -13,14 +13,29 @@ PAGE_SIZE = 50
 MAX_PAGES = 5
 
 
+def _missing_scopes(response: httpx.Response) -> list[str]:
+    """What the token would need, where the forge says it (Bitbucket does)."""
+    try:
+        detail = response.json()["error"]["detail"]
+        granted = set(detail.get("granted") or ())
+        return [str(scope) for scope in detail["required"] if scope not in granted][:10]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def explain(label: str, response: httpx.Response) -> str:
     status = response.status_code
     if status == 404:
         return f"Not found on {label}, or not visible to the credential this session has."
     if status in (401, 403):
+        missing = ", ".join(_missing_scopes(response))
+        why = (
+            f"the token lacks {missing}"
+            if missing
+            else "the credential is missing, expired or not allowed to do this"
+        )
         return (
-            f"{label} refused: the credential is missing, expired or not allowed to do this. Do "
-            "not retry or hunt for tokens; say what you could not do."
+            f"{label} refused: {why}. Do not retry or hunt for tokens; say what you could not do."
         )
     if status == 429:
         return f"{label}'s rate limit is exhausted; wait or narrow the work."

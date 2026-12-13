@@ -149,6 +149,8 @@ class RepoEvent:
     head_sha: str = ""
     # A comment or review that speaks to the agent ("@majordome", "/fix", ...).
     mentions_agent: bool = False
+    # What a comment or review says, whole: how the agent's own is told from a person's.
+    text: str = ""
     # The forge it happened on: which tools the agent answers with.
     forge: str = "github"
 

@@ -15,7 +15,7 @@ When your operator has connected one of them, you can ask the agent from it. Eac
 
 The bot posts **Working on it…** and updates that message with the step it is on, then replaces it with the answer and a link to the session. A message sent while it works is taken into account at its next step.
 
-**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. When something needs your approval, reply **approve** or **reject**. Only the person who asked can answer, and the answer still counts if the server restarted in between.
+**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. The result is then posted below your reply. When something needs your approval, reply **approve** or **reject**. Only the person who asked can answer, and the answer still counts if the server restarted in between.
 
 **Work that continues later.** When the agent pauses for CI, a review or a timer, its message says so, and what it does next is posted in the same thread. So is anything else that moves the work on, such as a reviewer's comment on its pull request.
 
@@ -48,7 +48,7 @@ Once linked:
 
 Each platform works for one organization of the deployment (`CHAT_BRIDGE_ORG_ID`); Slack has bots per organization. See the [configuration reference](/install/configuration#microsoft-teams-mattermost-and-discord).
 
-* **Teams:** create an Azure Bot, set its messaging endpoint to `https://<your address>/v1/chat/teams/messages` and add it to a Teams app.
+* **Teams:** create a single-tenant Azure Bot, give the platform its app ID, client secret and tenant ID (`TEAMS_TENANT_ID`), set its messaging endpoint to `https://<your address>/v1/chat/teams/messages` and add it to a Teams app.
 * **Mattermost:** create a bot account and give its token to the platform.
 * **Discord:** create an application with a bot at [discord.com/developers](https://discord.com/developers/applications), and invite it with the `bot` scope and the permissions *View Channels*, *Send Messages*, *Create Public Threads* and *Send Messages in Threads*. Leave the privileged intents off.
 

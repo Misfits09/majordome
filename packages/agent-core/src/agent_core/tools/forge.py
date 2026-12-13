@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.github_ci import plain_log
 from specifications.interfaces.git_host import (
     ChangeDetails,
     ForgeAccess,
@@ -271,7 +272,7 @@ async def jobs(target: ForgeTarget, sha: str) -> str:
 
 async def job_log(target: ForgeTarget, job_id: str) -> str:
     """The end of a job's log, where failures are."""
-    text = await target.forge.job_log(target.repository, job_id, target.token)
+    text = plain_log(await target.forge.job_log(target.repository, job_id, target.token))
     if len(text) <= LOG_CHARS:
         return text or "(the log is empty)"
     return f"[... {len(text) - LOG_CHARS} earlier characters left out]\n{text[-LOG_CHARS:]}"

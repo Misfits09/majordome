@@ -10,17 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `orchestrator`:
-- `sandboxes`:
-- `api`:
-- `web`:
-- `settings`:
-- `git`:
-- `helm`:
+- `helm`: `integrations.teams.tenantId`, the tenant of a single-tenant Teams bot (`TEAMS_TENANT_ID`).
 
 ### Changed
+- `chat`: what follows a question or an approval is posted below the person's reply, not written into the message above it.
+- `chat`: a Discord thread is named after the request, and a question asked in one says how to answer it there.
 
 ### Fixed
+- `chat`: **Microsoft Teams bots created today can answer.** Azure only creates single-tenant bots, whose token comes from their own tenant: set `TEAMS_TENANT_ID`.
+- `chat`: work a linked person asked for in a shared thread keeps their rights when a restart resumes it; an approved push was refused as an unknown person's.
+- `chat`: `stop` while the agent is paused is confirmed.
+- `git`: a failed GitLab pipeline or Bitbucket build wakes the session that pushed the commit. Both name the branch and the commit, not the pull request the session follows.
+- `git`: the agent's own comment, reported back by the forge once its turn is over, no longer wakes it to answer itself.
+- `git`: GitLab job logs reach the agent without the runner's timestamps, section marks and colour codes.
+- `git`: the Bitbucket token's scopes are the ones Atlassian lists, reading included, and a token that lacks one is told which.
+- `web`: the agent and model lists are read again when the first try fails or is slow, instead of staying empty until the page is reloaded.
 
 ### Security
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -31,6 +32,15 @@ JOB_STATES = {
     "manual": "none",
 }
 _CHANGE_STATES = {"open": "opened", "merged": "merged", "closed": "closed"}
+# What the runner writes around the job's own output: when and on which stream each line was
+# written ("2026-12-13T09:56:24.070100Z 01O "), and where a folded section starts and ends.
+_LINE_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z \d\d[OE][+ ]?", re.M)
+_SECTION = re.compile(r"section_(?:start|end):\d+:[^\r\n]*\r(?:\x1b\[0K)?")
+
+
+def _plain_trace(text: str) -> str:
+    lines = _SECTION.sub("", _LINE_STAMP.sub("", text)).splitlines()
+    return "\n".join(line for line in lines if line.strip())
 
 
 def _project(repository: str) -> str:
@@ -296,7 +306,7 @@ class GitLabApi:
 
     async def job_log(self, repository: str, job_id: str, token: str) -> str:
         path = f"{_project(repository)}/jobs/{quote(job_id, safe='')}/trace"
-        return (await self._call("GET", path, token)).text
+        return _plain_trace((await self._call("GET", path, token)).text)
 
     async def retry_job(self, repository: str, job_id: str, token: str) -> None:
         path = f"{_project(repository)}/jobs/{quote(job_id, safe='')}/retry"

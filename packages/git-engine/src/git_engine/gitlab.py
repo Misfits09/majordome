@@ -304,6 +304,7 @@ def _repo_note(payload: dict[str, Any]) -> RepoEvent | None:
         url=str(attributes.get("url") or ""),
         trusted=_trusted({"object_attributes": merge_request}),
         mentions_agent=addresses_agent(str(attributes.get("note") or "")),
+        text=str(attributes.get("note") or ""),
     )
 
 
