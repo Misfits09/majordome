@@ -37,10 +37,13 @@ test("a conversation that does not exist says so and leaves room for a new one",
   await page.goto("/chat/draft");
   await page.evaluate(() => localStorage.setItem("majordome_last_session_id", "session_gone"));
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "This conversation no longer exists" })).toBeVisible();
+  await page.getByRole("link", { name: "Start a new conversation" }).click();
   await expect(page).toHaveURL("/chat/draft");
-  await expect(page.getByRole("alert").filter({ hasText: "no longer exists" })).toBeVisible();
   await expect(page.getByTestId("instruction-input")).toBeEnabled();
-  expect(await page.evaluate(() => localStorage.getItem("majordome_last_session_id"))).not.toBe("session_gone");
+  // Forgotten: the next visit opens on a new conversation at once.
+  await page.goto("/");
+  await expect(page).toHaveURL("/chat/draft");
 });
 
 test("a sign-in this installation does not know goes to the sign-in page", async ({ page }) => {
