@@ -134,7 +134,11 @@ async def test_a_sign_in_of_nobody_here_is_refused(monkeypatch: pytest.MonkeyPat
     every message then failed on a user the database does not have."""
     monkeypatch.delenv("MAJORDOME_AUTO_PROVISION_TENANTS", raising=False)
     clear_role_cache()
-    assert await with_live_roles(_ctx(), _Db(None)) is None
+    db = _Db(None)
+    assert await with_live_roles(_ctx(), db) is None
+    db.role = "admin"  # signing in again creates the person, a second later
+    live = await with_live_roles(_ctx(), db)
+    assert live is not None and "admin" in live.roles
 
 
 async def test_the_browser_of_a_reinstalled_trial_is_sent_to_sign_in(
