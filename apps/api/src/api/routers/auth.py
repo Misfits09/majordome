@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +35,7 @@ from api.auth.roles import (
     expand_roles,
     is_admin,
     roles_for,
+    with_live_roles,
 )
 from api.auth.session_manager import (
     clear_session_cookie,
@@ -281,11 +282,19 @@ async def get_configured_providers(request: Request) -> AuthProvidersResponse:
 
 
 @router.get("/me", response_model=UserProfileResponse)
-async def get_current_user_profile(request: Request) -> UserProfileResponse:
+async def get_current_user_profile(request: Request) -> UserProfileResponse | JSONResponse:
     """Return identity and tenancy claims of currently authenticated session."""
     ctx = getattr(request.state, "context", None)
     if not isinstance(ctx, RequestContext):
         ctx = extract_session_context(request)
+        if ctx:
+            ctx = await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
+            if not ctx:
+                # A sign-in of nobody here (a reinstalled trial): without its cookie, the next
+                # page is the sign-in page instead of an application that answers nothing.
+                refused = JSONResponse({"detail": "Unauthorized: Sign in again"}, status_code=401)
+                clear_session_cookie(refused)
+                return refused
 
     if not ctx:
         raise HTTPException(

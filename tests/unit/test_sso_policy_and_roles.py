@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 from api.auth.context import RequestContext
 from api.auth.roles import clear_role_cache, invalidate_role, with_live_roles
+from api.auth.session_manager import SESSION_COOKIE_NAME, create_session_token
 from api.auth.sso_policy import domain_permitted, map_org
+from api.main import app
+from httpx import ASGITransport, AsyncClient
 
 
 def test_single_org_mode_is_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,9 +129,40 @@ async def test_only_session_identities_are_overridden() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unknown_user_keeps_token_roles() -> None:
+async def test_a_sign_in_of_nobody_here_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trial was removed and installed again: the browser's old sign-in kept its roles, and
+    every message then failed on a user the database does not have."""
+    monkeypatch.delenv("MAJORDOME_AUTO_PROVISION_TENANTS", raising=False)
     clear_role_cache()
-    assert (await with_live_roles(_ctx(), _Db(None))).roles == ["admin", "developer"]
+    assert await with_live_roles(_ctx(), _Db(None)) is None
+
+
+async def test_the_browser_of_a_reinstalled_trial_is_sent_to_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the API: nothing is served to the old sign-in, and its cookie is taken away."""
+    for name in ("MAJORDOME_AUTO_PROVISION_TENANTS", "DEV_AUTH_BYPASS"):
+        monkeypatch.delenv(name, raising=False)
+    clear_role_cache()
+    monkeypatch.setattr(app.state, "db_manager", _Db(None), raising=False)
+    old = create_session_token("usr_gone", roles=["admin"])
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", cookies={SESSION_COOKIE_NAME: old}
+    ) as browser:
+        assert (await browser.get("/v1/sessions")).status_code == 401
+        me = await browser.get("/api/auth/me")
+        assert me.status_code == 401 and f'{SESSION_COOKIE_NAME}=""' in me.headers["set-cookie"]
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_fails_locks_nobody_out() -> None:
+    clear_role_cache()
+
+    class _Down(_Db):
+        def session(self, **_: object) -> object:
+            raise ConnectionError("down")
+
+    assert (await with_live_roles(_ctx(), _Down("member"))).roles == ["admin", "developer"]
 
 
 @pytest.mark.asyncio

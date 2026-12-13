@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { HarnessAuth, HarnessHost, HarnessKind } from "../types/mission";
 import { timeAgo } from "./relative-time";
+import { detailOf } from "./responseDetail";
 
 /** A model a harness CLI can run (`/v1/harness`). */
 export interface HarnessModel {
@@ -82,11 +83,6 @@ export interface RunnerCreated {
   token: string;
   install_command: string;
   connect_command: string;
-}
-
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
-  return typeof body.detail === "string" ? body.detail : fallback;
 }
 
 async function send<T>(url: string, method: string, body?: unknown): Promise<T> {

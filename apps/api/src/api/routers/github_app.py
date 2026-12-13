@@ -108,9 +108,9 @@ async def _caller(request: Request) -> tuple[str, str, list[str]]:
     not handle: without it the roles would be the ones frozen in the session cookie at sign-in.
     """
     ctx = resolve_identity(request)
-    if ctx is None:
+    live = ctx and await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
+    if not live:
         raise HTTPException(status_code=401, detail="Sign in to Majordome, then start again.")
-    live = await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
     return live.org_id, live.user_id, list(live.roles)
 
 

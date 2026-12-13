@@ -18,7 +18,7 @@ from agent_core.permissions import SLACK_READ_TOOLSET
 from agent_core.tools.registry import ToolRegistry
 from git_engine.engine import GitEngine
 
-from api.db.store import _auto_provision_tenants_enabled
+from api.db.store import auto_provision_tenants_enabled
 from api.services import outbound_webhooks, ticket_trackers
 from api.services.agent_access import AgentAccessDenied
 from api.services.agent_sessions import record_participation
@@ -326,7 +326,7 @@ class TurnRunner:
         session = await req.store.get_session(req.session_id)
         if session:
             return session
-        if not _auto_provision_tenants_enabled():
+        if not auto_provision_tenants_enabled():
             # Every entry point creates its session before the turn. Inventing one here would
             # hand it to a development identity in another organization.
             raise LookupError(f"Session {req.session_id} does not exist")

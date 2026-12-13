@@ -484,7 +484,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
               </div>
             ))}
             {attachmentError && pendingAttachments.every((a) => a.status !== "error") && (
-              <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[12px] font-mono">
+              <div role="alert" className="flex items-center gap-1.5 px-2 py-1 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[12px]">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 <span>{attachmentError}</span>
               </div>
