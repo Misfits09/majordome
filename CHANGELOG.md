@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `web`: **a message to an agent uses the server's model.** The page sent one of its own for an agent without a model, over the organization's default and the provider it has a key for: with only an Anthropic, OpenAI, Gemini or DeepSeek key, the first message failed.
 - `web`: a first message that cannot be sent says why and goes back in the box, instead of looking sent.
+- `web`: a conversation that was deleted, or belonged to an earlier installation, says so; it stayed on "opening" for ever.
 - `auth`: a browser still signed in to a trial that was removed and installed again is sent to the sign-in page.
 - `sandboxes`: when a command needs Go, Rust or Java and the sandbox has none, the agent is told that the **Polyglot** sandbox type has them, and says so. The quickstart does too.
 - `dev`: the documented command to run the API from a checkout works again (`python -m uvicorn`).
