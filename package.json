@@ -22,7 +22,7 @@
   "pnpm": {
     "overrides": {
       "postcss": ">=8.5.23",
-      "dompurify": ">=3.4.16",
+      "dompurify": ">=3.5.0",
       "axios": ">=1.20.0",
       "adm-zip": ">=0.6.1",
       "@modelcontextprotocol/sdk": ">=1.32.1",

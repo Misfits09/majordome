@@ -202,6 +202,8 @@ export interface StreamSlice {
   setStatusMessage: (msg: string) => void;
   setIsExecuting: (exec: boolean) => void;
   appendFlightLog: (entry: FlightLogEntry) => void;
+  /** Shows why a turn failed once, though several events say it; the one with a way out wins. */
+  appendTurnFailure: (entry: FlightLogEntry) => void;
   /**
    * Appends a prompt this tab just submitted and remembers it as awaiting its
    * server echo, so the broadcast `user_message` event is not rendered twice.

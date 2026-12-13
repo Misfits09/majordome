@@ -708,7 +708,7 @@ export class MissionWebSocket {
 
           if (rawStatus === "error" || rawStatus === "failed" || payload.error) {
             const errText = payload.error || payload.message || "Unknown execution error";
-            store.appendFlightLog(
+            store.appendTurnFailure(
               noticeEntry(`err-${eventKey}`, { kind: "turn_failed", message: String(errText) }, eventTime)
             );
           }
@@ -767,7 +767,7 @@ export class MissionWebSocket {
         store.setIsReasoningActive(false);
         const lastPrompt = [...store.flightLog].reverse().find((entry) => entry.role === "USER")?.content ?? null;
         const failed = { kind: "turn_failed", message: String(errText) } as const;
-        store.appendFlightLog({
+        store.appendTurnFailure({
           id: `err-${eventKey}`,
           role: "SYSTEM",
           content: noticeText(failed),

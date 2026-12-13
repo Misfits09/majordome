@@ -517,9 +517,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 "or in Settings > Models."
             )
         else:
+            variable = PROVIDER_KEY_ENV_VARS.get(provider)
+            deployment_key = f" (or the deployment's key, {variable})" if variable else ""
             hint = (
                 f"{provider} refused the credentials: add or fix the provider key in Settings > "
-                "Models (or the deployment's key, e.g. OPENROUTER_API_KEY)."
+                f"Models{deployment_key}."
             )
         return [StreamChunk(is_finished=True, finish_reason="error", error=f"{hint} ({error})")]
 

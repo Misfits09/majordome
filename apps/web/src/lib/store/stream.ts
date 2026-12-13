@@ -152,6 +152,14 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       if (entry.id && recent.some((item) => item.id === entry.id)) return state;
       return { flightLog: [...state.flightLog, entry] };
     }),
+  appendTurnFailure: (entry) => {
+    const { flightLog, appendFlightLog } = get();
+    if (flightLog.at(-1)?.notice?.kind !== "turn_failed") {
+      appendFlightLog(entry);
+    } else if (entry.turnError) {
+      set({ flightLog: [...flightLog.slice(0, -1), entry] });
+    }
+  },
   appendOwnUserMessage: (message) =>
     set((state) => {
       const content = message.content.trim();

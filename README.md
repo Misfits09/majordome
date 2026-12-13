@@ -63,6 +63,6 @@ Guides: [one server](https://majordome.mintlify.site/install/docker-compose) · 
 
 ## Contributing
 
-Issues and pull requests are welcome, and so are reports of what did not work for you: start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately to `contact@nathp.fr`.
+Issues and pull requests are welcome, and so are reports of what did not work for you: start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
 
 Majordome is free software under the [GPL-3.0](LICENSE).

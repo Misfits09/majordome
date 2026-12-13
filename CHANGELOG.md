@@ -22,8 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `llm-gateway`: a call the provider refused (a wrong key, an unknown model) is no longer recorded as spend. It was priced by estimate, shown on the conversation and counted against spend limits.
+- `web`: a turn that fails is shown once, with its ways out, instead of three times.
+- `llm-gateway`: a refused key names the variable of the provider that refused it, not always `OPENROUTER_API_KEY`.
+- `docs`: the comparison page is current on OpenHands and Robin (formerly Open SWE), and says that single sign-on is OpenID Connect, not SAML.
 
 ### Security
+- Next.js, DOMPurify, Authlib, joserfc, FastMCP, OpenTelemetry, filelock, dnspython and Soup Sieve are updated past their known vulnerabilities.
+- `SECURITY.md` says how to report a vulnerability privately, and what counts as one.
 
 ## [0.16.3] - 2026-12-13
 
