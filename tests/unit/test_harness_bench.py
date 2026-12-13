@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.harness_bench import TASKS, _figures, _regressions
+import httpx
+
+from scripts.harness_bench import TASKS, Api, _figures, _regressions, _traces
 
 
 def _trace(start: int, end: int, cost: float, metrics: dict[str, int]) -> dict[str, object]:
@@ -25,6 +27,27 @@ def test_a_tasks_figures_sum_its_turns_and_keep_the_largest_overhead() -> None:
     assert figures["steps"] == 25 and figures["overhead_tokens"] == 9000
     assert figures["pushes"] == 1 and figures["compactions"] == 1
     assert figures["prompt_tokens"] == 2000
+
+
+def test_the_turns_of_a_long_session_are_read_as_the_api_gives_them() -> None:
+    """The API refuses more than 100 at once, and a turn's metrics hold text as well: asking for
+    1000 and adding everything up, the benchmark stopped at its first task."""
+    metrics = {"steps": 2, "context_window": 1_000_000, "context_window_source": "provider"}
+    turns = [_trace(i, i + 60, 0.01, metrics) for i in range(130)]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        limit, offset = (int(request.url.params[k]) for k in ("limit", "offset"))
+        if limit > 100:
+            return httpx.Response(422)
+        page = {"total": len(turns), "turns": turns[offset : offset + limit]}
+        return httpx.Response(200, json=page)
+
+    api = Api("http://api", None)
+    api._client = httpx.Client(base_url="http://api", transport=httpx.MockTransport(answer))
+    figures = _figures(_traces(api, "s"))
+
+    assert figures["turns"] == 130 and figures["steps"] == 260
+    assert figures["context_window"] == 1_000_000
 
 
 def test_a_failed_check_a_lost_summary_and_a_slower_task_are_regressions() -> None:

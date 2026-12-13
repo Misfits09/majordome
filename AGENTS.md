@@ -41,7 +41,7 @@ Prerequisites: Python 3.12+ with **`uv`** (never raw `pip`), Node 22+ with **`pn
 uv sync --dev && pnpm install                     # dependencies
 echo "OPENROUTER_API_KEY=..." > .env                # any LiteLLM-supported provider key (.env is git-ignored)
 
-uv run uvicorn api.main:app --app-dir apps/api/src --reload --port 8000   # API
+uv run python -m uvicorn api.main:app --app-dir apps/api/src --reload --port 8000   # API
 pnpm dev                                          # cockpit on :3000
 docker compose -f deploy/docker-compose.yml up -d # whole evaluation stack (throwaway secrets, dev login)
 make dev-cluster / make cluster-down              # Kind + local images + Helm chart

@@ -114,6 +114,20 @@ def long_sleep_in(command: str) -> int | None:
     return longest if longest >= LONG_SLEEP_SECONDS else None
 
 
+# Compilers the default image leaves out. People start there, whatever their language.
+_MISSING_TOOLCHAIN = re.compile(
+    r"\b(?:go|gofmt|cargo|rustc|java|javac|mvn|gradle): (?:command )?not found"
+)
+TOOLCHAIN_HINT = (
+    "[Go, Rust and Java come with the sandbox type Polyglot, chosen when a conversation starts. "
+    "If that kept you from building or testing, say so in your answer.]"
+)
+
+
+def with_toolchain_hint(output: str) -> str:
+    return f"{output}\n\n{TOOLCHAIN_HINT}" if _MISSING_TOOLCHAIN.search(output) else output
+
+
 def _with_tool_tip(registry: "ToolRegistry", command: str, output: str) -> str:
     """The result, with a one-line tip when the command did what a dedicated tool does.
 
@@ -171,7 +185,7 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
 
         if notice := git_tools.notice_for_manual_github_write(command):
             output = f"{notice}\n\n{output}" if output else notice
-        output = _with_tool_tip(registry, command, output)
+        output = with_toolchain_hint(_with_tool_tip(registry, command, output))
 
         after = await workspace_changes.snapshot(driver, session_id, workdir)
         changed = workspace_changes.changed_paths(before, after)

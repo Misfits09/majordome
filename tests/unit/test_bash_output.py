@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 from agent_core.tools import tier2
+from agent_core.tools.registry import ToolRegistry
 from sandbox_driver.exceptions import SandboxTimeoutError
+from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
 
@@ -77,3 +79,17 @@ async def test_a_real_docker_timeout_keeps_the_partial_output() -> None:
 
     assert "timed out after 2s" in out
     assert "before-the-hang" in out and "err-line" in out
+
+
+@pytest.mark.parametrize(
+    ("printed", "told"),
+    [("bash: line 20: go: command not found", True), ("bash: line 1: cargoo: not found", False)],
+)
+async def test_a_missing_compiler_names_the_sandbox_that_has_it(printed: str, told: bool) -> None:
+    """A Go repository in the default sandbox: the agent said Go was missing, and nobody told the
+    person that a sandbox with Go was one choice away."""
+    driver = FakeSandboxDriver()
+    registry = ToolRegistry(driver=driver, session_id="s")
+    driver.exec_command = _Driver(ExecResult(127, "", printed, 1)).exec_command  # type: ignore[method-assign]
+    out = await registry.call_tool("bash_exec", {"command": "go test ./..."})
+    assert printed in out and ("Polyglot" in out) is told

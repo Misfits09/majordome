@@ -50,6 +50,8 @@ Clone pallets/click, run its tests, and explain how the project is organized.
 
 Press **Enter**. The agent starts in a blank sandbox, clones what it needs, and shows each step as it goes: its reasoning, each command with its output, each edit as a diff. Open the right-hand panel for the **Changes**, the **Files** and the **Processes** it started.
 
+> **Go, Rust or Java?** Choose the **Polyglot** sandbox under the composer before your first message. The default one has Python and Node.
+
 > **Your own repositories.** To work on private repositories, link your GitHub account in **Settings → Git identity**, or have an administrator connect a GitHub App ([GitHub](/administer/github)).
 
 ## 4. Stay in control

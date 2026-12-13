@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `sandboxes`: when a command needs Go, Rust or Java and the sandbox has none, the agent is told that the **Polyglot** sandbox type has them, and says so. The quickstart does too.
+- `dev`: the documented command to run the API from a checkout works again (`python -m uvicorn`).
+- `dev`: the live benchmark runs against the current API, with the compiler each task needs.
 
 ### Security
 
