@@ -175,7 +175,9 @@ def _figures(traces: list[dict[str, Any]]) -> dict[str, Any]:
     return totals
 
 
-def _verify(api: Api, session_id: str, task: dict[str, Any], deadline: float) -> bool:
+def _verify(
+    api: Api, session_id: str, task: dict[str, Any], deadline: float, model: str | None
+) -> bool:
     """Run the task's hidden check in the session's sandbox and read its result from the trace.
 
     The result is read from the tool call's output, not from what the model says about it.
@@ -187,6 +189,7 @@ def _verify(api: Api, session_id: str, task: dict[str, Any], deadline: float) ->
         "Benchmark check. Make exactly one `bash_exec` call with "
         f"`cwd` set to `{task['workdir']}` and this command, unchanged, then answer with its "
         f"last line only:\n\n```bash\n{command}\n```",
+        model,
     )
     if not _wait_idle(api, session_id, deadline):
         return False
@@ -206,7 +209,7 @@ def _run_task(api: Api, task: dict[str, Any], args: argparse.Namespace) -> dict[
     _send(api, session_id, task["prompt"], args.model)
     finished = _wait_idle(api, session_id, deadline)
     figures = _figures(_traces(api, session_id))
-    passed = finished and _verify(api, session_id, task, deadline + 600)
+    passed = finished and _verify(api, session_id, task, deadline + 600, args.model)
     return {"task": task["id"], "session": session_id, "passed": passed, **figures}
 
 
