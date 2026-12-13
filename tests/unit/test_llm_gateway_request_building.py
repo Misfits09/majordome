@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 from types import SimpleNamespace
 
+import litellm
 import pytest
 from api.services.settings import save_org_config
 from llm_gateway.gateway import LiteLLMGateway
@@ -121,8 +122,6 @@ def test_a_delta_yields_reasoning_then_text_then_tool_calls() -> None:
 
 
 def test_a_provider_authentication_error_is_an_actionable_error_not_text() -> None:
-    import litellm
-
     refused = litellm.exceptions.AuthenticationError("bad key", "openrouter", "acme/model")
     missing = litellm.exceptions.NotFoundError("no such model", "openrouter", "acme/model")
 
@@ -134,6 +133,22 @@ def test_a_provider_authentication_error_is_an_actionable_error_not_text() -> No
         assert chunks[0].text_delta is None, "never shown or stored as the model's answer"
     assert "Settings > Models" in (auth[0].error or "") and "bad key" in (auth[0].error or "")
     assert "was not found" in (absent[0].error or "")
+
+
+@pytest.mark.parametrize(
+    "model, named",
+    [("anthropic/claude", "ANTHROPIC_API_KEY"), ("openrouter/a/b", "OPENROUTER_API_KEY")],
+)
+def test_a_refused_key_names_the_variable_of_the_provider_that_refused_it(
+    model: str, named: str
+) -> None:
+    refused = litellm.exceptions.AuthenticationError("bad key", model.split("/")[0], model)
+
+    error = LiteLLMGateway._provider_error_chunks(model, refused)[0].error or ""
+
+    assert [word for word in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY") if word in error] == [
+        named
+    ]
 
 
 @pytest.mark.setting("models.provider_preferences")

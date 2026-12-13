@@ -26,6 +26,26 @@ test("a provider failure offers retry, another model and the model settings", as
     .toBe(true);
 });
 
+test("one failed turn is shown once, as the card", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Once" } });
+  const sessionId: string = (await created.json()).session_id;
+  const socket = await routeSessionSocket(page, sessionId);
+  await page.goto(`/chat/${sessionId}`);
+  await socket.ready;
+
+  // What the server sends for one refused key: the engine's status, the error, the closing status.
+  const refusal = "anthropic refused the credentials (invalid x-api-key)";
+  socket.emit("status_changed", { status: "error", error: refusal });
+  socket.emit("error", { error: refusal, error_kind: "provider" });
+  socket.emit("status_changed", { status: "error", message: `The turn failed: ${refusal}`, final: true });
+  // Shown after them, so all three have been applied when it is there.
+  socket.emit("post_failure_synthesis", { turns_taken: 3, reason: "Marker" });
+
+  await expect(page.getByText(/Marker after 3 steps/)).toBeVisible();
+  await expect(page.getByTestId("turn-error-card")).toHaveCount(1);
+  await expect(page.getByTestId("flight-log-stream").getByText(/invalid x-api-key/)).toHaveCount(1);
+});
+
 test("an internal failure offers retry but no settings", async ({ page, request }) => {
   const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Internal" } });
   const sessionId: string = (await created.json()).session_id;
