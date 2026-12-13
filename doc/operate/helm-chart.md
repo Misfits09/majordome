@@ -72,7 +72,7 @@ sandbox:
 
 ```bash
 helm install majordome oci://ghcr.io/misfits09/charts/majordome \
-  --version 0.16.0 \
+  --version 0.16.1 \
   --namespace majordome --create-namespace \
   --values values.yaml
 ```
@@ -80,12 +80,12 @@ helm install majordome oci://ghcr.io/misfits09/charts/majordome \
 List every value of a release, or upgrade to it:
 
 ```bash
-helm show values oci://ghcr.io/misfits09/charts/majordome --version 0.16.0
+helm show values oci://ghcr.io/misfits09/charts/majordome --version 0.16.1
 ```
 
 ```bash
 helm upgrade majordome oci://ghcr.io/misfits09/charts/majordome \
-  --version 0.16.0 \
+  --version 0.16.1 \
   --namespace majordome --values values.yaml
 ```
 
