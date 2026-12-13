@@ -110,17 +110,48 @@ async def test_every_call_is_written_to_the_ledger_with_its_cost(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_call_is_not_billed(stack: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("provider down"),
+        litellm.exceptions.AuthenticationError("invalid x-api-key", "anthropic", "claude"),
+        litellm.exceptions.NotFoundError("no such model", "claude", "anthropic"),
+    ],
+    ids=["provider-down", "key-refused", "unknown-model"],
+)
+async def test_a_failed_call_is_not_billed(
+    failure: Exception, stack: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gateway, ledger, *_ = stack
 
     async def boom(**_: Any) -> Any:
-        raise RuntimeError("provider down")
+        raise failure
 
     monkeypatch.setattr(litellm, "acompletion", boom)
     chunks = await _call(gateway)
 
     assert chunks[-1].error is not None
     assert (await ledger.summary(ORG, since=0))["calls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_fails_after_the_model_wrote_is_billed(
+    stack: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway, ledger, *_ = stack
+
+    async def acompletion(**_: Any) -> AsyncIterator[Any]:
+        async def stream() -> AsyncIterator[Any]:
+            yield _chunk("half an answer")
+            raise RuntimeError("connection lost")
+
+        return stream()
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    chunks = await _call(gateway)
+
+    assert chunks[-1].error is not None
+    assert (await ledger.summary(ORG, since=0))["total_cost_usd"] > 0
 
 
 # -- spend limits ---------------------------------------------------------------------------
