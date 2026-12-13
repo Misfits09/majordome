@@ -100,7 +100,8 @@ test.describe("Application shell on a phone", () => {
   test("touch fields never render below 16px (iOS would zoom the page)", async ({ page }) => {
     await page.goto("/settings/org");
     const fields = page.locator("input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea");
-    await expect(fields.first()).toBeVisible();
+    // The closed drawer holds a field too, first in the page once the member's access is known.
+    await expect(fields.filter({ visible: true }).first()).toBeVisible();
     const sizes = await fields.evaluateAll((nodes) =>
       nodes
         .filter((node) => (node as HTMLElement).offsetParent !== null)
