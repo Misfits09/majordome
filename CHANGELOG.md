@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `web`: what is typed right after **New conversation** is no longer erased by a late answer about the conversation just left.
 
 ### Security
 

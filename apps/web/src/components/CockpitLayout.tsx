@@ -82,6 +82,13 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   }, [fetchSessions, fetchAgents, fetchModels]);
 
   // Sync session from URL parameter if provided
+  const onScreen = useRef(true);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!sessionId || sessionId === "draft" || sessionId === "new") {
       if (!session || !session.is_draft) {
@@ -99,6 +106,9 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
         return res.ok ? res.json() : null;
       })
       .then((data) => {
+        // The person opened another conversation meanwhile (leaving this one asks for it again):
+        // shown now, it took that one's place and erased what they had started to type.
+        if (!onScreen.current) return;
         // Arriving after the snapshot, it would rewind the transcript live events built on.
         if (useMissionStore.getState().hydratedSessionId === sessionId) return;
         if (data && data.session_id === sessionId) {
