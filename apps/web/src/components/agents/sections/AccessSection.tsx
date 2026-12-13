@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Field, Select } from "../../ui/Field";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
+import { useFormLoad } from "../../../lib/useFormLoad";
 import { useTeams } from "../../../lib/teams";
 import type { SectionProps } from "./types";
 
@@ -28,10 +29,12 @@ export const AccessSection: React.FC<SectionProps> = ({ draft, isAdmin, canEdit 
   const [roles, setRoles] = useState<string[]>([]);
   const [status, setStatus] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const fetchGrants = useCallback(async () => {
     const res = await fetch(`/v1/agents/${encodeURIComponent(draft.id)}/access`);
-    if (!res.ok) return;
-    const body = (await res.json()) as { grants: Grant[] };
+    return res.ok ? ((await res.json()) as { grants: Grant[] }) : null;
+  }, [draft.id]);
+
+  const { loaded, reload, guard } = useFormLoad(fetchGrants, (body) => {
     const list = body.grants ?? [];
     setGrants(list);
     const named = list.filter((g) => g.principal_kind === "member" || g.principal_kind === "role" || g.principal_kind === "team");
@@ -42,11 +45,7 @@ export const AccessSection: React.FC<SectionProps> = ({ draft, isAdmin, canEdit 
     setPeople(list.filter((g) => g.principal_kind === "member").map((g) => g.principal_id).join("\n"));
     setRoles(list.filter((g) => g.principal_kind === "role").map((g) => g.principal_id));
     setTeamIds(list.filter((g) => g.principal_kind === "team").map((g) => g.principal_id));
-  }, [draft.id, teamAgent]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  });
 
   const save = async () => {
     const next: Grant[] = [];
@@ -69,7 +68,7 @@ export const AccessSection: React.FC<SectionProps> = ({ draft, isAdmin, canEdit 
     });
     const body = await res.json().catch(() => ({}));
     setStatus(res.ok ? "Access saved." : typeof body.detail === "string" ? body.detail : "Access was not saved.");
-    if (res.ok) await load();
+    if (res.ok) await reload();
   };
 
   if (teamAgent ? !canEdit : !isAdmin)
@@ -80,7 +79,7 @@ export const AccessSection: React.FC<SectionProps> = ({ draft, isAdmin, canEdit 
     );
 
   return (
-    <div className="space-y-4" data-testid="agent-access">
+    <fieldset disabled={!loaded} {...guard} className="space-y-4" data-testid="agent-access">
       <fieldset className="space-y-2">
         <legend className="text-xs font-semibold text-foreground">Who may use it</legend>
         {teamAgent && (
@@ -172,6 +171,6 @@ export const AccessSection: React.FC<SectionProps> = ({ draft, isAdmin, canEdit 
         )}
         <span className="text-[12px] text-neutral-500">{grants.length === 0 ? (teamAgent ? "No grants: the team only." : "No grants: every member.") : `${grants.length} grant(s).`}</span>
       </div>
-    </div>
+    </fieldset>
   );
 };

@@ -21,7 +21,8 @@ async function addToken(page: Page, kind: "gitlab" | "bitbucket", token: string,
 }
 
 async function ask(page: Page, prompt: string, mode: "ask" | "auto") {
-  await page.goto("/");
+  // A conversation of its own: "/" reopens the last one, whose turn may still be running.
+  await page.goto("/chat/draft");
   await page.getByTestId("permission-mode").selectOption(mode);
   await page.getByTestId("instruction-input").fill(prompt);
   await page.getByTestId("ignite-button").click();

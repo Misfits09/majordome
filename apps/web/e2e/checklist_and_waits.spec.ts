@@ -107,3 +107,23 @@ test("a wait that timed out says so on its own card", async ({ page, request }) 
   await expect(card).toHaveAttribute("data-wait-status", "timeout", { timeout: 10000 });
   await expect(card).toContainText("Gave up waiting");
 });
+
+test("a paused session still says so after a reload, and the person can stop it waiting", async ({ page, request }) => {
+  await page.goto("/chat/draft");
+  await page.getByTestId("instruction-input").fill('[stub:call wait_for {"target":"time","identifier":"600"}]');
+  await page.getByTestId("ignite-button").click();
+  await expect(page).toHaveURL(/\/chat\/session_.+/);
+  const sessionId = page.url().split("/chat/")[1];
+  const card = page.getByTestId("waiting-card");
+  await expect(card).toHaveAttribute("data-wait-status", "waiting", { timeout: 15000 });
+  const open = async () => (await (await request.get(`${API_URL}/v1/sessions/${sessionId}/waits`)).json()) as unknown[];
+  expect(await open()).toHaveLength(1);
+
+  await page.reload();
+  await expect(card).toHaveAttribute("data-wait-status", "waiting", { timeout: 15000 });
+  await card.getByTestId("wait-stop").click();
+
+  await expect(card).toContainText("Stopped waiting");
+  await expect(card.getByTestId("wait-stop")).toHaveCount(0);
+  expect(await open()).toEqual([]);
+});

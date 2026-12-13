@@ -53,8 +53,10 @@ function formFromBot(bot: SlackBot | null, fallbackAgent: string): BotForm {
   };
 }
 
-function payloadOf(form: BotForm): Record<string, unknown> {
-  const defaultAgent = form.rows.find((row) => row.kind === "default")?.agent_id ?? "";
+function payloadOf(form: BotForm, fallbackAgent: string): Record<string, unknown> {
+  // The picker shows its first agent until one is chosen; the list may have arrived after the
+  // editor opened, when the row held none.
+  const defaultAgent = form.rows.find((row) => row.kind === "default")?.agent_id || fallbackAgent;
   const profiles = channelProfilesOf(form.rows);
   const payload: Record<string, unknown> = {
     name: form.name.trim(),
@@ -108,7 +110,7 @@ export function useBotEditor(bot: SlackBot | null, fallbackAgent: string, onSave
       const res = await fetch(isNew ? "/v1/admin/slack/bots" : `/v1/admin/slack/bots/${bot.id}`, {
         method: isNew ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payloadOf(form)),
+        body: JSON.stringify(payloadOf(form, fallbackAgent)),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Failed to save bot.");

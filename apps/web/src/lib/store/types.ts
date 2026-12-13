@@ -17,7 +17,6 @@ import type {
   SubagentStep,
   ToolCallData,
   WaitEntry,
-  WaitStartedPayload,
 } from "../../types/mission";
 import type { OwnerFilter } from "../ownership";
 
@@ -238,8 +237,6 @@ export interface StreamSlice {
   setIsReasoningActive: (active: boolean) => void;
   setActiveDecision: (decision: DecisionQuestion | null) => void;
   setActiveApproval: (approval: ApprovalRequestInfo | null) => void;
-  activeWait: WaitStartedPayload | null;
-  setActiveWait: (wait: WaitStartedPayload | null) => void;
   setChecklist: (tasks: ChecklistTask[]) => void;
   addFileDiff: (diff: FileDiffItem) => void;
   selectChange: (path: string | null) => void;
@@ -254,6 +251,8 @@ export interface StreamSlice {
   upsertSubagentStep: (subagentId: string, step: SubagentStep) => void;
   /** Settle a wait's card in place; false when the log holds no card for that wait. */
   updateWait: (waitId: string, data: Partial<WaitEntry>) => boolean;
+  /** Shows a wait that started, in place of its transcript line when that is already there. */
+  startWait: (wait: WaitEntry, entry: Pick<FlightLogEntry, "id" | "content" | "timestamp">) => void;
   artifacts: ArtifactItem[];
   upsertArtifact: (artifact: ArtifactItem) => void;
   setArtifacts: (artifacts: ArtifactItem[]) => void;

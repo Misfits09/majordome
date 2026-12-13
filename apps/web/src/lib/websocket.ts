@@ -682,7 +682,6 @@ export class MissionWebSocket {
         }
 
         if (rawStatus === "running") {
-          store.setActiveWait(null);
           store.setIsExecuting(true);
           if (typeof payload.runtime === "string" && payload.runtime !== store.harnessStatus?.kind) {
             store.setHarnessStatus({ kind: payload.runtime, quota: null });
@@ -1093,19 +1092,8 @@ export class MissionWebSocket {
         const target = typeof payload.target === "string" ? payload.target : "";
         const timeoutSeconds = typeof payload.timeout_seconds === "number" ? payload.timeout_seconds : null;
         const reason = payload.reason || target || "Waiting for external event";
-        store.setActiveWait({
-          wait_id: waitId,
-          wait_type: waitType,
-          target,
-          timeout_seconds: timeoutSeconds,
-          reason: typeof payload.reason === "string" ? payload.reason : null,
-        });
-        store.appendFlightLog({
-          id: `wait-${eventKey}`,
-          role: "SYSTEM",
-          content: `Waiting for condition: ${reason}`,
-          timestamp: eventTime,
-          wait: {
+        store.startWait(
+          {
             waitId,
             waitType,
             target,
@@ -1113,12 +1101,12 @@ export class MissionWebSocket {
             timeoutSeconds,
             status: "waiting",
           },
-        });
+          { id: `wait-${eventKey}`, content: `Waiting for condition: ${reason}`, timestamp: eventTime },
+        );
         break;
       }
 
       case "wait_completed": {
-        store.setActiveWait(null);
         const summary = payload.summary || "External condition satisfied";
         const waitId = typeof payload.wait_id === "string" ? payload.wait_id : "";
         const settled = {

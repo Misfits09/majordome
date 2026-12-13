@@ -15,7 +15,7 @@ test("without the session list socket, a session I am not looking at still shows
   // connection to say so, only a re-read of the list can show it.
   let otherIsWorking = false;
   await page.route(/\/v1\/sessions\?/, async (route) => {
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 2 });
     if (!otherIsWorking || route.request().method() !== "GET") return route.fulfill({ response });
     const sessions = (await response.json()) as Array<{ session_id: string; is_processing?: boolean }>;
     return route.fulfill({

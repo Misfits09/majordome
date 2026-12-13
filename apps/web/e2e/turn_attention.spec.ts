@@ -25,8 +25,11 @@ test("the tab title and a notification say when a background turn needs you or i
     const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Attention" } });
     const sessionId: string = (await created.json()).session_id;
     const socket = await routeSessionSocket(page, sessionId);
+    // The person's choice is read when the conversation opens.
+    const preferences = page.waitForResponse((res) => res.url().endsWith("/v1/settings/user_preferences") && res.ok());
     await page.goto(`/chat/${sessionId}`);
     await socket.ready;
+    await preferences;
 
     socket.emit("status_changed", { status: "running", message: "Working" });
     socket.emit("approval_required", { action_id: "a1", action_type: "bash_exec", description: "ls", risk_level: "low" });
