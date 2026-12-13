@@ -116,7 +116,9 @@ async def _stored_role(db_mgr: Any, user_id: str, org_id: str) -> tuple[bool, st
     async with db_mgr.session(tenant_org_id=org_id) as session:
         exists = await session.get(UserModel, user_id) is not None
         role = await role_in(session, user_id, org_id) if exists else None
-    _cache[key] = (now + ROLE_CACHE_TTL_SECONDS, (role or "", org_id) if exists else None)
+    if exists:
+        # Never that someone is missing: signing in creates them, and they were refused again.
+        _cache[key] = (now + ROLE_CACHE_TTL_SECONDS, (role or "", org_id))
     return exists, role
 
 
