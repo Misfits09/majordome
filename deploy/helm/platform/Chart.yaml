@@ -2,8 +2,8 @@ apiVersion: v2
 name: majordome
 description: Open-source coding agents for your whole team, each in its own sandbox pod. Browser, Slack and GitHub, with Claude Code or Codex if you like, on your own cluster.
 type: application
-version: 0.16.0
-appVersion: "0.16.0"
+version: 0.16.1
+appVersion: "0.16.1"
 home: https://github.com/Misfits09/majordome
 sources:
   - https://github.com/Misfits09/majordome
@@ -32,8 +32,4 @@ annotations:
       url: https://github.com/Misfits09/majordome
   artifacthub.io/changes: |
     - kind: added
-      description: Bitbucket and Discord settings, and forgeTokensOrgId for GitLab and Bitbucket tokens
-    - kind: changed
-      description: The ingress host follows global.domain unless ingress.hosts names one
-    - kind: fixed
-      description: The README installs the published chart with values that work
+      description: integrations.teams.tenantId, the tenant of a single-tenant Microsoft Teams bot

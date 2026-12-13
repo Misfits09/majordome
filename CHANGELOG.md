@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `orchestrator`:
+- `sandboxes`:
+- `api`:
+- `web`:
+- `settings`:
+- `git`:
+- `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.16.1] - 2026-12-13
+
+### Added
 - `helm`: `integrations.teams.tenantId`, the tenant of a single-tenant Teams bot (`TEAMS_TENANT_ID`).
 
 ### Changed
