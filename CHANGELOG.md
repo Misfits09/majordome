@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `llm-gateway`: a call the provider refused (a wrong key, an unknown model) is no longer recorded as spend. It was priced by estimate, shown on the conversation and counted against spend limits.
 
 ### Security
 

@@ -730,7 +730,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
 
         usage: dict[str, int] | None = None
         cost: float | None = None
-        produced: list[str] = []
+        produced = ""
         failed = False
         finish_reason = ""
         span = _model_call_span(request, scope)
@@ -748,7 +748,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
                         else self._usage_cost(request.model, usage)
                     )
                     chunk = dataclasses.replace(chunk, cost_usd=cost)
-                produced.append(_produced_text(chunk))
+                produced += _produced_text(chunk)
                 yield chunk
         except Exception as err:
             failed = True
@@ -764,7 +764,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
             billed = 0.0
             if not failed or produced or usage:
                 billed = await self._record_call(
-                    scope, request, usage, "".join(produced), key_source, cost, credential_id
+                    scope, request, usage, produced, key_source, cost, credential_id
                 )
             if reservation is not None:
                 await self._settle(reservation, billed)
