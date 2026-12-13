@@ -2,8 +2,8 @@ apiVersion: v2
 name: majordome
 description: Open-source coding agents for your whole team, each in its own sandbox pod. Browser, Slack and GitHub, with Claude Code or Codex if you like, on your own cluster.
 type: application
-version: 0.16.2
-appVersion: "0.16.2"
+version: 0.16.3
+appVersion: "0.16.3"
 home: https://github.com/Misfits09/majordome
 sources:
   - https://github.com/Misfits09/majordome
@@ -32,4 +32,6 @@ annotations:
       url: https://github.com/Misfits09/majordome
   artifacthub.io/changes: |
     - kind: fixed
-      description: What is typed right after New conversation is no longer erased
+      description: A first message works whichever provider the installation has a key for
+    - kind: fixed
+      description: A message that cannot be sent, a dead sign-in and a missing conversation say so

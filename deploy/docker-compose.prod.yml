@@ -52,7 +52,7 @@ services:
 
   # Fetches the image sandboxes start from, then ends: the first task does not wait for it.
   sandbox-image:
-    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.16.2}
+    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.16.3}
     entrypoint: ["true"]
     restart: "no"
     network_mode: none
@@ -63,7 +63,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.16.2}
+    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.16.3}
     restart: unless-stopped
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
@@ -86,7 +86,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.16.2}
+    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.16.3}
     restart: unless-stopped
     environment:
       ENVIRONMENT: production
@@ -97,7 +97,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       DEFAULT_SANDBOX_DRIVER: docker
-      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.16.2}
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.16.3}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       MCP_RUNNER_URL: http://mcp-runner:8100
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
@@ -146,7 +146,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.frontend
-    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.16.2}
+    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.16.3}
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8000

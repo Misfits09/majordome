@@ -1,6 +1,6 @@
 [project]
 name = "agent-core"
-version = "0.16.2"
+version = "0.16.3"
 description = "Autonomous Agent Engine and Two-Tier FastMCP Tool Server for Majordome"
 readme = "README.md"
 requires-python = ">=3.12"
