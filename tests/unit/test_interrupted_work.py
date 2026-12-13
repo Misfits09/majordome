@@ -198,9 +198,7 @@ async def test_a_message_is_not_queued_for_a_turn_that_is_not_running(
         return object()
 
     monkeypatch.setattr(queued_messages, "session_running_turn", none)
-    assert not await queued_messages.turn_running(
-        sessions, _Orchestrator(), object(), ORG, SESSION
-    )
+    assert not await queued_messages.turn_running(sessions, _Orchestrator(), object(), ORG, SESSION)
 
     monkeypatch.setattr(queued_messages, "session_running_turn", running)
     assert await queued_messages.turn_running(sessions, _Orchestrator(), object(), ORG, SESSION)

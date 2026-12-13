@@ -37,6 +37,8 @@ test.describe("connecting a Slack account", () => {
 
     await expect.poll(() => opened).toEqual([SLACK_AUTHORIZE]);
     expect(returnTo).toBe("/settings/slack");
+    // Arrived at Slack (the stand-in): going back before that interrupts the way there.
+    await page.waitForURL(SLACK_AUTHORIZE);
 
     await page.goto("/settings/slack?slack=failed&reason=This+Slack+workspace+is+not+the+bot%27s");
     await expect(page.getByTestId("slack-connection-panel")).toContainText("not the bot's");
