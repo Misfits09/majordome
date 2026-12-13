@@ -65,7 +65,7 @@ Your organization may connect multiple bots (e.g. `@MajordomeDev`, `@MajordomeOp
 | `/<command> stop` | Stops what you have running with that bot in this channel. |
 | `/<command> bind <mission id>` | That mission's runs read this channel too (only you see the reply); `unbind` removes it. |
 | `/<command> connect` | Where to connect your Slack account. |
-| `stop` in a thread | Stops your turn in that thread (also `@<bot> stop`, `arrête`, `annule`, `cancel`). |
+| `stop` in a thread | Stops your turn in that thread, or the wait it is paused on (also `@<bot> stop`, `arrête`, `annule`, `cancel`). |
 | **Ask Majordome** in a message's ⋮ menu | Works on that message, in its thread. |
 | Open the app's **Home** tab | Who you are linked as, your recent threads and these tips. |
 
