@@ -78,8 +78,9 @@ class _Core:
 class _Teams:
     """Microsoft's side: its keys, its token endpoint, and the conversation."""
 
-    def __init__(self, core: _Core) -> None:
+    def __init__(self, core: _Core, tenant: str) -> None:
         self.core = core
+        self.tenant = tenant
         self.messages: dict[str, str] = {}
         self._ids = iter(range(1, 1000))
 
@@ -90,7 +91,10 @@ class _Teams:
         if url == "https://login.example/keys":
             public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
             return httpx.Response(200, json={"keys": [{**public, "kid": "k1", "use": "sig"}]})
-        if url == teams.TOKEN_URL:
+        if url.startswith("https://login.microsoftonline.com/"):
+            # Microsoft knows a bot only in the tenant it was registered in.
+            if f"/{self.tenant}/" not in url:
+                return httpx.Response(400, json={"error": "unauthorized_client"})
             return httpx.Response(200, json={"access_token": "connector", "expires_in": 3600})
         assert request.headers["authorization"] == "Bearer connector"
         text = json.loads(request.content)["text"]
@@ -132,15 +136,18 @@ class _Teams:
         raise AssertionError(f"{text!r} not among {list(self.messages.values())}")
 
 
-@pytest.fixture
-async def conversation(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Teams]:
+@pytest.fixture(params=["", "contoso-tenant"], ids=["multi-tenant bot", "single-tenant bot"])
+async def conversation(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> AsyncIterator[_Teams]:
     monkeypatch.setenv("TEAMS_APP_ID", APP_ID)
     monkeypatch.setenv("TEAMS_APP_PASSWORD", "secret")
+    monkeypatch.setenv("TEAMS_TENANT_ID", request.param)
     monkeypatch.setenv("CHAT_BRIDGE_ORG_ID", ORG)
     for other in ("MATTERMOST_URL", "DISCORD_BOT_TOKEN"):
         monkeypatch.delenv(other, raising=False)
     core = _Core(ScriptedModel(script=[("git_push", {})], final_text="Published it."))
-    side = _Teams(core)
+    side = _Teams(core, request.param or "botframework.com")
     before = getattr(app.state, "chat_bridges", None)
     bridges = start_chat_bridges(app, core)  # type: ignore[arg-type]
     assert bridges.teams is not None

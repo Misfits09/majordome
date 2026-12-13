@@ -19,6 +19,7 @@ from chat_bridges.bridge import (
     ChatBridge,
     PendingGate,
     _split,
+    _Turn,
 )
 from chat_bridges.discord import DiscordPlatform
 from chat_bridges.mattermost import MattermostPlatform
@@ -32,6 +33,7 @@ class _Platform:
     name = "mattermost"
     max_message_chars = 500
     threads_in_direct = True
+    thread_note = ""
 
     def __init__(self) -> None:
         self.replies: list[str] = []
@@ -325,3 +327,38 @@ async def test_discord_never_pings_and_admits_only_the_listed_servers() -> None:
     assert platform.admits_guest(asked)
     assert not platform.admits_guest(replace(asked, tenant_id="public"))
     assert not platform.admits_guest(replace(asked, tenant_id="", direct=True))
+
+
+async def test_a_discord_thread_is_named_after_the_request_and_says_how_to_answer() -> None:
+    """Every thread was called "Majordome", and "approve" typed plainly in one never arrived:
+    Discord only sends the bot what mentions it or replies to it."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": "general", "type": 0})
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"id": "5"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://d.example")
+    platform = DiscordPlatform("t", client=client)
+    platform.bot_user_id = "9"
+    asked = await platform.message_of(
+        {
+            "id": "77",
+            "guild_id": "g",
+            "channel_id": "general",
+            "content": "<@9> fix the\nflaky test " + "x" * 200,
+            "mentions": [{"id": "9"}],
+            "author": {"id": "1", "username": "ada"},
+        }
+    )
+    assert asked is not None
+    bridge = ChatBridge(platform, AsyncMock())
+    question = {"question_text": "Which region?", "options": ["EU"]}
+    await bridge._ask(_Turn(asked, "s", placeholder=""), question)
+
+    (opened, thread), (_, post) = sent
+    assert opened.endswith("/messages/77/threads")
+    assert thread["name"].startswith("fix the flaky test x") and len(thread["name"]) == 80
+    assert "*Reply*" in post["content"] and "mention me" in post["content"]
