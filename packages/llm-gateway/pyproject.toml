@@ -1,6 +1,6 @@
 [project]
 name = "llm-gateway"
-version = "0.16.2"
+version = "0.16.3"
 description = "Universal LLM routing and BYOK gateway for Majordome"
 readme = "README.md"
 requires-python = ">=3.12"
