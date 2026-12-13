@@ -301,12 +301,6 @@ async def list_checkpoints(
     return checkpoints
 
 
-async def is_git_workspace(
-    driver: SandboxDriverProtocol, session_id: str, workdir: str = "/workspace"
-) -> bool:
-    return (await _exec(driver, session_id, "git rev-parse --git-dir", workdir)).exit_code == 0
-
-
 async def git_revert(
     driver: SandboxDriverProtocol,
     session_id: str,

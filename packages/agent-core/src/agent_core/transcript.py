@@ -75,10 +75,6 @@ def repair_tool_pairs(messages: Iterable[ChatMessage]) -> list[ChatMessage]:
     return repaired
 
 
-def user_turn_count(messages: Iterable[ChatMessage]) -> int:
-    return sum(1 for message in messages if message.role == "user")
-
-
 def slice_user_turns(messages: Iterable[ChatMessage], user_turns: int | None) -> list[ChatMessage]:
     """The messages up to (excluding) the ``user_turns + 1``-th user message."""
     source = list(messages)

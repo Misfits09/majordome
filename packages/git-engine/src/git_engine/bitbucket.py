@@ -22,7 +22,7 @@ from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import RepoEvent
-from specifications.interfaces.git_host import ChangeRequest, CiState
+from specifications.interfaces.git_host import ChangeRequest
 
 
 @dataclass(frozen=True)
@@ -86,16 +86,6 @@ class BitbucketHost(BitbucketApi):
         return ChangeRequest(
             repository, number, f"{self.web_url}/{repository}/pull-requests/{number}"
         )
-
-    async def ci_state(self, repository: str, sha: str, token: str) -> CiState:
-        """The combined state of what every CI reported on the commit (Pipelines included)."""
-        found = await self.statuses(repository, sha, token)
-        if not found:
-            return CiState("none")
-        states = [STATUS_STATES.get(str(status.get("state")), "pending") for status in found]
-        worst = next((s for s in ("failure", "pending") if s in states), "success")
-        shown = found[states.index(worst)]
-        return CiState(worst, str(shown.get("url") or ""), str(shown.get("name") or ""))
 
     # -- webhooks --------------------------------------------------------------------------
 

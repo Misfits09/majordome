@@ -1,4 +1,4 @@
-"""Unit tests for Phase 0 critical fixes (C1, C2, C3, C4)."""
+"""What a turn's tools may do: plans, artifacts, process ids and command classes."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from specifications.interfaces.session import SessionArtifact
 
 
 @pytest.mark.asyncio
-async def test_c1_artifact_callback_event_publish_arity() -> None:
+async def test_artifact_callback_event_publish_arity() -> None:
     """C1: Artifact callbacks publish events with single SessionEvent argument (no arity mismatch)."""
     art_store = InMemoryArtifactStore()
     event_bus = AsyncIOEventBus()
@@ -63,7 +63,7 @@ async def test_c1_artifact_callback_event_publish_arity() -> None:
     assert ev2.payload["version"] == 2
 
 
-def test_c2_repo_foreach_and_process_stop_classified_as_command() -> None:
+def test_repo_foreach_and_process_stop_classified_as_command() -> None:
     """C2: repo_foreach and process_stop are commands (not reads) and touch workspace."""
     # repo_foreach
     assert not is_read_call("repo_foreach", {"command": "ls"})
@@ -81,7 +81,7 @@ def test_c2_repo_foreach_and_process_stop_classified_as_command() -> None:
 
 
 @pytest.mark.asyncio
-async def test_c3_exit_plan_mode_only_clears_on_approval() -> None:
+async def test_exit_plan_mode_only_clears_on_approval() -> None:
     """C3: exit_plan_mode does not clear plan mode until approval is actually granted."""
     driver = FakeSandboxDriver()
     registry = ToolRegistry(driver=driver, session_id="sess_c3")
@@ -122,7 +122,7 @@ async def test_c3_exit_plan_mode_only_clears_on_approval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_c4_github_replay_lease_mismatch_refuses_force_push() -> None:
+async def test_github_replay_lease_mismatch_refuses_force_push() -> None:
     """C4: GitHub replay refuses to force-push if remote branch moved concurrently from lease."""
     engine = BranchPublisher(
         driver=FakeSandboxDriver(),

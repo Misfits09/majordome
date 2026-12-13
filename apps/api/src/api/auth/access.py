@@ -76,6 +76,19 @@ def _check_session_access(
     )
 
 
+async def session_for_caller(
+    request: Request, session_id: str, *, write: bool = False
+) -> tuple[SessionRecord, str]:
+    """The session and the caller's id: 404 when the caller's organization has no such session,
+    403 when they may not read it (or, with ``write``, work in it)."""
+    org_id, user_id, roles = _get_request_identity(request)
+    record = await request.app.state.session_store.get_session(session_id, tenant_org_id=org_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    _check_session_access(record, user_id, roles, require_write=write)
+    return record, user_id
+
+
 LINK_ACCESS_KEY = "link_access"
 
 

@@ -13,7 +13,6 @@ import re
 from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
@@ -219,7 +218,3 @@ async def _read_files(
     if not documents:
         raise KnowledgeImportError(f"No documentation files found in {repository}")
     return documents
-
-
-def describe_sources(documents: list[ImportedDocument]) -> dict[str, Any]:
-    return {"documents": len(documents), "characters": sum(len(d.content) for d in documents)}

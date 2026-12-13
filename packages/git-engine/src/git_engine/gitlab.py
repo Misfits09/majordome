@@ -21,7 +21,7 @@ from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import RepoEvent
-from specifications.interfaces.git_host import ChangeRequest, CiState
+from specifications.interfaces.git_host import ChangeRequest
 
 _PIPELINE_STATES = {
     "success": "success",
@@ -48,12 +48,6 @@ class GitLabSettings:
             webhook_secret=os.getenv("GITLAB_WEBHOOK_SECRET", ""),
             token=os.getenv("GITLAB_TOKEN", ""),
         )
-
-
-def merge_request_of(text: str) -> tuple[str, int] | None:
-    """``(group/name, number)`` of a merge request URL in ``text``."""
-    match = _MERGE_REQUEST_URL.search(text)
-    return (match.group(1), int(match.group(2))) if match else None
 
 
 class GitLabHost(GitLabApi):
@@ -96,17 +90,6 @@ class GitLabHost(GitLabApi):
             {"source_branch": head, "target_branch": base, "title": title, "description": body},
         )
         return ChangeRequest(repository, int(made["iid"]), str(made["web_url"]))
-
-    async def ci_state(self, repository: str, sha: str, token: str) -> CiState:
-        project = quote(repository, safe="")
-        pipelines = await self._request(
-            "GET", f"/projects/{project}/pipelines?sha={quote(sha)}&per_page=1", token
-        )
-        if not pipelines:
-            return CiState("none")
-        latest = pipelines[0]
-        state = _PIPELINE_STATES.get(str(latest.get("status")), "pending")
-        return CiState(state, str(latest.get("web_url") or ""), f"Pipeline {latest.get('status')}")
 
     # -- webhooks --------------------------------------------------------------------------
 

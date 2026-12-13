@@ -204,7 +204,7 @@ Every transport (web socket, REST, Slack, GitHub webhook, scheduled mission, res
 
 **Moving objects** (`services/ownership_moves.py`, `routers/ownership.py`): `POST /v1/ownership/preview` loads any owned object, says who would use it at the destination and lists what would break (a key bound to an agent that would lose it, a team's key or sandbox type an agent or mission outside the team uses, a mission whose runs could no longer use its agent) or only narrow (a skill or knowledge base an agent's wider audience names). Keys and sandbox types move through `POST /v1/credentials/{id}/move` and `/v1/sandboxes/{id}/move`, refused (409) while something would break; other objects move by being saved with another owner.
 
-**Forges.** `GitHubHost` and the forges of `GitEngine.forges` implement `GitHostProtocol`. `BranchPublisher` reads `origin` once and publishes to the forge whose host it is (`OtherForge`: no signed replay). See §8c.
+**Forges.** The forges of `GitEngine.forges` (GitLab, Bitbucket) implement `GitHostProtocol`; GitHub is the engine's own. `BranchPublisher` reads `origin` once and publishes to the forge whose host it is (`OtherForge`: no signed replay). See §8c.
 
 **Workspace snapshots.** Drivers that can implement `WorkspaceSnapshotter` (Docker: a helper container tars the volume into `DOCKER_SNAPSHOT_VOLUME`; Kubernetes: `VolumeSnapshot`, restored by recreating the PVC with it as `dataSource`; fake: in memory). `services/workspace_snapshots.py` records them in session metadata (`workspace_snapshots`, bounded) and is the drivers' `before_idle_pause` hook.
 

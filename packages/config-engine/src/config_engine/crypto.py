@@ -80,8 +80,3 @@ class CredentialCipher:
         prefix = api_key[:3]
         suffix = api_key[-4:]
         return f"{prefix}...{suffix}"
-
-    @classmethod
-    def mask_secret(cls, value: str) -> str:
-        """Return masked representation for write-only credentials."""
-        return cls.fingerprint(value)

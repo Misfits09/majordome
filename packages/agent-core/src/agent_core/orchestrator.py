@@ -304,23 +304,8 @@ class _TurnRun:
             return wm
         return f"{base}\n\n{wm}"
 
-    def current_notes(self) -> list[str]:
-        return [
-            *([self.effective_context_note] if self.effective_context_note else []),
-            *self.sticky_notes,
-            *self.next_notes,
-        ]
-
     def on_last_step(self, step: int) -> bool:
         return self.turn_limit != NO_STEP_LIMIT and step >= self.turn_limit - 1
-
-    def take_notes(self) -> list[str]:
-        notes = [
-            *([self.effective_context_note] if self.effective_context_note else []),
-            *self.sticky_notes,
-        ]
-        notes, self.next_notes = [*notes, *self.next_notes], []
-        return notes
 
 
 _WORKING_MEMORY_FILES = ("PLAN.md", "PROGRESS.md")
@@ -1264,14 +1249,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         else:
             exec_ctx.consecutive_low_cache_calls = 0
 
-    async def _execute_single_tool(
-        self,
-        session_id: str,
-        tc: dict[str, Any],
-        event_queue: asyncio.Queue[AgentEvent | None],
-    ) -> tuple[str, str, str, int]:
-        return await self.dispatcher.execute_single_tool(session_id, tc, event_queue)
-
     async def _execute_tool_calls(
         self,
         session_id: str,
@@ -1635,27 +1612,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
         )
         return fallback
-
-    @staticmethod
-    def _attach_to_current_user_turn(
-        messages: list[ChatMessage], attachments: list[AttachmentRef]
-    ) -> list[ChatMessage]:
-        """Clone the latest user message with attachments, leaving history untouched.
-
-        The attachment bytes belong to *this* turn only. Mutating the stored conversation
-        would re-send them on every subsequent ReAct step and later turn, which both wastes
-        tokens and — because they land before the dynamic suffix — breaks the provider's
-        cached prefix. The clone is request-local; the conversation keeps the plain message.
-        """
-        for index in range(len(messages) - 1, -1, -1):
-            if messages[index].role == "user":
-                original = messages[index]
-                return [
-                    *messages[:index],
-                    ChatMessage(role="user", content=original.content, attachments=attachments),
-                    *messages[index + 1 :],
-                ]
-        return messages
 
     async def _run_react_cycle(
         self,

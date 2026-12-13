@@ -11,7 +11,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field
 
-from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.access import _check_session_access, _get_request_identity, session_for_caller
 from api.models import (
     AnswerQuestionRequest,
     ApprovalRequestModel,
@@ -117,12 +117,7 @@ async def answer_question(
     request: Request,
 ) -> dict[str, Any]:
     """Submit choice or write-in to an in-stream Interactive Decision Card."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, req_user = await session_for_caller(request, session_id, write=True)
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol = request.app.state.event_bus
@@ -164,12 +159,7 @@ async def submit_approval(
     request: Request,
 ) -> dict[str, Any]:
     """Approve or deny an agent confirmation gate."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    _, req_user, roles = _get_request_identity(request)
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, req_user = await session_for_caller(request, session_id, write=True)
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
@@ -199,12 +189,7 @@ async def submit_approval(
 @router.delete("/sessions/{session_id}/turns")
 async def cancel_turn(session_id: str, request: Request) -> dict[str, str]:
     """Halt current autonomous execution immediately."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, _ = await session_for_caller(request, session_id, write=True)
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     await orchestrator.cancel_turn(session_id)
@@ -264,12 +249,7 @@ async def cancel_queued_message(
 ) -> dict[str, str]:
     """Withdraw a message sent during a turn (steering it or queued after it) that no turn has
     taken yet."""
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _, req_user, roles = _get_request_identity(request)
-    _check_session_access(record, req_user, roles, require_write=True)
+    record, _ = await session_for_caller(request, session_id, write=True)
     queued = QueuedMessageStore(getattr(request.app.state, "db_manager", None))
     if not await queued.cancel(record.tenant_org_id, session_id, message_id):
         raise HTTPException(status_code=404, detail="No pending message with this id")

@@ -85,7 +85,7 @@ class CiJob:
     # What ``job_log`` and ``retry_job`` take.
     id: str
     name: str
-    # ``success``, ``failure``, ``pending`` or ``none``, like ``CiState``.
+    # ``success``, ``failure``, ``pending`` or ``none``.
     state: str
     url: str = ""
 
@@ -107,15 +107,6 @@ class ForgeIssue:
     body: str = ""
     url: str = ""
     notes: tuple[ThreadNote, ...] = ()
-
-
-@dataclass(frozen=True)
-class CiState:
-    """The combined CI state of a commit: ``pending``, ``success``, ``failure`` or ``none``."""
-
-    state: str
-    url: str = ""
-    summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -155,8 +146,6 @@ class GitHostProtocol(Protocol):
     async def open_change_request(
         self, repository: str, *, head: str, base: str, title: str, body: str, token: str
     ) -> ChangeRequest: ...
-
-    async def ci_state(self, repository: str, sha: str, token: str) -> CiState: ...
 
 
 class ForgeApiProtocol(GitHostProtocol, Protocol):

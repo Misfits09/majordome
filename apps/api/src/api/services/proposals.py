@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -576,8 +575,3 @@ async def _audit_decision(
         result_summary=f"{proposal.id}: {proposal.target_kind} {proposal.target_name}",
         metadata={"agent_id": proposal.agent_id, "proposal_id": proposal.id},
     )
-
-
-def without_content(proposal: ChangeProposal) -> ChangeProposal:
-    """A listing row: the texts are fetched one proposal at a time."""
-    return replace(proposal, base_content="", proposed_content="")

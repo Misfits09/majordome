@@ -1,4 +1,4 @@
-"""Unit tests verifying Phase 3 and Phase 4 fixes and enhancements."""
+"""A session's goals, waits and compactions over HTTP, and their Slack rendering."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def _build_test_app() -> tuple[
 
 
 @pytest.mark.asyncio
-async def test_p1_goals_api_get_and_cancel() -> None:
+async def test_goals_api_get_and_cancel() -> None:
     """Verify GET /v1/sessions/{id}/goals returns caps and POST .../cancel halts goal."""
     app, goal_store, _, _ = _build_test_app()
     goal = SessionGoal(
@@ -97,7 +97,7 @@ async def test_p1_goals_api_get_and_cancel() -> None:
 
 
 @pytest.mark.asyncio
-async def test_p1_waits_api_list_and_cancel() -> None:
+async def test_waits_api_list_and_cancel() -> None:
     """Verify GET /v1/sessions/{id}/waits and POST .../waits/{wait_id}/cancel."""
     app, _, wait_store, _ = _build_test_app()
     wait = SessionWait(
@@ -135,7 +135,7 @@ async def test_p1_waits_api_list_and_cancel() -> None:
 
 
 @pytest.mark.asyncio
-async def test_p1_manual_compact_and_list() -> None:
+async def test_manual_compact_and_list() -> None:
     """Verify manual /compact triggers orchestrator compaction and records checkpoint."""
     app, _, _, compaction_store = _build_test_app()
 
@@ -181,7 +181,7 @@ async def test_p1_manual_compact_and_list() -> None:
 
 
 @pytest.mark.asyncio
-async def test_p2_slack_artifact_updated_renderer() -> None:
+async def test_slack_artifact_updated_renderer() -> None:
     """Verify SlackTurnStreamMixin._render_artifact_updated renders updated artifact notice."""
     from slack_assistant.turn_stream import SlackTurnStreamMixin, TurnOutcome, TurnView
 
