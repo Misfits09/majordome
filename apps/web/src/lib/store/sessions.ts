@@ -7,6 +7,7 @@ import type {
   SessionData,
 } from "../../types/mission";
 import { convertHistoryToFlightLogs, usableDefaultAgent } from "./helpers";
+import { hearUpdate, readSessions, withUpdate } from "./listing";
 import type { MissionStore, SessionsScope, SessionsSlice, SessionsView } from "./types";
 
 // Listing requests overlap (switching scope or the archived view while a CLEAR re-lists): only
@@ -289,20 +290,10 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       // only chooses between its own sessions and (administrators) the whole organization.
       const params = listingParams(scope, view);
       if (includeArchived) params.set("archived", "true");
-      const res = await fetch(`/v1/sessions?${params.toString()}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (ticket !== latestListing) return;
-        if (Array.isArray(data)) {
-          set({
-            sessions: data,
-            sessionsNextCursor: res.headers.get("X-Next-Cursor"),
-          });
-          if (scope === "mine" && view === "personal") writeCachedSessions(data);
-        }
-      }
+      const page = await readSessions(params);
+      if (ticket !== latestListing || !page) return;
+      set({ sessions: page.sessions, sessionsNextCursor: page.nextCursor });
+      if (scope === "mine" && view === "personal") writeCachedSessions(page.sessions);
     } catch {
       // Offline fallback
     } finally {
@@ -315,17 +306,15 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     try {
       const params = listingParams(sessionsScope, sessionsView);
       if (sessionsIncludeArchived) params.set("archived", "true");
-      const res = await fetch(`/v1/sessions?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) return;
-      const fresh: unknown = await res.json();
+      const page = await readSessions(params);
       // An explicit listing started meanwhile (another scope, a reload) wins.
-      if (ticket !== latestListing || !Array.isArray(fresh)) return;
+      if (ticket !== latestListing || !page) return;
       set((state) => {
-        const listed = new Set((fresh as SessionData[]).map((s) => s.session_id));
+        const listed = new Set(page.sessions.map((s) => s.session_id));
         // The first page in the server's order, then the pages already loaded further down: a
         // refresh must not forget "load more".
         const loadedLater = state.sessions.filter((s) => !listed.has(s.session_id));
-        const sessions = [...(fresh as SessionData[]), ...loadedLater];
+        const sessions = [...page.sessions, ...loadedLater];
         // The cache seeds the next page load, which opens on the person's own sessions.
         if (state.sessionsScope === "mine" && state.sessionsView === "personal") writeCachedSessions(sessions);
         return { sessions };
@@ -343,22 +332,15 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       const params = listingParams(sessionsScope, sessionsView);
       params.set("cursor", sessionsNextCursor);
       if (sessionsIncludeArchived) params.set("archived", "true");
-      const res = await fetch(`/v1/sessions?${params.toString()}`, {
-        signal: AbortSignal.timeout(8000),
+      const page = await readSessions(params);
+      if (ticket !== latestListing || !page) return;
+      set((state) => {
+        const known = new Set(state.sessions.map((s) => s.session_id));
+        return {
+          sessions: [...state.sessions, ...page.sessions.filter((s) => !known.has(s.session_id))],
+          sessionsNextCursor: page.nextCursor,
+        };
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (ticket !== latestListing) return;
-        if (Array.isArray(data)) {
-          set((state) => {
-            const known = new Set(state.sessions.map((s) => s.session_id));
-            return {
-              sessions: [...state.sessions, ...data.filter((s) => !known.has(s.session_id))],
-              sessionsNextCursor: res.headers.get("X-Next-Cursor"),
-            };
-          });
-        }
-      }
     } catch {
       // Keep the pages already loaded; the button stays available for a retry.
     } finally {
@@ -629,29 +611,11 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     });
   },
   applySessionUpdate: (sessionId, update) => {
-    set((state) => {
-      const patch = <T extends SessionData>(session: T): T => ({
-        ...session,
-        ...(update.title !== undefined ? { title: update.title } : {}),
-        ...(update.is_pinned !== undefined ? { is_pinned: update.is_pinned } : {}),
-        ...(update.is_archived !== undefined ? { is_archived: update.is_archived } : {}),
-        ...(update.sandbox_status !== undefined ? { sandbox_status: update.sandbox_status } : {}),
-        ...(update.is_processing !== undefined ? { is_processing: update.is_processing } : {}),
-        ...(update.awaiting_input !== undefined || update.last_turn_status !== undefined
-          ? {
-              metadata: {
-                ...(session.metadata ?? {}),
-                ...(update.awaiting_input !== undefined ? { awaiting_input: update.awaiting_input || undefined } : {}),
-                ...(update.last_turn_status !== undefined ? { last_turn_status: update.last_turn_status } : {}),
-              },
-            }
-          : {}),
-      });
-      return {
-        sessions: state.sessions.map((s) => (s.session_id === sessionId ? patch(s) : s)),
-        session: state.session?.session_id === sessionId ? patch(state.session) : state.session,
-      };
-    });
+    hearUpdate(sessionId, update);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.session_id === sessionId ? withUpdate(s, update) : s)),
+      session: state.session?.session_id === sessionId ? withUpdate(state.session, update) : state.session,
+    }));
   },
   setSessionFlags: async (sessionId, flags) => {
     const applyLocally = () => get().applySessionUpdate(sessionId, flags);
