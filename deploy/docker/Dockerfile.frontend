@@ -50,4 +50,7 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:3000/login || exit 1
 
+# Longer than the idle time of the proxies in front (Caddy, ingress controllers, load balancers):
+# a server that closes first resets requests sent on a connection the proxy still holds open.
+ENV KEEP_ALIVE_TIMEOUT=125000
 CMD ["node", "apps/web/server.js"]

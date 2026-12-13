@@ -1,3 +1,4 @@
+import { recordedWaitIndex } from "../waits";
 import type { StateCreator } from "zustand";
 import { formatEventTime, matchesPendingEcho } from "./helpers";
 import type { MissionStore, StreamSlice, TurnProgress } from "./types";
@@ -22,8 +23,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   isReasoningActive: false,
   activeDecision: null,
   activeApproval: null,
-  activeWait: null,
-  setActiveWait: (activeWait) => set({ activeWait }),
   checklist: [],
   fileDiffs: [],
   goal: null,
@@ -126,6 +125,15 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       logs[index] = { ...item, subagent: { ...item.subagent!, steps: steps.slice(-MAX_SUBAGENT_STEPS) } };
       return { flightLog: logs };
     }),
+  startWait: (wait, entry) => {
+    const { flightLog, appendFlightLog } = get();
+    const index = recordedWaitIndex(flightLog, wait.waitType, wait.target);
+    if (index < 0) {
+      appendFlightLog({ ...entry, role: "SYSTEM", wait });
+      return;
+    }
+    set({ flightLog: flightLog.map((item, at) => (at === index ? { ...item, wait } : item)) });
+  },
   updateWait: (waitId, data) => {
     const index = get().flightLog.findLastIndex((item) => item.wait?.waitId === waitId);
     if (index < 0) return false;

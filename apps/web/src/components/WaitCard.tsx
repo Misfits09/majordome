@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Clock, ExternalLink, GitPullRequest, Hourglass, TimerOff, X } from "lucide-react";
 import { useMissionStore } from "../lib/store";
 import {
@@ -9,6 +9,8 @@ import {
   pullRequestLabel,
   pullRequestUrlFor,
 } from "../lib/pull-requests";
+import { useAccess } from "../lib/access";
+import { waitOf } from "../lib/waits";
 import type { FlightLogEntry, WaitEntry } from "../types/mission";
 
 const SUBJECT: Record<string, string> = {
@@ -16,33 +18,23 @@ const SUBJECT: Record<string, string> = {
   review: "a review",
   process_exit: "a process to exit",
   time: "a timer",
+  subagent: "a subagent",
 };
 
-type Tone = "waiting" | "done" | "failed" | "timeout" | "past";
-
-// What the agent's own transcript says when a session is reloaded: the live events are gone,
-// so the wait is known to have happened but not how it ended.
-const RECORDED_WAIT = /^Waiting for (\w+) on (\S+?)\. Durable wait registered/;
-
-/** The wait an entry stands for: its own record, or one read from a reloaded transcript line. */
-export function waitOf(entry: FlightLogEntry): WaitEntry | null {
-  if (entry.wait) return entry.wait;
-  const match = entry.role === "SYSTEM" ? RECORDED_WAIT.exec(entry.content) : null;
-  return match
-    ? { waitId: entry.id, waitType: match[1], target: match[2], timeoutSeconds: null, status: "recorded" }
-    : null;
-}
+type Tone = "waiting" | "done" | "failed" | "timeout" | "past" | "cancelled";
 
 function toneOf(wait: WaitEntry): Tone {
   if (wait.status === "recorded") return "past";
   if (wait.status === "waiting") return "waiting";
   if (wait.status === "timeout") return "timeout";
-  return /fail|error|cancel/i.test(wait.status) ? "failed" : "done";
+  if (wait.status === "cancelled") return "cancelled";
+  return /fail|error/i.test(wait.status) ? "failed" : "done";
 }
 
 const TONE_STYLE: Record<Tone, string> = {
   waiting: "border-border bg-surface-card/50 text-foreground",
   past: "border-border bg-surface-card/50 text-foreground",
+  cancelled: "border-border bg-surface-card/50 text-foreground",
   done: "border-emerald-500/30 bg-emerald-500/5 text-foreground",
   failed: "border-rose-500/40 bg-rose-500/5 text-foreground",
   timeout: "border-amber-500/40 bg-amber-500/5 text-foreground",
@@ -50,6 +42,7 @@ const TONE_STYLE: Record<Tone, string> = {
 
 function StatusMark({ tone }: { tone: Tone }) {
   if (tone === "past") return null;
+  if (tone === "cancelled") return <X className="h-3.5 w-3.5 text-neutral-500" aria-hidden="true" />;
   if (tone === "done") return <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />;
   if (tone === "failed") return <X className="h-3.5 w-3.5 text-rose-500" aria-hidden="true" />;
   if (tone === "timeout") return <TimerOff className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />;
@@ -61,12 +54,69 @@ function describeTimeout(seconds: number | null): string | null {
   return seconds >= 120 ? `up to ${Math.round(seconds / 60)} min` : `up to ${seconds} s`;
 }
 
+interface OpenWait {
+  id: string;
+  kind: string;
+  target: string;
+}
+
+/** The wait a reloaded transcript line recorded, when the session is still paused on it. */
+function useStillOpen(entry: FlightLogEntry, recorded: WaitEntry | null): WaitEntry | null {
+  const sessionId = useMissionStore((state) => state.session?.session_id);
+  const isLast = useMissionStore((state) => state.flightLog[state.flightLog.length - 1]?.id === entry.id);
+  const [open, setOpen] = useState<OpenWait | null>(null);
+  const waitType = recorded?.status === "recorded" && isLast ? recorded.waitType : null;
+  const target = recorded?.target;
+  useEffect(() => {
+    if (!waitType || !sessionId) return;
+    let cancelled = false;
+    fetch(`/v1/sessions/${sessionId}/waits`)
+      .then((res) => (res.ok ? (res.json() as Promise<OpenWait[]>) : []))
+      .then((waits) => {
+        if (!cancelled) setOpen(waits.find((wait) => wait.kind === waitType && wait.target === target) ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, waitType, target]);
+  return recorded && waitType && open ? { ...recorded, waitId: open.id, status: "waiting" } : recorded;
+}
+
+const StopWaiting: React.FC<{ waitId: string; onStopped: () => void }> = ({ waitId, onStopped }) => {
+  const sessionId = useMissionStore((state) => state.session?.session_id);
+  const canWrite = useAccess().canWrite;
+  const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
+  if (!sessionId || !canWrite) return null;
+  const stop = async () => {
+    setState("busy");
+    const res = await fetch(`/v1/sessions/${sessionId}/waits/${encodeURIComponent(waitId)}/cancel`, { method: "POST" }).catch(() => null);
+    setState(res?.ok ? "idle" : "failed");
+    if (res?.ok) onStopped();
+  };
+  return (
+    <button
+      type="button"
+      data-testid="wait-stop"
+      disabled={state === "busy"}
+      title="The agent will not resume on its own"
+      onClick={() => void stop()}
+      className="rounded-lg border border-border px-2 py-0.5 text-foreground hover:bg-elevated disabled:opacity-50"
+    >
+      {state === "failed" ? "Could not stop: retry" : "Stop waiting"}
+    </button>
+  );
+};
+
 /**
  * A wait the agent registered, as one inline row: what it waits for, the pull request it is
  * about (a link), and, while it waits, the latest GitHub event seen for that pull request.
  */
 export const WaitCard: React.FC<{ entry: FlightLogEntry }> = ({ entry }) => {
-  const wait = waitOf(entry);
+  const recorded = waitOf(entry);
+  const open = useStillOpen(entry, recorded);
+  const [stopped, setStopped] = useState(false);
+  const wait = open && stopped && open.status === "waiting" ? { ...open, status: "cancelled" } : open;
   const pr = wait ? parseWaitTarget(wait.target) : null;
   // Primitives, so a token streaming elsewhere in the log does not re-render the card.
   const url = useMissionStore((state) =>
@@ -105,7 +155,9 @@ export const WaitCard: React.FC<{ entry: FlightLogEntry }> = ({ entry }) => {
               ? `Waited for ${subject}`
               : tone === "timeout"
                 ? "Gave up waiting"
-                : "Wait over"}
+                : tone === "cancelled"
+                  ? "Stopped waiting"
+                  : "Wait over"}
         </span>
         {pr && <span className="font-mono text-neutral-600 dark:text-neutral-300">{pullRequestLabel(pr)}</span>}
         {detail && (
@@ -113,13 +165,14 @@ export const WaitCard: React.FC<{ entry: FlightLogEntry }> = ({ entry }) => {
             {detail}
           </span>
         )}
+        {tone === "waiting" && <StopWaiting waitId={wait.waitId} onStopped={() => setStopped(true)} />}
         {url && (
           <a
             href={url}
             target="_blank"
             rel="noopener noreferrer"
             data-testid="wait-open-pr"
-            className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border px-2 py-0.5 text-foreground hover:bg-elevated"
+            className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-0.5 text-foreground hover:bg-elevated"
           >
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
             Open PR

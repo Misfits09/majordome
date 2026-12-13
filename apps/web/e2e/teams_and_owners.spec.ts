@@ -252,6 +252,29 @@ async function createTeamAgent(page: Page, teamId: string): Promise<{ id: string
 }
 
 test.describe("who may use a team's agent", () => {
+  test("what is chosen while its access is still loading is what gets saved", async ({ page }) => {
+    const team = await createTeam(page, "Slow team");
+    const agent = await createTeamAgent(page, team.id);
+    // Every read of the access is slow, and the last one ends after the choice is made.
+    let reads = 0;
+    await page.route(`**/v1/agents/${agent.id}/access`, async (route) => {
+      if (route.request().method() === "GET") await new Promise((resolve) => setTimeout(resolve, 400 * ++reads));
+      await route.continue();
+    });
+    await page.goto(`/settings/agents?owner=team:${team.id}`);
+    await page.getByTestId(`agent-item-${agent.id}`).click();
+    await page.getByTestId("agent-section-access").click();
+
+    const access = page.getByTestId("agent-access");
+    await access.getByTestId("agent-access-guests").check();
+    await page.waitForTimeout(1000);
+    await expect(access.getByTestId("agent-access-guests")).toBeChecked();
+    const saved = page.waitForResponse((res) => res.url().endsWith(`/v1/agents/${agent.id}/access`) && res.request().method() === "PUT");
+    await access.getByTestId("agent-access-save").click();
+    const body = (await (await saved).json()) as { grants: { principal_kind: string }[] };
+    expect(body.grants.map((g) => g.principal_kind)).toEqual(["guests"]);
+  });
+
   test("its Access tab keeps it the team's by default and opens it to guests", async ({ page }) => {
     const team = await createTeam(page, "Access team");
     const agent = await createTeamAgent(page, team.id);

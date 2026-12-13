@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { AlertCircle, Lock } from "lucide-react";
 import { DefaultAgentPicker } from "./DefaultAgentPicker";
 import { InheritanceBadge } from "./InheritanceBadge";
 import { useSettingsFormHandle } from "./SettingsSave";
 import { fetchDefaultAgent, type DefaultAgent } from "../../lib/default-agent";
+import { useFormLoad } from "../../lib/useFormLoad";
 import { useTeams } from "../../lib/teams";
 
 const FIELD_ID = "settings-field-user_preferences-default_agent";
@@ -29,16 +30,10 @@ export const DefaultAgentPanel: React.FC = () => {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const found = await fetchDefaultAgent();
-    if (!found) return;
+  const { reload: load, guard } = useFormLoad(fetchDefaultAgent, (found) => {
     setView(found);
     setValue(found.own_agent_id ?? "");
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  });
 
   const stored = view?.own_agent_id ?? "";
   const changes = view && value !== stored ? 1 : 0;
@@ -74,7 +69,7 @@ export const DefaultAgentPanel: React.FC = () => {
     : "Follow the platform's default";
 
   return (
-    <section className="space-y-4" data-testid="default-agent-panel">
+    <section {...guard} className="space-y-4" data-testid="default-agent-panel">
       <div className="border-b border-surface-border pb-2">
         <h2 className="font-display text-base font-semibold text-foreground">Default agent</h2>
         <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">

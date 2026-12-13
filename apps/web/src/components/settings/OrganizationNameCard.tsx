@@ -1,9 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Building2 } from "lucide-react";
 import { Field, Input } from "../ui/Field";
 import { refreshAccess, useAccess } from "../../lib/access";
+import { useFormLoad } from "../../lib/useFormLoad";
+
+async function fetchOrganization(): Promise<{ name: string } | null> {
+  const res = await fetch("/v1/organization");
+  const body = res.ok ? ((await res.json()) as { name?: string }) : null;
+  return body?.name ? { name: body.name } : null;
+}
 
 /** The organization's name, which an administrator can change (its id never changes). */
 export const OrganizationNameCard: React.FC = () => {
@@ -13,20 +20,10 @@ export const OrganizationNameCard: React.FC = () => {
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/v1/organization")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { name?: string } | null) => {
-        if (cancelled || !body?.name) return;
-        setSaved(body.name);
-        setName(body.name);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { loaded, guard } = useFormLoad(fetchOrganization, (body) => {
+    setSaved(body.name);
+    setName(body.name);
+  });
 
   const trimmed = name.trim();
   const save = async (e: React.FormEvent) => {
@@ -56,7 +53,7 @@ export const OrganizationNameCard: React.FC = () => {
   };
 
   return (
-    <form onSubmit={save} data-testid="organization-name" className="rounded-xl border border-surface-border bg-surface-card p-5">
+    <form onSubmit={save} {...guard} data-testid="organization-name" className="rounded-xl border border-surface-border bg-surface-card p-5">
       <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
         <Building2 className="h-4 w-4 text-brand" aria-hidden="true" /> Organization
       </h2>
@@ -68,7 +65,7 @@ export const OrganizationNameCard: React.FC = () => {
               data-testid="organization-name-input"
               value={name}
               maxLength={255}
-              disabled={!access.isAdmin || saving}
+              disabled={!access.isAdmin || saving || !loaded}
               onChange={(e) => setName(e.target.value)}
               className="max-w-sm"
             />
