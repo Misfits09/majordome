@@ -20,6 +20,7 @@ import { useCockpitSend } from "../lib/cockpit-events";
 import { CommandPalette } from "./CommandPalette";
 import { newMessageId } from "../lib/message-id";
 import { useMissionStore } from "../lib/store";
+import { forgetSession } from "../lib/store/sessions";
 import type { ApprovalRememberScope } from "../types/mission";
 import { useAuth } from "./AuthProvider";
 import { GripVertical, X } from "lucide-react";
@@ -83,6 +84,16 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
 
   // Sync session from URL parameter if provided
   const onScreen = useRef(true);
+  // Deleted, or of an installation since replaced: it would be "opening" for ever.
+  const leaveMissing = useCallback(
+    (missing: string) => {
+      forgetSession(missing);
+      initDraftSession();
+      useMissionStore.setState({ attachmentError: "That conversation no longer exists. Start a new one here." });
+      router.replace("/chat/draft");
+    },
+    [initDraftSession, router],
+  );
   useEffect(() => {
     onScreen.current = true;
     return () => {
@@ -103,6 +114,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
     fetch(`/v1/sessions/${sessionId}?tail=50`)
       .then((res) => {
         if (res.status === 403) setAccessDenied(sessionId);
+        if (res.status === 404 && onScreen.current) leaveMissing(sessionId);
         return res.ok ? res.json() : null;
       })
       .then((data) => {
@@ -116,7 +128,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
         }
       })
       .catch(() => {});
-  }, [sessionId, session, hydratedSessionId, setSession, initDraftSession]);
+  }, [sessionId, session, hydratedSessionId, setSession, initDraftSession, leaveMissing]);
 
   const { user } = useAuth();
   const token = user?.accessToken || "";

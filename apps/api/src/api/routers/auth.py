@@ -292,7 +292,9 @@ async def get_current_user_profile(request: Request) -> UserProfileResponse | JS
             if not ctx:
                 # A sign-in of nobody here (a reinstalled trial): without its cookie, the next
                 # page is the sign-in page instead of an application that answers nothing.
-                refused = JSONResponse({"detail": "Unauthorized: Sign in again"}, status_code=401)
+                refused = JSONResponse(
+                    {"detail": "Unauthorized: Sign in again", "code": "signed_out"}, status_code=401
+                )
                 clear_session_cookie(refused)
                 return refused
 

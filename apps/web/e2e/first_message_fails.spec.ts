@@ -31,3 +31,22 @@ for (const { name, status, body, says } of [
     await expect(page.getByText("Your message was not sent")).toHaveCount(0);
   });
 }
+
+test("a conversation that does not exist says so and leaves room for a new one", async ({ page }) => {
+  // What a browser remembers after the trial was removed and installed again, or an old link.
+  await page.goto("/chat/draft");
+  await page.evaluate(() => localStorage.setItem("majordome_last_session_id", "session_gone"));
+  await page.goto("/");
+  await expect(page).toHaveURL("/chat/draft");
+  await expect(page.getByRole("alert").filter({ hasText: "no longer exists" })).toBeVisible();
+  await expect(page.getByTestId("instruction-input")).toBeEnabled();
+  expect(await page.evaluate(() => localStorage.getItem("majordome_last_session_id"))).not.toBe("session_gone");
+});
+
+test("a sign-in this installation does not know goes to the sign-in page", async ({ page }) => {
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({ status: 401, json: { detail: "Unauthorized: Sign in again", code: "signed_out" } }),
+  );
+  await page.goto("/chat/draft");
+  await expect(page).toHaveURL(/\/login/);
+});

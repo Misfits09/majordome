@@ -82,6 +82,7 @@ const NO_CONTEXT_USAGE = {
 };
 
 const SESSIONS_CACHE_KEY = "majordome_sessions_cache_v1";
+export const LAST_SESSION_KEY = "majordome_last_session_id";
 
 function readCachedSessions(): SessionData[] {
   if (typeof window === "undefined") return [];
@@ -104,6 +105,14 @@ function writeCachedSessions(sessions: SessionData[]): void {
     }));
     localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(lightweight));
   } catch {}
+}
+
+/** Drops what this browser remembers of a conversation the server does not have. */
+export function forgetSession(sessionId: string): void {
+  try {
+    if (localStorage.getItem(LAST_SESSION_KEY) === sessionId) localStorage.removeItem(LAST_SESSION_KEY);
+  } catch {}
+  writeCachedSessions(readCachedSessions().filter((session) => session.session_id !== sessionId));
 }
 
 export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSlice> = (set, get) => ({
@@ -132,7 +141,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       session.session_id !== "new"
     ) {
       try {
-        localStorage.setItem("majordome_last_session_id", session.session_id);
+        localStorage.setItem(LAST_SESSION_KEY, session.session_id);
       } catch {}
     }
     const agents = get().availableAgents;
@@ -468,7 +477,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         }));
         if (typeof window !== "undefined" && newSession.session_id) {
           try {
-            localStorage.setItem("majordome_last_session_id", newSession.session_id);
+            localStorage.setItem(LAST_SESSION_KEY, newSession.session_id);
           } catch {}
         }
         return newSession;
