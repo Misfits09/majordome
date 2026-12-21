@@ -43,7 +43,7 @@ export const AgentStep: React.FC<{
         hint="Changes code and opens a pull request when it needs one."
         selected={draft.mode === "work"}
         testId="mission-mode-work"
-        onClick={() => patch({ mode: "work" })}
+        onClick={() => patch({ mode: "work", full_review: false })}
       />
       <Tile
         icon={Eye}
@@ -63,6 +63,18 @@ export const AgentStep: React.FC<{
       />
       Follow up its pull request (failed checks, review comments)
     </label>
+    {draft.mode === "review" && (
+      <label className="flex items-center gap-2 text-sm text-foreground">
+        <input
+          type="checkbox"
+          data-testid="mission-full-review"
+          checked={draft.full_review}
+          onChange={(e) => patch({ full_review: e.target.checked })}
+          className={CHECKBOX_CLASS}
+        />
+        Review the whole pull request at every push (not only the new commits)
+      </label>
+    )}
     {advanced && (
       <div className="grid gap-4 sm:grid-cols-3" data-testid="mission-agent-advanced">
         <Field label="Supervision">

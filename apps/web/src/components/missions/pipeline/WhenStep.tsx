@@ -196,7 +196,7 @@ const EventFilters: React.FC<{ trigger: MissionTrigger; onChange: (t: MissionTri
   const setFilter = (key: keyof MissionTrigger["filter"], value: string) =>
     onChange({ ...trigger, filter: { ...trigger.filter, [key]: list(value) } });
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <Field label="Repositories" hint="owner/name, globs allowed; empty: any">
         {(control) => (
           <Input {...control} placeholder="acme/*" value={trigger.filter.repositories.join(", ")} onChange={(e) => setFilter("repositories", e.target.value)} />
@@ -208,6 +208,19 @@ const EventFilters: React.FC<{ trigger: MissionTrigger; onChange: (t: MissionTri
       <Field label="Branches" hint="Globs; empty: any">
         {(control) => <Input {...control} value={trigger.filter.branches.join(", ")} onChange={(e) => setFilter("branches", e.target.value)} />}
       </Field>
+      {trigger.source.startsWith("github_") && (
+        <Field label="Repository topics" hint="Any of these GitHub topics; empty: any">
+          {(control) => (
+            <Input
+              {...control}
+              data-testid="mission-trigger-topics"
+              placeholder="sandbox-internal"
+              value={trigger.filter.topics.join(", ")}
+              onChange={(e) => setFilter("topics", e.target.value.toLowerCase())}
+            />
+          )}
+        </Field>
+      )}
     </div>
   );
 };
@@ -269,7 +282,7 @@ const TriggerEditor: React.FC<{
   onRemove: () => void;
 }> = ({ index, trigger, advanced, onChange, onRemove }) => {
   const sources = TRIGGER_SOURCES.filter((s) => advanced || SIMPLE_SOURCES.has(s.value) || s.value === trigger.source);
-  const filtered = trigger.filter.repositories.length + trigger.filter.labels.length + trigger.filter.branches.length > 0;
+  const filtered = Object.values(trigger.filter).some((values) => values.length > 0);
   return (
     <li className="space-y-3 rounded-lg border border-surface-border p-3" data-testid={`mission-trigger-${index}`}>
       <div className="flex items-center justify-between gap-2">
@@ -289,7 +302,7 @@ const TriggerEditor: React.FC<{
             onClick={() =>
               onChange({
                 ...blankTrigger(source.value),
-                filter: trigger.filter,
+                filter: { ...trigger.filter, topics: source.value.startsWith("github_") ? trigger.filter.topics : [] },
                 delay_minutes: canDelay(source.value) ? (trigger.delay_minutes ?? 0) : 0,
               })
             }
@@ -308,7 +321,9 @@ const TriggerEditor: React.FC<{
           <EventFilters trigger={trigger} onChange={onChange} />
         ) : (
           <p className="text-xs text-neutral-600 dark:text-neutral-400">
-            {filtered ? "Only the repositories, labels or branches set in Advanced." : "Any repository the mission can reach; narrow it in Advanced."}
+            {filtered
+              ? "Only the repositories, labels, branches or topics set in Advanced."
+              : "Any repository the mission can reach; narrow it in Advanced."}
           </p>
         ))}
     </li>

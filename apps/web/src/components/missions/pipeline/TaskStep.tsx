@@ -4,7 +4,7 @@ import React from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "../../ui/Button";
 import { Field, Input, Textarea } from "../../ui/Field";
-import { MAX_REPOSITORIES, needsGithubWrite, type MissionBody } from "../../../lib/missions";
+import { MAX_PRE_CHECKS, MAX_REPOSITORIES, needsGithubWrite, type MissionBody, type PreCheck } from "../../../lib/missions";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
 
 const Repositories: React.FC<{ repos: string[]; onChange: (repos: string[]) => void }> = ({ repos, onChange }) => {
@@ -39,6 +39,50 @@ const Repositories: React.FC<{ repos: string[]; onChange: (repos: string[]) => v
   );
 };
 
+const PreChecks: React.FC<{ checks: PreCheck[]; onChange: (checks: PreCheck[]) => void }> = ({ checks, onChange }) => {
+  const set = (index: number, changes: Partial<PreCheck>) => onChange(checks.map((c, i) => (i === index ? { ...c, ...changes } : c)));
+  return (
+    <fieldset className="space-y-2" data-testid="mission-pre-checks">
+      <legend className="text-xs font-medium text-neutral-600 dark:text-neutral-300">Pre-checks (optional)</legend>
+      <p className="text-xs text-neutral-500 dark:text-neutral-400">
+        Commands the platform runs on the pull request&apos;s head before the agent starts, with BASE_SHA and HEAD_SHA set. The agent reads their
+        results; one that fails fails the mission&apos;s check, whatever the agent concludes.
+      </p>
+      <ul className="space-y-2">
+        {checks.map((check, index) => (
+          <li key={index} className="flex flex-wrap items-start gap-2">
+            <Input
+              aria-label={`Pre-check ${index + 1} name`}
+              data-testid={`mission-pre-check-name-${index}`}
+              className="max-w-[12rem]"
+              placeholder="guidelines"
+              maxLength={60}
+              value={check.name}
+              onChange={(e) => set(index, { name: e.target.value })}
+            />
+            <Textarea
+              aria-label={`Pre-check ${index + 1} command`}
+              data-testid={`mission-pre-check-command-${index}`}
+              className="min-w-[16rem] flex-1 font-mono text-xs"
+              rows={2}
+              maxLength={2000}
+              placeholder='git diff --name-only "$BASE_SHA" "$HEAD_SHA" | ./check-paths.sh'
+              value={check.command}
+              onChange={(e) => set(index, { command: e.target.value })}
+            />
+            <Button size="sm" variant="ghost" aria-label={`Remove pre-check ${index + 1}`} onClick={() => onChange(checks.filter((_, i) => i !== index))}>
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <Button size="sm" data-testid="mission-pre-check-add" disabled={checks.length >= MAX_PRE_CHECKS} onClick={() => onChange([...checks, { name: "", command: "" }])}>
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add a pre-check
+      </Button>
+    </fieldset>
+  );
+};
+
 /** What the agent is asked to do, where, and whether it may change GitHub. */
 export const TaskStep: React.FC<{
   draft: MissionBody;
@@ -64,6 +108,9 @@ export const TaskStep: React.FC<{
         )}
       </Field>
       <Repositories repos={draft.git_repos} onChange={(git_repos) => patch({ git_repos })} />
+      {(draft.pre_checks.length > 0 || draft.triggers.some((t) => t.source === "github_pr")) && (
+        <PreChecks checks={draft.pre_checks} onChange={(pre_checks) => patch({ pre_checks })} />
+      )}
       {advanced && (
         <Field label="Branch (optional)" hint="Checked out in the first repository" className="max-w-md">
           {(control) => <Input {...control} value={draft.git_branch} onChange={(e) => patch({ git_branch: e.target.value })} />}

@@ -242,6 +242,50 @@ test.describe("Missions", () => {
     await expect(card.getByTestId("mission-access")).toHaveText("In acme/api, acme/web · may change GitHub");
   });
 
+  test("a required review check runs on tagged repositories, reviews the whole pull request and runs pre-checks", async ({ page }) => {
+    await page.goto("/missions");
+    await page.getByTestId("mission-new").click();
+    const name = `Sandbox gate ${Date.now().toString(36)}`;
+    await page.getByTestId("mission-name").fill(name);
+    await page.getByTestId("mission-start-github_pr").click();
+    await page.getByTestId("mission-advanced").click();
+    await page.getByTestId("mission-trigger-topics").fill("sandbox-internal, Sandbox-External");
+
+    await page.getByTestId("mission-step-agent").click();
+    await page.getByTestId("mission-mode-review").click();
+    await page.getByTestId("mission-full-review").check();
+    await expect(page.getByTestId("mission-step-agent-summary")).toContainText("reviews the whole pull request");
+
+    await page.getByTestId("mission-step-task").click();
+    await page.getByTestId("mission-repo-0").fill("acme/sandbox-guidelines");
+    await page.getByTestId("mission-pre-check-add").click();
+    await page.getByTestId("mission-pre-check-name-0").fill("paths");
+    await page.getByTestId("mission-pre-check-command-0").fill('git diff --name-only "$BASE_SHA" "$HEAD_SHA"');
+
+    await page.getByTestId("mission-step-deliver").click();
+    await page.getByTestId("mission-delivery-toggle-github_check").click();
+    await expect(page.getByTestId("mission-delivery-optional-github_check")).toHaveCount(0);
+    await page.getByTestId("mission-check-name").fill("sandbox-review");
+
+    const created = page.waitForResponse((res) => res.url().endsWith("/v1/missions") && res.request().method() === "POST");
+    await page.getByTestId("mission-save").click();
+    const response = await created;
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as {
+      triggers: { filter: { topics: string[] } }[];
+      full_review: boolean;
+      git_repos: string[];
+      pre_checks: { name: string; command: string }[];
+      deliveries: { kind: string; check_name?: string }[];
+    };
+    expect(body.triggers[0].filter.topics).toEqual(["sandbox-internal", "sandbox-external"]);
+    expect(body.full_review).toBe(true);
+    expect(body.git_repos).toEqual(["acme/sandbox-guidelines"]);
+    expect(body.pre_checks).toEqual([{ name: "paths", command: 'git diff --name-only "$BASE_SHA" "$HEAD_SHA"' }]);
+    expect(body.deliveries).toContainEqual(expect.objectContaining({ kind: "github_check", check_name: "sandbox-review" }));
+    await expect(page.getByTestId("mission-item").filter({ hasText: name })).toContainText("A required check on the pull request");
+  });
+
   test("a mission with a custom schedule opens in Advanced, hiding nothing", async ({ page, request }) => {
     const name = `Odd hours ${Date.now().toString(36)}`;
     const res = await request.post(`${API_URL}/v1/missions`, {
