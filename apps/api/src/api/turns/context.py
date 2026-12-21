@@ -8,6 +8,7 @@ only once the turn has been planned and holds everything the phases and event ha
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +29,13 @@ from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import CallRefusal
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
+
+# A platform step a turn runs in its sandbox before the model's first request (a mission's
+# pre-checks): it gets the driver, the turn's way to bring the sandbox up and the session, and
+# what it returns is added to the instruction the model reads.
+WorkspaceStep = Callable[
+    [SandboxDriverProtocol, Callable[[str], Awaitable[None]], str], Awaitable[str]
+]
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,8 @@ class TurnRequest:
     concurrency_gate: GlobalConcurrencyGate | None = None
     session_locks: SessionWriteLocks | None = None
     reasoning_effort: str | None = None
+    # Run once, by this turn only: a follow-up turn does not repeat it.
+    workspace_step: WorkspaceStep | None = None
 
 
 @dataclass

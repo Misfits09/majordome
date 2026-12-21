@@ -323,6 +323,7 @@ def test_presets_fill_a_whole_mission(client: TestClient) -> None:
             "url": "",
             "output_schema": {},
             "optional": False,
+            "check_name": "",
         }
     ]
     saved = client.post("/v1/missions", json=review, headers=OWNER)

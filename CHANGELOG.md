@@ -12,13 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `orchestrator`:
 - `sandboxes`:
-- `api`:
-- `web`:
+- `api`: a mission can report a **required check** on GitHub (`github_check` delivery, with a configurable check name): opened *in progress* on the pull request's head commit when the run starts, completed with the agent's verdict, and completed as *failure* when the run fails, is cancelled or ends without a verdict, so a branch ruleset that requires the check never lets an unreviewed pull request through. The GitHub App needs **Checks: Read & write** to report it.
+- `api`: **pre-checks** (at most five per mission): commands of the mission's owner that the platform runs on the pull request's head, in the run's sandbox and before the agent's first step, with `BASE_SHA` and `HEAD_SHA`. The agent reads their bounded results; a failed one fails the mission's check whatever the agent concludes.
+- `api`: **`full_review`** makes every run of a review mission review the whole pull request, not only the commits since the last review.
+- `api`: a GitHub trigger's filter takes **repository topics** (`topics`): the event matches only when the repository carries one of them.
+- `web`: the mission editor offers the required check and its name, the whole-pull-request review, pre-checks and the topics filter.
 - `settings`:
 - `git`:
 - `helm`:
 
 ### Changed
+- `api`: a review mission's repositories (`git_repos`) are named to the reviewer after the pull request's own, so a review can read its rules from another repository.
 
 ### Fixed
 

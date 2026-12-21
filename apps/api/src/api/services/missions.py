@@ -35,8 +35,12 @@ from specifications.interfaces.automation import (
     DELIVERY_KINDS,
     ITEM_DELIVERIES,
     ITEM_SOURCES,
+    MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
     MAX_OUTPUT_SCHEMA_CHARS,
+    MAX_PRE_CHECK_COMMAND_CHARS,
+    MAX_PRE_CHECK_NAME_CHARS,
+    MAX_PRE_CHECKS,
     MAX_REPOSITORIES,
     MAX_TRIGGER_DELAY_MINUTES,
     MAX_TRIGGERS,
@@ -47,6 +51,7 @@ from specifications.interfaces.automation import (
     Delivery,
     Mission,
     MissionTrigger,
+    PreCheck,
     SlackBinding,
     TriggerEvent,
     TriggerFilter,
@@ -61,6 +66,10 @@ MAX_INSTRUCTIONS_CHARS = 20_000
 SERVICE_MEMBER_PREFIX = "mission_"
 # Sources whose events name an item (a pull request, an issue) a delivery can post on.
 _SLACK_CHANNEL = re.compile(r"^[CGD][A-Z0-9]{2,31}$")
+# GitHub's own rule for a topic: lowercase letters, digits and hyphens, at most 50.
+_TOPIC = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
+# What GitHub shows as a check's name: printable, no line breaks.
+_CHECK_NAME = re.compile(r"[\w .:/()\[\]-]+")
 
 
 class MissionError(ValueError):
@@ -119,12 +128,28 @@ def _check_triggers(mission: Mission) -> None:
             raise MissionError(
                 f"A trigger waits between 0 and {MAX_TRIGGER_DELAY_MINUTES} minutes (24 hours)."
             )
+        _check_topics(trigger)
     if mission.mode not in MISSION_MODES:
         raise MissionError(f"Unknown mode '{mission.mode}'.")
     if mission.mode == "review" and not any(t.source in REVIEW_SOURCES for t in mission.triggers):
         raise MissionError("A review mission needs a pull request (merge request) trigger.")
     if mission.model_tier not in MODEL_TIERS:
         raise MissionError(f"Unknown model tier '{mission.model_tier}'.")
+
+
+def _check_topics(trigger: MissionTrigger) -> None:
+    topics = trigger.filter.topics
+    if not topics:
+        return
+    if not trigger.source.startswith("github_"):
+        raise MissionError(
+            "Only GitHub tells a repository's topics: a topic filter needs a GitHub trigger."
+        )
+    wrong = next((t for t in topics if not _TOPIC.match(t)), None)
+    if wrong is not None:
+        raise MissionError(
+            f"'{wrong}' is not a GitHub topic (lowercase letters, digits and hyphens, at most 50)."
+        )
 
 
 def _check_output_schema(schema: dict[str, Any]) -> None:
@@ -165,6 +190,48 @@ def _check_delivery(mission: Mission, delivery: Delivery) -> None:
         raise MissionError("A review needs a pull request (merge request) trigger.")
     if delivery.kind == "pull_request" and mission.mode != "work":
         raise MissionError("A review mission changes no code, so it opens no pull request.")
+    if delivery.kind == "github_check":
+        _check_check(mission, delivery)
+
+
+def _check_check(mission: Mission, delivery: Delivery) -> None:
+    if not any(t.source == "github_pr" for t in mission.triggers):
+        raise MissionError(
+            "A check is reported on a pull request's commit: it needs a GitHub pull request trigger."
+        )
+    if delivery.optional:
+        raise MissionError(
+            "A check always reports (failure when the run has no verdict): it cannot be optional."
+        )
+    name = delivery.check_name
+    if name and (len(name) > MAX_CHECK_NAME_CHARS or not _CHECK_NAME.fullmatch(name)):
+        raise MissionError(
+            f"A check's name is at most {MAX_CHECK_NAME_CHARS} characters: letters, digits, "
+            "spaces and . : / ( ) [ ] _ -."
+        )
+
+
+def _check_pre_checks(mission: Mission) -> None:
+    if not mission.pre_checks:
+        return
+    if len(mission.pre_checks) > MAX_PRE_CHECKS:
+        raise MissionError(f"A mission runs at most {MAX_PRE_CHECKS} pre-checks.")
+    if not any(t.source == "github_pr" for t in mission.triggers):
+        raise MissionError(
+            "Pre-checks run on a pull request: they need a GitHub pull request trigger."
+        )
+    names = [check.name for check in mission.pre_checks]
+    if len(set(names)) != len(names):
+        raise MissionError("Each pre-check has a name of its own.")
+    for check in mission.pre_checks:
+        if not check.name or len(check.name) > MAX_PRE_CHECK_NAME_CHARS:
+            raise MissionError(
+                f"A pre-check has a name of 1 to {MAX_PRE_CHECK_NAME_CHARS} characters."
+            )
+        if not check.command.strip() or len(check.command) > MAX_PRE_CHECK_COMMAND_CHARS:
+            raise MissionError(
+                f"A pre-check runs a command of 1 to {MAX_PRE_CHECK_COMMAND_CHARS:,} characters."
+            )
 
 
 def _check_access(mission: Mission) -> None:
@@ -192,11 +259,23 @@ def validate(mission: Mission) -> Mission:
     for delivery in mission.deliveries:
         _check_delivery(mission, delivery)
     _check_access(mission)
+    pre_checks = tuple(
+        PreCheck(" ".join(check.name.split()), check.command.strip())
+        for check in mission.pre_checks
+    )
+    _check_pre_checks(replace(mission, pre_checks=pre_checks))
     deliveries = mission.deliveries
     if "session" not in kinds:
         deliveries = (Delivery("session"), *deliveries)
     repositories = tuple(dict.fromkeys(r for r in mission.git_repos if r))
-    return replace(mission, name=name[:120], deliveries=deliveries, git_repos=repositories)
+    return replace(
+        mission,
+        name=name[:120],
+        deliveries=deliveries,
+        git_repos=repositories,
+        pre_checks=pre_checks,
+        full_review=mission.full_review and mission.mode == "review",
+    )
 
 
 async def check_webhook_urls(mission: Mission) -> None:
@@ -245,6 +324,17 @@ def _delivery(raw: dict[str, Any]) -> Delivery:
         url=str(raw.get("url") or ""),
         output_schema=dict(raw.get("output_schema") or {}),
         optional=bool(raw.get("optional")),
+        check_name=str(raw.get("check_name") or ""),
+    )
+
+
+def _pre_checks(raw: Any) -> tuple[PreCheck, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        PreCheck(str(c.get("name") or ""), str(c.get("command") or ""))
+        for c in raw
+        if isinstance(c, dict)
     )
 
 
@@ -265,8 +355,8 @@ def deliveries_json(mission: Mission) -> list[dict[str, Any]]:
 _SCALARS = (
     "id", "org_id", "scope", "user_id", "team_id", "name", "instructions", "agent_id",
     "permission_mode", "model_tier", "sandbox_type", "mode", "auto_fix", "git_branch",
-    "github_write", "enabled", "run_as", "webhook_fingerprint", "next_run_at", "last_run_at",
-    "last_session_id", "last_status", "created_by", "created_at", "updated_at",
+    "full_review", "github_write", "enabled", "run_as", "webhook_fingerprint", "next_run_at",
+    "last_run_at", "last_session_id", "last_status", "created_by", "created_at", "updated_at",
 )  # fmt: skip
 
 
@@ -299,6 +389,7 @@ def from_row(row: MissionModel | dict[str, Any]) -> Mission:
         triggers=tuple(_trigger(t) for t in field("triggers") or [] if isinstance(t, dict)),
         deliveries=tuple(_delivery(d) for d in field("deliveries") or [] if isinstance(d, dict)),
         git_repos=tuple(str(r) for r in field("git_repos") or [] if r),
+        pre_checks=_pre_checks(field("pre_checks")),
         slack_bindings=_bindings(field("slack_bindings")),
     )
 
@@ -311,6 +402,7 @@ def _columns(mission: Mission) -> dict[str, Any]:
         "triggers": triggers_json(mission),
         "deliveries": deliveries_json(mission),
         "git_repos": list(mission.git_repos),
+        "pre_checks": [asdict(check) for check in mission.pre_checks],
     }
 
 

@@ -18,6 +18,13 @@ only checks that the run did. A delivery marked ``optional`` may be left out whe
 nothing to report; the run still succeeds. A run is always a session too, which is the audit
 trail of what it did.
 
+A ``github_check`` delivery is a GitHub check run on the pull request's head commit, which a
+ruleset can require: the platform opens it ``in_progress`` when the run starts and completes it
+with the agent's verdict. It fails closed: a run that fails, is cancelled or ends without a
+verdict completes it as ``failure``, and so does a failed **pre-check** (``PreCheck``), a command
+of the mission's own the platform runs in the run's sandbox on the pull request's head before the
+agent's first step, whatever the agent concludes.
+
 An **outbound webhook** is an organization's URL that receives signed reports of turn and pull
 request outcomes (``OUTBOUND_EVENTS``), whatever started them.
 """
@@ -87,6 +94,9 @@ class TriggerFilter:
     labels: tuple[str, ...] = ()
     # Branch glob patterns (the pull request's head branch, or the failed run's branch).
     branches: tuple[str, ...] = ()
+    # Any of these repository topics (GitHub only: an event from a source without topics never
+    # passes a topic filter).
+    topics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,7 +126,7 @@ def trigger_delay(triggers: tuple[MissionTrigger, ...], event: TriggerEvent) -> 
 
 
 DeliveryKind = Literal[
-    "session", "chat", "webhook", "github_review", "github_comment", "pull_request"
+    "session", "chat", "webhook", "github_review", "github_comment", "github_check", "pull_request"
 ]
 DELIVERY_KINDS: tuple[DeliveryKind, ...] = (
     "session",
@@ -124,10 +134,18 @@ DELIVERY_KINDS: tuple[DeliveryKind, ...] = (
     "webhook",
     "github_review",
     "github_comment",
+    "github_check",
     "pull_request",
 )
 # Deliveries that post on the item the event is about (a pull request, an issue).
-ITEM_DELIVERIES = frozenset({"github_review", "github_comment"})
+ITEM_DELIVERIES = frozenset({"github_review", "github_comment", "github_check"})
+# A check run's name is what a ruleset requires: keep it stable once a ruleset names it.
+DEFAULT_CHECK_NAME = "majordome-review"
+MAX_CHECK_NAME_CHARS = 100
+CHECK_CONCLUSIONS: tuple[str, ...] = ("success", "failure")
+MAX_CHECK_TITLE_CHARS = 200
+# GitHub takes 65,535 characters; a verdict a person reads stays well under it.
+MAX_CHECK_SUMMARY_CHARS = 20000
 MAX_DELIVERIES = len(DELIVERY_KINDS)
 MAX_OUTPUT_SCHEMA_CHARS = 4000
 MAX_REPOSITORIES = 10
@@ -147,8 +165,33 @@ class Delivery:
     output_schema: dict[str, Any] = field(default_factory=dict)
     # The run may end without it (nothing to report, no change to propose): it is then skipped,
     # not failed. A required one the run gave nothing for fails: no delivery ever falls back to
-    # the run's final answer.
+    # the run's final answer. A ``github_check`` is never optional.
     optional: bool = False
+    # ``github_check``: the check run's name; empty means ``DEFAULT_CHECK_NAME``.
+    check_name: str = ""
+
+
+def check_name_of(delivery: Delivery) -> str:
+    return delivery.check_name or DEFAULT_CHECK_NAME
+
+
+@dataclass(frozen=True)
+class PreCheck:
+    """A command the platform runs in the run's sandbox, in the pull request's repository checked
+    out at its head, before the agent's first step. Written by the mission's owner, never taken
+    from the pull request. It runs with ``BASE_SHA`` (where the pull request branched off) and
+    ``HEAD_SHA`` in its environment; a non-zero exit fails the mission's ``github_check``."""
+
+    name: str
+    command: str
+
+
+MAX_PRE_CHECKS = 5
+MAX_PRE_CHECK_NAME_CHARS = 60
+MAX_PRE_CHECK_COMMAND_CHARS = 2000
+PRE_CHECK_TIMEOUT_SECONDS = 600
+# What the agent and the check's summary see of one pre-check's output (head and tail).
+MAX_PRE_CHECK_OUTPUT_CHARS = 2000
 
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 20000}
@@ -214,6 +257,26 @@ NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["event", "body"],
         "additionalProperties": False,
     },
+    "github_check": {
+        "type": "object",
+        "description": "The verdict of the pull request's required check: failure blocks the "
+        "merge.",
+        "properties": {
+            "conclusion": {"enum": list(CHECK_CONCLUSIONS)},
+            "title": {
+                **_TEXT,
+                "maxLength": MAX_CHECK_TITLE_CHARS,
+                "description": "One line: the verdict.",
+            },
+            "summary": {
+                **_TEXT,
+                "maxLength": MAX_CHECK_SUMMARY_CHARS,
+                "description": f"{_GITHUB_MARKDOWN} Each problem, where it is and how to fix it.",
+            },
+        },
+        "required": ["conclusion", "title", "summary"],
+        "additionalProperties": False,
+    },
 }
 DEFAULT_WEBHOOK_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -269,6 +332,10 @@ class TriggerEvent:
     branch: str = ""
     base_branch: str = ""
     head_sha: str = ""
+    # A pull request's base commit, as the forge reported it with the event.
+    base_sha: str = ""
+    # The repository's topics (GitHub), for a trigger's ``topics`` filter.
+    topics: tuple[str, ...] = ()
     actor: str = ""
     url: str = ""
     # The event's own verb ("labeled", "synchronize", "created", ...).
@@ -347,6 +414,11 @@ class Mission:
     # event's own repository comes first. ``git_branch`` is checked out in the first one.
     git_repos: tuple[str, ...] = ()
     git_branch: str = ""
+    # ``review``: every run reviews the whole pull request, not only the commits since the last
+    # review (a review that gates the merge judges the whole change).
+    full_review: bool = False
+    # Run by the platform before the agent's first step of a pull request's run (``PreCheck``).
+    pre_checks: tuple[PreCheck, ...] = ()
     # Whether runs may change GitHub (push, open pull requests, write through the GitHub tools).
     # Off, the run reads only, whoever it runs as. A ``pull_request`` delivery and ``auto_fix``
     # need it.
@@ -406,6 +478,8 @@ def matches(trigger: MissionTrigger, event: TriggerEvent) -> bool:
     }:
         return False
     if rules.branches and not _any_glob(event.branch, rules.branches):
+        return False
+    if rules.topics and not {t.lower() for t in event.topics} & {t.lower() for t in rules.topics}:
         return False
     # A comment starts work when it addresses the agent, or when the trigger is about a label
     # the item carries (every comment on an ``ai-fix`` issue).

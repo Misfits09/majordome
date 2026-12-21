@@ -3,7 +3,10 @@
 Every source ends in ``start_run``: a schedule, an event a trigger took, the mission's own
 webhook, or a person's *Run now*. A run about an item (a pull request, an issue) reuses that
 item's session for this mission, so a follow-up continues the same conversation and a review
-of new commits reviews only them; any other run gets a fresh session. The turn runs in the
+of new commits reviews only them (or the whole pull request again, for a mission with
+``full_review``); any other run gets a fresh session. A mission with a ``github_check`` delivery
+opens its check on the pull request's head when the run starts, and its pre-checks run in the
+run's first turn, before the agent's first step (``mission_pre_checks``). The turn runs in the
 background; once the session has nothing left to do (``mission_settling``), ``complete_run``
 hands its result to the deliveries (``mission_delivery``).
 """
@@ -29,7 +32,8 @@ from api.db.store import ensure_tenant_identity
 from api.services.github_watches import AUTO_FIX_KEY
 from api.services.memberships import ensure_membership
 from api.services.mission_delayed import event_json
-from api.services.mission_delivery import mission_store
+from api.services.mission_delivery import mission_store, open_check_run
+from api.services.mission_pre_checks import pre_check_step
 from api.services.mission_records import (
     GITHUB_WRITE_KEY,
     MISSION_ID_KEY,
@@ -188,7 +192,7 @@ def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: 
         f"{event.repository}#{event.number}" if event.number else (event.key or event.repository)
     )
     if mission.mode == "review":
-        return review_prompt(event, reviewed_sha)
+        return review_prompt(event, reviewed_sha, mission.full_review)
     if event.source in OWN_SOURCES:
         return body
     if follow_up:
@@ -205,13 +209,22 @@ def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: 
     )
 
 
-def review_prompt(event: TriggerEvent, reviewed_sha: str) -> str:
-    """Review the pull request (only the commits since ``reviewed_sha`` when it was reviewed)."""
-    scope = (
-        f"Review only the changes since the last review: `git diff {reviewed_sha}..{event.head_sha}`."
-        if reviewed_sha and event.head_sha and reviewed_sha != event.head_sha
-        else f"Review the whole change against `{event.base_branch or 'the base branch'}`."
-    )
+def review_prompt(event: TriggerEvent, reviewed_sha: str, full: bool = False) -> str:
+    """Review the pull request (only the commits since ``reviewed_sha`` when it was reviewed);
+    ``full``: always all of it, as a review that gates the merge must."""
+    base = event.base_branch or "the base branch"
+    if full:
+        head = event.head_sha or "HEAD"
+        scope = (
+            f"Review the whole pull request, every commit of it, not only the latest: "
+            f"`git diff origin/{base}...{head}`."
+            if event.base_branch
+            else f"Review the whole pull request against {base}, every commit of it."
+        )
+    elif reviewed_sha and event.head_sha and reviewed_sha != event.head_sha:
+        scope = f"Review only the changes since the last review: `git diff {reviewed_sha}..{event.head_sha}`."
+    else:
+        scope = f"Review the whole change against `{base}`."
     return (
         f"Review pull request {event.repository}#{event.number}: {event.title}\n\n"
         f"{event.body[:MAX_EVENT_BODY_CHARS]}\n\n{scope} Do not change or push code: say what "
@@ -257,11 +270,10 @@ def outcome_instructions(mission: Mission) -> str:
 
 
 def _repositories(mission: Mission, event: TriggerEvent) -> tuple[str, ...]:
-    """The event's own repository first, then the mission's (a review reads only the event's).
-    One on a forge besides GitHub goes by its address: a bare ``group/app`` means GitHub."""
+    """The event's own repository first, then the mission's (a review reads them too: the rules
+    it checks against may live in another repository). One on a forge besides GitHub goes by its
+    address: a bare ``group/app`` means GitHub."""
     own = event.repository_url or event.repository
-    if mission.mode == "review":
-        return (own,) if own else mission.git_repos[:1]
     if not own:
         return mission.git_repos
     return (own, *(r for r in mission.git_repos if r.lower() != own.lower()))
@@ -477,6 +489,7 @@ async def _record_and_spawn(
         ),
         _item(event, owner, reviewed_sha),
     )
+    await open_check_run(app, mission, event, session_id, run_id)
     prompt = prompt_for(
         mission,
         event,
@@ -491,5 +504,6 @@ async def _record_and_spawn(
         prompt,
         model=f"tier:{mission.model_tier}" if mission.model_tier else None,
         author_user_id=owner,
+        workspace_step=pre_check_step(app, mission, event, run_id),
     )
     task.add_done_callback(lambda _done: run_turn_ended(app, mission.org_id, run_id))

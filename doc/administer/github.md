@@ -65,7 +65,10 @@ Under **Permissions** > **Repository permissions**, configure the following acce
 | **Actions** | **Read & Write** (optional) | Read workflow runs and logs; write lets the agent re-run, cancel or start workflows. |
 | **Pull requests** | **Read & Write** | Open automated pull requests and update PR conversation threads. |
 | **Contents** | **Read & Write** | Clone target repositories, checkout branches, and push signed commits. Skill sources only need read (their changes are pull requests opened with each member's own account). |
+| **Checks** | **Read & Write** (optional) | Report a mission's [required review check](/use/automation#a-required-review-check) on a pull request's head commit. |
 | **Metadata** | **Read-only** | Mandatory default for GitHub Apps. |
+
+Changing an installed App's permissions asks each installation's owner to accept them again, on GitHub: until they do, the App cannot report checks there.
 
 ---
 
@@ -183,6 +186,12 @@ GitHub sends you back through the App's Callback URL or its Setup URL, as config
 To map an installation that already exists, use the same link: GitHub shows the account's existing installation; open its configuration and save it. **Settings > Organization > Git & GitHub** then says whether the installation was mapped, and if not, why.
 
 Agents of an organization only ever use the installations mapped to it (matched to the repository owner), and GitHub webhook events are attributed to the organization that mapped the installation they came through. An organization with no mapping gets no App token. Single-organization installs that predate mapping can keep the old behaviour with `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS=true` (`github.allowUnmappedInstallations` in the Helm chart) and set `MAJORDOME_WEBHOOK_ORG_ID` for webhook sessions.
+
+## Required checks
+
+A mission with a **Required check** delivery reports a check run, under the name the mission gives it, on the head commit of every pull request it reviews, with the organization's GitHub App (it needs **Checks: Read & write**). To make it gate the merge, add a **branch ruleset** (repository or organization **Settings → Rules → Rulesets**) on the target branches with **Require status checks to pass**, add the check by its name, and set its source to the GitHub App, so that only the App can report it: a workflow or a person with write access cannot then post a passing check of that name. Without a source, any reporter of the name would satisfy the ruleset.
+
+The check fails closed: it stays *in progress* while the run works and ends as *failure* when the run fails or gives no verdict, so a review that did not happen never lets a pull request through. A ruleset on an organization can target repositories by property or name; a mission can follow the same repositories with its **Repository topics** filter, read from the `pull_request` webhook.
 
 ## Sessions that follow a pull request
 

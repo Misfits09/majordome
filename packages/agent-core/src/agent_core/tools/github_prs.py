@@ -286,6 +286,65 @@ async def submit_review(
     return f"Submitted a {verdict.lower().replace('_', ' ')} review on #{number}{count}"
 
 
+def _check_output(title: str, summary: str) -> dict[str, str]:
+    # GitHub refuses a title over 255 or a summary over 65,535 characters.
+    return {"title": title[:255], "summary": summary[:65_000]}
+
+
+async def open_check_run(
+    access: GithubAccess,
+    slug: str,
+    *,
+    name: str,
+    head_sha: str,
+    title: str,
+    summary: str,
+    details_url: str = "",
+) -> int:
+    """Create a check run ``in_progress`` on ``head_sha``; its id (the platform's own checks)."""
+    body: dict[str, Any] = {
+        "name": name,
+        "head_sha": head_sha,
+        "status": "in_progress",
+        "output": _check_output(title, summary),
+    }
+    if details_url:
+        body["details_url"] = details_url
+    made = await request(access, "POST", f"/repos/{slug}/check-runs", body=body)
+    return int((made or {}).get("id") or 0)
+
+
+async def complete_check_run(
+    access: GithubAccess,
+    slug: str,
+    *,
+    name: str,
+    head_sha: str,
+    conclusion: str,
+    title: str,
+    summary: str,
+    check_run_id: int = 0,
+    details_url: str = "",
+) -> int:
+    """Complete the check run ``check_run_id`` with ``conclusion``, or create it completed when
+    there is none (it could not be opened when the run started); the check run's id."""
+    body: dict[str, Any] = {
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "output": _check_output(title, summary),
+    }
+    if details_url:
+        body["details_url"] = details_url
+    if check_run_id:
+        await request(access, "PATCH", f"/repos/{slug}/check-runs/{check_run_id}", body=body)
+        return check_run_id
+    made = await request(
+        access, "POST", f"/repos/{slug}/check-runs", body={**body, "head_sha": head_sha}
+    )
+    return int((made or {}).get("id") or 0)
+
+
 async def _reply(access: GithubAccess, slug: str, number: int, f: dict[str, Any]) -> str:
     comment_id = f.get("comment_id")
     if not comment_id:

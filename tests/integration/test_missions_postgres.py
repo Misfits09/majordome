@@ -154,3 +154,50 @@ async def test_channels_bound_at_once_and_a_save_meanwhile_keep_every_binding(
     assert stored is not None and stored.name == "Renamed"
     assert sorted(b.channel for b in stored.slack_bindings) == channels
     assert await MissionStore(app_db).change_bindings("org_other", mission.id, lambda n: ()) is None
+
+
+async def test_a_gate_mission_and_its_runs_notes_survive_the_database(
+    managers: tuple[DatabaseSessionManager, DatabaseSessionManager],
+) -> None:
+    from api.services.mission_records import RunStore
+
+    from specifications.interfaces.automation import Delivery, MissionRun, PreCheck, TriggerFilter
+
+    app_db, admin_db = managers
+    org, user = await _tenant(admin_db)
+    store = MissionStore(app_db)
+    gate = await store.create(
+        replace(
+            _mission(org, user, "Gate"),
+            mode="review",
+            full_review=True,
+            triggers=(MissionTrigger("github_pr", TriggerFilter(topics=("sandbox-internal",))),),
+            deliveries=(Delivery("github_check", check_name="sandbox-review"),),
+            pre_checks=(PreCheck("paths", "./paths.sh"),),
+        ),
+        {},
+    )
+    stored = await store.get(org, gate.id)
+    assert stored is not None and stored.full_review and stored.pre_checks == gate.pre_checks
+    assert stored.triggers[0].filter.topics == ("sandbox-internal",)
+    assert [d.check_name for d in stored.deliveries if d.kind == "github_check"] == [
+        "sandbox-review"
+    ]
+
+    runs = RunStore(app_db)
+    run = MissionRun(
+        id=f"run_{uuid.uuid4().hex[:8]}", org_id=org, mission_id=gate.id, session_id="s",
+        source="github_pr", started_at=int(time.time()),
+    )  # fmt: skip
+    await runs.create(run, {"head_sha": "h1"})
+    # The run's start and its turn each note their own key; neither erases the other.
+    await asyncio.gather(
+        runs.note(org, run.id, "check", {"id": 7}),
+        runs.note(org, run.id, "pre_checks", [{"name": "paths", "exit_code": 0}]),
+    )
+    found = await runs.get(org, run.id)
+    assert found is not None and found[1] == {
+        "head_sha": "h1",
+        "check": {"id": 7},
+        "pre_checks": [{"name": "paths", "exit_code": 0}],
+    }
