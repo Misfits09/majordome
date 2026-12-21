@@ -3,7 +3,8 @@ import type { OwnerScope } from "./ownership";
 /** A mission's trigger: a source and, for forge and tracker events, the filter they must pass. */
 export interface MissionTrigger {
   source: string;
-  filter: { repositories: string[]; labels: string[]; branches: string[] };
+  /** `topics`: GitHub repository topics, any of which the repository must carry. */
+  filter: { repositories: string[]; labels: string[]; branches: string[]; topics: string[] };
   /** `schedule`: a five-field cron read in `timezone`. */
   schedule: string;
   timezone: string;
@@ -11,7 +12,7 @@ export interface MissionTrigger {
   delay_minutes: number;
 }
 
-export type DeliveryKind = "session" | "chat" | "webhook" | "github_review" | "github_comment" | "pull_request";
+export type DeliveryKind = "session" | "chat" | "webhook" | "github_review" | "github_comment" | "github_check" | "pull_request";
 
 export interface MissionDelivery {
   kind: DeliveryKind;
@@ -21,6 +22,14 @@ export interface MissionDelivery {
   output_schema: Record<string, unknown>;
   /** The run may end without it: nothing to report, or no change to propose. */
   optional: boolean;
+  /** `github_check`: the check run's name, the one a ruleset requires (empty: the default). */
+  check_name: string;
+}
+
+/** A command the platform runs on the pull request's head before the agent starts. */
+export interface PreCheck {
+  name: string;
+  command: string;
 }
 
 /** What a mission is made of: the body of `POST` / `PUT /v1/missions`. */
@@ -43,6 +52,10 @@ export interface MissionBody {
   git_branch: string;
   /** Runs may push and open pull requests; otherwise they only read GitHub. */
   github_write: boolean;
+  /** Review missions: every run reviews the whole pull request, not only the new commits. */
+  full_review: boolean;
+  /** Failing one fails the `github_check` delivery, whatever the agent concludes. */
+  pre_checks: PreCheck[];
   enabled: boolean;
 }
 
@@ -107,6 +120,10 @@ export interface MissionPreset {
 export const MAX_TRIGGERS = 3;
 export const MAX_OUTPUT_SCHEMA_CHARS = 4000;
 export const MAX_REPOSITORIES = 10;
+export const MAX_PRE_CHECKS = 5;
+export const DEFAULT_CHECK_NAME = "majordome-review";
+const CHECK_NAME = /^[\w .:/()[\]-]{1,100}$/;
+const TOPIC = /^[a-z0-9][a-z0-9-]{0,49}$/;
 
 /** The sources a person picks from, grouped as the select shows them. */
 export const TRIGGER_SOURCES: { value: string; label: string; group: string }[] = [
@@ -147,6 +164,7 @@ export const DELIVERY_OPTIONS: { kind: Exclude<DeliveryKind, "session">; label: 
   { kind: "webhook", label: "A webhook (JSON)" },
   { kind: "github_review", label: "A pull request review" },
   { kind: "github_comment", label: "A comment on the issue or pull request" },
+  { kind: "github_check", label: "A required check on the pull request" },
 ];
 
 export const SCHEDULES: { label: string; cron: string }[] = [
@@ -215,7 +233,7 @@ export function deliveryLabel(kind: string): string {
 export function blankTrigger(source = "schedule"): MissionTrigger {
   return {
     source,
-    filter: { repositories: [], labels: [], branches: [] },
+    filter: { repositories: [], labels: [], branches: [], topics: [] },
     schedule: source === "schedule" ? SCHEDULES[0].cron : "",
     timezone: "UTC",
     delay_minutes: 0,
@@ -223,7 +241,7 @@ export function blankTrigger(source = "schedule"): MissionTrigger {
 }
 
 export function blankDelivery(kind: DeliveryKind): MissionDelivery {
-  return { kind, bot_id: "", channel: "", url: "", output_schema: {}, optional: false };
+  return { kind, bot_id: "", channel: "", url: "", output_schema: {}, optional: false, check_name: "" };
 }
 
 export function blankMission(): MissionBody {
@@ -243,6 +261,8 @@ export function blankMission(): MissionBody {
     git_repos: [],
     git_branch: "",
     github_write: false,
+    full_review: false,
+    pre_checks: [],
     enabled: true,
   };
 }
@@ -259,6 +279,7 @@ export function completeMission(partial: Partial<MissionBody>): MissionBody {
       filter: { ...blankTrigger().filter, ...(t.filter ?? {}) },
     })),
     deliveries: (partial.deliveries ?? []).filter((d) => d.kind !== "session").map((d) => ({ ...blankDelivery(d.kind), ...d })),
+    pre_checks: partial.pre_checks ?? [],
     team_id: partial.team_id ?? null,
   };
 }
@@ -298,6 +319,11 @@ function whenProblem(mission: MissionBody, choices: MissionChoices): string | nu
   if (mission.mode === "review" && ![...sources].some((s) => REVIEW_SOURCES.has(s))) {
     return "A review mission needs a pull request (or merge request) trigger.";
   }
+  for (const trigger of mission.triggers) {
+    if (trigger.filter.topics.length > 0 && !trigger.source.startsWith("github_")) return "A topic filter needs a GitHub trigger.";
+    const wrong = trigger.filter.topics.find((t) => !TOPIC.test(t));
+    if (wrong !== undefined) return `"${wrong}" is not a GitHub topic (lowercase letters, digits and hyphens).`;
+  }
   return null;
 }
 
@@ -307,6 +333,16 @@ function taskProblem(mission: MissionBody): string | null {
   const wrong = mission.git_repos.find((r) => r.trim() && !REPOSITORY.test(r.trim()));
   if (wrong) return `"${wrong}" is not a repository: use owner/name, or its https address on GitLab or Bitbucket.`;
   if (needsGithubWrite(mission) && !mission.github_write) return "Allow GitHub writes: the mission opens or follows up a pull request.";
+  return preCheckProblem(mission);
+}
+
+function preCheckProblem(mission: MissionBody): string | null {
+  const checks = mission.pre_checks;
+  if (checks.length === 0) return null;
+  if (checks.length > MAX_PRE_CHECKS) return `A mission runs at most ${MAX_PRE_CHECKS} pre-checks.`;
+  if (!mission.triggers.some((t) => t.source === "github_pr")) return "Pre-checks run on a pull request: add a GitHub pull request trigger.";
+  if (checks.some((c) => !c.name.trim() || !c.command.trim())) return "Each pre-check has a name and a command.";
+  if (new Set(checks.map((c) => c.name.trim())).size !== checks.length) return "Each pre-check has a name of its own.";
   return null;
 }
 
@@ -320,11 +356,15 @@ function deliverProblem(mission: MissionBody, choices: MissionChoices): string |
   if (kinds.includes("github_comment") && ![...sources].some((s) => ITEM_SOURCES.has(s))) {
     return "A comment needs an issue or pull request trigger.";
   }
+  if (kinds.includes("github_check") && !sources.has("github_pr")) return "A check needs a GitHub pull request trigger.";
   for (const delivery of mission.deliveries) {
     if (delivery.kind === "chat" && !/^[CGD][A-Z0-9]{2,31}$/.test(delivery.channel.trim())) {
       return "A Slack message needs a channel id (C…, G… or D…).";
     }
     if (delivery.kind === "webhook" && !delivery.url.trim().startsWith("https://")) return "A webhook delivery needs an https:// URL.";
+    if (delivery.kind === "github_check" && delivery.check_name.trim() && !CHECK_NAME.test(delivery.check_name.trim())) {
+      return "A check's name is at most 100 letters, digits, spaces and . : / ( ) [ ] _ -.";
+    }
   }
   return null;
 }

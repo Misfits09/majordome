@@ -100,10 +100,12 @@ function summaries(draft: MissionBody, agents: Named[], choices: MissionChoices)
   const repos = draft.git_repos.filter((r) => r.trim());
   const where = repos.length ? ` (${repos.join(", ")})` : "";
   const access = draft.github_write ? " · GitHub writes" : " · reads GitHub";
+  const checks = draft.pre_checks.length ? ` · ${draft.pre_checks.length} pre-check${draft.pre_checks.length > 1 ? "s" : ""}` : "";
+  const review = draft.full_review ? "reviews the whole pull request" : "reviews the pull request";
   return {
     when,
-    agent: `${agentName} · ${draft.mode === "review" ? "reviews the pull request" : "does the work"}`,
-    task: `${task}${where}${access}`,
+    agent: `${agentName} · ${draft.mode === "review" ? review : "does the work"}`,
+    task: `${task}${where}${access}${checks}`,
     deliver: deliveries.length || choices.sessionOnly ? ["Its session", ...deliveries].join(" + ") : "Not chosen yet",
   };
 }

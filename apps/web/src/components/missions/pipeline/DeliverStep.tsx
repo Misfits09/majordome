@@ -1,9 +1,9 @@
 "use client";
 
 import React from "react";
-import { Eye, GitPullRequest, MessageSquare, MonitorPlay, Slack, Webhook, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Eye, GitPullRequest, MessageSquare, MonitorPlay, Slack, Webhook, type LucideIcon } from "lucide-react";
 import { Field, Input, Select, Textarea } from "../../ui/Field";
-import { DELIVERY_OPTIONS, blankDelivery, parseOutputSchema, type DeliveryKind, type MissionDelivery } from "../../../lib/missions";
+import { DEFAULT_CHECK_NAME, DELIVERY_OPTIONS, blankDelivery, parseOutputSchema, type DeliveryKind, type MissionDelivery } from "../../../lib/missions";
 import { Tile, TileGroup } from "./Tile";
 import type { Named } from "./AgentStep";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
@@ -14,6 +14,7 @@ const DELIVERY_ICONS: Record<string, LucideIcon> = {
   webhook: Webhook,
   github_review: Eye,
   github_comment: MessageSquare,
+  github_check: BadgeCheck,
 };
 
 const OPTIONAL_HINTS: Record<string, string> = {
@@ -38,16 +39,18 @@ const DeliveryFields: React.FC<{
     <li className="space-y-3 rounded-lg border border-surface-border p-3" data-testid={`mission-delivery-${delivery.kind}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-foreground">{label}</span>
-        <label className="flex items-center gap-2 text-xs text-foreground" title={OPTIONAL_HINTS[delivery.kind]}>
-          <input
-            type="checkbox"
-            data-testid={`mission-delivery-optional-${delivery.kind}`}
-            checked={delivery.optional}
-            onChange={(e) => onChange({ ...delivery, optional: e.target.checked })}
-            className={CHECKBOX_CLASS}
-          />
-          Optional
-        </label>
+        {delivery.kind !== "github_check" && (
+          <label className="flex items-center gap-2 text-xs text-foreground" title={OPTIONAL_HINTS[delivery.kind]}>
+            <input
+              type="checkbox"
+              data-testid={`mission-delivery-optional-${delivery.kind}`}
+              checked={delivery.optional}
+              onChange={(e) => onChange({ ...delivery, optional: e.target.checked })}
+              className={CHECKBOX_CLASS}
+            />
+            Optional
+          </label>
+        )}
       </div>
       {delivery.optional && <p className="text-xs text-neutral-600 dark:text-neutral-400">{OPTIONAL_HINTS[delivery.kind]}</p>}
       {delivery.kind === "pull_request" && (
@@ -109,6 +112,25 @@ const DeliveryFields: React.FC<{
               {schemaText.trim() ? "Sends the object described by the schema set in Advanced." : "Sends a summary; a result schema can be set in Advanced."}
             </p>
           )}
+        </div>
+      )}
+      {delivery.kind === "github_check" && (
+        <div className="space-y-2">
+          <Field label="Check name" hint="The name a ruleset requires; keep it once a ruleset names it">
+            {(control) => (
+              <Input
+                {...control}
+                data-testid="mission-check-name"
+                placeholder={DEFAULT_CHECK_NAME}
+                value={delivery.check_name}
+                onChange={(e) => onChange({ ...delivery, check_name: e.target.value })}
+              />
+            )}
+          </Field>
+          <p className="text-xs text-neutral-600 dark:text-neutral-400">
+            Reported on the pull request&apos;s head commit with the organization&apos;s GitHub App: running while the run works, then the agent&apos;s
+            verdict. A run that fails or gives no verdict, or a failed pre-check, reports a failure.
+          </p>
         </div>
       )}
       {(delivery.kind === "github_review" || delivery.kind === "github_comment") && (
