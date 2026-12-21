@@ -21,7 +21,7 @@ from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.queued_messages import QueuedMessageStore
 from api.services.turn_resume import RESUME_NOTICE
-from api.turns.context import TurnRequest, TurnSelection
+from api.turns.context import TurnRequest, TurnSelection, WorkspaceStep
 from api.turns.runner import execute_turn_background
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
@@ -63,6 +63,7 @@ async def run_guarded_turn(
     selection: TurnSelection | None = None,
     synthetic_prompt: bool = False,
     reasoning_effort: str | None = None,
+    workspace_step: WorkspaceStep | None = None,
 ) -> None:
     """Run one turn under process-wide backpressure and a per-session single-writer lock.
 
@@ -94,6 +95,7 @@ async def run_guarded_turn(
             concurrency_gate=concurrency_gate,
             session_locks=session_locks,
             reasoning_effort=reasoning_effort,
+            workspace_step=workspace_step,
         )
 
     if concurrency_gate is not None and session_locks is not None:
@@ -126,6 +128,7 @@ def _spawn_background_turn(
     selection: TurnSelection | None = None,
     synthetic_prompt: bool = False,
     reasoning_effort: str | None = None,
+    workspace_step: WorkspaceStep | None = None,
 ) -> asyncio.Task[None]:
     task = asyncio.create_task(
         run_guarded_turn(
@@ -150,6 +153,7 @@ def _spawn_background_turn(
             selection=selection,
             synthetic_prompt=synthetic_prompt,
             reasoning_effort=reasoning_effort,
+            workspace_step=workspace_step,
         )
     )
     _background_tasks.add(task)
@@ -191,6 +195,7 @@ def spawn_follow_up(req: TurnRequest, prompt: str, **changes: Any) -> asyncio.Ta
             "resume_attempt": 0,
             "selection": None,
             "synthetic_prompt": True,
+            "workspace_step": None,
             "overlay": replace(req.overlay, attachments=()) if req.overlay else None,
             **changes,
         },

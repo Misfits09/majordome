@@ -33,10 +33,12 @@ def parse_github_trigger(raw_body: bytes, headers: dict[str, Any]) -> TriggerEve
     event = parser(payload) if parser else None
     if event is None:
         return None
+    repository = payload.get("repository") or {}
     return replace(
         event,
         delivery_id=str(header_map.get("x-github-delivery") or ""),
-        repository=str((payload.get("repository") or {}).get("full_name") or "").lower(),
+        repository=str(repository.get("full_name") or "").lower(),
+        topics=tuple(str(topic).lower() for topic in repository.get("topics") or () if topic),
         actor=str((payload.get("sender") or {}).get("login") or ""),
         installation_id=_installation(payload),
     )
@@ -96,6 +98,7 @@ def _pull_request(payload: dict[str, Any]) -> TriggerEvent | None:
         branch=str((pr.get("head") or {}).get("ref") or ""),
         base_branch=str((pr.get("base") or {}).get("ref") or ""),
         head_sha=str((pr.get("head") or {}).get("sha") or ""),
+        base_sha=str((pr.get("base") or {}).get("sha") or ""),
         url=str(pr.get("html_url") or ""),
         action=action,
         trusted=pr.get("author_association") in TRUSTED_ASSOCIATIONS,

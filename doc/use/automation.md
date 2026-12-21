@@ -7,23 +7,24 @@ description: Agent runs that start on their own, where their results go, reusabl
 
 A **mission** is an agent run the platform starts on its own. Open **Missions** in the sidebar. The editor shows a mission as a flow of four steps, **When → Agent → Task → Deliver**: each step's card says what it holds in plain words ("Every weekday at 09:00 (UTC)", "The reviewer · reviews the pull request"), and choosing a card opens that step below, with **Back** and **Next** to walk through them in order. Each card is marked done or to finish, and a list under the steps says what is still missing (each item opens its step): **Create mission** stays unavailable until the mission has a name and every step is complete. Triggers, the work or review mode and the deliveries are picked as tiles.
 
-The editor opens in **Simple**, which shows what most missions need. **Advanced** adds the rest: a schedule's raw cron and any time zone, the repository, label and branch filters of an event, the less common event sources, the permission mode, model tier and sandbox type, the branch, and a webhook's result schema. A mission that already uses one of these opens in Advanced, so nothing it holds is hidden.
+The editor opens in **Simple**, which shows what most missions need. **Advanced** adds the rest: a schedule's raw cron and any time zone, the repository, label, branch and topic filters of an event, the less common event sources, the permission mode, model tier and sandbox type, the branch, and a webhook's result schema. A mission that already uses one of these opens in Advanced, so nothing it holds is hidden.
 
 * **When**: one to three triggers, or **Only when run by hand** (a new mission asks for one or the other).
   * a **schedule**: picked in plain words (every weekday, every day or every Monday at a time, every month on the first, second, third or fourth weekday of your choice at a time, or every hour) in a time zone, or, in Advanced, as a five-field cron such as `15 */6 * * *` (at most every five minutes; the monthly choice is written `0 9 * * 1#1`, the first Monday);
-  * a GitHub, GitLab or Bitbucket event: an issue that gets a label, a comment that addresses the agent (`@majordome`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches;
+  * a GitHub, GitLab or Bitbucket event: an issue that gets a label, a comment that addresses the agent (`@majordome`, `/agent`, `/fix`), a pull or merge request opened or updated, a review comment, a failed workflow run or pipeline; a Jira or Linear issue. Narrow each with repository patterns (`acme/*`), labels and branches, and a GitHub event with **repository topics** too (`sandbox-internal`: the repository must carry at least one of them; a GitLab, Bitbucket, Jira or Linear trigger takes no topic filter);
   * the mission's own **webhook** (see below);
   * and always **Run now**, by hand, with an optional note on what this run is about.
 
   An event or webhook trigger can **start the run later**: right away (the default), 15 or 30 minutes, 1, 2, 6 or 24 hours after the event, or, in Advanced, any number of minutes up to 1,440. Use it when the run needs to see what followed the event, such as an hour of logs after a deploy. The event is kept as it arrived until then (a restart loses none), and the run starts within half a minute of its time. Its card reads "When its webhook is called, 1 h later", and the waiting run is listed among the mission's runs as *scheduled* with the time it starts. A run whose mission was switched off or deleted meanwhile does not start. When several triggers take the same event, the shortest wait applies. A mission keeps at most 50 runs waiting; past that, new events are ignored until some start.
-* **Agent**: the agent, whether it **does the work** or **reviews the pull request**, whether it follows up its pull request, and (Advanced) its permission mode, a model tier and a sandbox type.
-* **Task**: the instructions (optional for a review), the repositories to clone (up to ten `owner/name`; an event's own repository comes first, and the agent clones the ones the task needs), (Advanced) a branch for the first one, and **Allow GitHub writes**. Without it, every run only reads GitHub, whoever it runs as: pushing a branch, opening a pull request or writing through the GitHub tools is refused. It is ticked, and cannot be unticked, while the mission opens a pull request or follows one up. Missions created before this option keep their writes.
+* **Agent**: the agent, whether it **does the work** or **reviews the pull request** (and then, with **Review the whole pull request at every push**, whether every run reviews all of it), whether it follows up its pull request, and (Advanced) its permission mode, a model tier and a sandbox type.
+* **Task**: the instructions (optional for a review), the repositories to clone (up to ten `owner/name`; an event's own repository comes first, and the agent clones the ones the task needs, a review mission included: a review can read its rules from another repository), the **pre-checks** of a mission on GitHub pull requests (see below), (Advanced) a branch for the first one, and **Allow GitHub writes**. Without it, every run only reads GitHub, whoever it runs as: pushing a branch, opening a pull request or writing through the GitHub tools is refused. It is ticked, and cannot be unticked, while the mission opens a pull request or follows one up. Missions created before this option keep their writes.
 * **Deliver**: where the result goes. Every run is a session you can open, review and continue; choose **Its session only** when that is enough, or add any of:
   * **Pull request**: the agent opens a pull request with its change (work missions; needs GitHub writes). The run's delivery is marked delivered with the pull request's link, or failed when it opened none;
   * **Chat**: a message in a Slack channel, through one of your organization's bots (the channel must be one your organization lets it post in). The agent is told it writes a Slack message: short Markdown, which the platform converts to Slack's format, under the mission's name, at most 1,500 characters, written for a reader who did not see the run, optionally with up to 10 files from its workspace posted under it (a chart, a CSV). The pull requests the run opened are linked under the message when it does not link them itself;
   * **Webhook**: a signed JSON request to an https URL, shaped by a **JSON Schema** you give (the result is checked against it before it is sent);
   * **Review**: one review with inline comments on the pull or merge request the event is about, on GitHub, GitLab or Bitbucket;
-  * **Comment**: a comment on the issue or pull request the event is about, on the same three.
+  * **Comment**: a comment on the issue or pull request the event is about, on the same three;
+  * **Required check**: a GitHub check run on the pull request's head commit, which a branch ruleset can require before merging (see [A required review check](#a-required-review-check)). It needs a GitHub pull request trigger, is never optional, and has a **check name** (`majordome-review` unless you name it): the name the ruleset requires.
 
   Mark a delivery **Optional** when a run may have nothing for it: no pull request when there is nothing to change, no message when there is nothing to report. The agent may then leave it out, the delivery is shown as *skipped* and the run still succeeds.
 
@@ -33,7 +34,35 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 
 **Starting from a preset.** **New mission** shows the presets as tiles under **Start from**; choosing one fills the whole mission: *Pull request review* (reviews each pull request and its new commits, read-only, posts one review), *CI failure fixer*, *Issue labelled `ai-fix` → pull request* (opens a pull request and comments on the issue with what it did), *Weekly dependency audit → Slack*, *Daily engineering digest → Slack* and *Alert triage → webhook* (a structured verdict for your incident tool). Pick the repository, channel or URL and save.
 
-**Review missions.** A mission in review mode (it needs a pull or merge request trigger) runs the reviewer unless it names another agent, and reviews only what changed since its last review when new commits arrive.
+**Review missions.** A mission in review mode (it needs a pull or merge request trigger) runs the reviewer unless it names another agent, and reviews only what changed since its last review when new commits arrive. With **Review the whole pull request at every push** (`full_review`), every run reviews the whole pull request against its base instead: what a review that gates the merge needs, or a problem from an earlier commit would pass on a later one. Either way, one commit is reviewed once.
+
+### A required review check
+
+A **Required check** delivery turns a review mission into a merge gate. When a run starts on a pull request, the platform reports the check as *in progress* on its head commit, with a link to the run's session (**Details**, when the deployment's public address is set). The agent ends the run with a verdict (`conclusion`: `success` or `failure`, a one-line `title` and a Markdown `summary` of each problem, where it is and how to fix it), and the platform completes the check with it. The check **fails closed**: a run that fails, is cancelled or ends without a verdict completes it as *failure*, saying the review did not complete, and a new push (or **Run now**) runs it again. A newer push gets a check of its own on its new head commit.
+
+**Pre-checks** are commands of the mission's own (at most five, each with a name), never taken from the pull request. Before the agent's first step, the platform checks the pull request out at its head in the run's sandbox (in a scratch folder, apart from the agent's workspace) and runs each one there, with `BASE_SHA` (the commit the pull request branched off) and `HEAD_SHA` in its environment and a ten-minute limit. The agent reads each one's exit code and output (its first and last lines, at most 2,000 characters each) at the start of its request, and does not run them again. A pre-check that exits non-zero, runs out of time or could not run **fails the check whatever the agent concludes**: the failing pre-checks lead the check's summary. This is decided by the platform from what it ran, not from what the agent says. Pre-checks run with the sandbox's own access, so they can run the repository's scripts: use them for the rules a command can decide (forbidden paths, a linter, a secret scan) and leave judgment to the agent. A run reuses its pull request's session and sandbox: keep the built-in reviewer, or another agent without a terminal, on a gate mission, so nothing an earlier run's agent did in the sandbox can change what the next run's pre-checks see.
+
+The worked example: every pull request of the repositories tagged `sandbox-internal` or `sandbox-external` must follow the rules in `acme/sandbox-guidelines`, and nothing merges without that review.
+
+1. **When**: *A pull request is opened or updated*; in Advanced, **Repository topics** `sandbox-internal, sandbox-external`.
+2. **Agent**: **Review the pull request**, and **Review the whole pull request at every push**.
+3. **Task**: instructions such as "Read `GUIDELINES.md` in `acme/sandbox-guidelines` and check the pull request against every rule; say which rule each problem breaks"; repository `acme/sandbox-guidelines`; a pre-check `paths` with `git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '^(infra|\.github)/' && exit 1 || exit 0` to refuse changes to paths no app may touch.
+4. **Deliver**: **Required check**, named `sandbox-review`.
+
+Then, in GitHub, add a branch ruleset on those repositories that requires the status check `sandbox-review` and pin its source to the organization's GitHub App, so only the App can report it (see [Required checks](/administer/github#required-checks)). The same mission over the API:
+
+```json
+{
+  "name": "Sandbox review",
+  "mode": "review",
+  "full_review": true,
+  "instructions": "Read GUIDELINES.md in acme/sandbox-guidelines and check the pull request against every rule.",
+  "triggers": [{"source": "github_pr", "filter": {"topics": ["sandbox-internal", "sandbox-external"]}}],
+  "git_repos": ["acme/sandbox-guidelines"],
+  "pre_checks": [{"name": "paths", "command": "git diff --name-only \"$BASE_SHA\" \"$HEAD_SHA\" | grep -E '^(infra|\\.github)/' && exit 1 || exit 0"}],
+  "deliveries": [{"kind": "github_check", "check_name": "sandbox-review"}]
+}
+```
 
 **Fixing CI and reviews after the pull request.** With *fix failed checks and clear review comments*, the session that opened a pull request wakes when a check fails or a reviewer comments: it fixes what is clear, pushes, replies to the threads it addressed, and asks in the thread when a comment is ambiguous. The number of automatic rounds stays within the session's continuation limits.
 
@@ -59,7 +88,7 @@ A webhook delivery is signed the same way, with its own secret (shown once), and
 
 **Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker.
 
-Limits: three triggers, one delivery of each kind and ten repositories per mission; 20 personal missions per member and 200 missions per organization.
+Limits: three triggers, one delivery of each kind, ten repositories and five pre-checks per mission; 20 personal missions per member and 200 missions per organization.
 
 ## Templates
 

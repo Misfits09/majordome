@@ -1,0 +1,183 @@
+"""A mission's pre-checks: its owner's commands, run by the platform before the agent's first step.
+
+The run's turn calls the step ``pre_check_step`` makes once its sandbox is up and before the
+model is asked anything (``TurnRequest.workspace_step``). It checks the pull request's head out in
+a scratch folder outside ``/workspace`` (the agent's workspace still starts blank and the agent
+clones what it reviews, with the repository's own instructions), runs each command there with
+``BASE_SHA`` and ``HEAD_SHA``, keeps exit codes and clamped output on the run's item, where the
+agent cannot reach them, and hands the agent a bounded note of the results. Whether the check
+passes is decided from the item (``mission_checks.verdict``), never from what the agent says.
+"""
+
+from __future__ import annotations
+
+import logging
+import shlex
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from agent_core.tools.clamp import clamp_output
+from agent_core.tools.repository import (
+    CLONE_TIMEOUT_SECONDS,
+    ensure_git_available,
+    parse_repository,
+    validate_branch,
+)
+from fastapi import FastAPI
+
+from api.services.mission_checks import PRE_CHECKS_KEY, checks_commit
+from api.services.mission_records import RunStore
+from specifications.interfaces.automation import (
+    MAX_PRE_CHECK_OUTPUT_CHARS,
+    PRE_CHECK_TIMEOUT_SECONDS,
+    Mission,
+    PreCheck,
+    TriggerEvent,
+)
+from specifications.interfaces.sandbox import SandboxDriverProtocol
+
+logger = logging.getLogger(__name__)
+
+# Outside the workspace the agent clones into, and made afresh every run: nothing an earlier
+# turn left in the sandbox is checked.
+SCRATCH = "/tmp/majordome-pre-checks"
+_BASE_MARKER = "BASE_SHA="
+
+PreCheckStep = Callable[
+    [SandboxDriverProtocol, Callable[[str], Awaitable[None]], str], Awaitable[str]
+]
+
+
+def pre_check_step(
+    app: FastAPI, mission: Mission, event: TriggerEvent, run_id: str
+) -> PreCheckStep | None:
+    """The run's pre-check step, or ``None`` when the mission has none or the event names no
+    pull request's commit to run them on."""
+    if not mission.pre_checks or not checks_commit(event) or not event.number:
+        return None
+    checks = mission.pre_checks
+
+    async def step(
+        driver: SandboxDriverProtocol,
+        ensure_sandbox: Callable[[str], Awaitable[None]],
+        session_id: str,
+    ) -> str:
+        await ensure_sandbox(session_id)
+        results, base_sha = await run_pre_checks(driver, session_id, checks, event)
+        await RunStore(getattr(app.state, "db_manager", None)).note(
+            mission.org_id, run_id, PRE_CHECKS_KEY, results
+        )
+        return pre_check_note(results, event, base_sha)
+
+    return step
+
+
+def _checkout_command(event: TriggerEvent, folder: str) -> str:
+    """A fresh blobless clone at the pull request's head, printing where it branched off."""
+    url = shlex.quote(parse_repository(event.repository).url)
+    head = shlex.quote(event.head_sha)
+    bases = [event.base_sha] if event.base_sha else []
+    if event.base_branch:
+        bases.append(f"origin/{validate_branch(event.base_branch)}")
+    merge_base = " || ".join(f"git merge-base {shlex.quote(b)} {head} 2>/dev/null" for b in bases)
+    target = shlex.quote(folder)
+    return (
+        f"rm -rf {target} && git clone --quiet --filter=blob:none --no-checkout {url} {target} "
+        f"&& cd {target} && (git fetch --quiet origin {head} "
+        f"|| git fetch --quiet origin +refs/pull/{int(event.number)}/head) "
+        f"&& git checkout --quiet --detach {head} "
+        f'&& echo "{_BASE_MARKER}$({merge_base or "true"})"'
+    )
+
+
+def _could_not_run(checks: tuple[PreCheck, ...], why: str) -> list[dict[str, Any]]:
+    output = clamp_output(why, max_bytes=MAX_PRE_CHECK_OUTPUT_CHARS)
+    return [{"name": c.name, "exit_code": -1, "output": output} for c in checks]
+
+
+async def run_pre_checks(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    checks: tuple[PreCheck, ...],
+    event: TriggerEvent,
+) -> tuple[list[dict[str, Any]], str]:
+    """Each check's ``{name, exit_code, output}`` (``-1``: it could not run or timed out), and
+    the base commit they ran against."""
+    if (missing := await ensure_git_available(driver, session_id)) is not None:
+        return _could_not_run(checks, f"The pull request could not be checked out: {missing}."), ""
+    folder = f"{SCRATCH}/{event.repository.rsplit('/', 1)[-1]}"
+    try:
+        command = _checkout_command(event, folder)
+        checkout = await driver.exec_command(
+            session_id, command, workdir="/", timeout_seconds=CLONE_TIMEOUT_SECONDS
+        )
+    except Exception as err:  # an invalid name or branch, or a sandbox that failed
+        logger.warning("Pre-check checkout in %s failed: %s", session_id, err)
+        return _could_not_run(checks, f"The pull request could not be checked out ({err})."), ""
+    if checkout.exit_code != 0:
+        why = f"The pull request could not be checked out:\n{checkout.stdout}{checkout.stderr}"
+        return _could_not_run(checks, why), ""
+    base_sha = next(
+        (
+            line.removeprefix(_BASE_MARKER).strip()
+            for line in reversed((checkout.stdout or "").splitlines())
+            if line.startswith(_BASE_MARKER)
+        ),
+        "",
+    )
+    env = {"BASE_SHA": base_sha, "HEAD_SHA": event.head_sha}
+    return [await _run_one(driver, session_id, folder, check, env) for check in checks], base_sha
+
+
+async def _run_one(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    folder: str,
+    check: PreCheck,
+    env: dict[str, str],
+) -> dict[str, Any]:
+    try:
+        result = await driver.exec_command(
+            session_id,
+            check.command,
+            workdir=folder,
+            timeout_seconds=PRE_CHECK_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except Exception as err:
+        printed = f"{getattr(err, 'stdout', '') or ''}{getattr(err, 'stderr', '') or ''}"
+        why = f"{printed}\n{err}".strip()
+        return {"name": check.name, "exit_code": -1, "output": _clamped(why)}
+    printed = f"{result.stdout or ''}{result.stderr or ''}"
+    return {"name": check.name, "exit_code": result.exit_code, "output": _clamped(printed)}
+
+
+def _clamped(text: str) -> str:
+    return clamp_output(
+        text.strip(),
+        max_lines=60,
+        max_bytes=MAX_PRE_CHECK_OUTPUT_CHARS,
+        head_lines=20,
+        tail_lines=35,
+        hint="the whole output is in the run's sandbox",
+    )
+
+
+def pre_check_note(results: list[dict[str, Any]], event: TriggerEvent, base_sha: str) -> str:
+    """What the agent reads of the pre-checks: each one's outcome and its clamped output."""
+    where = f"`{event.head_sha[:12]}`" + (f" (base `{base_sha[:12]}`)" if base_sha else "")
+    lines = [
+        f"[Pre-checks] Before your turn the platform ran the mission's pre-checks on "
+        f"{event.repository} at {where}. Their results are final: a failed one fails the "
+        "check whatever you conclude, so do not run them again; review the rest."
+    ]
+    for result in results:
+        code = result.get("exit_code")
+        outcome = (
+            "passed" if code == 0 else ("could not run" if code == -1 else f"failed (exit {code})")
+        )
+        output = str(result.get("output") or "").strip()
+        lines.append(
+            f"- `{result.get('name')}` {outcome}" + (f":\n```\n{output}\n```" if output else ".")
+        )
+    return "\n".join(lines)

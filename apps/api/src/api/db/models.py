@@ -1602,12 +1602,12 @@ class MissionModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     instructions: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    # [{source, filter: {repositories, labels, branches}, schedule, timezone}]
+    # [{source, filter: {repositories, labels, branches, topics}, schedule, timezone}]
     triggers: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
-    # [{kind, bot_id, channel, url, output_schema, optional}]; a webhook's secret is in
-    # ``secrets``.
+    # [{kind, bot_id, channel, url, output_schema, optional, check_name}]; a webhook's secret is
+    # in ``secrets``.
     deliveries: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
@@ -1627,6 +1627,12 @@ class MissionModel(Base):
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
     git_branch: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # Review missions: every run reviews the whole pull request.
+    full_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # [{name, command}]: run by the platform on a pull request's head before the agent starts.
+    pre_checks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
     # The Slack channels the mission is bound to (``SlackBinding`` dicts); written only by
     # binding from a channel.
     slack_bindings: Mapped[list[dict[str, Any]]] = mapped_column(

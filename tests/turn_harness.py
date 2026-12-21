@@ -242,6 +242,7 @@ async def run_turn(
     tools: Callable[[ToolRegistry, InMemorySessionStore], None] | None = None,
     harness: bool = False,
     on_orchestrator: Callable[[AsyncReActOrchestrator], None] | None = None,
+    workspace_step: Any = None,
 ) -> TurnOutcome:
     """Run a web-cockpit style turn for ``org`` and return what happened.
 
@@ -299,6 +300,7 @@ async def run_turn(
             model=model_choice,
             synthetic_prompt=synthetic_prompt,
             author_user_id=author,
+            workspace_step=workspace_step,
         )
         events, _ = bus.replay_since(session_id, 0)
         record = await store.get_session(session_id)

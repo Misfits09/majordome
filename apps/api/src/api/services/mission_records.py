@@ -126,6 +126,25 @@ class RunStore:
             row = await session.get(MissionRunModel, run_id)
             return (_run(row), dict(row.item or {})) if row and row.org_id == org_id else None
 
+    async def note(self, org_id: str, run_id: str, key: str, value: Any) -> None:
+        """Add ``key`` to the run's item (its check run, its pre-checks' results), under the
+        row's lock: the run's start and its turn each note their own key."""
+        if self._db is None:
+            held = self._MEMORY.get(run_id)
+            if held is not None and held[0].org_id == org_id:
+                self._MEMORY[run_id] = (held[0], {**held[1], key: value})
+            return
+        async with self._db.session(tenant_org_id=org_id) as session:
+            row = (
+                await session.execute(
+                    select(MissionRunModel)
+                    .where(MissionRunModel.id == run_id, MissionRunModel.org_id == org_id)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if row is not None:
+                row.item = {**(row.item or {}), key: value}
+
     async def of_mission(self, org_id: str, mission_id: str, limit: int = 50) -> list[MissionRun]:
         if self._db is None:
             runs = [r for r, _ in self._MEMORY.values() if r.mission_id == mission_id]

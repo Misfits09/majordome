@@ -1615,6 +1615,8 @@ Create a mission for the caller, one of their teams or the organization.
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
 | git_branch | string | no | Branch of the first one |
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
+| full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
+| pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1672,6 +1674,8 @@ Replace a mission; naming another owner moves it (managing both sides).
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
 | git_branch | string | no | Branch of the first one |
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
+| full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
+| pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
 | enabled | boolean | no |  |
 
 **Responses:** `200`

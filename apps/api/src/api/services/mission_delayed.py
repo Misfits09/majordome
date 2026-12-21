@@ -19,7 +19,7 @@ from specifications.interfaces.automation import (
     TriggerEvent,
 )
 
-_TUPLES = frozenset({"labels"})
+_TUPLES = frozenset({"labels", "topics"})
 
 
 def event_json(event: TriggerEvent) -> dict[str, Any]:

@@ -2216,6 +2216,10 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "full_review": {
+            "title": "Full Review",
+            "type": "boolean"
+          },
           "git_branch": {
             "title": "Git Branch",
             "type": "string"
@@ -2331,6 +2335,13 @@
             "title": "Permission Mode",
             "type": "string"
           },
+          "pre_checks": {
+            "items": {
+              "$ref": "#/components/schemas/PreCheckBody"
+            },
+            "title": "Pre Checks",
+            "type": "array"
+          },
           "run_as": {
             "title": "Run As",
             "type": "string"
@@ -2414,6 +2425,8 @@
           "git_repos",
           "git_branch",
           "github_write",
+          "full_review",
+          "pre_checks",
           "enabled",
           "run_as",
           "next_run_at",
@@ -3046,8 +3059,15 @@
             "title": "Channel",
             "type": "string"
           },
+          "check_name": {
+            "default": "",
+            "description": "The check run's name (github_check; default majordome-review)",
+            "maxLength": 100,
+            "title": "Check Name",
+            "type": "string"
+          },
           "kind": {
-            "description": "session | chat | webhook | github_review | github_comment | pull_request",
+            "description": "session | chat | webhook | github_review | github_comment | github_check | pull_request",
             "title": "Kind",
             "type": "string"
           },
@@ -5640,13 +5660,19 @@
             "items": {
               "$ref": "#/components/schemas/DeliveryBody"
             },
-            "maxItems": 6,
+            "maxItems": 7,
             "title": "Deliveries",
             "type": "array"
           },
           "enabled": {
             "default": true,
             "title": "Enabled",
+            "type": "boolean"
+          },
+          "full_review": {
+            "default": false,
+            "description": "Review missions: every run reviews the whole pull request, not only the commits since the last review",
+            "title": "Full Review",
             "type": "boolean"
           },
           "git_branch": {
@@ -5700,6 +5726,15 @@
             "maxLength": 16,
             "title": "Permission Mode",
             "type": "string"
+          },
+          "pre_checks": {
+            "description": "Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery",
+            "items": {
+              "$ref": "#/components/schemas/PreCheckBody"
+            },
+            "maxItems": 5,
+            "title": "Pre Checks",
+            "type": "array"
           },
           "sandbox_type": {
             "default": "",
@@ -5780,6 +5815,10 @@
           },
           "enabled": {
             "title": "Enabled",
+            "type": "boolean"
+          },
+          "full_review": {
+            "title": "Full Review",
             "type": "boolean"
           },
           "git_branch": {
@@ -5886,6 +5925,13 @@
             "title": "Permission Mode",
             "type": "string"
           },
+          "pre_checks": {
+            "items": {
+              "$ref": "#/components/schemas/PreCheckBody"
+            },
+            "title": "Pre Checks",
+            "type": "array"
+          },
           "run_as": {
             "title": "Run As",
             "type": "string"
@@ -5958,6 +6004,8 @@
           "git_repos",
           "git_branch",
           "github_write",
+          "full_review",
+          "pre_checks",
           "enabled",
           "run_as",
           "next_run_at",
@@ -6481,6 +6529,29 @@
           "fingerprint"
         ],
         "title": "PlatformKeyView",
+        "type": "object"
+      },
+      "PreCheckBody": {
+        "properties": {
+          "command": {
+            "description": "Shell command run in the pull request's repository at its head, with BASE_SHA and HEAD_SHA set",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Command",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "command"
+        ],
+        "title": "PreCheckBody",
         "type": "object"
       },
       "PresetView": {
@@ -11574,6 +11645,15 @@
             },
             "maxItems": 50,
             "title": "Repositories",
+            "type": "array"
+          },
+          "topics": {
+            "description": "Repository topics, any of which the repository carries (GitHub only)",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Topics",
             "type": "array"
           }
         },

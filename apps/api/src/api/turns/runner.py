@@ -70,7 +70,14 @@ from api.services.turn_trace import (
 from api.telemetry import traced_turn
 from api.turns.attention import update_attention
 from api.turns.callbacks import build_turn_callbacks
-from api.turns.context import TurnContext, TurnRequest, TurnSelection, TurnState, publisher_of
+from api.turns.context import (
+    TurnContext,
+    TurnRequest,
+    TurnSelection,
+    TurnState,
+    WorkspaceStep,
+    publisher_of,
+)
 from api.turns.continuation import check_and_schedule_continuation
 from api.turns.events import TurnEventHandlers
 from api.turns.failure import (
@@ -89,6 +96,7 @@ from specifications.interfaces.agent import (
     AgentBinding,
     McpGuidance,
     SkillsInEffect,
+    TurnCallbacks,
     TurnOverlay,
 )
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
@@ -567,6 +575,8 @@ class TurnRunner:
             agent_team,
         )
 
+        callbacks = await build_turn_callbacks(ctx, git_bundle, self.state.mcp_tools)
+        model_prompt = await self._run_workspace_step(callbacks, model_prompt)
         overlay = req.overlay
         handlers = TurnEventHandlers(ctx)
         if running := _active_running_turns.get(req.session_id):
@@ -595,13 +605,26 @@ class TurnRunner:
                     if overlay is not None and overlay.tool_scope is not None
                     else ...
                 ),
-                callbacks=await build_turn_callbacks(ctx, git_bundle, self.state.mcp_tools),
+                callbacks=callbacks,
                 synthetic_prompt=self.req.synthetic_prompt or bool(self.req.resume_attempt),
             ):
                 await handlers.handle(event)
         finally:
             handlers.close()
             await handlers.flush()
+
+    async def _run_workspace_step(self, callbacks: TurnCallbacks, prompt: str) -> str:
+        """The request's platform step, in the sandbox, before the model reads anything. A turn
+        without a sandbox skips it: what depends on it (a mission's check) fails closed."""
+        step, driver = self.req.workspace_step, self.req.driver
+        if step is None or driver is None or callbacks.ensure_sandbox is None:
+            return prompt
+        await self._publish(
+            EventType.STATUS_CHANGED,
+            {"status": "running", "message": "Preparing the workspace..."},
+        )
+        note = await step(driver, callbacks.ensure_sandbox, self.req.session_id)
+        return f"{prompt}\n\n{note}" if note else prompt
 
     @staticmethod
     def _requester(ctx: TurnContext) -> str:
@@ -1016,6 +1039,7 @@ async def execute_turn_background(
     concurrency_gate: Any = None,
     session_locks: Any = None,
     reasoning_effort: str | None = None,
+    workspace_step: WorkspaceStep | None = None,
 ) -> None:
     """Run one turn of ``session_id``; the entry point web, Slack, webhooks and missions share."""
     await TurnRunner(
@@ -1041,6 +1065,7 @@ async def execute_turn_background(
             concurrency_gate=concurrency_gate,
             session_locks=session_locks,
             reasoning_effort=reasoning_effort,
+            workspace_step=workspace_step,
         )
     ).run()
 

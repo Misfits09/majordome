@@ -5,9 +5,12 @@ must follow the run's schema (``delivery_schema``: one part per delivery), check
 JSON Schema; a refusal says why and the agent calls again. The output is kept in the session's
 metadata. When the turn ends, ``complete_run`` queues one ``mission_deliveries`` row per
 delivery the run handed a result for, before any attempt (a delivery is never made from the
-run's final answer: without its ``deliver`` part it fails, or is skipped when optional), then each row is posted (Slack, a signed webhook, a GitHub review or
-comment, with the organization's App) and retried with backoff by any replica until it lands or
-runs out of attempts. So the agent of a review mission can run read-only, and the platform still
+run's final answer: without its ``deliver`` part it fails, or is skipped when optional), then
+each row is posted (Slack, a signed webhook, a GitHub review, comment or check run, with the
+organization's App) and retried with backoff by any replica until it lands or runs out of
+attempts. A ``github_check`` is the exception to "nothing without ``deliver``": it fails closed,
+so a run without a verdict, or one that failed, still queues its check, as ``failure``
+(``mission_checks``). So the agent of a review mission can run read-only, and the platform still
 posts the review. An optional delivery the run gave nothing for is ``skipped``, not failed. A
 ``pull_request`` delivery is the agent's own ``git_open_pr`` (recorded on the session when it
 succeeds): it is ``delivered`` when the run opened one, and nothing is sent afterwards.
@@ -42,6 +45,16 @@ from api.services.git_credentials import app_may_act_on
 from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
 from api.services.mission_alerts import RunFailure, alert_owner, failure_of
+from api.services.mission_checks import (
+    CHECK_KEY,
+    IN_PROGRESS_SUMMARY,
+    IN_PROGRESS_TITLE,
+    check_delivery,
+    checks_commit,
+    details_url,
+    no_verdict,
+    verdict,
+)
 from api.services.mission_delayed import postpone_run
 from api.services.mission_records import (
     MISSION_TOOLSET,
@@ -58,9 +71,12 @@ from api.services.settings import effective_settings
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.agent import GithubAccess
 from specifications.interfaces.automation import (
+    DEFAULT_CHECK_NAME,
     Delivery,
     Mission,
     MissionRun,
+    TriggerEvent,
+    check_name_of,
     confines_posts,
     forge_of_source,
 )
@@ -253,8 +269,9 @@ async def _settle_failure(
             error = f"{error} The run starts again at {when}."
     status = "failed" if retry_at is None else "postponed"
     await _forget_review(app, run, item)
+    checked = await _fail_check(app, mission, run, item, failure.kind)
     runs = RunStore(getattr(app.state, "db_manager", None))
-    await runs.finish(run.org_id, run.id, status, [], error=error, error_kind=failure.kind)
+    await runs.finish(run.org_id, run.id, status, checked, error=error, error_kind=failure.kind)
     if mission is None:
         return status
     await mission_store(app).mark_run(run.org_id, mission.id, run.session_id, status)
@@ -283,6 +300,64 @@ async def _forget_review(app: FastAPI, run: MissionRun, item: dict[str, Any]) ->
         record.metadata = known
 
     await app.state.session_store.mutate_session(run.session_id, run.org_id, restore)
+
+
+async def _fail_check(
+    app: FastAPI, mission: Mission | None, run: MissionRun, item: dict[str, Any], kind: str | None
+) -> list[dict[str, str]]:
+    """A failed run's check reports ``failure`` (fail closed): its result, or none when the run
+    has no check (the mission reports none, or the run is about no pull request's commit)."""
+    delivery = check_delivery(mission)
+    opened = item.get(CHECK_KEY)
+    if delivery is None and not isinstance(opened, dict):
+        return []
+    if item.get("source") != "github_pr" or not item.get("head_sha"):
+        return []
+    name = (
+        check_name_of(delivery)
+        if delivery is not None
+        else str((opened or {}).get("name") or DEFAULT_CHECK_NAME)
+    )
+    reason = f"The review run failed ({kind or 'error'}) before it reached a verdict."
+    has_pre_checks = bool(mission is not None and mission.pre_checks)
+    output, _ = verdict(no_verdict(reason), item, has_pre_checks=has_pre_checks)
+    row_id = f"mdl_{uuid.uuid4().hex[:16]}"
+    stored = _stored(
+        {"id": run.mission_id, "name": mission.name if mission else ""},
+        {"check_name": name},
+        run,
+        item,
+        output,
+    )
+    await _insert(app, run.org_id, row_id, run.id, "github_check", stored, int(time.time()))
+    status = await attempt(app, run.org_id, row_id)
+    return [
+        {
+            "kind": "github_check",
+            "status": status,
+            "error": await _error_of(app, run.org_id, row_id),
+        }
+    ]
+
+
+def _stored(
+    mission: dict[str, str],
+    target: dict[str, str],
+    run: MissionRun,
+    item: dict[str, Any],
+    output: dict[str, Any],
+    pull_requests: list[str] | None = None,
+) -> dict[str, Any]:
+    """A queued delivery's row: everything its sender needs, the run's sandbox gone or not."""
+    return {
+        "output": output,
+        "target": target,
+        "mission": mission,
+        "run": {"id": run.id, "session_id": run.session_id},
+        "item": item,
+        # A Slack message links the pull requests the run opened (see ``_send_chat``).
+        "pull_requests": pull_requests or [],
+    }
 
 
 @dataclass(frozen=True)
@@ -337,6 +412,9 @@ async def _queue(
         if delivery.kind in ("session", "pull_request"):
             continue
         payload = _payload_for(delivery, output)
+        error = ""
+        if delivery.kind == "github_check":
+            payload, error = verdict(payload, item, has_pre_checks=bool(mission.pre_checks))
         if payload is None and delivery.optional:
             queued.append(_Queued(delivery, status="skipped"))
             continue
@@ -345,17 +423,17 @@ async def _queue(
             queued.append(_Queued(delivery, status="failed", error=reason))
             continue
         row_id = f"mdl_{uuid.uuid4().hex[:16]}"
-        stored = {
-            "output": payload,
-            "target": {"bot_id": delivery.bot_id, "channel": delivery.channel, "url": delivery.url},
-            "mission": {"id": mission.id, "name": mission.name},
-            "run": {"id": run.id, "session_id": run.session_id},
-            "item": item,
-            # A Slack message links the pull requests the run opened (see ``_send_chat``).
-            "pull_requests": pull_requests,
+        target = {
+            "bot_id": delivery.bot_id,
+            "channel": delivery.channel,
+            "url": delivery.url,
+            "check_name": check_name_of(delivery),
         }
+        stored = _stored(
+            {"id": mission.id, "name": mission.name}, target, run, item, payload, pull_requests
+        )
         await _insert(app, mission.org_id, row_id, run.id, delivery.kind, stored, now)
-        queued.append(_Queued(delivery, row_id=row_id))
+        queued.append(_Queued(delivery, row_id=row_id, error=error))
     return queued
 
 
@@ -392,6 +470,9 @@ async def _send_and_settle(
             continue
         status = await attempt(app, mission.org_id, one.row_id)
         error = await _error_of(app, mission.org_id, one.row_id)
+        if one.error and status == "delivered":
+            # Sent, but not what the run was asked for: the check reported failure for it.
+            status, error = "failed", one.error
         results.append({"kind": one.delivery.kind, "status": status, "error": error})
     return await _settle(app, mission, run, results)
 
@@ -680,6 +761,56 @@ async def _send_comment(app: FastAPI, org_id: str, payload: dict[str, Any]) -> N
     )
 
 
+async def _send_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
+    item = payload.get("item") or {}
+    repository, head_sha = str(item.get("repository") or ""), str(item.get("head_sha") or "")
+    if forge_of_source(str(item.get("source") or "")) != "github" or not repository or not head_sha:
+        raise DeliveryError(
+            "A check is reported on a GitHub pull request's commit: the run has none."
+        )
+    output = payload["output"]
+    opened = item.get(CHECK_KEY)
+    await github_prs.complete_check_run(
+        await _github_access(app, org_id, repository),
+        repository,
+        name=str(payload["target"].get("check_name") or DEFAULT_CHECK_NAME),
+        head_sha=head_sha,
+        conclusion=str(output.get("conclusion") or "failure"),
+        title=str(output.get("title") or ""),
+        summary=str(output.get("summary") or ""),
+        check_run_id=int(opened.get("id") or 0) if isinstance(opened, dict) else 0,
+        details_url=details_url(str(payload["run"].get("session_id") or "")),
+    )
+
+
+async def open_check_run(
+    app: FastAPI, mission: Mission, event: TriggerEvent, session_id: str, run_id: str
+) -> None:
+    """Report the mission's check as running on the event's commit, and keep its id for the
+    run's end. Best effort: a check that could not be opened is created completed at the end."""
+    delivery = check_delivery(mission)
+    if delivery is None or not checks_commit(event):
+        return
+    name = check_name_of(delivery)
+    try:
+        check_id = await github_prs.open_check_run(
+            await _github_access(app, mission.org_id, event.repository),
+            event.repository,
+            name=name,
+            head_sha=event.head_sha,
+            title=IN_PROGRESS_TITLE,
+            summary=IN_PROGRESS_SUMMARY,
+            details_url=details_url(session_id),
+        )
+    except Exception as err:  # never keeps the run from starting: its end reports the check
+        logger.warning("Check %s of run %s could not be opened: %s", name, run_id, err)
+        return
+    opened = {"id": check_id, "name": name, "head_sha": event.head_sha}
+    await RunStore(getattr(app.state, "db_manager", None)).note(
+        mission.org_id, run_id, CHECK_KEY, opened
+    )
+
+
 def _about_an_issue(item: dict[str, Any]) -> bool:
     """GitLab numbers issues and merge requests apart: the event says which one it is about."""
     return item.get("source") == "gitlab_issue_label" or "/issues/" in str(item.get("url") or "")
@@ -690,6 +821,7 @@ _SENDERS = {
     "webhook": _send_webhook,
     "github_review": _send_review,
     "github_comment": _send_comment,
+    "github_check": _send_check,
 }
 
 

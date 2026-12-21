@@ -57,13 +57,19 @@ from api.services.slack_bots import SlackBotStore
 from api.services.starter_content import MISSION_PRESETS
 from specifications.interfaces.agent import PERMISSION_MODES
 from specifications.interfaces.automation import (
+    DEFAULT_CHECK_NAME,
     DELIVERY_KINDS,
+    MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
+    MAX_PRE_CHECK_COMMAND_CHARS,
+    MAX_PRE_CHECK_NAME_CHARS,
+    MAX_PRE_CHECKS,
     MAX_REPOSITORIES,
     Delivery,
     DeliveryKind,
     Mission,
     MissionTrigger,
+    PreCheck,
     TriggerEvent,
     TriggerFilter,
 )
@@ -83,6 +89,11 @@ class TriggerFilterBody(BaseModel):
     repositories: list[str] = Field(default_factory=list, max_length=50)
     labels: list[str] = Field(default_factory=list, max_length=50)
     branches: list[str] = Field(default_factory=list, max_length=50)
+    topics: list[str] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Repository topics, any of which the repository carries (GitHub only)",
+    )
 
 
 class TriggerBody(BaseModel):
@@ -101,7 +112,8 @@ class TriggerBody(BaseModel):
 class DeliveryBody(BaseModel):
     kind: str = Field(
         ...,
-        description="session | chat | webhook | github_review | github_comment | pull_request",
+        description="session | chat | webhook | github_review | github_comment | github_check | "
+        "pull_request",
     )
     bot_id: str = Field(default="", max_length=64)
     channel: str = Field(default="", max_length=64, description="Slack channel id (chat)")
@@ -111,6 +123,22 @@ class DeliveryBody(BaseModel):
     )
     optional: bool = Field(
         default=False, description="The run may end without it (it is then skipped, not failed)"
+    )
+    check_name: str = Field(
+        default="",
+        max_length=MAX_CHECK_NAME_CHARS,
+        description=f"The check run's name (github_check; default {DEFAULT_CHECK_NAME})",
+    )
+
+
+class PreCheckBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=MAX_PRE_CHECK_NAME_CHARS)
+    command: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_PRE_CHECK_COMMAND_CHARS,
+        description="Shell command run in the pull request's repository at its head, with "
+        "BASE_SHA and HEAD_SHA set",
     )
 
 
@@ -137,6 +165,17 @@ class MissionBody(BaseModel):
         default=False,
         description="Runs may change GitHub (push, open pull requests); needed by a "
         "pull_request delivery and auto_fix",
+    )
+    full_review: bool = Field(
+        default=False,
+        description="Review missions: every run reviews the whole pull request, not only the "
+        "commits since the last review",
+    )
+    pre_checks: list[PreCheckBody] = Field(
+        default_factory=list,
+        max_length=MAX_PRE_CHECKS,
+        description="Commands the platform runs on the pull request's head before the agent "
+        "starts; one that fails fails the github_check delivery",
     )
     enabled: bool = True
 
@@ -175,6 +214,8 @@ class MissionView(BaseModel):
     git_repos: list[str]
     git_branch: str
     github_write: bool
+    full_review: bool
+    pre_checks: list[PreCheckBody]
     enabled: bool
     run_as: str
     next_run_at: int | None
@@ -253,6 +294,7 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
                 repositories=tuple(t.filter.repositories),
                 labels=tuple(t.filter.labels),
                 branches=tuple(t.filter.branches),
+                topics=tuple(topic.strip().lower() for topic in t.filter.topics if topic.strip()),
             ),
             schedule=t.schedule.strip(),
             timezone=t.timezone or "UTC",
@@ -268,6 +310,7 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
             url=d.url.strip(),
             output_schema=dict(d.output_schema),
             optional=d.optional,
+            check_name=d.check_name.strip(),
         )
         for d in body.deliveries
     )
@@ -287,6 +330,8 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
         git_repos=tuple(body.git_repos),
         git_branch=body.git_branch,
         github_write=body.github_write,
+        full_review=body.full_review,
+        pre_checks=tuple(PreCheck(c.name, c.command) for c in body.pre_checks),
         enabled=body.enabled,
     )
 
@@ -304,8 +349,10 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
         **{
             name: getattr(mission, name)
             for name in MissionView.model_fields
-            if hasattr(mission, name) and name not in ("triggers", "deliveries", "slack_bindings")
+            if hasattr(mission, name)
+            and name not in ("triggers", "deliveries", "slack_bindings", "pre_checks")
         },
+        pre_checks=[PreCheckBody(**asdict(c)) for c in mission.pre_checks],
         slack_bindings=[SlackBindingView(**asdict(b)) for b in mission.slack_bindings],
         triggers=[
             TriggerBody(
