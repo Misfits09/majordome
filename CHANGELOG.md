@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm-gateway`: recent Claude models refused a turn (*Invalid `signature` in `thinking` block*) when something before their reasoning had changed, such as a note sent with one request only. The request is sent again without that reasoning.
 - `api`: a mission's model tier is resolved to the organization's model for it; it was sent to the provider as `tier:<name>`.
 - `api`: a new run of a mission in an existing session takes the agent and permission mode the mission has now, not those of the session's first run.
+- `git`: a pull request opened by a person from a branch of the repository itself starts missions whatever GitHub says of its author. A member whose access comes from a team, with a private organization membership, was taken for a stranger: their pull requests were never reviewed, and a required check never reported.
 - `agent-core`: plan mode lets a mission hand in its result (`deliver`) and load tools; a review in plan mode, such as the *Pull request review* template, never reported anything.
 
 ### Security

@@ -101,7 +101,22 @@ def _pull_request(payload: dict[str, Any]) -> TriggerEvent | None:
         base_sha=str((pr.get("base") or {}).get("sha") or ""),
         url=str(pr.get("html_url") or ""),
         action=action,
-        trusted=pr.get("author_association") in TRUSTED_ASSOCIATIONS,
+        trusted=pr.get("author_association") in TRUSTED_ASSOCIATIONS
+        or _pushed_to_the_repository(payload),
+    )
+
+
+def _pushed_to_the_repository(payload: dict[str, Any]) -> bool:
+    """Whether a person opened the pull request from a branch of the repository itself, which
+    takes write access. GitHub hides a private organization membership from the App: a member
+    whose access comes from a team reads as ``CONTRIBUTOR`` or ``NONE``."""
+    pr = payload.get("pull_request") or {}
+    head = str(((pr.get("head") or {}).get("repo") or {}).get("full_name") or "")
+    repository = str((payload.get("repository") or {}).get("full_name") or "")
+    return (
+        bool(head)
+        and head.lower() == repository.lower()
+        and (pr.get("user") or {}).get("type") == "User"
     )
 
 
