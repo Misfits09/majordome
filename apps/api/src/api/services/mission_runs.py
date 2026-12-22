@@ -323,14 +323,9 @@ def _new_session(
         metadata["github_issue"] = event.number
     if event.key:
         metadata["ticket_key"] = event.key
-    agent_id = mission.agent_id or (REVIEWER_AGENT_ID if mission.mode == "review" else "")
-    for key, value in (
-        ("agent_id", agent_id),
-        ("permission_mode", mission.permission_mode),
-        ("sandbox_id", mission.sandbox_type),
-    ):
-        if value:
-            metadata[key] = value
+    metadata.update(_agent_settings(mission))
+    if mission.sandbox_type:
+        metadata["sandbox_id"] = mission.sandbox_type
     if mission.mode == "review" and event.head_sha:
         metadata[REVIEWED_SHA_KEY] = event.head_sha
     _bind_slack(metadata, mission)
@@ -356,6 +351,13 @@ def _new_session(
     )
 
 
+def _agent_settings(mission: Mission) -> dict[str, str]:
+    """The agent and permission mode the mission names, for its sessions' metadata."""
+    agent_id = mission.agent_id or (REVIEWER_AGENT_ID if mission.mode == "review" else "")
+    settings = {"agent_id": agent_id, "permission_mode": mission.permission_mode}
+    return {key: value for key, value in settings.items() if value}
+
+
 def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
     """Point an existing session at this run (its schema and its run id)."""
     schema = delivery_schema(mission.deliveries)
@@ -365,6 +367,7 @@ def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
         known.pop(OUTPUT_KEY, None)
         known[RUN_ID_KEY] = run_id
         known[GITHUB_WRITE_KEY] = mission.github_write
+        known.update(_agent_settings(mission))
         if schema is not None:
             known[SCHEMA_KEY] = schema
             known["toolsets"] = sorted({*known.get("toolsets", []), MISSION_TOOLSET})

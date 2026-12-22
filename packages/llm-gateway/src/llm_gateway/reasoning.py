@@ -1,6 +1,9 @@
 """Parser and filter for extracting reasoning tokens from streaming LLM responses."""
 
+from collections.abc import Sequence
 from typing import Any
+
+from specifications.interfaces.llm import ChatMessage
 
 _BLOCKS, _CONTENT = "thinking_blocks", "reasoning_content"
 DEFAULT_MAX_REPLAY_REASONING_CHARS = 12_000
@@ -53,6 +56,23 @@ def reasoning_replay(model: str) -> str | None:
     if "deepseek" in name:
         return _CONTENT
     return None
+
+
+def is_stale_reasoning(error: Exception) -> bool:
+    """Whether a provider refused a replayed thinking block because what precedes it changed.
+
+    Recent Claude models tie each signed block to the exact conversation that produced it."""
+    text = str(error).lower()
+    return "thinking" in text and "bound to a different conversation" in text
+
+
+def forget_reasoning_blocks(messages: Sequence[ChatMessage]) -> bool:
+    """Drop the signed blocks of ``messages``, in place so that the next steps of the turn do not
+    send them again; whether there were any."""
+    carrying = [message for message in messages if message.reasoning_blocks]
+    for message in carrying:
+        message.reasoning_blocks = None
+    return bool(carrying)
 
 
 class ReasoningStreamFilter:

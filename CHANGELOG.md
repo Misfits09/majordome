@@ -23,8 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `api`: a review mission's repositories (`git_repos`) are named to the reviewer after the pull request's own, so a review can read its rules from another repository.
+- `llm-gateway`: Claude's signed reasoning is sent back within the turn that produced it only.
 
 ### Fixed
+- `llm-gateway`: recent Claude models refused a turn (*Invalid `signature` in `thinking` block*) when something before their reasoning had changed, such as a note sent with one request only. The request is sent again without that reasoning.
+- `api`: a mission's model tier is resolved to the organization's model for it; it was sent to the provider as `tier:<name>`.
+- `api`: a new run of a mission in an existing session takes the agent and permission mode the mission has now, not those of the session's first run.
+- `agent-core`: plan mode lets a mission hand in its result (`deliver`) and load tools; a review in plan mode, such as the *Pull request review* template, never reported anything.
 
 ### Security
 

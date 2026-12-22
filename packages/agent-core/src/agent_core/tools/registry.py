@@ -168,6 +168,9 @@ class ToolRegistry:
             "git_status_all",
             "delegate_subagents_parallel",
             "exit_plan_mode",
+            "search_tools",
+            "load_tools",
+            "deliver",
         }
     )
 

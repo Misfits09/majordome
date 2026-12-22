@@ -182,6 +182,8 @@ def test_catalog_completion_tools_are_exposed() -> None:
     assert {"package_manager", "git_log", "apply_diff_file", "think"} <= names
     assert "think" in registry.PLAN_READ_ONLY_TOOLS
     assert "git_log" in registry.PLAN_READ_ONLY_TOOLS
+    # A mission in plan mode still finds its tools and hands in its result.
+    assert {"search_tools", "load_tools", "deliver"} <= registry.PLAN_READ_ONLY_TOOLS
 
 
 _MULTI_FILE_DIFF = """diff --git a/a.py b/a.py
