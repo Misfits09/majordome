@@ -286,6 +286,26 @@ def _github(event: str, payload: dict[str, Any]) -> TriggerEvent | None:
     )
 
 
+@pytest.mark.parametrize(
+    ("association", "head_repository", "author_type", "trusted"),
+    [
+        ("NONE", "Acme/API", "User", True),
+        ("CONTRIBUTOR", "acme/api", "User", True),
+        ("MEMBER", "ada/api", "User", True),
+        ("CONTRIBUTOR", "ada/api", "User", False),
+        ("CONTRIBUTOR", None, "User", False),
+        ("NONE", "Acme/API", "Bot", False),
+    ],
+)
+def test_a_pull_request_from_the_repository_itself_is_trusted(
+    association: str, head_repository: str | None, author_type: str, trusted: bool
+) -> None:
+    head = {"ref": "x", "sha": "s", "repo": head_repository and {"full_name": head_repository}}
+    pr = {"number": 3, "author_association": association, "user": {"type": author_type}}
+    event = _github("pull_request", {"action": "opened", "pull_request": {**pr, "head": head}})
+    assert event is not None and event.trusted is trusted
+
+
 def test_github_events_become_trigger_events() -> None:
     pr = _github(
         "pull_request",
