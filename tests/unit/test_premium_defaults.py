@@ -17,6 +17,7 @@ from api.services.skills_lookup import _find_visible_skill, list_visible_skills
 from api.services.starter_content import STARTER_SKILL_NAMES
 from api.services.turn_service import _output_budget, _temperature
 from api.turns.provisioning import _resources
+from api.turns.routing import _resolve_turn_routing
 from api.turns.shared import _turn_service
 from config_engine.model_defaults import PROVIDER_TIERS
 from config_engine.registry import STARTER_SKILLS
@@ -119,6 +120,21 @@ def test_the_frontier_model_setting_replaces_the_providers_frontier() -> None:
     base = "anthropic/claude-sonnet-5-5"
     assert model_for_tier("frontier", base, {}) == "anthropic/claude-opus-5-5"
     assert model_for_tier("frontier", base, {"frontier_model": "my/frontier"}) == "my/frontier"
+
+
+async def test_a_missions_tier_is_resolved_like_an_agents() -> None:
+    org = "p6_mission_tier"
+    await save_org_config(None, org, "models", {"default_model": "anthropic/claude-sonnet-5-5"}, [])
+    for agent in (None, "tier:frontier"):
+        _, model, _ = await _resolve_turn_routing(
+            db_mgr=None,
+            org_id=org,
+            user_id="u1",
+            agent_model=agent,
+            request_model="tier:frontier",
+            global_default_model="env/default",
+        )
+        assert model == "anthropic/claude-opus-5-5"
 
 
 @pytest.mark.setting("models.automatic_fallbacks")

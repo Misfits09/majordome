@@ -18,6 +18,8 @@ from llm_gateway.reasoning import (
     _BLOCKS,
     _CONTENT,
     ReasoningStreamFilter,
+    forget_reasoning_blocks,
+    is_stale_reasoning,
     reasoning_replay,
     sanitize_replayed_reasoning,
 )
@@ -85,9 +87,13 @@ def _current_turn_start(messages: list[ChatMessage]) -> int:
 def _attach_reasoning(
     entry: dict[str, Any], message: ChatMessage, replay: str | None, *, in_current_turn: bool
 ) -> None:
+    # An earlier turn's request carried notes that are never stored, so its reasoning cannot be
+    # replayed: signed blocks are only valid after the exact conversation that produced them.
+    if not in_current_turn:
+        return
     if replay == _BLOCKS and message.reasoning_blocks:
         entry["thinking_blocks"] = message.reasoning_blocks
-    elif replay == _CONTENT and in_current_turn and message.reasoning and message.tool_calls:
+    elif replay == _CONTENT and message.reasoning and message.tool_calls:
         replayed = sanitize_replayed_reasoning(message.reasoning)
         if replayed:
             entry["reasoning_content"] = replayed
@@ -624,15 +630,25 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 }
             )
 
+    async def _open_stream(self, model: str, request: ModelRequest) -> Any:
+        """Start the completion, once more without signed reasoning when the provider says it no
+        longer matches the conversation (a transient note, or pruned tool results, before it)."""
+        try:
+            return await litellm.acompletion(**self._completion_kwargs(model, request))
+        except litellm.exceptions.BadRequestError as err:
+            if not (is_stale_reasoning(err) and forget_reasoning_blocks(request.messages)):
+                raise
+            logger.info("%s refused replayed reasoning; sending the request without it", model)
+        return await litellm.acompletion(**self._completion_kwargs(model, request))
+
     async def _stream_model(
         self,
         model: str,
         request: ModelRequest,
     ) -> AsyncIterator[StreamChunk]:
-        kwargs = self._completion_kwargs(model, request)
         reasoning_filter = ReasoningStreamFilter()
         try:
-            response = await litellm.acompletion(**kwargs)
+            response = await self._open_stream(model, request)
         except (
             litellm.exceptions.AuthenticationError,
             litellm.exceptions.NotFoundError,

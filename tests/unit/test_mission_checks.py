@@ -16,7 +16,7 @@ from api.services.mission_checks import CHECK_KEY, PRE_CHECKS_KEY
 from api.services.mission_delivery import accept_output, complete_run
 from api.services.mission_pre_checks import pre_check_step, run_pre_checks
 from api.services.mission_records import RunStore
-from api.services.mission_runs import prompt_for, start_run
+from api.services.mission_runs import _for_this_run, _new_session, prompt_for, start_run
 from api.services.missions import MissionError, MissionStore, validate
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from git_engine.github_triggers import parse_github_trigger
@@ -436,3 +436,15 @@ def test_the_api_keeps_a_gate_missions_check_review_pre_checks_and_topics() -> N
         assert "not a GitHub topic" in client.post("/v1/missions", json=topic, headers=owner).text
         too_many = {**body, "pre_checks": [{"name": f"c{i}", "command": "true"} for i in range(6)]}
         assert client.post("/v1/missions", json=too_many, headers=owner).status_code == 422
+
+
+def test_a_new_run_takes_the_missions_agent_and_mode_as_they_are_now() -> None:
+    mission = _gate(agent_id="old", permission_mode="plan")
+    record = _new_session("s1", mission, _event(), "u1", "run1")
+
+    _for_this_run(replace(mission, agent_id="new", permission_mode="auto"), _event(), "run2")(
+        record
+    )
+
+    assert record.metadata["agent_id"] == "new"
+    assert record.metadata["permission_mode"] == "auto"

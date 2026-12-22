@@ -71,6 +71,12 @@ async def _resolve_turn_routing(
         "allowed_models": policy.allowed_models,
         "forbidden_models": policy.forbidden_models,
     }
+    if tier := tier_alias(request_model):
+        # A mission's tier arrives as the turn's model: that tier of the model it would use.
+        base_model, _ = resolve_model_precedence(
+            agent_model=None, **{**candidates, "request_model": None}
+        )
+        candidates["request_model"] = model_for_tier(tier, base_model, models)
     if tier := tier_alias(agent_model):
         # An agent set to a tier (``tier:frontier``) takes that tier of the model the turn
         # would use without it, so it stays on a provider the organization has a key for.

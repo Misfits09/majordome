@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
+import litellm
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
@@ -180,3 +181,68 @@ async def test_the_next_step_carries_the_signed_reasoning_of_the_tool_call() -> 
     assert caller.reasoning_blocks == [
         {"type": "thinking", "thinking": "I should list it.", "signature": "sig-abc"}
     ]
+
+
+STALE = (
+    'AnthropicException - b\'{"type":"error","error":{"type":"invalid_request_error","message":'
+    '"messages.27.content.0: Invalid `signature` in `thinking` block. The block is bound to a '
+    "different conversation. Remove the block, or set ..\"}}'"
+)
+
+
+def _provider(monkeypatch: pytest.MonkeyPatch, refusals: list[str]) -> list[list[dict[str, Any]]]:
+    """A provider refusing the first calls with ``refusals``; the messages of every call."""
+    sent: list[list[dict[str, Any]]] = []
+
+    async def acompletion(**kwargs: Any) -> AsyncIterator[Any]:
+        sent.append(kwargs["messages"])
+        if len(sent) <= len(refusals):
+            raise litellm.exceptions.BadRequestError(
+                refusals[len(sent) - 1], model="claude", llm_provider="anthropic"
+            )
+
+        async def stream() -> AsyncIterator[Any]:
+            yield {"choices": []}
+
+        return stream()
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    return sent
+
+
+async def _ask(messages: list[ChatMessage]) -> list[StreamChunk]:
+    request = ModelRequest(model="anthropic/claude-opus-5-6", messages=messages)
+    return [chunk async for chunk in LiteLLMGateway().chat_stream(request)]
+
+
+async def test_reasoning_the_provider_calls_stale_is_dropped_once_for_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _provider(monkeypatch, [STALE])
+    messages = _conversation()
+
+    chunks = await _ask(messages)
+
+    assert not any(chunk.error for chunk in chunks)
+    assert [any("thinking_blocks" in m for m in call) for call in sent] == [True, False]
+    assert [m.get("content") for m in sent[0]] == [m.get("content") for m in sent[1]]
+    await _ask(messages)
+    assert len(sent) == 3, "the next step does not send the refused reasoning again"
+
+
+async def test_other_refusals_and_a_second_one_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _provider(monkeypatch, ["max_tokens is too large"])
+    assert (await _ask(_conversation()))[-1].error
+    assert len(sent) == 1
+
+    sent = _provider(monkeypatch, [STALE, STALE])
+    assert (await _ask(_conversation()))[-1].error
+    assert len(sent) == 2
+
+
+def test_signed_reasoning_of_an_earlier_turn_is_not_replayed() -> None:
+    messages = [*_conversation(), ChatMessage(role="user", content="and now?")]
+    formatted = LiteLLMGateway()._format_request_messages(messages, "anthropic/claude-opus-5-6")
+    assert not any("thinking_blocks" in entry for entry in formatted)
