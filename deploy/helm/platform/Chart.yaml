@@ -2,8 +2,8 @@ apiVersion: v2
 name: majordome
 description: Open-source coding agents for your whole team, each in its own sandbox pod. Browser, Slack and GitHub, with Claude Code or Codex if you like, on your own cluster.
 type: application
-version: 0.16.4
-appVersion: "0.16.4"
+version: 0.17.0
+appVersion: "0.17.0"
 home: https://github.com/Misfits09/majordome
 sources:
   - https://github.com/Misfits09/majordome
