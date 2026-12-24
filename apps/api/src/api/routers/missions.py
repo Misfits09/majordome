@@ -6,23 +6,18 @@ Its agent must be one its runs may use (its owner's for a personal mission, a me
 scope's for a shared one). Secrets (the mission's inbound webhook, a webhook delivery's signing
 secret) are shown once, when made, and are sealed afterwards.
 
-``POST /v1/webhooks/missions/{org}/{id}`` is the mission's own inbound webhook: public, verified
-by its signature (the outbound webhooks' scheme), and only for a mission with a ``webhook``
-trigger. The organization is in the path (it is not a secret) so the mission is read under its
+``POST /v1/webhooks/missions/{org}/{id}`` is the mission's own inbound webhook, only for a mission
+with a ``webhook`` trigger, whose access policy says who may call it (``mission_calls``). The organization is in the path (it is not a secret) so the mission is read under its
 row-level security, like any tenant's row.
 """
 
 from __future__ import annotations
 
-import hmac
 import json
-import secrets as token_source
-import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import Any
 
-from config_engine.crypto import CredentialCipher
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -31,13 +26,21 @@ from api.auth.roles import can_write
 from api.db.session import current_tenant_org_id
 from api.services.agent_access import AgentAccessDenied, may_use, mission_principal
 from api.services.audit import AuditService
+from api.services.client_address import client_address
 from api.services.harness.admission import mission_harness_problem
+from api.services.mission_calls import (
+    SECRET_OF_MODE,
+    Call,
+    access_of,
+    authorise,
+    first_time,
+    new_secret,
+)
 from api.services.mission_delays import delayed_run_store, start_or_delay
 from api.services.mission_delivery import mission_store
 from api.services.mission_records import RunStore
 from api.services.mission_runs import RunOutcome, start_run
 from api.services.missions import MissionError, check_webhook_urls
-from api.services.outbound_webhooks import sign
 from api.services.ownership import (
     OwnershipError,
     manageable,
@@ -53,23 +56,30 @@ from api.services.repository_validation import (
     validate_branch,
 )
 from api.services.settings import effective_settings
+from api.services.sharing import members_by_id
 from api.services.slack_bots import SlackBotStore
 from api.services.starter_content import MISSION_PRESETS
+from api.services.teams import list_teams
 from specifications.interfaces.agent import PERMISSION_MODES
 from specifications.interfaces.automation import (
+    CALLED_SOURCES,
     DEFAULT_CHECK_NAME,
     DELIVERY_KINDS,
+    MAX_ACCESS_SUBJECTS,
     MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
+    MAX_IP_RANGES,
     MAX_PRE_CHECK_COMMAND_CHARS,
     MAX_PRE_CHECK_NAME_CHARS,
     MAX_PRE_CHECKS,
     MAX_REPOSITORIES,
+    AccessMode,
     Delivery,
     DeliveryKind,
     Mission,
     MissionTrigger,
     PreCheck,
+    TriggerAccess,
     TriggerEvent,
     TriggerFilter,
 )
@@ -79,9 +89,6 @@ from specifications.interfaces.ownership import Viewer
 
 router = APIRouter(prefix="/v1", tags=["Missions"])
 
-_cipher = CredentialCipher()
-# An inbound call older (or newer) than this is refused: a captured one cannot be replayed later.
-SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_INBOUND_BODY_BYTES = 64_000
 
 
@@ -96,6 +103,30 @@ class TriggerFilterBody(BaseModel):
     )
 
 
+class TriggerAccessBody(BaseModel):
+    mode: AccessMode = Field(
+        default="signature",
+        description="signature: each call is signed with the mission's secret. url_secret: the "
+        "address holds the secret. member: a member's API token",
+    )
+    ip_ranges: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_IP_RANGES,
+        description="Addresses or CIDR ranges calls must come from; empty: anywhere",
+    )
+    users: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ACCESS_SUBJECTS,
+        description="member: the members who may call (ids)",
+    )
+    teams: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ACCESS_SUBJECTS,
+        description="member: the teams whose members may call (ids); with no member and no "
+        "team, every member who may write",
+    )
+
+
 class TriggerBody(BaseModel):
     source: str = Field(..., max_length=40)
     filter: TriggerFilterBody = Field(default_factory=TriggerFilterBody)
@@ -106,6 +137,9 @@ class TriggerBody(BaseModel):
         ge=0,
         le=1440,
         description="Minutes the run waits after the event (events and webhook only, 24 h max)",
+    )
+    access: TriggerAccessBody = Field(
+        default_factory=TriggerAccessBody, description="Who may call the trigger (webhook)"
     )
 
 
@@ -237,8 +271,10 @@ class MissionView(BaseModel):
 
 
 class CreatedMissionView(MissionView):
-    # Shown once: the inbound webhook's secret, and the webhook delivery's signing secret.
+    # Shown once: the inbound webhook's signing secret, or the one its address ends with, and the
+    # webhook delivery's signing secret.
     inbound_secret: str | None = None
+    inbound_url_secret: str | None = None
     webhook_secret: str | None = None
 
 
@@ -299,6 +335,12 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
             schedule=t.schedule.strip(),
             timezone=t.timezone or "UTC",
             delay_minutes=t.delay_minutes,
+            access=TriggerAccess(
+                mode=t.access.mode,
+                ip_ranges=_unique(t.access.ip_ranges),
+                users=_unique(t.access.users),
+                teams=_unique(t.access.teams),
+            ),
         )
         for t in body.triggers
     )
@@ -336,6 +378,10 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
     )
 
 
+def _unique(values: list[str]) -> tuple[str, ...]:
+    return tuple(sorted({value.strip() for value in values if value.strip()}))
+
+
 def _kind(value: str) -> DeliveryKind:
     for kind in DELIVERY_KINDS:
         if kind == value:
@@ -361,13 +407,14 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
                 schedule=t.schedule,
                 timezone=t.timezone,
                 delay_minutes=t.delay_minutes,
+                access=TriggerAccessBody(**asdict(t.access)),
             )
             for t in mission.triggers
         ],
         deliveries=[DeliveryBody(**asdict(d)) for d in mission.deliveries],
         can_manage=manageable(mission, viewer),
         inbound_path=f"/v1/webhooks/missions/{mission.org_id}/{mission.id}" if inbound else None,
-        has_inbound_secret=bool(secrets.get("inbound")),
+        has_inbound_secret=any(secrets.get(which) for which in SECRET_OF_MODE.values()),
         has_webhook_secret=bool(secrets.get("webhook")),
     )
 
@@ -446,21 +493,34 @@ async def _check_agent(
         raise HTTPException(status_code=422, detail=problem)
 
 
+async def _check_callers(request: Request, mission: Mission) -> None:
+    """The members and teams a trigger lets call it exist in the organization."""
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    users = {u for t in mission.triggers for u in t.access.users}
+    teams = {team for t in mission.triggers for team in t.access.teams}
+    if teams - {team.id for team in await list_teams(db_mgr, mission.org_id)}:
+        raise HTTPException(status_code=422, detail="A team allowed to call does not exist.")
+    if db_mgr is not None and users:
+        known = {m.user_id for m in await members_by_id(db_mgr, mission.org_id, sorted(users))}
+        if users - known:
+            raise HTTPException(
+                status_code=422, detail="Someone allowed to call is not a member any more."
+            )
+
+
 def _new_secrets(mission: Mission, kept: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
-    """(sealed secrets to store, plain ones to show once): an inbound secret for a webhook
-    trigger and a signing secret for a webhook delivery, each made the first time it is needed."""
-    sealed, shown = dict(kept), {}
-    needs = {
-        "inbound": any(t.source == "webhook" for t in mission.triggers),
-        "webhook": any(d.kind == "webhook" for d in mission.deliveries),
-    }
+    """(secrets to store, plain ones to show once): the one each called trigger's access needs and
+    a signing secret for a webhook delivery, each made the first time it is needed."""
+    stored, shown = dict(kept), {}
+    modes = {t.access.mode for t in mission.triggers if t.source in CALLED_SOURCES}
+    needs = {which: mode in modes for mode, which in SECRET_OF_MODE.items()}
+    needs["webhook"] = any(d.kind == "webhook" for d in mission.deliveries)
     for which, needed in needs.items():
-        if needed and which not in sealed:
-            plain = f"rcm_{token_source.token_urlsafe(32)}"
-            sealed[which], shown[which] = _cipher.encrypt(plain), plain
+        if needed and which not in stored:
+            stored[which], shown[which] = new_secret(which)
         if not needed:
-            sealed.pop(which, None)
-    return sealed, shown
+            stored.pop(which, None)
+    return stored, shown
 
 
 async def _managed(request: Request, mission_id: str) -> tuple[str, Viewer, Mission]:
@@ -487,6 +547,18 @@ async def list_presets() -> list[PresetView]:
         )
         for p in MISSION_PRESETS
     ]
+
+
+class CallerAddress(BaseModel):
+    address: str = Field(description="The address this request is seen to come from")
+
+
+@router.get("/missions/caller-address", response_model=CallerAddress)
+async def caller_address(request: Request) -> CallerAddress:
+    """The address the platform sees the caller at: what an IP range is checked against. A
+    proxy's own address here means ``MAJORDOME_TRUSTED_PROXIES`` does not list that proxy."""
+    _get_request_identity(request)
+    return CallerAddress(address=client_address(request))
 
 
 class ChatBotView(BaseModel):
@@ -547,6 +619,7 @@ async def create_mission(body: MissionBody, request: Request) -> CreatedMissionV
     )  # fmt: skip
     await _check_agent(request, mission, viewer, roles)
     await _check_channels(request, mission)
+    await _check_callers(request, mission)
     sealed, shown = _new_secrets(mission, {})
     try:
         await check_webhook_urls(mission)
@@ -557,6 +630,7 @@ async def create_mission(body: MissionBody, request: Request) -> CreatedMissionV
     return CreatedMissionView(
         **view.model_dump(),
         inbound_secret=shown.get("inbound"),
+        inbound_url_secret=shown.get("inbound_url"),
         webhook_secret=shown.get("webhook"),
     )
 
@@ -589,6 +663,7 @@ async def replace_mission(
     )  # fmt: skip
     await _check_agent(request, mission, viewer, roles)
     await _check_channels(request, mission)
+    await _check_callers(request, mission)
     store = mission_store(request.app)
     sealed, shown = _new_secrets(mission, await store.secrets(org_id, mission_id))
     try:
@@ -600,6 +675,7 @@ async def replace_mission(
     return CreatedMissionView(
         **view.model_dump(),
         inbound_secret=shown.get("inbound"),
+        inbound_url_secret=shown.get("inbound_url"),
         webhook_secret=shown.get("webhook"),
     )
 
@@ -647,15 +723,16 @@ async def unbind_mission_channel(mission_id: str, channel: str, request: Request
 
 @router.post("/missions/{mission_id}/secrets/{which}", response_model=RotatedSecret)
 async def rotate_secret(mission_id: str, which: str, request: Request) -> RotatedSecret:
-    """Replace the inbound webhook's secret (``inbound``) or the webhook delivery's signing
-    secret (``webhook``); the new one is shown once."""
+    """Replace the inbound webhook's signing secret (``inbound``) or the one its address ends with
+    (``inbound_url``), or the webhook delivery's signing secret (``webhook``); the new one is
+    shown once and the old one stops working at once."""
     org_id, _, mission = await _managed(request, mission_id)
     store = mission_store(request.app)
     kept = await store.secrets(org_id, mission_id)
     if which not in kept:
         raise HTTPException(status_code=404, detail="This mission has no such secret.")
-    plain = f"rcm_{token_source.token_urlsafe(32)}"
-    await store.save(mission, {**kept, which: _cipher.encrypt(plain)})
+    stored, plain = new_secret(which)
+    await store.save(mission, {**kept, which: stored})
     return RotatedSecret(which=which, secret=plain)
 
 
@@ -712,56 +789,60 @@ async def list_runs(mission_id: str, request: Request) -> list[RunView]:
     ]  # fmt: skip
 
 
+async def _called_mission(
+    request: Request, org_id: str, mission_id: str, source: str
+) -> tuple[Mission, TriggerAccess, dict[str, str]]:
+    """The mission an anonymous call names, its trigger's policy and its stored secrets."""
+    store = mission_store(request.app)
+    mission = await store.get(org_id, mission_id)
+    access = access_of(mission, source) if mission is not None else None
+    if mission is None or access is None:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    return mission, access, await store.secrets(org_id, mission_id)
+
+
 @router.post("/webhooks/missions/{org_id}/{mission_id}", response_model=RunResult)
+@router.post("/webhooks/missions/{org_id}/{mission_id}/{url_secret}", response_model=RunResult)
 async def inbound_webhook(
     org_id: str,
     mission_id: str,
     request: Request,
+    url_secret: str = "",
     x_majordome_timestamp: str = Header(default="", alias="X-Majordome-Timestamp"),
     x_majordome_signature: str = Header(default="", alias="X-Majordome-Signature"),
+    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
 ) -> RunResult:
-    """A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
-    with the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON
-    body is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers
+    """A mission's own webhook. Its trigger's access says how the caller proves itself: signed
+    (``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
+    secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
+    with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
+    about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+    answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
     ``scheduled`` and starts the run once the delay is over."""
     raw = await request.body()
     if len(raw) > MAX_INBOUND_BODY_BYTES:
         raise HTTPException(status_code=413, detail="The body is over 64 KB.")
-    store = mission_store(request.app)
+    call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
     token = current_tenant_org_id.set(org_id)
     try:
-        mission = await store.get(org_id, mission_id)
-        if mission is None or not any(t.source == "webhook" for t in mission.triggers):
-            raise HTTPException(status_code=404, detail="Mission not found")
-        sealed = (await store.secrets(org_id, mission_id)).get("inbound")
+        mission, access, stored = await _called_mission(request, org_id, mission_id, "webhook")
+        caller = await authorise(request, mission, access, stored, call)
+        if not mission.enabled:
+            return RunResult(status="ignored", reason="The mission is switched off.")
+        try:
+            text = json.dumps(json.loads(raw or b"{}"), indent=2)[:8000]
+        except ValueError as err:
+            raise HTTPException(status_code=422, detail="The body is not JSON.") from err
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        if not await first_time(db_mgr, mission, access, call):
+            return RunResult(status="duplicate", reason="This call was already taken.")
     finally:
         current_tenant_org_id.reset(token)
-    if not sealed or not _signed(
-        _cipher.decrypt(sealed), x_majordome_timestamp, raw, x_majordome_signature
-    ):
-        raise HTTPException(status_code=401, detail="Invalid or expired signature")
-    if not mission.enabled:
-        return RunResult(status="ignored", reason="The mission is switched off.")
-    try:
-        text = json.dumps(json.loads(raw or b"{}"), indent=2)[:8000]
-    except ValueError as err:
-        raise HTTPException(status_code=422, detail="The body is not JSON.") from err
     event = TriggerEvent(
         source="webhook",
-        delivery_id=x_majordome_signature[-32:],
         title=mission.name,
         body=f"The mission's webhook was called with:\n```json\n{text}\n```",
-        actor="webhook",
+        actor=caller.actor,
         trusted=True,
     )
     return _run_result(await start_or_delay(request.app, mission, event))
-
-
-def _signed(secret: str, timestamp: str, body: bytes, signature: str) -> bool:
-    try:
-        moment = int(timestamp)
-    except ValueError:
-        return False
-    if abs(time.time() - moment) > SIGNATURE_TOLERANCE_SECONDS:
-        return False
-    return hmac.compare_digest(sign(secret, moment, body), signature)

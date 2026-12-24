@@ -28,15 +28,20 @@ from sqlalchemy import select, update
 
 from api.db.models import MissionModel
 from api.db.session import DatabaseSessionManager
+from api.services.client_address import parse_network
 from api.services.ownership import owner_of
 from api.services.teams import note_memory_owned
 from specifications.interfaces.automation import (
+    ACCESS_MODES,
+    CALLED_SOURCES,
     DELAYABLE_SOURCES,
     DELIVERY_KINDS,
     ITEM_DELIVERIES,
     ITEM_SOURCES,
+    MAX_ACCESS_SUBJECTS,
     MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
+    MAX_IP_RANGES,
     MAX_OUTPUT_SCHEMA_CHARS,
     MAX_PRE_CHECK_COMMAND_CHARS,
     MAX_PRE_CHECK_NAME_CHARS,
@@ -53,6 +58,7 @@ from specifications.interfaces.automation import (
     MissionTrigger,
     PreCheck,
     SlackBinding,
+    TriggerAccess,
     TriggerEvent,
     TriggerFilter,
     matches,
@@ -129,12 +135,44 @@ def _check_triggers(mission: Mission) -> None:
                 f"A trigger waits between 0 and {MAX_TRIGGER_DELAY_MINUTES} minutes (24 hours)."
             )
         _check_topics(trigger)
+        _check_trigger_access(trigger)
+    _check_one_policy(mission)
     if mission.mode not in MISSION_MODES:
         raise MissionError(f"Unknown mode '{mission.mode}'.")
     if mission.mode == "review" and not any(t.source in REVIEW_SOURCES for t in mission.triggers):
         raise MissionError("A review mission needs a pull request (merge request) trigger.")
     if mission.model_tier not in MODEL_TIERS:
         raise MissionError(f"Unknown model tier '{mission.model_tier}'.")
+
+
+def _check_trigger_access(trigger: MissionTrigger) -> None:
+    access = trigger.access
+    if trigger.source not in CALLED_SOURCES:
+        if access != TriggerAccess():
+            raise MissionError("Only a trigger that is called (a webhook) restricts its callers.")
+        return
+    if access.mode not in ACCESS_MODES:
+        raise MissionError(f"Unknown access '{access.mode}'.")
+    if len(access.ip_ranges) > MAX_IP_RANGES:
+        raise MissionError(f"A trigger allows at most {MAX_IP_RANGES} IP ranges.")
+    for value in access.ip_ranges:
+        try:
+            parse_network(value)
+        except ValueError as err:
+            raise MissionError(
+                f"'{value}' is not an IP address or range (203.0.113.7, 10.0.0.0/8)."
+            ) from err
+    if access.mode != "member" and (access.users or access.teams):
+        raise MissionError("Members and teams are allowed only on a trigger members call.")
+    if len(access.users) + len(access.teams) > MAX_ACCESS_SUBJECTS:
+        raise MissionError(f"A trigger names at most {MAX_ACCESS_SUBJECTS} members and teams.")
+
+
+def _check_one_policy(mission: Mission) -> None:
+    """Triggers of one source share an address, so they cannot disagree on who may call it."""
+    for source in CALLED_SOURCES:
+        if len({t.access for t in mission.triggers if t.source == source}) > 1:
+            raise MissionError(f"The mission's {source} triggers must allow the same callers.")
 
 
 def _check_topics(trigger: MissionTrigger) -> None:
@@ -305,6 +343,21 @@ def _trigger(raw: dict[str, Any]) -> MissionTrigger:
         schedule=str(raw.get("schedule") or ""),
         timezone=str(raw.get("timezone") or "UTC"),
         delay_minutes=_minutes(raw.get("delay_minutes")),
+        access=_access(raw.get("access")),
+    )
+
+
+def _access(raw: Any) -> TriggerAccess:
+    """A trigger saved before access policies is a signed one, as it was."""
+    if not isinstance(raw, dict):
+        return TriggerAccess()
+    mode = str(raw.get("mode") or "signature")
+    return TriggerAccess(
+        # An unknown mode must not open the trigger: it falls back to the one that needs a secret.
+        mode=next((m for m in ACCESS_MODES if m == mode), "signature"),
+        ip_ranges=tuple(str(v) for v in raw.get("ip_ranges") or ()),
+        users=tuple(str(v) for v in raw.get("users") or ()),
+        teams=tuple(str(v) for v in raw.get("teams") or ()),
     )
 
 

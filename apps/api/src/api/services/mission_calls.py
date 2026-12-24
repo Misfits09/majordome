@@ -1,0 +1,176 @@
+"""Who may call a mission's trigger, and whether a call was already taken.
+
+A called trigger (``CALLED_SOURCES``) has one ``TriggerAccess``: how the caller proves itself and,
+in any mode, the address ranges it must come from. Every check fails closed. The run never gains
+the caller's rights: a member who calls is only recorded as who asked for it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets as token_source
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from config_engine.crypto import CredentialCipher
+from fastapi import HTTPException, Request
+
+from api.auth.api_tokens import GUEST_ROLE, ApiTokens, is_api_token
+from api.auth.context import RequestContext
+from api.auth.identity import resolve_token_identity
+from api.auth.roles import can_write, with_live_roles
+from api.services.client_address import client_ip, in_ranges, parse_network
+from api.services.outbound_webhooks import sign
+from api.services.teams import teams_of
+from api.services.trigger_intake import claim_delivery
+from specifications.interfaces.automation import (
+    CALLED_SOURCES,
+    AccessMode,
+    Mission,
+    TriggerAccess,
+)
+
+# A signed call older (or newer) than this is refused: a captured one cannot be replayed later.
+SIGNATURE_TOLERANCE_SECONDS = 300
+MAX_IDEMPOTENCY_KEY_CHARS = 255
+
+# The secret each access mode keeps with the mission, by its name in ``secrets``: the signing
+# secret is needed in clear to verify a call (sealed), the one in the address is only compared.
+SIGNING_SECRET = "inbound"
+URL_SECRET = "inbound_url"
+SECRET_OF_MODE: dict[AccessMode, str] = {"signature": SIGNING_SECRET, "url_secret": URL_SECRET}
+
+_cipher = CredentialCipher()
+
+
+@dataclass(frozen=True)
+class Call:
+    """What a caller presented, read from the request once."""
+
+    body: bytes = b""
+    url_secret: str = ""
+    timestamp: str = ""
+    signature: str = ""
+    idempotency_key: str = ""
+
+
+@dataclass(frozen=True)
+class Caller:
+    """An accepted caller; ``user_id`` only when it proved to be a member."""
+
+    actor: str
+    user_id: str = ""
+
+
+def new_secret(which: str) -> tuple[str, str]:
+    """A new secret: (as stored, as shown once)."""
+    if which == URL_SECRET:
+        plain = f"rcu_{token_source.token_urlsafe(32)}"
+        return _hash(plain), plain
+    plain = f"rcm_{token_source.token_urlsafe(32)}"
+    return _cipher.encrypt(plain), plain
+
+
+def _hash(secret: str) -> str:
+    # 256 random bits: a fast hash is enough, as for API tokens.
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def access_of(mission: Mission, source: str) -> TriggerAccess | None:
+    """The policy of the mission's ``source`` trigger, ``None`` when it has none (triggers of one
+    source share theirs, which saving a mission checks)."""
+    if source not in CALLED_SOURCES:
+        return None
+    return next((t.access for t in mission.triggers if t.source == source), None)
+
+
+async def authorise(
+    request: Request, mission: Mission, access: TriggerAccess, stored: dict[str, str], call: Call
+) -> Caller:
+    """The caller, or the HTTP refusal."""
+    _check_address(request, access)
+    if access.mode == "member":
+        member = await _member(request, mission, access)
+        return Caller(actor=member.user_id, user_id=member.user_id)
+    if access.mode == "url_secret":
+        kept = stored.get(URL_SECRET, "")
+        if not kept or not hmac.compare_digest(kept, _hash(call.url_secret)):
+            raise HTTPException(status_code=401, detail="Invalid webhook address")
+        return Caller(actor="webhook")
+    sealed = stored.get(SIGNING_SECRET, "")
+    if not sealed or not _signed(_cipher.decrypt(sealed), call):
+        raise HTTPException(status_code=401, detail="Invalid or expired signature")
+    return Caller(actor="webhook")
+
+
+def _check_address(request: Request, access: TriggerAccess) -> None:
+    if not access.ip_ranges:
+        return
+    address = client_ip(request)
+    if address is None:
+        raise HTTPException(status_code=403, detail="The caller's address cannot be told.")
+    if not in_ranges(address, map(parse_network, access.ip_ranges)):
+        raise HTTPException(status_code=403, detail=f"Calls from {address} are not allowed.")
+
+
+async def _member(request: Request, mission: Mission, access: TriggerAccess) -> RequestContext:
+    """The member behind the call's bearer token, when the policy lets them call.
+
+    Only a bearer token counts: a browser sends its session cookie with any page's request, so
+    accepting one would let any site a member visits start runs."""
+    header = request.headers.get("authorization", "")
+    raw = header[7:].strip() if header.startswith("Bearer ") else ""
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    if is_api_token(raw):
+        caller = await ApiTokens(db_mgr).authenticate(raw)
+    else:
+        caller = resolve_token_identity(raw)
+    if caller is not None:
+        caller = await with_live_roles(caller, db_mgr)
+    if caller is None or caller.org_id != mission.org_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if GUEST_ROLE in caller.roles or not can_write(caller.roles):
+        raise HTTPException(status_code=403, detail="Your role may not start this mission.")
+    if not (access.users or access.teams) or caller.user_id in access.users:
+        return caller
+    if set(access.teams) & set(await teams_of(db_mgr, mission.org_id, caller.user_id)):
+        return caller
+    raise HTTPException(status_code=403, detail="You are not allowed to start this mission.")
+
+
+def _signed(secret: str, call: Call) -> bool:
+    try:
+        moment = int(call.timestamp)
+    except ValueError:
+        return False
+    if abs(time.time() - moment) > SIGNATURE_TOLERANCE_SECONDS:
+        return False
+    return hmac.compare_digest(sign(secret, moment, call.body), call.signature)
+
+
+async def first_time(db_mgr: Any, mission: Mission, access: TriggerAccess, call: Call) -> bool:
+    """Whether this call was not taken yet (an accepted call, retried or replayed, starts one run).
+
+    A signature is claimed even beside an ``Idempotency-Key``: the key is not signed, so a
+    captured call could be sent again under another one."""
+    if len(call.idempotency_key) > MAX_IDEMPOTENCY_KEY_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Idempotency-Key is limited to {MAX_IDEMPOTENCY_KEY_CHARS} characters.",
+        )
+    claims = []
+    if access.mode == "signature":
+        claims.append(f"sig:{call.signature}")
+    if call.idempotency_key:
+        claims.append(f"key:{call.idempotency_key}")
+    for claim in claims:
+        digest = hashlib.sha256(claim.encode()).hexdigest()
+        if not await claim_delivery(db_mgr, mission.org_id, "webhook", f"{mission.id}:{digest}"):
+            return False
+    return True

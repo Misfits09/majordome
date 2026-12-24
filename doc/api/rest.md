@@ -1621,6 +1621,13 @@ Create a mission for the caller, one of their teams or the organization.
 
 **Responses:** `200`
 
+### `GET /v1/missions/caller-address`
+
+The address the platform sees the caller at: what an IP range is checked against. A
+proxy's own address here means ``MAJORDOME_TRUSTED_PROXIES`` does not list that proxy.
+
+**Responses:** `200`
+
 ### `GET /v1/missions/chat-bots`
 
 The organization's enabled Slack bots a chat delivery may name (ids and names only).
@@ -1743,8 +1750,9 @@ for their trigger's delay come first, as ``scheduled`` with the time they start.
 
 ### `POST /v1/missions/{mission_id}/secrets/{which}`
 
-Replace the inbound webhook's secret (``inbound``) or the webhook delivery's signing
-secret (``webhook``); the new one is shown once.
+Replace the inbound webhook's signing secret (``inbound``) or the one its address ends with
+(``inbound_url``), or the webhook delivery's signing secret (``webhook``); the new one is
+shown once and the old one stops working at once.
 
 **Parameters**
 
@@ -1772,9 +1780,12 @@ never changes it.
 
 ### `POST /v1/webhooks/missions/{org_id}/{mission_id}`
 
-A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">``
-with the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON
-body is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers
+A mission's own webhook. Its trigger's access says how the caller proves itself: signed
+(``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
+secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
+with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
+about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 
 **Parameters**
@@ -1783,8 +1794,33 @@ body is what the run is about (capped). A webhook trigger with ``delay_minutes``
 | :--- | :--- | :--- | :--- |
 | org_id | path | yes | string |
 | mission_id | path | yes | string |
+| url_secret | query | no | string |
 | X-Majordome-Timestamp | header | no | string |
 | X-Majordome-Signature | header | no | string |
+| Idempotency-Key | header | no | string |
+
+**Responses:** `200`
+
+### `POST /v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}`
+
+A mission's own webhook. Its trigger's access says how the caller proves itself: signed
+(``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
+secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
+with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
+about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
+``scheduled`` and starts the run once the delay is over.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| org_id | path | yes | string |
+| mission_id | path | yes | string |
+| url_secret | path | yes | string |
+| X-Majordome-Timestamp | header | no | string |
+| X-Majordome-Signature | header | no | string |
+| Idempotency-Key | header | no | string |
 
 **Responses:** `200`
 

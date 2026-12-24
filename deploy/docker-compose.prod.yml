@@ -102,6 +102,7 @@ services:
       MCP_RUNNER_URL: http://mcp-runner:8100
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
+      MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES:-}
       NEXTAUTH_URL: https://${MAJORDOME_DOMAIN:?set MAJORDOME_DOMAIN to the host name people open, such as agents.example.com}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       # Password sign-in for installs without an identity provider (argon2id hashes, lock-out
