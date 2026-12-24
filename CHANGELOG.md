@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- `teams`: a team's administrators have an administrator's rights (open, write, share, delete, permission mode) on the sessions of the team's missions, past runs included.
 - `api`: `PATCH /v1/missions/{id}` changes any fields of a mission, not only `enabled`.
 
 ### Fixed

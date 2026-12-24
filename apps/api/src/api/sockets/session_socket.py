@@ -13,14 +13,14 @@ from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
-from api.auth.access import _check_session_access
+from api.auth.access import _check_session_access, administers_session
 from api.auth.api_tokens import GUEST_TOKEN_SOURCE
 from api.auth.identity import (
     attach_api_token_identity,
     resolve_identity,
     resolve_token_identity,
 )
-from api.auth.roles import can_write, is_admin, with_live_roles
+from api.auth.roles import can_write, with_live_roles
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.services.metrics import (
@@ -111,7 +111,6 @@ class SessionSocket:
         self._org_id = ""
         self._can_write = False
         self._can_share = False
-        self._is_admin = False
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
         self._session: Any = None
@@ -173,7 +172,6 @@ class SessionSocket:
         self._org_id = caller.org_id
         roles = list(caller.roles)
         self._can_write = can_write(roles)
-        self._is_admin = is_admin(roles)
 
         session = await self._store.get_session(self._session_id)
         if not session or session.tenant_org_id != caller.org_id:
@@ -186,7 +184,7 @@ class SessionSocket:
             return False
         self._session = session
         # A guest token holds its conversations but does not share them.
-        self._can_share = self._is_admin or (
+        self._can_share = administers_session(session, self._user_id, roles) or (
             session.tenant_user_id == self._user_id and caller.source != GUEST_TOKEN_SOURCE
         )
         return True

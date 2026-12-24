@@ -68,6 +68,18 @@ def shared_teams_of(metadata: object) -> tuple[str, ...]:
     return tuple(str(team) for team in raw) if isinstance(raw, list) else ()
 
 
+# The team that owns a session (session metadata, a team id): the team whose mission it is a run
+# of. Its administrators have an administrator's rights on it. Written by the platform only; being
+# shared with a team (``shared_teams``) opens a session to its members and gives no such right.
+OWNING_TEAM_KEY = "mission_team"
+
+
+def owning_team_of(metadata: object) -> str | None:
+    """The team that owns a session with this metadata, if one does."""
+    team = metadata.get(OWNING_TEAM_KEY) if isinstance(metadata, dict) else None
+    return str(team) if team else None
+
+
 # How the sidebar splits what a person can see (``list_sessions_page(view=...)``): ``personal``
 # their own sessions, ``team`` the other sessions of their teams (a team mission's runs), and
 # ``shared`` everything else shared with them or the organization; ``all`` is every one.
@@ -85,7 +97,10 @@ def is_shared_mission_run(metadata: object) -> bool:
     belongs to the person who created the mission."""
     if not isinstance(metadata, dict) or not metadata.get(MISSION_RUN_KEY):
         return False
-    return bool(shared_teams_of(metadata)) or bool(metadata.get("is_shared"))
+    return (
+        bool(shared_teams_of(metadata) or owning_team_of(metadata))
+        or metadata.get("is_shared") is True
+    )
 
 
 def session_list_view(
@@ -94,7 +109,7 @@ def session_list_view(
     """Which view a session the viewer can see falls in (never ``all``)."""
     if owner_user_id == viewer_user_id and not is_shared_mission_run(metadata):
         return "personal"
-    if set(shared_teams_of(metadata)) & set(viewer_teams):
+    if {*shared_teams_of(metadata), owning_team_of(metadata)} & set(viewer_teams):
         return "team"
     return "shared"
 
@@ -220,12 +235,14 @@ class SessionStoreProtocol(ABC):
         limit: int = 50,
         cursor: SessionCursor | None = None,
         visible_to_teams: Sequence[str] = (),
+        administered_teams: Sequence[str] = (),
         view: SessionListView = "all",
     ) -> SessionPage:
         """Lists one keyset page of sessions, newest ``(updated_at, session_id)`` first.
 
         ``visible_to_user_id`` applies the non-admin access rule (owner, shared, collaborator,
-        or shared with one of ``visible_to_teams``, the person's teams); ``tenant_user_id`` is
+        shared with one of ``visible_to_teams``, the person's teams, or owned by one of
+        ``administered_teams``, those they administer); ``tenant_user_id`` is
         an exact owner filter an admin may request. With ``visible_to_user_id``, ``view``
         keeps the sessions :func:`session_list_view` puts in that view for that person.
         ``query`` is a case-insensitive substring match on the title.

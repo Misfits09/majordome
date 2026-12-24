@@ -7,8 +7,11 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
-from api.auth.access import _check_session_access, _get_request_identity
-from api.auth.roles import is_admin
+from api.auth.access import (
+    _check_session_access,
+    _get_request_identity,
+    owns_or_administers_session,
+)
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 
@@ -24,7 +27,7 @@ class SessionCaller:
     @property
     def owns_or_administers(self) -> bool:
         """The session's owner or an administrator: who may change how it is supervised."""
-        return is_admin(self.roles) or self.record.tenant_user_id == self.user_id
+        return owns_or_administers_session(self.record, self.user_id, self.roles)
 
 
 async def session_for_request(

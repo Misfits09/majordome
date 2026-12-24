@@ -17,8 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from api.auth import share_token
-from api.auth.access import _get_request_identity
-from api.auth.roles import is_admin
+from api.auth.access import _get_request_identity, owns_or_administers_session
 from api.db.session import current_tenant_org_id
 from api.services.artifacts import get_artifact_store
 from api.services.audit import AuditService
@@ -126,7 +125,7 @@ async def _owned_session(
     record = await store.get_session(session_id, tenant_org_id=org_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    if not is_admin(roles) and record.tenant_user_id != user_id:
+    if not owns_or_administers_session(record, user_id, roles):
         raise HTTPException(
             status_code=403, detail="Forbidden: Only session owner or admin can configure sharing"
         )

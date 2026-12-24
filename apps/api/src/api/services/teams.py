@@ -385,8 +385,6 @@ async def turn_teams(
     return frozenset(own) | ({team_id} if team_id else frozenset())
 
 
-async def bind_caller_teams(db_mgr: Any, org_id: str, user_id: str) -> frozenset[str]:
+async def bind_caller_teams(db_mgr: Any, org_id: str, user_id: str) -> None:
     """Bind the caller's teams for this request or socket (``current_caller_teams``)."""
-    teams = frozenset(await teams_of(db_mgr, org_id, user_id))
-    current_caller_teams.set((user_id, teams))
-    return teams
+    current_caller_teams.set((user_id, await teams_of(db_mgr, org_id, user_id)))
