@@ -73,8 +73,10 @@ from specifications.interfaces.agent import GithubAccess
 from specifications.interfaces.automation import (
     DEFAULT_CHECK_NAME,
     Delivery,
+    DeliveryKind,
     Mission,
     MissionRun,
+    MissionRunStatus,
     TriggerEvent,
     check_delivery,
     check_name_of,
@@ -250,7 +252,7 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         )
         queued = await _queue(app, mission, run, item, output, pull_requests_of(metadata, run.id))
         queued.extend(_opened_pull_requests(mission, run, metadata))
-        return await _send_and_settle(app, mission, run, queued)
+        return await _send_and_settle(app, mission, run, queued, _payload_for("caller", output))
     except Exception:
         logger.exception("Mission run %s could not be completed", run_id)
         return "failed"
@@ -316,14 +318,25 @@ async def replace_run(app: FastAPI, mission: Mission, run_id: str) -> None:
     """End a gate mission's run a newer one of the same pull request takes over from: its check
     fails, before the newer run opens its own (a new base reviews the same commit again, and the
     last check reported on a commit is the one that counts)."""
+    reason = "A newer run of this pull request replaced this review."
+    await end_run(app, mission, run_id, "failed", reason)
+
+
+async def end_run(
+    app: FastAPI, mission: Mission, run_id: str, status: MissionRunStatus, reason: str
+) -> MissionRun | None:
+    """End a running run without its result (its check, if any, fails); the run, or ``None`` when
+    it is over already."""
     runs = RunStore(_db(app))
     found = await runs.get(mission.org_id, run_id) if run_id else None
     if found is None or not await runs.claim_end(mission.org_id, run_id):
-        return
+        return None
     run, item = found
-    reason = "A newer run of this pull request replaced this review."
+    if status == "cancelled":
+        await _forget_review(app, run, item)
     checked = await _fail_check(app, mission, run, item, reason)
-    await runs.finish(mission.org_id, run_id, "failed", checked, error=reason)
+    await runs.finish(mission.org_id, run_id, status, checked, error=reason)
+    return run
 
 
 async def _fail_check(
@@ -414,9 +427,9 @@ def _opened_pull_requests(
     return found
 
 
-def _payload_for(delivery: Delivery, output: Any) -> dict[str, Any] | None:
+def _payload_for(kind: DeliveryKind, output: Any) -> dict[str, Any] | None:
     """What one delivery publishes: its part of the run's ``deliver`` output, or ``None``."""
-    part = output.get(delivery.kind) if isinstance(output, dict) else None
+    part = output.get(kind) if isinstance(output, dict) else None
     return part if isinstance(part, dict) else None
 
 
@@ -434,7 +447,7 @@ async def _queue(
     for delivery in mission.deliveries:
         if delivery.kind in ("session", "pull_request"):
             continue
-        payload = _payload_for(delivery, output)
+        payload = _payload_for(delivery.kind, output)
         error = ""
         if delivery.kind == "github_check":
             payload, error = verdict(payload, item, has_pre_checks=bool(mission.pre_checks))
@@ -444,6 +457,10 @@ async def _queue(
         if payload is None:
             reason = "the run did not call `deliver` with a result for it"
             queued.append(_Queued(delivery, status="failed", error=reason))
+            continue
+        if delivery.kind == "caller":
+            # Kept with the run (``MissionRun.result``), where its caller reads it.
+            queued.append(_Queued(delivery, status="delivered"))
             continue
         row_id = f"mdl_{uuid.uuid4().hex[:16]}"
         target = {
@@ -483,7 +500,11 @@ async def _insert(
 
 
 async def _send_and_settle(
-    app: FastAPI, mission: Mission, run: MissionRun, queued: list[_Queued]
+    app: FastAPI,
+    mission: Mission,
+    run: MissionRun,
+    queued: list[_Queued],
+    result_for_caller: dict[str, Any] | None,
 ) -> str:
     results: list[dict[str, str]] = []
     for one in queued:
@@ -497,11 +518,15 @@ async def _send_and_settle(
             # Sent, but not what the run was asked for: the check reported failure for it.
             status, error = "failed", one.error
         results.append({"kind": one.delivery.kind, "status": status, "error": error})
-    return await _settle(app, mission, run, results)
+    return await _settle(app, mission, run, results, result_for_caller)
 
 
 async def _settle(
-    app: FastAPI, mission: Mission, run: MissionRun, results: list[dict[str, str]]
+    app: FastAPI,
+    mission: Mission,
+    run: MissionRun,
+    results: list[dict[str, str]],
+    result_for_caller: dict[str, Any] | None,
 ) -> str:
     sent = [r for r in results if r["status"] != "skipped"]
     if not sent:
@@ -512,7 +537,9 @@ async def _settle(
         status = "completed"
     else:
         status = "delivery_failed"
-    await RunStore(_db(app)).finish(mission.org_id, run.id, status, results)
+    await RunStore(_db(app)).finish(
+        mission.org_id, run.id, status, results, result=result_for_caller
+    )
     await mission_store(app).mark_run(mission.org_id, mission.id, run.session_id, status)
     return status
 

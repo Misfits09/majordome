@@ -17,23 +17,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from agent_core.orchestrator import AsyncReActOrchestrator
-from agent_core.tools.registry import ToolRegistry
-from api.events import AsyncIOEventBus
 from api.routers.webhooks import github_webhook_endpoint
 from api.services import mission_delivery
 from api.services.github_watches import GithubWatchStore
-from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
-from api.services.mission_delivery import register_deliver_tool
 from api.services.mission_records import RunStore
 from api.services.mission_runs import session_id_for, start_run
 from api.services.mission_settling import settle_ended_runs
-from api.services.missions import MissionStore
 from api.services.waits import InMemoryWaitStore, get_wait_store
-from api.store import InMemorySessionStore
-from api.turns.shared import _background_tasks
-from git_engine.engine import GitEngine, GitEngineSettings
-from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.automation import (
     Delivery,
@@ -41,81 +31,13 @@ from specifications.interfaces.automation import (
     MissionTrigger,
     TriggerEvent,
 )
-from specifications.interfaces.llm import StreamChunk
 from specifications.interfaces.session import SessionRecord
-from tests.turn_harness import ScriptedModel
-
-SECRET = "webhook-secret"
-
-
-class _Model(ScriptedModel):
-    down = False
-
-    async def chat_stream(self, request: Any) -> Any:
-        if self.down:
-            raise RuntimeError("provider down")
-        if not request.tools:
-            # The session's title, asked beside the work: not a step of the script.
-            yield StreamChunk(text_delta="A title", is_finished=True)
-            return
-        async for chunk in super().chat_stream(request):
-            yield chunk
-
-
-class _Deployment:
-    def __init__(self) -> None:
-        self.org = f"org_run_{uuid.uuid4().hex[:8]}"
-        self.model = _Model()
-        driver = FakeSandboxDriver()
-        registry = ToolRegistry(driver=driver, session_id="missions")
-        self.state: Any = SimpleNamespace(
-            session_store=InMemorySessionStore(),
-            wait_store=get_wait_store(None),
-            event_bus=AsyncIOEventBus(),
-            orchestrator=AsyncReActOrchestrator(gateway=self.model, registry=registry),
-            sandbox_driver=driver,
-            tool_registry=registry,
-            db_manager=None,
-            git_engine=GitEngine(settings=GitEngineSettings(github_webhook_secret=SECRET)),
-            mission_store=MissionStore(None),
-            global_concurrency_gate=GlobalConcurrencyGate(4),
-            session_write_locks=SessionWriteLocks(16),
-        )
-        self.app: Any = SimpleNamespace(state=self.state)
-        register_deliver_tool(self.app, registry)
-
-    async def mission(self, **fields: Any) -> Mission:
-        wanted = Mission(
-            id="",
-            org_id=self.org,
-            name="Nightly",
-            instructions="Do it",
-            scope="org",
-            **{
-                "triggers": (MissionTrigger("schedule", schedule="0 3 * * *"),),
-                "deliveries": (Delivery("chat", channel="C0123ABCD"),),
-                **fields,
-            },
-        )
-        return await self.state.mission_store.create(wanted, {})
-
-    async def run_of(self, mission: Mission) -> Any:
-        [run] = await RunStore(None).of_mission(self.org, mission.id)
-        return run
-
-    async def quiet(self, seconds: float = 5.0) -> None:
-        """Until no turn runs and nothing more is spawned."""
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            await asyncio.sleep(0.05)
-            if not [t for t in _background_tasks if not t.done()]:
-                await asyncio.sleep(0.05)
-                return
+from tests.support.missions import WEBHOOK_SECRET, MissionDeployment
 
 
 @pytest.fixture
-def deployment() -> _Deployment:
-    return _Deployment()
+def deployment() -> MissionDeployment:
+    return MissionDeployment()
 
 
 @pytest.fixture
@@ -133,7 +55,7 @@ NIGHTLY = TriggerEvent(source="schedule", title="Nightly", body="Go", trusted=Tr
 
 
 async def test_a_run_that_waits_delivers_what_it_found_afterwards(
-    deployment: _Deployment, posted: list[str]
+    deployment: MissionDeployment, posted: list[str]
 ) -> None:
     """The run used to be settled at its first pause: what it went on to find was never sent."""
     mission = await deployment.mission()
@@ -157,7 +79,9 @@ async def test_a_run_that_waits_delivers_what_it_found_afterwards(
     assert (await deployment.run_of(mission)).status == "delivered"
 
 
-async def test_a_review_that_failed_leaves_its_commit_to_review(deployment: _Deployment) -> None:
+async def test_a_review_that_failed_leaves_its_commit_to_review(
+    deployment: MissionDeployment,
+) -> None:
     mission = await deployment.mission(
         mode="review", triggers=(MissionTrigger("github_pr"),), deliveries=(Delivery("session"),)
     )
@@ -207,7 +131,7 @@ def _comment(body: str) -> Any:
             "sender": {"login": "grace"},
         }
     ).encode()
-    signature = "sha256=" + hmac.new(SECRET.encode(), payload, hashlib.sha256).hexdigest()
+    signature = "sha256=" + hmac.new(WEBHOOK_SECRET.encode(), payload, hashlib.sha256).hexdigest()
     headers = {
         "x-github-event": "issue_comment",
         "x-hub-signature-256": signature,
@@ -221,7 +145,7 @@ def _comment(body: str) -> Any:
 
 
 async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follows_it_only(
-    deployment: _Deployment, monkeypatch: pytest.MonkeyPatch
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MAJORDOME_WEBHOOK_ORG_ID", deployment.org)
     store, following = deployment.state.session_store, f"sess_{deployment.org}"
@@ -238,7 +162,7 @@ async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follo
 
 
 async def test_a_mention_nobody_follows_still_starts_the_built_in_mission(
-    deployment: _Deployment, monkeypatch: pytest.MonkeyPatch
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MAJORDOME_WEBHOOK_ORG_ID", deployment.org)
     request = _comment("@majordome please rename the test")

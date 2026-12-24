@@ -15,9 +15,10 @@ import hashlib
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -51,7 +52,9 @@ from specifications.interfaces.automation import (
     MAX_TRIGGERS,
     MISSION_MODES,
     MODEL_TIERS,
+    REQUEST_SOURCES,
     REVIEW_SOURCES,
+    SHAPED_DELIVERIES,
     TRIGGER_SOURCES,
     Delivery,
     Mission,
@@ -79,7 +82,12 @@ _CHECK_NAME = re.compile(r"[\w .:/()\[\]-]+")
 
 
 class MissionError(ValueError):
-    """The mission is not acceptable as submitted."""
+    """The mission is not acceptable as submitted; ``field`` names the part that is wrong
+    (``triggers.0``), when one is."""
+
+    def __init__(self, message: str, field: str = "") -> None:
+        super().__init__(message)
+        self.field = field
 
 
 # -- schedules ----------------------------------------------------------------------------
@@ -120,27 +128,35 @@ def next_run_of(mission: Mission, after: float) -> int | None:
 # -- validation ----------------------------------------------------------------------------
 
 
-def _check_triggers(mission: Mission) -> None:
+def _check_trigger(trigger: MissionTrigger) -> None:
+    if trigger.source not in TRIGGER_SOURCES:
+        raise MissionError(f"Unknown trigger source '{trigger.source}'.")
+    if trigger.source == "schedule":
+        next_fire_after(trigger.schedule, trigger.timezone, time.time())
+    if trigger.delay_minutes and trigger.source not in DELAYABLE_SOURCES:
+        raise MissionError("Only a trigger on an event or a webhook can wait before its run.")
+    if not 0 <= trigger.delay_minutes <= MAX_TRIGGER_DELAY_MINUTES:
+        raise MissionError(
+            f"A trigger waits between 0 and {MAX_TRIGGER_DELAY_MINUTES} minutes (24 hours)."
+        )
+    _check_topics(trigger)
+    _check_trigger_access(trigger)
+
+
+def _check_trigger_set(mission: Mission) -> None:
     if len(mission.triggers) > MAX_TRIGGERS:
         raise MissionError(f"A mission has at most {MAX_TRIGGERS} triggers.")
-    for trigger in mission.triggers:
-        if trigger.source not in TRIGGER_SOURCES:
-            raise MissionError(f"Unknown trigger source '{trigger.source}'.")
-        if trigger.source == "schedule":
-            next_fire_after(trigger.schedule, trigger.timezone, time.time())
-        if trigger.delay_minutes and trigger.source not in DELAYABLE_SOURCES:
-            raise MissionError("Only a trigger on an event or a webhook can wait before its run.")
-        if not 0 <= trigger.delay_minutes <= MAX_TRIGGER_DELAY_MINUTES:
-            raise MissionError(
-                f"A trigger waits between 0 and {MAX_TRIGGER_DELAY_MINUTES} minutes (24 hours)."
-            )
-        _check_topics(trigger)
-        _check_trigger_access(trigger)
     _check_one_policy(mission)
+
+
+def _check_mode(mission: Mission) -> None:
     if mission.mode not in MISSION_MODES:
         raise MissionError(f"Unknown mode '{mission.mode}'.")
     if mission.mode == "review" and not any(t.source in REVIEW_SOURCES for t in mission.triggers):
         raise MissionError("A review mission needs a pull request (merge request) trigger.")
+
+
+def _check_model_tier(mission: Mission) -> None:
     if mission.model_tier not in MODEL_TIERS:
         raise MissionError(f"Unknown model tier '{mission.model_tier}'.")
 
@@ -214,7 +230,13 @@ def _check_delivery(mission: Mission, delivery: Delivery) -> None:
     if delivery.kind == "webhook":
         if not delivery.url.startswith("https://"):
             raise MissionError("A webhook delivery sends to an https URL.")
+    if delivery.kind in SHAPED_DELIVERIES:
         _check_output_schema(delivery.output_schema)
+    if delivery.kind == "caller" and not any(t.source in REQUEST_SOURCES for t in mission.triggers):
+        raise MissionError(
+            "A result goes back to the caller of a run: the mission needs a webhook or Run now "
+            "trigger."
+        )
     if delivery.kind in ITEM_DELIVERIES and not any(
         t.source in ITEM_SOURCES for t in mission.triggers
     ):
@@ -272,9 +294,12 @@ def _check_pre_checks(mission: Mission) -> None:
             )
 
 
-def _check_access(mission: Mission) -> None:
+def _check_repositories(mission: Mission) -> None:
     if len(mission.git_repos) > MAX_REPOSITORIES:
         raise MissionError(f"A mission names at most {MAX_REPOSITORIES} repositories.")
+
+
+def _check_writes(mission: Mission) -> None:
     if mission.github_write:
         return
     if any(d.kind == "pull_request" for d in mission.deliveries):
@@ -283,37 +308,72 @@ def _check_access(mission: Mission) -> None:
         raise MissionError("Following up a pull request pushes fixes: allow GitHub writes.")
 
 
-def validate(mission: Mission) -> Mission:
-    """The mission as stored, or ``MissionError`` naming what is wrong."""
-    name = " ".join(mission.name.split())
-    if not name:
+def _check_name(mission: Mission) -> None:
+    if not mission.name:
         raise MissionError("A mission needs a name.")
+
+
+def _check_instructions(mission: Mission) -> None:
     if len(mission.instructions) > MAX_INSTRUCTIONS_CHARS:
         raise MissionError(f"Instructions are limited to {MAX_INSTRUCTIONS_CHARS:,} characters.")
-    _check_triggers(mission)
+
+
+def _check_delivery_set(mission: Mission) -> None:
     kinds = [d.kind for d in mission.deliveries]
     if len(kinds) > MAX_DELIVERIES or len(set(kinds)) != len(kinds):
         raise MissionError(f"At most {MAX_DELIVERIES} deliveries, one of each kind.")
-    for delivery in mission.deliveries:
-        _check_delivery(mission, delivery)
-    _check_access(mission)
-    pre_checks = tuple(
-        PreCheck(" ".join(check.name.split()), check.command.strip())
-        for check in mission.pre_checks
-    )
-    _check_pre_checks(replace(mission, pre_checks=pre_checks))
-    deliveries = mission.deliveries
-    if "session" not in kinds:
-        deliveries = (Delivery("session"), *deliveries)
-    repositories = tuple(dict.fromkeys(r for r in mission.git_repos if r))
+
+
+def _checks(mission: Mission) -> Iterator[tuple[str, Callable[[], None]]]:
+    """Every check of a mission, with the field it is about, in the order they are reported."""
+    yield "name", partial(_check_name, mission)
+    yield "instructions", partial(_check_instructions, mission)
+    yield "triggers", partial(_check_trigger_set, mission)
+    for index, trigger in enumerate(mission.triggers):
+        yield f"triggers.{index}", partial(_check_trigger, trigger)
+    yield "mode", partial(_check_mode, mission)
+    yield "model_tier", partial(_check_model_tier, mission)
+    yield "deliveries", partial(_check_delivery_set, mission)
+    for index, delivery in enumerate(mission.deliveries):
+        yield f"deliveries.{index}", partial(_check_delivery, mission, delivery)
+    yield "git_repos", partial(_check_repositories, mission)
+    yield "github_write", partial(_check_writes, mission)
+    yield "pre_checks", partial(_check_pre_checks, mission)
+
+
+def _tidied(mission: Mission) -> Mission:
     return replace(
         mission,
-        name=name[:120],
-        deliveries=deliveries,
-        git_repos=repositories,
-        pre_checks=pre_checks,
+        name=" ".join(mission.name.split())[:120],
+        git_repos=tuple(dict.fromkeys(r for r in mission.git_repos if r)),
+        pre_checks=tuple(
+            PreCheck(" ".join(check.name.split()), check.command.strip())
+            for check in mission.pre_checks
+        ),
         full_review=mission.full_review and mission.mode == "review",
     )
+
+
+def problems(mission: Mission) -> list[MissionError]:
+    """Everything wrong with the mission, one error per field."""
+    found: list[MissionError] = []
+    for field, check in _checks(_tidied(mission)):
+        try:
+            check()
+        except MissionError as err:
+            err.field = field
+            found.append(err)
+    return found
+
+
+def validate(mission: Mission) -> Mission:
+    """The mission as stored, or ``MissionError`` naming the first thing that is wrong."""
+    if wrong := problems(mission):
+        raise wrong[0]
+    mission = _tidied(mission)
+    if any(d.kind == "session" for d in mission.deliveries):
+        return mission
+    return replace(mission, deliveries=(Delivery("session"), *mission.deliveries))
 
 
 async def check_webhook_urls(mission: Mission) -> None:

@@ -13,12 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `orchestrator`:
 - `sandboxes`:
 - `api`: a mission's webhook says who may call it: signed calls (as before), a secret in the address for senders that cannot sign, or members of the organization by API token, held to chosen members and teams. Any of them can be limited to **IP ranges**; behind a reverse proxy, list it in the new `MAJORDOME_TRUSTED_PROXIES`.
+- `api`: a mission's runs can be read one by one, **cancelled** and **run again**; a call that starts a run answers its `run_id` at once, even when the run waits. The new `caller` delivery hands the result, in your JSON Schema, back to whoever started the run.
+- `api`: `POST /v1/missions/validate` checks a mission without saving it and names every wrong field.
 - `web`:
 - `settings`:
 - `git`:
 - `helm`:
 
 ### Changed
+- `api`: `PATCH /v1/missions/{id}` changes any fields of a mission, not only `enabled`.
 
 ### Fixed
 - `api`: a signed call to a mission's webhook sent twice within five minutes started two runs. An accepted call now starts one, and `Idempotency-Key` makes a sender's retries safe.

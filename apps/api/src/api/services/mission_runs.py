@@ -31,7 +31,7 @@ from api.db.session import current_tenant_org_id
 from api.db.store import ensure_tenant_identity
 from api.services.github_watches import AUTO_FIX_KEY
 from api.services.memberships import ensure_membership
-from api.services.mission_delayed import event_json
+from api.services.mission_delayed import event_json, new_run_id
 from api.services.mission_delivery import mission_store, open_check_run, replace_run
 from api.services.mission_pre_checks import pre_check_step
 from api.services.mission_records import (
@@ -54,6 +54,7 @@ from specifications.interfaces.automation import (
     BASE_CHANGED,
     CI_SOURCES,
     OWN_SOURCES,
+    RERUN,
     REVIEW_SOURCES,
     Mission,
     MissionRun,
@@ -375,7 +376,7 @@ def _reviewing(event: TriggerEvent) -> dict[str, str]:
 def _already_reviewed(mission: Mission, event: TriggerEvent, metadata: dict[str, Any]) -> bool:
     """Whether the event brings a review nothing new. A mission that gates the merge also reviews
     a commit again against another base, and when a person reopens the pull request to retry."""
-    if mission.mode != "review" or not event.head_sha:
+    if mission.mode != "review" or not event.head_sha or event.action == RERUN:
         return False
     if metadata.get(REVIEWED_SHA_KEY) != event.head_sha:
         return False
@@ -442,13 +443,17 @@ async def sync_active_repository(
 
 
 async def start_run(
-    app: FastAPI, mission: Mission, event: TriggerEvent, fallback_owner: str = ""
+    app: FastAPI,
+    mission: Mission,
+    event: TriggerEvent,
+    fallback_owner: str = "",
+    run_id: str = "",
 ) -> RunOutcome:
     """Create the run's session (or wake the item's), record the run and start its turn."""
     state = app.state
     owner = await run_identity(app, mission, fallback_owner or mission.created_by)
     session_id = session_id_for(mission, event)
-    run_id = f"run_{uuid.uuid4().hex[:12]}"
+    run_id = run_id or new_run_id()
     token = current_tenant_org_id.set(mission.org_id)
     try:
         db_mgr = getattr(state, "db_manager", None)
@@ -520,6 +525,7 @@ async def _record_and_spawn(
             source=event.source,
             title=event.title or mission.name,
             started_at=int(time.time()),
+            caller_user_id=event.caller_user_id,
         ),
         _item(event, owner, reviewed_sha),
     )

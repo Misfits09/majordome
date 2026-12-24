@@ -154,23 +154,32 @@ def _signed(secret: str, call: Call) -> bool:
     return hmac.compare_digest(sign(secret, moment, call.body), call.signature)
 
 
-async def first_time(db_mgr: Any, mission: Mission, access: TriggerAccess, call: Call) -> bool:
-    """Whether this call was not taken yet (an accepted call, retried or replayed, starts one run).
+@dataclass(frozen=True)
+class Claim:
+    """Whether a call was not taken yet, and the run it is (or was) for."""
 
-    A signature is claimed even beside an ``Idempotency-Key``: the key is not signed, so a
-    captured call could be sent again under another one."""
+    first: bool
+    run_id: str = ""
+
+
+async def claim(db_mgr: Any, mission: Mission, access: TriggerAccess, call: Call) -> Claim:
+    """Take the call: an accepted one, retried or replayed, starts one run.
+
+    The run's id follows from what makes the call the same one, so a retry is told the run the
+    first call started. A signature is claimed even beside an ``Idempotency-Key``: the key is not
+    signed, so a captured call could be sent again under another one."""
     if len(call.idempotency_key) > MAX_IDEMPOTENCY_KEY_CHARS:
         raise HTTPException(
             status_code=422,
             detail=f"Idempotency-Key is limited to {MAX_IDEMPOTENCY_KEY_CHARS} characters.",
         )
-    claims = []
+    marks = [f"key:{call.idempotency_key}"] if call.idempotency_key else []
     if access.mode == "signature":
-        claims.append(f"sig:{call.signature}")
-    if call.idempotency_key:
-        claims.append(f"key:{call.idempotency_key}")
-    for claim in claims:
-        digest = hashlib.sha256(claim.encode()).hexdigest()
+        marks.append(f"sig:{call.signature}")
+    digests = [hashlib.sha256(f"{mission.id}:{mark}".encode()).hexdigest() for mark in marks]
+    run_id = f"run_{digests[0][:24]}" if digests else ""
+    for digest in digests:
         if not await claim_delivery(db_mgr, mission.org_id, "webhook", f"{mission.id}:{digest}"):
-            return False
-    return True
+            # Taken under another key: this one names a run that was never started.
+            return Claim(first=False, run_id=run_id if digest == digests[0] else "")
+    return Claim(first=True, run_id=run_id)

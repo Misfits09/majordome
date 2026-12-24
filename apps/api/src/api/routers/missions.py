@@ -5,42 +5,29 @@ its owner changes, runs or deletes it, and changing its owner moves it (managing
 Its agent must be one its runs may use (its owner's for a personal mission, a member of its
 scope's for a shared one). Secrets (the mission's inbound webhook, a webhook delivery's signing
 secret) are shown once, when made, and are sealed afterwards.
-
-``POST /v1/webhooks/missions/{org}/{id}`` is the mission's own inbound webhook, only for a mission
-with a ``webhook`` trigger, whose access policy says who may call it (``mission_calls``). The organization is in the path (it is not a secret) so the mission is read under its
-row-level security, like any tenant's row.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from api.auth.access import _get_request_identity
-from api.auth.roles import can_write
-from api.db.session import current_tenant_org_id
+from api.auth.roles import require_writer
 from api.services.agent_access import AgentAccessDenied, may_use, mission_principal
 from api.services.audit import AuditService
 from api.services.client_address import client_address
 from api.services.harness.admission import mission_harness_problem
 from api.services.mission_calls import (
     SECRET_OF_MODE,
-    Call,
-    access_of,
-    authorise,
-    first_time,
     new_secret,
 )
-from api.services.mission_delays import delayed_run_store, start_or_delay
 from api.services.mission_delivery import mission_store
-from api.services.mission_records import RunStore
-from api.services.mission_runs import RunOutcome, start_run
-from api.services.missions import MissionError, check_webhook_urls
+from api.services.missions import MissionError, check_webhook_urls, problems
 from api.services.ownership import (
     OwnershipError,
     manageable,
@@ -80,16 +67,13 @@ from specifications.interfaces.automation import (
     MissionTrigger,
     PreCheck,
     TriggerAccess,
-    TriggerEvent,
     TriggerFilter,
 )
 from specifications.interfaces.git_host import ForgeApiProtocol
 from specifications.interfaces.harness import HarnessSpec
-from specifications.interfaces.ownership import Viewer
+from specifications.interfaces.ownership import Owner, Viewer
 
 router = APIRouter(prefix="/v1", tags=["Missions"])
-
-MAX_INBOUND_BODY_BYTES = 64_000
 
 
 class TriggerFilterBody(BaseModel):
@@ -146,14 +130,14 @@ class TriggerBody(BaseModel):
 class DeliveryBody(BaseModel):
     kind: str = Field(
         ...,
-        description="session | chat | webhook | github_review | github_comment | github_check | "
+        description="session | caller | chat | webhook | github_review | github_comment | github_check | "
         "pull_request",
     )
     bot_id: str = Field(default="", max_length=64)
     channel: str = Field(default="", max_length=64, description="Slack channel id (chat)")
     url: str = Field(default="", max_length=2000, description="https URL (webhook)")
     output_schema: dict[str, Any] = Field(
-        default_factory=dict, description="JSON Schema the webhook's result follows"
+        default_factory=dict, description="JSON Schema the result follows (webhook, caller)"
     )
     optional: bool = Field(
         default=False, description="The run may end without it (it is then skipped, not failed)"
@@ -214,8 +198,10 @@ class MissionBody(BaseModel):
     enabled: bool = True
 
 
-class MissionPatch(BaseModel):
-    enabled: bool
+class MissionPatch(MissionBody):
+    """The fields of a mission to change; what is left out stays as it is."""
+
+    name: str = Field(default="", min_length=1, max_length=120)
 
 
 class SlackBindingView(BaseModel):
@@ -276,35 +262,6 @@ class CreatedMissionView(MissionView):
     inbound_secret: str | None = None
     inbound_url_secret: str | None = None
     webhook_secret: str | None = None
-
-
-class RunBody(BaseModel):
-    text: str = Field(default="", max_length=8000, description="What this run is about")
-
-
-class RunResult(BaseModel):
-    status: str
-    session_id: str = ""
-    run_id: str = ""
-    reason: str = ""
-    starts_at: int | None = Field(
-        default=None, description="When a delayed run starts (status 'scheduled'), epoch seconds"
-    )
-
-
-class RunView(BaseModel):
-    id: str
-    session_id: str
-    source: str
-    title: str
-    status: str
-    deliveries: list[dict[str, str]]
-    started_at: int
-    finished_at: int | None
-    error: str | None = Field(default=None, description="Why a failed run failed")
-    error_kind: str | None = Field(
-        default=None, description="What kind of failure (a turn error kind: harness_auth, ...)"
-    )
 
 
 class PresetView(BaseModel):
@@ -465,6 +422,32 @@ async def _check_channels(request: Request, mission: Mission) -> None:
         )
 
 
+async def _check_destinations(request: Request, mission: Mission) -> None:
+    await _check_channels(request, mission)
+    try:
+        await check_webhook_urls(mission)
+    except MissionError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+
+def _forges(request: Request) -> Callable[[str], ForgeApiProtocol | None] | None:
+    return getattr(getattr(request.app.state, "git_engine", None), "forge_of", None)
+
+
+async def _owned(
+    request: Request, viewer: Viewer, mission: Mission, body: MissionBody, current: Owner | None
+) -> Mission:
+    """The mission with the owner the request names, once the caller may give it to them."""
+    try:
+        owner = await owner_for_write(
+            getattr(request.app.state, "db_manager", None), mission.org_id, viewer,
+            scope=body.scope, team_id=body.team_id, current=current, what="missions",
+        )  # fmt: skip
+    except OwnershipError as err:
+        raise err.as_http() from err
+    return replace(mission, scope=owner.scope, user_id=owner.user_id, team_id=owner.team_id)
+
+
 async def _check_agent(
     request: Request, mission: Mission, viewer: Viewer, roles: list[str]
 ) -> None:
@@ -523,7 +506,7 @@ def _new_secrets(mission: Mission, kept: dict[str, str]) -> tuple[dict[str, str]
     return stored, shown
 
 
-async def _managed(request: Request, mission_id: str) -> tuple[str, Viewer, Mission]:
+async def managed_mission(request: Request, mission_id: str) -> tuple[str, Viewer, Mission]:
     org_id, viewer = await request_viewer(request)
     mission = await mission_store(request.app).get(org_id, mission_id)
     if mission is None or not (visible(mission, viewer) or manageable(mission, viewer)):
@@ -601,28 +584,16 @@ async def get_mission(mission_id: str, request: Request) -> MissionView:
 async def create_mission(body: MissionBody, request: Request) -> CreatedMissionView:
     """Create a mission for the caller, one of their teams or the organization."""
     org_id, user_id, roles = _get_request_identity(request)
-    if not can_write(roles):
-        raise HTTPException(status_code=403, detail="Forbidden: viewers cannot create missions")
+    require_writer(roles, "create missions")
     _, viewer = await request_viewer(request)
-    _check_fields(body, getattr(getattr(request.app.state, "git_engine", None), "forge_of", None))
-    mission = _mission_from(body, org_id, None)
-    try:
-        owner = await owner_for_write(
-            getattr(request.app.state, "db_manager", None), org_id, viewer,
-            scope=body.scope, team_id=body.team_id, current=None, what="missions",
-        )  # fmt: skip
-    except OwnershipError as err:
-        raise err.as_http() from err
-    mission = replace(
-        mission, scope=owner.scope, user_id=owner.user_id, team_id=owner.team_id,
-        created_by=user_id, run_as=owner.user_id or "",
-    )  # fmt: skip
+    _check_fields(body, _forges(request))
+    mission = await _owned(request, viewer, _mission_from(body, org_id, None), body, None)
+    mission = replace(mission, created_by=user_id, run_as=mission.user_id or "")
     await _check_agent(request, mission, viewer, roles)
-    await _check_channels(request, mission)
+    await _check_destinations(request, mission)
     await _check_callers(request, mission)
     sealed, shown = _new_secrets(mission, {})
     try:
-        await check_webhook_urls(mission)
         created = await mission_store(request.app).create(mission, sealed)
     except MissionError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
@@ -635,39 +606,66 @@ async def create_mission(body: MissionBody, request: Request) -> CreatedMissionV
     )
 
 
+class MissionProblem(BaseModel):
+    field: str = Field(description="The part that is wrong (`triggers.0`, `git_repos`), or empty")
+    message: str
+
+
+class MissionValidation(BaseModel):
+    valid: bool
+    problems: list[MissionProblem]
+
+
+@router.post("/missions/validate", response_model=MissionValidation)
+async def validate_mission(body: MissionBody, request: Request) -> MissionValidation:
+    """Check a mission without saving it: everything that would make saving it fail, by field."""
+    org_id, viewer = await request_viewer(request)
+    _, _, roles = _get_request_identity(request)
+    require_writer(roles, "create missions")
+    found: list[MissionProblem] = []
+    try:
+        _check_fields(body, _forges(request))
+    except HTTPException as err:
+        found.append(MissionProblem(field="git_repos", message=str(err.detail)))
+    mission = _mission_from(body, org_id, None)
+    found += [MissionProblem(field=p.field, message=str(p)) for p in problems(mission)]
+    try:
+        mission = await _owned(request, viewer, mission, body, None)
+    except HTTPException as err:
+        found.append(MissionProblem(field="scope", message=str(err.detail)))
+    checks = {
+        "agent_id": _check_agent(request, mission, viewer, roles),
+        "deliveries": _check_destinations(request, mission),
+        "triggers": _check_callers(request, mission),
+    }
+    for field, check in checks.items():
+        try:
+            await check
+        except HTTPException as err:
+            found.append(MissionProblem(field=field, message=str(err.detail)))
+    return MissionValidation(valid=not found, problems=found)
+
+
 @router.put("/missions/{mission_id}", response_model=CreatedMissionView)
 async def replace_mission(
     mission_id: str, body: MissionBody, request: Request
 ) -> CreatedMissionView:
     """Replace a mission; naming another owner moves it (managing both sides)."""
-    org_id, viewer, current = await _managed(request, mission_id)
+    org_id, viewer, current = await managed_mission(request, mission_id)
     _, _, roles = _get_request_identity(request)
-    _check_fields(body, getattr(getattr(request.app.state, "git_engine", None), "forge_of", None))
-    try:
-        owner = await owner_for_write(
-            getattr(request.app.state, "db_manager", None), org_id, viewer,
-            scope=body.scope, team_id=body.team_id, current=owner_of(current), what="missions",
-        )  # fmt: skip
-    except OwnershipError as err:
-        raise err.as_http() from err
-    moved = (owner.scope, owner.team_id, owner.user_id) != (
-        current.scope,
-        current.team_id,
-        current.user_id,
+    _check_fields(body, _forges(request))
+    mission = await _owned(
+        request, viewer, _mission_from(body, org_id, current), body, owner_of(current)
     )
-    mission = replace(
-        _mission_from(body, org_id, current),
-        scope=owner.scope, user_id=owner.user_id, team_id=owner.team_id,
-        # A shared mission's service member is its own; one moved to a person runs as them.
-        run_as=owner.user_id or ("" if moved else current.run_as),
-    )  # fmt: skip
+    moved = owner_of(mission) != owner_of(current)
+    # A shared mission's service member is its own; one moved to a person runs as them.
+    mission = replace(mission, run_as=mission.user_id or ("" if moved else current.run_as))
     await _check_agent(request, mission, viewer, roles)
-    await _check_channels(request, mission)
+    await _check_destinations(request, mission)
     await _check_callers(request, mission)
     store = mission_store(request.app)
     sealed, shown = _new_secrets(mission, await store.secrets(org_id, mission_id))
     try:
-        await check_webhook_urls(mission)
         saved = await store.save(mission, sealed)
     except MissionError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
@@ -680,21 +678,31 @@ async def replace_mission(
     )
 
 
-@router.patch("/missions/{mission_id}", response_model=MissionView)
-async def toggle_mission(mission_id: str, body: MissionPatch, request: Request) -> MissionView:
-    """Switch a mission on or off."""
-    org_id, viewer, mission = await _managed(request, mission_id)
+@router.patch("/missions/{mission_id}", response_model=CreatedMissionView)
+async def change_mission(
+    mission_id: str, body: MissionPatch, request: Request
+) -> CreatedMissionView:
+    """Change some fields of a mission (`{"enabled": false}` switches it off). A list
+    (`triggers`, `deliveries`) is replaced whole."""
+    org_id, viewer, mission = await managed_mission(request, mission_id)
+    changes = body.model_dump(include=body.model_fields_set)
     store = mission_store(request.app)
+    stored = await store.secrets(org_id, mission_id)
+    if set(changes) - {"enabled"}:
+        kept = _view(mission, viewer, stored).model_dump(include=set(MissionBody.model_fields))
+        return await replace_mission(mission_id, MissionBody(**{**kept, **changes}), request)
+    # Switching a mission off must work even when something else about it is no longer accepted
+    # (an agent its runs lost): only this field is written.
     try:
-        saved = await store.save(replace(mission, enabled=body.enabled))
+        saved = await store.save(replace(mission, enabled=changes.get("enabled", mission.enabled)))
     except MissionError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
-    return _view(saved, viewer, await store.secrets(org_id, mission_id))
+    return CreatedMissionView(**_view(saved, viewer, stored).model_dump())
 
 
 @router.delete("/missions/{mission_id}")
 async def delete_mission(mission_id: str, request: Request) -> dict[str, str]:
-    org_id, _, mission = await _managed(request, mission_id)
+    org_id, _, mission = await managed_mission(request, mission_id)
     await mission_store(request.app).delete(org_id, mission.id)
     return {"status": "deleted"}
 
@@ -704,7 +712,7 @@ async def unbind_mission_channel(mission_id: str, channel: str, request: Request
     """Stop the mission reading one of its bound Slack channels. Binding is done from the
     channel itself (`bind <mission id>`), which proves the person is in it; saving a mission
     never changes it."""
-    org_id, viewer, mission = await _managed(request, mission_id)
+    org_id, viewer, mission = await managed_mission(request, mission_id)
     store = mission_store(request.app)
     if any(b.channel == channel for b in mission.slack_bindings):
         await store.change_bindings(
@@ -726,7 +734,7 @@ async def rotate_secret(mission_id: str, which: str, request: Request) -> Rotate
     """Replace the inbound webhook's signing secret (``inbound``) or the one its address ends with
     (``inbound_url``), or the webhook delivery's signing secret (``webhook``); the new one is
     shown once and the old one stops working at once."""
-    org_id, _, mission = await _managed(request, mission_id)
+    org_id, _, mission = await managed_mission(request, mission_id)
     store = mission_store(request.app)
     kept = await store.secrets(org_id, mission_id)
     if which not in kept:
@@ -734,115 +742,3 @@ async def rotate_secret(mission_id: str, which: str, request: Request) -> Rotate
     stored, plain = new_secret(which)
     await store.save(mission, {**kept, which: stored})
     return RotatedSecret(which=which, secret=plain)
-
-
-@router.post("/missions/{mission_id}/run", response_model=RunResult)
-async def run_mission_now(mission_id: str, body: RunBody, request: Request) -> RunResult:
-    """Start a run now, without moving the schedule (``text``: what this run is about)."""
-    _, viewer, mission = await _managed(request, mission_id)
-    event = TriggerEvent(
-        source="api",
-        title=mission.name,
-        body=body.text or f"Run of '{mission.name}' started by hand.",
-        actor=viewer.user_id,
-        trusted=True,
-    )
-    outcome = await start_run(request.app, mission, event)
-    return _run_result(outcome)
-
-
-def _run_result(outcome: RunOutcome) -> RunResult:
-    return RunResult(
-        status=outcome.status,
-        session_id=outcome.session_id,
-        run_id=outcome.run_id,
-        reason=outcome.reason,
-        starts_at=outcome.starts_at,
-    )
-
-
-@router.get("/missions/{mission_id}/runs", response_model=list[RunView])
-async def list_runs(mission_id: str, request: Request) -> list[RunView]:
-    """The mission's latest runs, newest first, with how each delivery went; runs still waiting
-    for their trigger's delay come first, as ``scheduled`` with the time they start."""
-    org_id, viewer = await request_viewer(request)
-    mission = await mission_store(request.app).get(org_id, mission_id)
-    if mission is None or not visible(mission, viewer):
-        raise HTTPException(status_code=404, detail="Mission not found")
-    waiting = await delayed_run_store(request.app).of_mission(org_id, mission_id)
-    runs = await RunStore(getattr(request.app.state, "db_manager", None)).of_mission(
-        org_id, mission_id
-    )
-    return [
-        RunView(
-            id=w.id, session_id="", source=w.event.source, title=w.event.title or mission.name,
-            status="scheduled", deliveries=[], started_at=w.due_at, finished_at=None,
-        )
-        for w in reversed(waiting)
-    ] + [
-        RunView(
-            id=r.id, session_id=r.session_id, source=r.source, title=r.title, status=r.status,
-            deliveries=[dict(d) for d in r.deliveries], started_at=r.started_at,
-            finished_at=r.finished_at, error=r.error, error_kind=r.error_kind,
-        )
-        for r in runs
-    ]  # fmt: skip
-
-
-async def _called_mission(
-    request: Request, org_id: str, mission_id: str, source: str
-) -> tuple[Mission, TriggerAccess, dict[str, str]]:
-    """The mission an anonymous call names, its trigger's policy and its stored secrets."""
-    store = mission_store(request.app)
-    mission = await store.get(org_id, mission_id)
-    access = access_of(mission, source) if mission is not None else None
-    if mission is None or access is None:
-        raise HTTPException(status_code=404, detail="Mission not found")
-    return mission, access, await store.secrets(org_id, mission_id)
-
-
-@router.post("/webhooks/missions/{org_id}/{mission_id}", response_model=RunResult)
-@router.post("/webhooks/missions/{org_id}/{mission_id}/{url_secret}", response_model=RunResult)
-async def inbound_webhook(
-    org_id: str,
-    mission_id: str,
-    request: Request,
-    url_secret: str = "",
-    x_majordome_timestamp: str = Header(default="", alias="X-Majordome-Timestamp"),
-    x_majordome_signature: str = Header(default="", alias="X-Majordome-Signature"),
-    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
-) -> RunResult:
-    """A mission's own webhook. Its trigger's access says how the caller proves itself: signed
-    (``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
-    secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
-    with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
-    about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
-    answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
-    ``scheduled`` and starts the run once the delay is over."""
-    raw = await request.body()
-    if len(raw) > MAX_INBOUND_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="The body is over 64 KB.")
-    call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
-    token = current_tenant_org_id.set(org_id)
-    try:
-        mission, access, stored = await _called_mission(request, org_id, mission_id, "webhook")
-        caller = await authorise(request, mission, access, stored, call)
-        if not mission.enabled:
-            return RunResult(status="ignored", reason="The mission is switched off.")
-        try:
-            text = json.dumps(json.loads(raw or b"{}"), indent=2)[:8000]
-        except ValueError as err:
-            raise HTTPException(status_code=422, detail="The body is not JSON.") from err
-        db_mgr = getattr(request.app.state, "db_manager", None)
-        if not await first_time(db_mgr, mission, access, call):
-            return RunResult(status="duplicate", reason="This call was already taken.")
-    finally:
-        current_tenant_org_id.reset(token)
-    event = TriggerEvent(
-        source="webhook",
-        title=mission.name,
-        body=f"The mission's webhook was called with:\n```json\n{text}\n```",
-        actor=caller.actor,
-        trusted=True,
-    )
-    return _run_result(await start_or_delay(request.app, mission, event))

@@ -1640,6 +1640,35 @@ Starting points for usual missions (pull request review, CI fixes, digests, tria
 
 **Responses:** `200`
 
+### `POST /v1/missions/validate`
+
+Check a mission without saving it: everything that would make saving it fail, by field.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | yes |  |
+| instructions | string | no |  |
+| scope | string | no | Owner: 'user', 'team' or 'org' |
+| team_id | string | no |  |
+| triggers | list of TriggerBody | no |  |
+| deliveries | list of DeliveryBody | no |  |
+| agent_id | string | no |  |
+| permission_mode | string | no |  |
+| model_tier | string | no |  |
+| sandbox_type | string | no |  |
+| mode | string | no |  |
+| auto_fix | boolean | no |  |
+| git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
+| git_branch | string | no | Branch of the first one |
+| github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
+| full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
+| pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| enabled | boolean | no |  |
+
+**Responses:** `200`
+
 ### `GET /v1/missions/{mission_id}`
 
 Get Mission
@@ -1689,7 +1718,8 @@ Replace a mission; naming another owner moves it (managing both sides).
 
 ### `PATCH /v1/missions/{mission_id}`
 
-Switch a mission on or off.
+Change some fields of a mission (`{"enabled": false}` switches it off). A list
+(`triggers`, `deliveries`) is replaced whole.
 
 **Parameters**
 
@@ -1701,7 +1731,24 @@ Switch a mission on or off.
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| enabled | boolean | yes |  |
+| name | string | no |  |
+| instructions | string | no |  |
+| scope | string | no | Owner: 'user', 'team' or 'org' |
+| team_id | string | no |  |
+| triggers | list of TriggerBody | no |  |
+| deliveries | list of DeliveryBody | no |  |
+| agent_id | string | no |  |
+| permission_mode | string | no |  |
+| model_tier | string | no |  |
+| sandbox_type | string | no |  |
+| mode | string | no |  |
+| auto_fix | boolean | no |  |
+| git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
+| git_branch | string | no | Branch of the first one |
+| github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
+| full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
+| pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| enabled | boolean | no |  |
 
 **Responses:** `200`
 
@@ -1748,6 +1795,46 @@ for their trigger's delay come first, as ``scheduled`` with the time they start.
 
 **Responses:** `200`
 
+### `GET /v1/missions/{mission_id}/runs/{run_id}`
+
+One run: where it stands, how each delivery went and the result of a `caller` delivery.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| mission_id | path | yes | string |
+| run_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/missions/{mission_id}/runs/{run_id}/cancel`
+
+Stop a run that waits or runs, for those who manage the mission and whoever asked for the
+run. Its session stays; nothing is delivered (a required check reports `failure`).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| mission_id | path | yes | string |
+| run_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/missions/{mission_id}/runs/{run_id}/rerun`
+
+Start a new run of what a finished run was about, with the mission as it is now.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| mission_id | path | yes | string |
+| run_id | path | yes | string |
+
+**Responses:** `200`
+
 ### `POST /v1/missions/{mission_id}/secrets/{which}`
 
 Replace the inbound webhook's signing secret (``inbound``) or the one its address ends with
@@ -1785,7 +1872,7 @@ A mission's own webhook. Its trigger's access says how the caller proves itself:
 secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
+answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 
 **Parameters**
@@ -1808,7 +1895,7 @@ A mission's own webhook. Its trigger's access says how the caller proves itself:
 secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers
+answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 
 **Parameters**

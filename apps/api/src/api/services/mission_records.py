@@ -82,6 +82,8 @@ def _run(row: MissionRunModel) -> MissionRun:
         finished_at=row.finished_at,
         error=row.error,
         error_kind=row.error_kind,
+        caller_user_id=row.caller_user_id,
+        result=row.result,
     )
 
 
@@ -116,6 +118,7 @@ class RunStore:
                     status=run.status,
                     deliveries=[],
                     started_at=run.started_at,
+                    caller_user_id=run.caller_user_id,
                 )
             )
         return run
@@ -211,6 +214,7 @@ class RunStore:
         *,
         error: str | None = None,
         error_kind: str | None = None,
+        result: dict[str, Any] | None = None,
     ) -> None:
         fields: dict[str, Any] = {
             "status": status,
@@ -218,6 +222,7 @@ class RunStore:
             "finished_at": int(time.time()),
             "error": error[:MAX_RUN_ERROR_CHARS] if error else None,
             "error_kind": error_kind,
+            "result": result,
         }
         if self._db is None:
             held = self._MEMORY.get(run_id)

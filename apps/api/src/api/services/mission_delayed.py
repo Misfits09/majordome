@@ -19,6 +19,11 @@ from specifications.interfaces.automation import (
     TriggerEvent,
 )
 
+
+def new_run_id() -> str:
+    return f"run_{uuid.uuid4().hex[:12]}"
+
+
 _TUPLES = frozenset({"labels", "topics"})
 
 
@@ -68,11 +73,17 @@ class DelayedRunStore:
         )
 
     async def add(
-        self, mission: Mission, event: TriggerEvent, fallback_owner: str, due_at: int
+        self,
+        mission: Mission,
+        event: TriggerEvent,
+        fallback_owner: str,
+        due_at: int,
+        run_id: str = "",
     ) -> DelayedRun:
-        """Keep the event until ``due_at``; refused once the mission has too many waiting."""
+        """Keep the event until ``due_at``, under the id its run will have; refused once the
+        mission has too many waiting."""
         run = DelayedRun(
-            id=f"mdr_{uuid.uuid4().hex[:16]}",
+            id=run_id or new_run_id(),
             org_id=mission.org_id,
             mission_id=mission.id,
             event=event,
@@ -127,6 +138,27 @@ class DelayedRunStore:
                 .order_by(MissionDelayedRunModel.due_at)
             )
             return [_from_row(row) for row in rows.scalars()]
+
+    async def get(self, org_id: str, run_id: str) -> DelayedRun | None:
+        if self._db is None:
+            held = self._MEMORY.get(run_id)
+            return held if held is not None and held.org_id == org_id else None
+        async with self._db.session(tenant_org_id=org_id) as session:
+            row = await session.get(MissionDelayedRunModel, run_id)
+            return _from_row(row) if row is not None and row.org_id == org_id else None
+
+    async def withdraw(self, org_id: str, run_id: str) -> bool:
+        """Take the run off the waiting ones; ``False`` when it started (or was withdrawn)."""
+        if self._db is None:
+            held = await self.get(org_id, run_id)
+            return held is not None and self._MEMORY.pop(run_id, None) is not None
+        async with self._db.session(tenant_org_id=org_id) as session:
+            result = await session.execute(
+                delete(MissionDelayedRunModel).where(
+                    MissionDelayedRunModel.id == run_id, MissionDelayedRunModel.org_id == org_id
+                )
+            )
+            return bool(getattr(result, "rowcount", 0))
 
     async def claim_due(self, admin_db: Any, now: float | None = None) -> list[DelayedRun]:
         """Due runs, each claimed by deleting its row. Runs on the schema-owner connection (it
