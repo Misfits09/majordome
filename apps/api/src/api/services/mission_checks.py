@@ -12,12 +12,11 @@ from __future__ import annotations
 from typing import Any
 
 from api.auth.origin import public_base_url
+from api.services.mission_records import SCHEMA_KEY
 from specifications.interfaces.automation import (
     CHECK_CONCLUSIONS,
     MAX_CHECK_SUMMARY_CHARS,
     MAX_CHECK_TITLE_CHARS,
-    Delivery,
-    Mission,
     TriggerEvent,
 )
 
@@ -29,10 +28,30 @@ IN_PROGRESS_TITLE = "Review in progress"
 IN_PROGRESS_SUMMARY = "The review of this commit is running. The check stays pending until it ends."
 
 
-def check_delivery(mission: Mission | None) -> Delivery | None:
-    if mission is None:
-        return None
-    return next((d for d in mission.deliveries if d.kind == "github_check"), None)
+# A gate session's agent may not report a commit's status itself: its verdict is ``deliver``.
+CHECKS_REFUSAL = (
+    "This session is a mission's review, and its verdict on the commit is reported by the "
+    "platform: check runs and commit statuses cannot be written from here. Hand your verdict to "
+    "`deliver`; reading checks and every other GitHub call work as usual."
+)
+
+
+def checks_refusal_of(metadata: Any) -> str:
+    """Why the session's agent may not write checks or statuses; empty when it may (every
+    session but those of a mission with a ``github_check`` delivery)."""
+    schema = metadata.get(SCHEMA_KEY) if isinstance(metadata, dict) else None
+    parts = schema.get("properties") if isinstance(schema, dict) else None
+    return CHECKS_REFUSAL if isinstance(parts, dict) and "github_check" in parts else ""
+
+
+def of_another_run(output: Any, run_id: str, schema: dict[str, Any]) -> bool:
+    """Whether a verdict names a run other than the session's current one: the review of an
+    earlier push (or base) still working when a newer one started."""
+    part = output.get("github_check") if isinstance(output, dict) else None
+    asked = (schema.get("properties") or {}).get("github_check") or {}
+    if not isinstance(part, dict) or "run" not in (asked.get("properties") or {}):
+        return False
+    return "run" in part and part["run"] != run_id
 
 
 def checks_commit(event: TriggerEvent) -> bool:
@@ -68,7 +87,7 @@ def no_verdict(reason: str) -> dict[str, str]:
         "conclusion": "failure",
         "title": "The review did not complete",
         "summary": f"{reason} This check fails until a review of this commit completes: push a "
-        "new commit or run the mission again.",
+        "new commit, or close and reopen the pull request.",
     }
 
 

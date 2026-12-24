@@ -32,13 +32,14 @@ from api.db.store import ensure_tenant_identity
 from api.services.github_watches import AUTO_FIX_KEY
 from api.services.memberships import ensure_membership
 from api.services.mission_delayed import event_json
-from api.services.mission_delivery import mission_store, open_check_run
+from api.services.mission_delivery import mission_store, open_check_run, replace_run
 from api.services.mission_pre_checks import pre_check_step
 from api.services.mission_records import (
     GITHUB_WRITE_KEY,
     MISSION_ID_KEY,
     MISSION_TOOLSET,
     OUTPUT_KEY,
+    REVIEWED_BASE_KEY,
     REVIEWED_SHA_KEY,
     RUN_ID_KEY,
     SCHEMA_KEY,
@@ -50,12 +51,14 @@ from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
 from api.turns.tasks import start_turn
 from specifications.interfaces.automation import (
+    BASE_CHANGED,
     CI_SOURCES,
     OWN_SOURCES,
     REVIEW_SOURCES,
     Mission,
     MissionRun,
     TriggerEvent,
+    check_delivery,
     delivery_schema,
 )
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
@@ -192,7 +195,9 @@ def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: 
         f"{event.repository}#{event.number}" if event.number else (event.key or event.repository)
     )
     if mission.mode == "review":
-        return review_prompt(event, reviewed_sha, mission.full_review)
+        # A check that judged only the last commits would pass what an earlier one failed for.
+        whole = mission.full_review or check_delivery(mission) is not None
+        return review_prompt(event, reviewed_sha, whole)
     if event.source in OWN_SOURCES:
         return body
     if follow_up:
@@ -280,7 +285,12 @@ def _repositories(mission: Mission, event: TriggerEvent) -> tuple[str, ...]:
 
 
 def prompt_for(
-    mission: Mission, event: TriggerEvent, *, follow_up: bool, reviewed_sha: str = ""
+    mission: Mission,
+    event: TriggerEvent,
+    *,
+    follow_up: bool,
+    reviewed_sha: str = "",
+    run_id: str = "",
 ) -> str:
     """What the agent is asked: the mission's instructions, the event in its own words, and how
     to hand back the result."""
@@ -288,7 +298,7 @@ def prompt_for(
     parts = [mission.instructions.strip(), task]
     if event.url:
         parts.append(f"Source: {event.url}")
-    schema = delivery_schema(mission.deliveries)
+    schema = delivery_schema(mission.deliveries, run_id)
     if schema is not None:
         parts.append(deliver_instructions(schema))
     parts.append(outcome_instructions(mission))
@@ -312,7 +322,7 @@ def _new_session(
         "is_shared": mission.scope == "org",
         "shared_teams": [mission.team_id] if mission.team_id else [],
     }
-    schema = delivery_schema(mission.deliveries)
+    schema = delivery_schema(mission.deliveries, run_id)
     if schema is not None:
         metadata.update({SCHEMA_KEY: schema, "toolsets": [MISSION_TOOLSET]})
     if event.repository:
@@ -327,7 +337,7 @@ def _new_session(
     if mission.sandbox_type:
         metadata["sandbox_id"] = mission.sandbox_type
     if mission.mode == "review" and event.head_sha:
-        metadata[REVIEWED_SHA_KEY] = event.head_sha
+        metadata.update(_reviewing(event))
     _bind_slack(metadata, mission)
     where = f"{event.repository}#{event.number}" if event.number else (event.key or "")
     title = (
@@ -358,9 +368,28 @@ def _agent_settings(mission: Mission) -> dict[str, str]:
     return {key: value for key, value in settings.items() if value}
 
 
+def _reviewing(event: TriggerEvent) -> dict[str, str]:
+    return {REVIEWED_SHA_KEY: event.head_sha, REVIEWED_BASE_KEY: event.base_branch}
+
+
+def _already_reviewed(mission: Mission, event: TriggerEvent, metadata: dict[str, Any]) -> bool:
+    """Whether the event brings a review nothing new. A mission that gates the merge also reviews
+    a commit again against another base, and when a person reopens the pull request to retry."""
+    if mission.mode != "review" or not event.head_sha:
+        return False
+    if metadata.get(REVIEWED_SHA_KEY) != event.head_sha:
+        return False
+    if check_delivery(mission) is None:
+        return True
+    return (
+        event.action not in (BASE_CHANGED, "reopened")
+        and metadata.get(REVIEWED_BASE_KEY) == event.base_branch
+    )
+
+
 def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
     """Point an existing session at this run (its schema and its run id)."""
-    schema = delivery_schema(mission.deliveries)
+    schema = delivery_schema(mission.deliveries, run_id)
 
     def apply(record: SessionRecord) -> None:
         known = dict(record.metadata) if isinstance(record.metadata, dict) else {}
@@ -372,7 +401,7 @@ def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
             known[SCHEMA_KEY] = schema
             known["toolsets"] = sorted({*known.get("toolsets", []), MISSION_TOOLSET})
         if mission.mode == "review" and event.head_sha:
-            known[REVIEWED_SHA_KEY] = event.head_sha
+            known.update(_reviewing(event))
         _bind_slack(known, mission)
         record.metadata = known
 
@@ -433,7 +462,7 @@ async def start_run(
             else {}
         )
         reviewed = str(metadata.get(REVIEWED_SHA_KEY) or "")
-        if mission.mode == "review" and event.head_sha and reviewed == event.head_sha:
+        if _already_reviewed(mission, event, metadata):
             return RunOutcome("ignored", session_id, mission.id, reason="This commit was reviewed.")
         if existing is None:
             await state.session_store.create_session(
@@ -444,6 +473,8 @@ async def start_run(
             await state.session_store.mutate_session(
                 session_id, mission.org_id, _for_this_run(mission, event, run_id)
             )
+            if check_delivery(mission) is not None:
+                await replace_run(app, mission, str(metadata.get(RUN_ID_KEY) or ""))
         await _record_and_spawn(app, mission, event, owner, session_id, run_id, existing, reviewed)
     finally:
         current_tenant_org_id.reset(token)
@@ -500,6 +531,7 @@ async def _record_and_spawn(
         and mission.mode != "review"
         and event.source not in REVIEW_SOURCES,
         reviewed_sha=reviewed_sha,
+        run_id=run_id,
     )
     task = start_turn(
         state,

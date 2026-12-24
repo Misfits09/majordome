@@ -14,7 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 from git_engine.mentions import addresses_agent
-from specifications.interfaces.automation import TriggerEvent
+from specifications.interfaces.automation import BASE_CHANGED, TriggerEvent
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _PULL_REQUEST_ACTIONS = ("opened", "reopened", "synchronize", "labeled", "ready_for_review")
@@ -84,11 +84,14 @@ def _issue_comment(payload: dict[str, Any]) -> TriggerEvent | None:
 
 def _pull_request(payload: dict[str, Any]) -> TriggerEvent | None:
     action = str(payload.get("action") or "")
-    if action not in _PULL_REQUEST_ACTIONS:
+    if action == "edited" and (payload.get("changes") or {}).get("base"):
+        action = BASE_CHANGED
+    elif action not in _PULL_REQUEST_ACTIONS:
         return None
     pr = payload.get("pull_request") or {}
     if pr.get("draft") and action != "ready_for_review":
         return None
+    from_repository = _from_the_repository(payload)
     return TriggerEvent(
         source="github_pr",
         number=int(pr.get("number") or 0),
@@ -102,22 +105,19 @@ def _pull_request(payload: dict[str, Any]) -> TriggerEvent | None:
         url=str(pr.get("html_url") or ""),
         action=action,
         trusted=pr.get("author_association") in TRUSTED_ASSOCIATIONS
-        or _pushed_to_the_repository(payload),
+        or (from_repository and (pr.get("user") or {}).get("type") == "User"),
+        from_repository=from_repository,
     )
 
 
-def _pushed_to_the_repository(payload: dict[str, Any]) -> bool:
-    """Whether a person opened the pull request from a branch of the repository itself, which
-    takes write access. GitHub hides a private organization membership from the App: a member
+def _from_the_repository(payload: dict[str, Any]) -> bool:
+    """Whether the pull request comes from a branch of the repository itself, which takes write
+    access: a person who opened one is trusted. GitHub hides a private organization membership from the App: a member
     whose access comes from a team reads as ``CONTRIBUTOR`` or ``NONE``."""
     pr = payload.get("pull_request") or {}
     head = str(((pr.get("head") or {}).get("repo") or {}).get("full_name") or "")
     repository = str((payload.get("repository") or {}).get("full_name") or "")
-    return (
-        bool(head)
-        and head.lower() == repository.lower()
-        and (pr.get("user") or {}).get("type") == "User"
-    )
+    return bool(head) and head.lower() == repository.lower()
 
 
 def _review_comment(payload: dict[str, Any]) -> TriggerEvent | None:

@@ -191,6 +191,8 @@ Agents of an organization only ever use the installations mapped to it (matched 
 
 A mission with a **Required check** delivery reports a check run, under the name the mission gives it, on the head commit of every pull request it reviews, with the organization's GitHub App (it needs **Checks: Read & write**). To make it gate the merge, add a **branch ruleset** (repository or organization **Settings → Rules → Rulesets**) on the target branches with **Require status checks to pass**, add the check by its name, and set its source to the GitHub App, so that only the App can report it: a workflow or a person with write access cannot then post a passing check of that name. Without a source, any reporter of the name would satisfy the ruleset.
 
+The App is shared by the whole organization, and Majordome reserves no check name. Keep the required name for one mission: another mission that reports the same name on the same repositories, or a session asked to write a check run with the App, would satisfy the ruleset too. Members who must not be able to pass the gate should not be able to change those repositories through Majordome (see the App's target repositories in the organization's GitHub settings).
+
 The check fails closed: it stays *in progress* while the run works and ends as *failure* when the run fails or gives no verdict, so a review that did not happen never lets a pull request through. A ruleset on an organization can target repositories by property or name; a mission can follow the same repositories with its **Repository topics** filter, read from the `pull_request` webhook.
 
 ## Sessions that follow a pull request

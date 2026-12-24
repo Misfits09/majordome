@@ -32,7 +32,7 @@ request outcomes (``OUTBOUND_EVENTS``), whatever started them.
 from __future__ import annotations
 
 import fnmatch
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
 HOST_KINDS: tuple[str, ...] = ("github", "gitlab", "bitbucket")
@@ -119,8 +119,17 @@ MAX_TRIGGER_DELAY_MINUTES = 24 * 60
 MAX_DELAYED_RUNS_PER_MISSION = 50
 
 
+# A pull request pointed at another base branch (``TriggerEvent.action``): the commit is the same,
+# what it would merge is not. Only a mission that gates the merge takes it (``event_for``).
+BASE_CHANGED = "base_changed"
+
+
 def trigger_delay(triggers: tuple[MissionTrigger, ...], event: TriggerEvent) -> int:
-    """Seconds the run ``event`` starts waits: the shortest delay of the triggers that take it."""
+    """Seconds the run ``event`` starts waits: the shortest delay of the triggers that take it.
+    A changed base waits for nothing: until its run starts, the commit keeps the check it got
+    against the old one."""
+    if event.action == BASE_CHANGED:
+        return 0
     delays = [t.delay_minutes for t in triggers if matches(t, event)]
     return min(delays) * 60 if delays else 0
 
@@ -169,6 +178,13 @@ class Delivery:
     optional: bool = False
     # ``github_check``: the check run's name; empty means ``DEFAULT_CHECK_NAME``.
     check_name: str = ""
+
+
+def check_delivery(mission: Mission | None) -> Delivery | None:
+    """The mission's ``github_check`` delivery: one that has it gates pull requests."""
+    if mission is None:
+        return None
+    return next((d for d in mission.deliveries if d.kind == "github_check"), None)
 
 
 def check_name_of(delivery: Delivery) -> str:
@@ -286,7 +302,21 @@ DEFAULT_WEBHOOK_SCHEMA: dict[str, Any] = {
 }
 
 
-def delivery_schema(deliveries: tuple[Delivery, ...]) -> dict[str, Any] | None:
+def _check_schema(run_id: str) -> dict[str, Any]:
+    """The verdict's schema, naming the run it is for: two runs of one pull request share a
+    session, and a verdict must never count for a commit another run is reviewing."""
+    schema = NATIVE_SCHEMAS["github_check"]
+    if not run_id:
+        return schema
+    run = {"type": "string", "description": f"This run's id, copied exactly: {run_id}"}
+    return {
+        **schema,
+        "properties": {"run": run, **schema["properties"]},
+        "required": ["run", *schema["required"]],
+    }
+
+
+def delivery_schema(deliveries: tuple[Delivery, ...], run_id: str = "") -> dict[str, Any] | None:
     """The schema of the ``deliver`` tool's ``output`` for these deliveries: one property per
     delivery that needs a result, named by its kind, required unless the delivery is optional;
     ``None`` when none needs one (session and pull request only)."""
@@ -295,6 +325,8 @@ def delivery_schema(deliveries: tuple[Delivery, ...]) -> dict[str, Any] | None:
     for delivery in deliveries:
         if delivery.kind == "webhook":
             properties["webhook"] = delivery.output_schema or DEFAULT_WEBHOOK_SCHEMA
+        elif delivery.kind == "github_check":
+            properties["github_check"] = _check_schema(run_id)
         elif delivery.kind in NATIVE_SCHEMAS:
             properties[delivery.kind] = NATIVE_SCHEMAS[delivery.kind]
         else:
@@ -334,6 +366,8 @@ class TriggerEvent:
     head_sha: str = ""
     # A pull request's base commit, as the forge reported it with the event.
     base_sha: str = ""
+    # A GitHub pull request from a branch of the repository itself, whoever or whatever opened it.
+    from_repository: bool = False
     # The repository's topics (GitHub), for a trigger's ``topics`` filter.
     topics: tuple[str, ...] = ()
     actor: str = ""
@@ -484,6 +518,20 @@ def matches(trigger: MissionTrigger, event: TriggerEvent) -> bool:
     # A comment starts work when it addresses the agent, or when the trigger is about a label
     # the item carries (every comment on an ``ai-fix`` issue).
     return event.source not in COMMENT_SOURCES or event.mentions_agent or bool(rules.labels)
+
+
+def event_for(mission: Mission, event: TriggerEvent) -> TriggerEvent | None:
+    """``event`` as ``mission`` takes it, or ``None`` when none of its triggers does.
+
+    A required check that never reports blocks the merge for good, so a mission that gates pull
+    requests also takes a bot's (Dependabot, the organization's App) from a branch of the
+    repository itself, unless its runs may write to GitHub."""
+    if check_delivery(mission) is None:
+        if event.action == BASE_CHANGED:
+            return None
+    elif event.from_repository and not mission.github_write:
+        event = replace(event, trusted=True)
+    return event if any(matches(t, event) for t in mission.triggers) else None
 
 
 @dataclass(frozen=True)

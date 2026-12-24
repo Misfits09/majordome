@@ -5,7 +5,7 @@ import { Eye, Hammer } from "lucide-react";
 import { Field, Select } from "../../ui/Field";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
 import { SUPERVISION_OPTIONS } from "../../../lib/supervision";
-import { MODEL_TIERS, type MissionBody } from "../../../lib/missions";
+import { MODEL_TIERS, gatesMerge, reviewsWholeChange, type MissionBody } from "../../../lib/missions";
 import { Tile, TileGroup } from "./Tile";
 
 export interface Named {
@@ -68,11 +68,12 @@ export const AgentStep: React.FC<{
         <input
           type="checkbox"
           data-testid="mission-full-review"
-          checked={draft.full_review}
+          checked={reviewsWholeChange(draft)}
+          disabled={gatesMerge(draft)}
           onChange={(e) => patch({ full_review: e.target.checked })}
           className={CHECKBOX_CLASS}
         />
-        Review the whole pull request at every push (not only the new commits)
+        Review the whole pull request at every push (not only the new commits){gatesMerge(draft) && ": always, for a required check"}
       </label>
     )}
     {advanced && (

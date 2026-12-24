@@ -1,10 +1,11 @@
 """A mission's pre-checks: its owner's commands, run by the platform before the agent's first step.
 
 The run's turn calls the step ``pre_check_step`` makes once its sandbox is up and before the
-model is asked anything (``TurnRequest.workspace_step``). It checks the pull request's head out in
-a scratch folder outside ``/workspace`` (the agent's workspace still starts blank and the agent
-clones what it reviews, with the repository's own instructions), runs each command there with
-``BASE_SHA`` and ``HEAD_SHA``, keeps exit codes and clamped output on the run's item, where the
+model is asked anything (``TurnRequest.workspace_step``). A command may run the pull request's own
+code (its linter, its tests), so the step works in a sandbox of its own, made for this run and
+deleted after it: nothing that code leaves behind reaches the agent that reviews it or the next
+run's pre-checks, and nothing an agent did reaches these. It checks the head out there, runs each
+command with ``BASE_SHA`` and ``HEAD_SHA``, keeps exit codes and clamped output on the run's item, where the
 agent cannot reach them, and hands the agent a bounded note of the results. Whether the check
 passes is decided from the item (``mission_checks.verdict``), never from what the agent says.
 """
@@ -13,7 +14,8 @@ from __future__ import annotations
 
 import logging
 import shlex
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
@@ -27,6 +29,7 @@ from fastapi import FastAPI
 
 from api.services.mission_checks import PRE_CHECKS_KEY, checks_commit
 from api.services.mission_records import RunStore
+from api.services.session_purge import purge_session
 from specifications.interfaces.automation import (
     MAX_PRE_CHECK_OUTPUT_CHARS,
     PRE_CHECK_TIMEOUT_SECONDS,
@@ -34,12 +37,11 @@ from specifications.interfaces.automation import (
     PreCheck,
     TriggerEvent,
 )
-from specifications.interfaces.sandbox import SandboxDriverProtocol
+from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
+from specifications.interfaces.session import SessionRecord, SessionSource
 
 logger = logging.getLogger(__name__)
 
-# Outside the workspace the agent clones into, and made afresh every run: nothing an earlier
-# turn left in the sandbox is checked.
 SCRATCH = "/tmp/majordome-pre-checks"
 _BASE_MARKER = "BASE_SHA="
 
@@ -62,14 +64,45 @@ def pre_check_step(
         ensure_sandbox: Callable[[str], Awaitable[None]],
         session_id: str,
     ) -> str:
-        await ensure_sandbox(session_id)
-        results, base_sha = await run_pre_checks(driver, session_id, checks, event)
+        async with _own_sandbox(app, mission, session_id, run_id) as sandbox_id:
+            await ensure_sandbox(sandbox_id)
+            results, base_sha = await run_pre_checks(driver, sandbox_id, checks, event)
         await RunStore(getattr(app.state, "db_manager", None)).note(
             mission.org_id, run_id, PRE_CHECKS_KEY, results
         )
         return pre_check_note(results, event, base_sha)
 
     return step
+
+
+@asynccontextmanager
+async def _own_sandbox(
+    app: FastAPI, mission: Mission, session_id: str, run_id: str
+) -> AsyncIterator[str]:
+    """A session for the pre-checks alone, and its sandbox, both deleted at the end. A session
+    and not a bare sandbox: the git gateway, the quota, the idle reaper and the workspace release
+    all go by sessions, so one left by a server that stopped is cleaned like any other."""
+    store = app.state.session_store
+    run_session = await store.get_session(session_id, include_history=False)
+    owner = run_session.tenant_user_id if run_session is not None else mission.run_as
+    sandbox_id = f"{run_id}_checks"
+    record = SessionRecord(
+        session_id=sandbox_id,
+        tenant_org_id=mission.org_id,
+        tenant_user_id=owner,
+        title=f"{mission.name} · pre-checks"[:120],
+        source=SessionSource.SCHEDULED,
+        sandbox_status=SandboxStatus.NON_EXISTENT,
+        metadata={"sandbox_id": mission.sandbox_type} if mission.sandbox_type else {},
+    )
+    await store.create_session(record)
+    try:
+        yield sandbox_id
+    finally:
+        try:
+            await purge_session(app.state, record)
+        except Exception as err:  # the results stand; the session's own cleanup takes over
+            logger.warning("Pre-check sandbox %s was not deleted: %s", sandbox_id, err)
 
 
 def _checkout_command(event: TriggerEvent, folder: str) -> str:
@@ -125,6 +158,10 @@ async def run_pre_checks(
         ),
         "",
     )
+    if not base_sha:
+        # A command given an empty base compares nothing, and most then find nothing wrong.
+        why = "The commit the pull request branched off could not be found."
+        return _could_not_run(checks, why), ""
     env = {"BASE_SHA": base_sha, "HEAD_SHA": event.head_sha}
     return [await _run_one(driver, session_id, folder, check, env) for check in checks], base_sha
 
@@ -159,7 +196,7 @@ def _clamped(text: str) -> str:
         max_bytes=MAX_PRE_CHECK_OUTPUT_CHARS,
         head_lines=20,
         tail_lines=35,
-        hint="the whole output is in the run's sandbox",
+        hint="print less to see the rest",
     )
 
 

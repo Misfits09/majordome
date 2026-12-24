@@ -26,12 +26,16 @@ async def github_write_access(
     org: str,
     publishes_as_member: bool,
     git_bundle: GitCredentialBundle,
+    checks_refusal: str = "",
 ) -> GithubAccess:
-    """The credential a GitHub write tool acts with for ``repository`` (see the module)."""
+    """The credential a GitHub write tool acts with for ``repository`` (see the module);
+    ``checks_refusal``: why the session may not write checks with it, if it may not."""
     api_url = github_api_url_of(engine)
     member = git_bundle.user_token
     login = str(git_bundle.source_details.get("username") or "")
-    as_member = GithubAccess(member, api_url, f"@{login}" if login else "your GitHub account")
+    as_member = GithubAccess(
+        member, api_url, f"@{login}" if login else "your GitHub account", checks_refusal
+    )
     if member and publishes_as_member:
         return as_member
     if engine is not None and app_may_act_on(
@@ -47,5 +51,5 @@ async def github_write_access(
             inherit_permissions=True,
         )
         if token:
-            return GithubAccess(token, api_url, "the organization's GitHub App")
+            return GithubAccess(token, api_url, "the organization's GitHub App", checks_refusal)
     return as_member if member else GithubAccess(None, api_url, "")

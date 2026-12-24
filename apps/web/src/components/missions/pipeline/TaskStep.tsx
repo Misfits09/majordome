@@ -66,7 +66,7 @@ const PreChecks: React.FC<{ checks: PreCheck[]; onChange: (checks: PreCheck[]) =
               className="min-w-[16rem] flex-1 font-mono text-xs"
               rows={2}
               maxLength={2000}
-              placeholder='git diff --name-only "$BASE_SHA" "$HEAD_SHA" | ./check-paths.sh'
+              placeholder='git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" | ./check-paths.sh'
               value={check.command}
               onChange={(e) => set(index, { command: e.target.value })}
             />

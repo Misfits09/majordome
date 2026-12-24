@@ -240,6 +240,16 @@ export function blankTrigger(source = "schedule"): MissionTrigger {
   };
 }
 
+/** Whether the mission reports a required check, which decides if the pull request may merge. */
+export function gatesMerge(mission: MissionBody): boolean {
+  return mission.deliveries.some((d) => d.kind === "github_check");
+}
+
+/** A required check always judges the whole pull request, whatever `full_review` says. */
+export function reviewsWholeChange(mission: MissionBody): boolean {
+  return mission.full_review || gatesMerge(mission);
+}
+
 export function blankDelivery(kind: DeliveryKind): MissionDelivery {
   return { kind, bot_id: "", channel: "", url: "", output_schema: {}, optional: false, check_name: "" };
 }

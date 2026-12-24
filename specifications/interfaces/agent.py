@@ -478,6 +478,9 @@ class GithubAccess:
     # Who acts on GitHub with this credential, for the agent and the audit trail
     # (e.g. "the GitHub App" or "@octocat").
     actor: str = ""
+    # Why this session may not write check runs or commit statuses, told to the agent that
+    # tries; empty when it may.
+    checks_refusal: str = ""
 
 
 @dataclass(frozen=True)

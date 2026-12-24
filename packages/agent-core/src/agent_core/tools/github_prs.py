@@ -291,6 +291,12 @@ def _check_output(title: str, summary: str) -> dict[str, str]:
     return {"title": title[:255], "summary": summary[:65_000]}
 
 
+async def base_branch(access: GithubAccess, slug: str, number: int) -> str:
+    """The branch the pull request merges into now."""
+    pull = await request(access, "GET", f"/repos/{slug}/pulls/{number}")
+    return str(((pull or {}).get("base") or {}).get("ref") or "")
+
+
 async def open_check_run(
     access: GithubAccess,
     slug: str,
