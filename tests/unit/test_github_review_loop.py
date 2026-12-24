@@ -78,7 +78,7 @@ def _ctx(publish_as: str, engine: Any, org: str = "o") -> Any:
     return SimpleNamespace(
         req=SimpleNamespace(git_engine=engine, db_mgr=None),
         binding=SimpleNamespace(policy=SimpleNamespace(git=git)),
-        session=SimpleNamespace(tenant_org_id=org),
+        session=SimpleNamespace(tenant_org_id=org, metadata={}),
     )
 
 

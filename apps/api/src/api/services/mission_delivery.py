@@ -49,10 +49,10 @@ from api.services.mission_checks import (
     CHECK_KEY,
     IN_PROGRESS_SUMMARY,
     IN_PROGRESS_TITLE,
-    check_delivery,
     checks_commit,
     details_url,
     no_verdict,
+    of_another_run,
     verdict,
 )
 from api.services.mission_delayed import postpone_run
@@ -76,6 +76,7 @@ from specifications.interfaces.automation import (
     Mission,
     MissionRun,
     TriggerEvent,
+    check_delivery,
     check_name_of,
     confines_posts,
     forge_of_source,
@@ -139,6 +140,15 @@ async def accept_output(app: FastAPI, org_id: str, session_id: str, output: Any)
         return "Error: this session has nothing to deliver; answer normally instead."
     if len(json.dumps(output, default=str)) > MAX_OUTPUT_CHARS:
         return f"Rejected: the result is over {MAX_OUTPUT_CHARS:,} characters. Shorten it and call again."
+    run_id = str(metadata.get(RUN_ID_KEY) or "")
+    if of_another_run(output, run_id, schema):
+        # Never says which run is current: the agent would copy it, and its verdict on the old
+        # commit would pass for the new one.
+        return (
+            "Rejected: `run` is not the session's current run. A newer push or a new base branch "
+            "may have replaced this review: its verdict is no longer wanted, so end the run. "
+            "Otherwise copy `run` exactly from the JSON Schema in the request."
+        )
     problem = schema_problem(output, schema)
     if problem:
         return f"Rejected: {problem}. Call `deliver` again with a corrected `output`."
@@ -146,7 +156,6 @@ async def accept_output(app: FastAPI, org_id: str, session_id: str, output: Any)
         output = await _keep_chat_files(app, org_id, session_id, output)
     except DeliveryError as err:
         return f"Rejected: {err} Call `deliver` again with files that exist."
-    run_id = str(metadata.get(RUN_ID_KEY) or "")
 
     def keep(target: SessionRecord) -> None:
         known = dict(target.metadata) if isinstance(target.metadata, dict) else {}
@@ -269,7 +278,8 @@ async def _settle_failure(
             error = f"{error} The run starts again at {when}."
     status = "failed" if retry_at is None else "postponed"
     await _forget_review(app, run, item)
-    checked = await _fail_check(app, mission, run, item, failure.kind)
+    reason = f"The review run failed ({failure.kind or 'error'}) before it reached a verdict."
+    checked = await _fail_check(app, mission, run, item, reason)
     runs = RunStore(getattr(app.state, "db_manager", None))
     await runs.finish(run.org_id, run.id, status, checked, error=error, error_kind=failure.kind)
     if mission is None:
@@ -302,8 +312,22 @@ async def _forget_review(app: FastAPI, run: MissionRun, item: dict[str, Any]) ->
     await app.state.session_store.mutate_session(run.session_id, run.org_id, restore)
 
 
+async def replace_run(app: FastAPI, mission: Mission, run_id: str) -> None:
+    """End a gate mission's run a newer one of the same pull request takes over from: its check
+    fails, before the newer run opens its own (a new base reviews the same commit again, and the
+    last check reported on a commit is the one that counts)."""
+    runs = RunStore(_db(app))
+    found = await runs.get(mission.org_id, run_id) if run_id else None
+    if found is None or not await runs.claim_end(mission.org_id, run_id):
+        return
+    run, item = found
+    reason = "A newer run of this pull request replaced this review."
+    checked = await _fail_check(app, mission, run, item, reason)
+    await runs.finish(mission.org_id, run_id, "failed", checked, error=reason)
+
+
 async def _fail_check(
-    app: FastAPI, mission: Mission | None, run: MissionRun, item: dict[str, Any], kind: str | None
+    app: FastAPI, mission: Mission | None, run: MissionRun, item: dict[str, Any], reason: str
 ) -> list[dict[str, str]]:
     """A failed run's check reports ``failure`` (fail closed): its result, or none when the run
     has no check (the mission reports none, or the run is about no pull request's commit)."""
@@ -318,7 +342,6 @@ async def _fail_check(
         if delivery is not None
         else str((opened or {}).get("name") or DEFAULT_CHECK_NAME)
     )
-    reason = f"The review run failed ({kind or 'error'}) before it reached a verdict."
     has_pre_checks = bool(mission is not None and mission.pre_checks)
     output, _ = verdict(no_verdict(reason), item, has_pre_checks=has_pre_checks)
     row_id = f"mdl_{uuid.uuid4().hex[:16]}"
@@ -761,6 +784,22 @@ async def _send_comment(app: FastAPI, org_id: str, payload: dict[str, Any]) -> N
     )
 
 
+async def _still_true(
+    access: GithubAccess, repository: str, item: dict[str, Any], output: dict[str, Any]
+) -> dict[str, Any]:
+    """The verdict, or a failure when it passes a pull request that now merges into another
+    branch than the one reviewed. The event that says so starts a new run; this holds when it was
+    lost, or when a postponed run brings an old base back."""
+    event = item.get("event") or {}
+    if output.get("conclusion") != "success":
+        return output
+    reviewed = str(event.get("base_branch") or "")
+    base = await github_prs.base_branch(access, repository, int(item.get("number") or 0))
+    if base == reviewed:
+        return output
+    return no_verdict(f"The review was against `{reviewed}`; the pull request targets `{base}`.")
+
+
 async def _send_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
     item = payload.get("item") or {}
     repository, head_sha = str(item.get("repository") or ""), str(item.get("head_sha") or "")
@@ -768,10 +807,11 @@ async def _send_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> Non
         raise DeliveryError(
             "A check is reported on a GitHub pull request's commit: the run has none."
         )
-    output = payload["output"]
+    access = await _github_access(app, org_id, repository)
+    output = await _still_true(access, repository, item, payload["output"])
     opened = item.get(CHECK_KEY)
     await github_prs.complete_check_run(
-        await _github_access(app, org_id, repository),
+        access,
         repository,
         name=str(payload["target"].get("check_name") or DEFAULT_CHECK_NAME),
         head_sha=head_sha,

@@ -33,7 +33,7 @@ from specifications.interfaces.automation import (
     MissionTrigger,
     TriggerEvent,
     TriggerFilter,
-    matches,
+    event_for,
 )
 
 _FORGE_PREFIX = {
@@ -91,7 +91,7 @@ async def missions_for(app: FastAPI, org_id: str, event: TriggerEvent) -> list[M
     configured = await store.all_for(org_id)
     on_events = [m for m in configured if any(t.source not in OWN_SOURCES for t in m.triggers)]
     candidates = on_events or default_missions(org_id)
-    return [m for m in candidates if m.enabled and any(matches(t, event) for t in m.triggers)]
+    return [m for m in candidates if m.enabled and event_for(m, event) is not None]
 
 
 async def receive_trigger_event(
@@ -112,7 +112,8 @@ async def receive_trigger_event(
         if not await claim_delivery(db_mgr, org_id, forge, claim):
             outcomes.append(RunOutcome("duplicate", mission_id=mission.id))
             continue
-        outcomes.append(await start_or_delay(app, mission, event, fallback_owner=author))
+        taken = event_for(mission, event) or event
+        outcomes.append(await start_or_delay(app, mission, taken, fallback_owner=author))
     return next(
         (o for o in outcomes if o.status in ("created", "resumed", "scheduled")), outcomes[0]
     )

@@ -5,7 +5,8 @@ a change, made with the write credential the platform resolves for the repositor
 and only on repository resources. Administrative endpoints are refused whatever the mode:
 secrets, deploy keys, webhooks, branch protection and rulesets, collaborators and teams,
 organization membership and billing, App installations and tokens, and deleting, transferring or
-reconfiguring a repository.
+reconfiguring a repository. A session whose own verdict gates a commit (``checks_refusal``) may not
+write check runs or commit statuses either.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import unquote
 
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.github_client import GithubError, acted_as, graphql, paginate, request
@@ -47,6 +49,8 @@ _DENIED_MUTATIONS = re.compile(
     r"Webhook|Secret|Team|Membership|Collaborator|Enterprise|Installation",
     re.IGNORECASE,
 )
+_CHECK_WRITES = re.compile(rf"^{_REPO}/(check-runs|check-suites|statuses)(/|$)", re.IGNORECASE)
+_CHECK_MUTATIONS = re.compile(r"(create|update|rerequest)(Check|CommitStatus)", re.IGNORECASE)
 _REPO_OF_PATH = re.compile(r"^/repos/([^/]+)/([^/]+)")
 
 
@@ -101,6 +105,9 @@ async def call(
             result = await request(read, method, path, params=arguments.get("query"))
         return _render(result)
     access = await _write_access(write_for, path)
+    # Decoded as GitHub reads it: ``check%2Druns`` is the same endpoint.
+    if access.checks_refusal and _CHECK_WRITES.match(unquote(path)):
+        raise GithubError(access.checks_refusal)
     result = await request(
         access, method, path, params=arguments.get("query"), body=arguments.get("body")
     )
@@ -135,6 +142,8 @@ async def _graphql_call(
     if not re.match(r"^[^/\s]+/[^/\s]+$", repository):
         raise GithubError("A GraphQL mutation needs the repository it changes (owner/name).")
     access = await _write_access(write_for, f"/repos/{repository}")
+    if access.checks_refusal and _CHECK_MUTATIONS.search(query):
+        raise GithubError(access.checks_refusal)
     return f"Mutation done{acted_as(access)}.\n" + _render(await graphql(access, query, variables))
 
 

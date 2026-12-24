@@ -253,6 +253,7 @@ test.describe("Missions", () => {
 
     await page.getByTestId("mission-step-agent").click();
     await page.getByTestId("mission-mode-review").click();
+    await expect(page.getByTestId("mission-full-review")).toBeEnabled();
     await page.getByTestId("mission-full-review").check();
     await expect(page.getByTestId("mission-step-agent-summary")).toContainText("reviews the whole pull request");
 
@@ -266,6 +267,11 @@ test.describe("Missions", () => {
     await page.getByTestId("mission-delivery-toggle-github_check").click();
     await expect(page.getByTestId("mission-delivery-optional-github_check")).toHaveCount(0);
     await page.getByTestId("mission-check-name").fill("sandbox-review");
+    // A required check judges the whole pull request: the choice is no longer one.
+    await page.getByTestId("mission-step-agent").click();
+    await expect(page.getByTestId("mission-full-review")).toBeChecked();
+    await expect(page.getByTestId("mission-full-review")).toBeDisabled();
+    await page.getByTestId("mission-step-deliver").click();
 
     const created = page.waitForResponse((res) => res.url().endsWith("/v1/missions") && res.request().method() === "POST");
     await page.getByTestId("mission-save").click();

@@ -23,6 +23,7 @@ from api.services.git_credentials import GitCredentialBundle
 from api.services.github_read_access import github_read_access
 from api.services.github_watches import remember_pushed_head
 from api.services.github_write_access import github_write_access
+from api.services.mission_checks import checks_refusal_of
 from api.services.process_tracker import ProcessTracker
 from api.services.repository_setups import RepositorySetupStore
 from api.services.repository_setups import prepare_folder as prepare_repository_folder
@@ -127,6 +128,7 @@ def _github_write(scope: CallScope) -> Callable[[str], Awaitable[GithubAccess]]:
             org=scope.org_id,
             publishes_as_member=scope.publishes_as_member,
             git_bundle=scope.git_bundle,
+            checks_refusal=checks_refusal_of(scope.record.metadata),
         )
 
     return access

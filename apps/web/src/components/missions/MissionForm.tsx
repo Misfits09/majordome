@@ -9,6 +9,7 @@ import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { creatableOwners, ownerFields, ownerKey, type OwnerKey } from "../../lib/ownership";
 import {
+  reviewsWholeChange,
   DELIVERY_OPTIONS,
   MISSION_STEPS,
   OWN_SOURCES,
@@ -101,7 +102,7 @@ function summaries(draft: MissionBody, agents: Named[], choices: MissionChoices)
   const where = repos.length ? ` (${repos.join(", ")})` : "";
   const access = draft.github_write ? " · GitHub writes" : " · reads GitHub";
   const checks = draft.pre_checks.length ? ` · ${draft.pre_checks.length} pre-check${draft.pre_checks.length > 1 ? "s" : ""}` : "";
-  const review = draft.full_review ? "reviews the whole pull request" : "reviews the pull request";
+  const review = reviewsWholeChange(draft) ? "reviews the whole pull request" : "reviews the pull request";
   return {
     when,
     agent: `${agentName} · ${draft.mode === "review" ? review : "does the work"}`,

@@ -34,6 +34,7 @@ from api.services.harness.launch import (
 from api.services.knowledge import search_knowledge
 from api.services.mcp_runtime import McpToolProvider
 from api.services.memory import MemoryService, configured_embedding_model
+from api.services.mission_checks import checks_refusal_of
 from api.services.plan_approval import plan_decision_reader
 from api.services.process_tracker import ProcessTracker
 from api.services.proposals import BoundProposals
@@ -532,6 +533,7 @@ def _github_write_access(
             org=ctx.session.tenant_org_id,
             publishes_as_member=ctx.binding.policy.git.publishes_as_member,
             git_bundle=git_bundle,
+            checks_refusal=checks_refusal_of(ctx.session.metadata),
         )
 
     return access

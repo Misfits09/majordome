@@ -18,6 +18,8 @@ RUN_ID_KEY = "mission_run_id"
 SCHEMA_KEY = "mission_output_schema"
 OUTPUT_KEY = "mission_output"
 REVIEWED_SHA_KEY = "review_last_sha"
+# The base branch that review was against.
+REVIEWED_BASE_KEY = "review_last_base"
 # ``False`` on the session of a mission without GitHub writes: its turns read GitHub only.
 GITHUB_WRITE_KEY = "mission_github_write"
 # The pull requests the run opened: {"run_id": ..., "urls": [...]}, checked by its delivery.
