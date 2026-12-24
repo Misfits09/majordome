@@ -20,6 +20,7 @@ from api.services.mission_delayed import DelayedRunStore, new_run_id
 from api.services.mission_delivery import mission_store
 from api.services.mission_runs import RunOutcome, start_run
 from api.services.missions import MissionError
+from api.services.run_credentials import RunCredentialStore
 from specifications.interfaces.automation import (
     Mission,
     TriggerEvent,
@@ -71,6 +72,9 @@ async def start_due_runs(app: FastAPI, admin_db: Any) -> None:
         mission = await store.get(run.org_id, run.mission_id)
         if mission is None or not mission.enabled:
             logger.info("Delayed run %s dropped: its mission is gone or off", run.id)
+            await RunCredentialStore(getattr(app.state, "db_manager", None)).delete(
+                run.org_id, run.id
+            )
             continue
         try:
             await start_run(

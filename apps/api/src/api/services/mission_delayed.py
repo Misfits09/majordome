@@ -193,9 +193,9 @@ LIMIT_RETRY_PAUSE_SECONDS = 10 * 60
 
 
 async def postpone_run(
-    db_mgr: Any, mission: Mission, item: dict[str, Any], resets_at: int | None
+    db_mgr: Any, mission: Mission, item: dict[str, Any], resets_at: int | None, run_id: str = ""
 ) -> int | None:
-    """Keep a run's event to start it again once a harness limit allows; when it will start,
+    """Keep a run's event to start it again (as ``run_id``) once a harness limit allows; when it will start,
     or ``None`` when it will not (an old run without its event, retries spent, too many
     waiting)."""
     raw = item.get("event")
@@ -212,6 +212,7 @@ async def postpone_run(
             replace(event, attempt=event.attempt + 1),
             str(item.get("owner") or ""),
             due_at,
+            run_id,
         )
     except MissionError:
         return None

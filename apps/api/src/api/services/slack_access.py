@@ -19,6 +19,7 @@ from specifications.interfaces.session import (
     SessionRecord,
     SessionSource,
     is_shared_mission_run,
+    restriction_of,
     shared_teams_of,
 )
 
@@ -29,6 +30,7 @@ def _only_owner_sees(session: SessionRecord, metadata: dict[str, Any], requester
         requester != owner
         or is_service_member(owner)
         or is_shared_mission_run(metadata)
+        or restriction_of(metadata) is not None
         or session.is_shared
         or session.collaborators
         or metadata.get("collaborators")

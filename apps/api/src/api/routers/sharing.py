@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from api.auth import share_token
-from api.auth.access import _get_request_identity, owns_or_administers_session
+from api.auth.access import _get_request_identity, owns_or_administers_session, require_shareable
 from api.db.session import current_tenant_org_id
 from api.services.artifacts import get_artifact_store
 from api.services.audit import AuditService
@@ -189,6 +189,7 @@ async def update_sharing(
     """Share with the whole organization and/or exactly the members with these emails and the
     members of these teams."""
     store, record, org_id, user_id = await _owned_session(request, session_id)
+    require_shareable(record)
     known_teams = {
         t.id for t in await list_teams(getattr(request.app.state, "db_manager", None), org_id)
     }
@@ -224,6 +225,7 @@ async def create_public_link(
 ) -> SharingView:
     """Create (or replace) the read-only public link; the previous link stops working."""
     store, record, org_id, user_id = await _owned_session(request, session_id)
+    require_shareable(record)
     if not await _links_enabled(request, org_id):
         raise HTTPException(
             status_code=403, detail="Public session links are turned off for this organization"

@@ -537,7 +537,7 @@ async def build_system_prompt(
     processes_note = await _processes_note(ctx)
     github_note = await _github_activity_note(ctx)
     sign_in_note = _mcp_sign_in_note(ctx.state.mcp_needs_sign_in)
-    unavailable_note = _mcp_unavailable_note(ctx.state.mcp_unavailable)
+    unavailable_note = _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused)
     env_note = _session_env_note(ctx.binding.policy)
     released_note = await _released_workspace_note(ctx)
     built = SystemPrompt(
@@ -574,7 +574,7 @@ async def _harness_prompt(
         await _processes_note(ctx),
         await _github_activity_note(ctx),
         _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
-        _mcp_unavailable_note(ctx.state.mcp_unavailable),
+        _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused),
         _session_env_note(ctx.binding.policy),
         overlay.dynamic if overlay else "",
     ]
@@ -609,13 +609,18 @@ def _mcp_sign_in_note(servers: list[str]) -> str:
     )
 
 
-def _mcp_unavailable_note(servers: list[str]) -> str:
-    """Tool servers that did not answer when the turn started: their tools are missing."""
-    if not servers:
+def _mcp_unavailable_note(servers: list[str], refused: list[str]) -> str:
+    """Tool servers missing from the turn: those that did not answer when it started, and those
+    that refused the credentials the run's caller supplied."""
+    why = {
+        "Unreachable this turn (their tools are missing)": servers,
+        "Refused the credentials given for this run (their tools are missing)": refused,
+    }
+    missing = [f"{what}: {', '.join(sorted(set(names)))}." for what, names in why.items() if names]
+    if not missing:
         return ""
-    names = ", ".join(sorted(set(servers)))
     return (
-        f"Unreachable this turn (their tools are missing): {names}. If the task needs one, say "
+        f"{' '.join(missing)} If the task needs one, say "
         "which source you could not reach instead of answering without saying so."
     )
 

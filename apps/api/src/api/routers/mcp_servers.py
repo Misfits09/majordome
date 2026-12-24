@@ -48,6 +48,8 @@ from api.services.mcp_oauth_setup import MANUAL_CLIENT, needs_settling, settle_o
 from api.services.mcp_runner import runner_status
 from api.services.mcp_runtime import auth_headers as mcp_auth_headers
 from api.services.mcp_turn import (
+    AWAITS_CALLER,
+    NEEDS_SIGN_IN,
     _canonical_transport,
     _cipher,
     _mcp_servers_store,
@@ -66,6 +68,7 @@ from api.services.ownership import (
     visible,
     visible_clause,
 )
+from api.services.run_credentials import caller_value_names
 from api.services.settings import (
     effective_settings,
 )
@@ -162,6 +165,7 @@ def _format_mcp_response(s: Any) -> McpServerResponseModel:
                 else h["value"],
                 "is_secret": h.get("is_secret", False),
                 "member_override": h.get("member_override", False),
+                "caller_provided": h.get("caller_provided", False),
             }
         )
 
@@ -203,6 +207,7 @@ def _format_mcp_response(s: Any) -> McpServerResponseModel:
         oauth_scopes=[str(x) for x in encrypted_auth.get("oauth_scopes") or []],
         install_command=encrypted_auth.get("install_command"),
         overridable_env=overridable_names(encrypted_auth),
+        caller_values=caller_value_names(encrypted_auth),
     )
 
 
@@ -370,7 +375,8 @@ async def validate_mcp_server(
         req_headers[hdr_name] = f"{prefix} {req.auth.api_key}".strip()
 
     for h in req.auth.headers:
-        req_headers[h.name] = h.value or ""
+        if not h.caller_provided:
+            req_headers[h.name] = h.value or ""
 
     status, tools_data, err_msg = await probe_and_fetch_tools(
         transport=req.transport,
@@ -490,7 +496,16 @@ async def _audit_command_server(
 
 
 def _check_stdio_environment(transport: str, auth: McpAuthInput) -> None:
-    """A command server is configured with environment variables, nothing else."""
+    """What the caller of a run provides has no value here; a command server is configured with
+    environment variables, nothing else."""
+    for header in auth.headers:
+        if header.caller_provided and header.member_override:
+            raise HTTPException(
+                status_code=422,
+                detail=f"'{header.name}' is provided by members or by a run's caller, not both.",
+            )
+        if header.caller_provided:
+            header.value = ""
     if transport != "stdio":
         if auth.install_command or any(h.member_override for h in auth.headers):
             raise HTTPException(
@@ -503,7 +518,9 @@ def _check_stdio_environment(transport: str, auth: McpAuthInput) -> None:
             status_code=422,
             detail="A command (stdio) server takes environment variables, not request authentication.",
         )
-    empty = [h.name for h in auth.headers if not h.value and not h.member_override]
+    empty = [
+        h.name for h in auth.headers if not (h.value or h.member_override or h.caller_provided)
+    ]
     if empty:
         raise HTTPException(
             status_code=422,
@@ -560,6 +577,7 @@ def _encrypted_auth_payload(req: CreateMcpServerRequest) -> dict[str, Any]:
             else header.value,
             "is_secret": header.is_secret,
             "member_override": header.member_override,
+            "caller_provided": header.caller_provided,
         }
         for header in auth.headers
     ]
@@ -700,7 +718,8 @@ async def _tools_and_status(
         prefix = req.auth.header_prefix or "Bearer"
         raw_headers[header_name] = f"{prefix} {req.auth.api_key}".strip()
     for header in req.auth.headers:
-        raw_headers[header.name] = header.value or ""
+        if not header.caller_provided:
+            raw_headers[header.name] = header.value or ""
 
     status, fetched_tools, _ = await probe_and_fetch_tools(
         transport=req.transport,
@@ -713,10 +732,6 @@ async def _tools_and_status(
         install_command=req.auth.install_command,
     )
     return fetched_tools or [], status
-
-
-# The status of an OAuth server nobody has signed in to yet (or whose account was disconnected).
-NEEDS_SIGN_IN = "needs_sign_in"
 
 
 def _awaits_sign_in(
@@ -878,6 +893,8 @@ async def register_or_update_mcp_server(
     tools, status = await _tools_and_status(req, org_id, account)
     if _awaits_sign_in(req, auth_dict, stored, reconnected, status):
         status = NEEDS_SIGN_IN
+    elif status != "connected" and caller_value_names(auth_dict):
+        status = AWAITS_CALLER
 
     db_mgr = getattr(request.app.state, "db_manager", None)
     if not db_mgr:

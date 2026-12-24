@@ -26,6 +26,7 @@ from api.services.mission_calls import (
     SECRET_OF_MODE,
     new_secret,
 )
+from api.services.mission_credentials import needs_of
 from api.services.mission_delivery import mission_store
 from api.services.missions import MissionError, check_webhook_urls, problems
 from api.services.ownership import (
@@ -53,6 +54,7 @@ from specifications.interfaces.automation import (
     DEFAULT_CHECK_NAME,
     DELIVERY_KINDS,
     MAX_ACCESS_SUBJECTS,
+    MAX_CALLER_SERVERS,
     MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
     MAX_IP_RANGES,
@@ -61,6 +63,7 @@ from specifications.interfaces.automation import (
     MAX_PRE_CHECKS,
     MAX_REPOSITORIES,
     AccessMode,
+    CallerServer,
     Delivery,
     DeliveryKind,
     Mission,
@@ -160,6 +163,13 @@ class PreCheckBody(BaseModel):
     )
 
 
+class CallerServerBody(BaseModel):
+    server_id: str = Field(..., min_length=1, max_length=64, description="An MCP server's id")
+    required: bool = Field(
+        default=True, description="Refuse to start a run whose caller gives no credentials for it"
+    )
+
+
 class MissionBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     instructions: str = Field(default="", max_length=20_000)
@@ -194,6 +204,13 @@ class MissionBody(BaseModel):
         max_length=MAX_PRE_CHECKS,
         description="Commands the platform runs on the pull request's head before the agent "
         "starts; one that fails fails the github_check delivery",
+    )
+    caller_servers: list[CallerServerBody] = Field(
+        default_factory=list,
+        max_length=MAX_CALLER_SERVERS,
+        description="MCP servers whose credentials each run's caller provides; only a mission "
+        "started by a webhook or Run now has some, and its sessions are visible to those who "
+        "manage it and to the member who called",
     )
     enabled: bool = True
 
@@ -236,6 +253,7 @@ class MissionView(BaseModel):
     github_write: bool
     full_review: bool
     pre_checks: list[PreCheckBody]
+    caller_servers: list[CallerServerBody]
     enabled: bool
     run_as: str
     next_run_at: int | None
@@ -331,6 +349,7 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
         github_write=body.github_write,
         full_review=body.full_review,
         pre_checks=tuple(PreCheck(c.name, c.command) for c in body.pre_checks),
+        caller_servers=tuple(CallerServer(s.server_id, s.required) for s in body.caller_servers),
         enabled=body.enabled,
     )
 
@@ -353,9 +372,11 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
             name: getattr(mission, name)
             for name in MissionView.model_fields
             if hasattr(mission, name)
-            and name not in ("triggers", "deliveries", "slack_bindings", "pre_checks")
+            and name
+            not in ("triggers", "deliveries", "slack_bindings", "pre_checks", "caller_servers")
         },
         pre_checks=[PreCheckBody(**asdict(c)) for c in mission.pre_checks],
+        caller_servers=[CallerServerBody(**asdict(s)) for s in mission.caller_servers],
         slack_bindings=[SlackBindingView(**asdict(b)) for b in mission.slack_bindings],
         triggers=[
             TriggerBody(
@@ -491,6 +512,13 @@ async def _check_callers(request: Request, mission: Mission) -> None:
             )
 
 
+async def _check_caller_servers(request: Request, mission: Mission) -> None:
+    try:
+        await needs_of(getattr(request.app.state, "db_manager", None), mission)
+    except MissionError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+
 def _new_secrets(mission: Mission, kept: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     """(secrets to store, plain ones to show once): the one each called trigger's access needs and
     a signing secret for a webhook delivery, each made the first time it is needed."""
@@ -592,6 +620,7 @@ async def create_mission(body: MissionBody, request: Request) -> CreatedMissionV
     await _check_agent(request, mission, viewer, roles)
     await _check_destinations(request, mission)
     await _check_callers(request, mission)
+    await _check_caller_servers(request, mission)
     sealed, shown = _new_secrets(mission, {})
     try:
         created = await mission_store(request.app).create(mission, sealed)
@@ -637,6 +666,7 @@ async def validate_mission(body: MissionBody, request: Request) -> MissionValida
         "agent_id": _check_agent(request, mission, viewer, roles),
         "deliveries": _check_destinations(request, mission),
         "triggers": _check_callers(request, mission),
+        "caller_servers": _check_caller_servers(request, mission),
     }
     for field, check in checks.items():
         try:
@@ -663,6 +693,7 @@ async def replace_mission(
     await _check_agent(request, mission, viewer, roles)
     await _check_destinations(request, mission)
     await _check_callers(request, mission)
+    await _check_caller_servers(request, mission)
     store = mission_store(request.app)
     sealed, shown = _new_secrets(mission, await store.secrets(org_id, mission_id))
     try:

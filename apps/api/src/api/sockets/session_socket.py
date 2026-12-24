@@ -13,7 +13,7 @@ from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
-from api.auth.access import _check_session_access, administers_session
+from api.auth.access import _check_session_access, administers_session, require_shareable
 from api.auth.api_tokens import GUEST_TOKEN_SOURCE
 from api.auth.identity import (
     attach_api_token_identity,
@@ -50,7 +50,7 @@ from api.turns.running import running_turn_snapshot
 from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-from specifications.interfaces.session import SessionStoreProtocol
+from specifications.interfaces.session import SessionStoreProtocol, restriction_of
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,7 @@ class SessionSocket:
         self._org_id = ""
         self._can_write = False
         self._can_share = False
+        self._roles: list[str] = []
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
         self._session: Any = None
@@ -172,6 +173,7 @@ class SessionSocket:
         self._org_id = caller.org_id
         roles = list(caller.roles)
         self._can_write = can_write(roles)
+        self._roles = roles
 
         session = await self._store.get_session(self._session_id)
         if not session or session.tenant_org_id != caller.org_id:
@@ -322,6 +324,9 @@ class SessionSocket:
         if frame in WRITE_FRAMES and not self._can_write:
             await self._error("Forbidden: read-only role cannot steer a session")
             return
+        if frame in WRITE_FRAMES and (refusal := await self._restricted_refusal(str(frame))):
+            await self._error(refusal)
+            return
         if frame == "share" and not self._can_share:
             await self._error("Forbidden: only the owner or an admin can share")
             return
@@ -333,6 +338,25 @@ class SessionSocket:
             else:
                 return
         await self._handlers[frame](data)
+
+    async def _restricted_refusal(self, frame: str) -> str | None:
+        """Why a run with its caller's credentials takes no such frame from this person. Read again
+        at each frame: the restriction loosens as the run ends."""
+        if restriction_of(self._session.metadata) is None:
+            return None
+        record = await self._store.get_session(self._session_id, include_history=False)
+        if record is None:
+            return "Session not found"
+        steers = frame not in _CANCEL_FRAMES and frame != "approval"
+        try:
+            if frame == "share":
+                require_shareable(record)
+            _check_session_access(
+                record, self._user_id, self._roles, require_write=True, steers=steers
+            )
+        except HTTPException as err:
+            return str(err.detail)
+        return None
 
     async def _error(self, detail: str) -> None:
         await self._ws.send_json({"type": "error", "detail": detail})

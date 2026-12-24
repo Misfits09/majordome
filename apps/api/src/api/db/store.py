@@ -29,6 +29,7 @@ from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     MISSION_RUN_KEY,
     OWNING_TEAM_KEY,
+    RESTRICTED_KEY,
     SHARED_TEAMS_KEY,
     SessionCursor,
     SessionListView,
@@ -797,6 +798,7 @@ class PostgresSessionStore(SessionStoreProtocol):
                             else []
                         ),
                         metadata[OWNING_TEAM_KEY].astext.in_(list(administered_teams)),
+                        metadata[RESTRICTED_KEY]["readers"].contains([visible_to_user_id]),
                     )
                 )
                 if view != "all":

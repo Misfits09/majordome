@@ -55,7 +55,7 @@ from api.services.mission_checks import (
     of_another_run,
     verdict,
 )
-from api.services.mission_delayed import postpone_run
+from api.services.mission_delayed import new_run_id, postpone_run
 from api.services.mission_records import (
     MISSION_TOOLSET,
     OUTPUT_KEY,
@@ -67,6 +67,7 @@ from api.services.mission_records import (
 )
 from api.services.missions import MissionStore
 from api.services.outbound_webhooks import next_attempt_delay, sign
+from api.services.run_credentials import RunCredentialStore
 from api.services.settings import effective_settings
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.agent import GithubAccess
@@ -84,7 +85,7 @@ from specifications.interfaces.automation import (
     forge_of_source,
 )
 from specifications.interfaces.llm import ToolDefinition
-from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.session import RESTRICTED_KEY, SessionRecord, restriction_of
 
 logger = logging.getLogger(__name__)
 
@@ -272,10 +273,10 @@ async def _settle_failure(
     error = failure.error
     retry_at = None
     if mission is not None and failure.kind == "harness_limit":
-        retry_at = await postpone_run(
-            getattr(app.state, "db_manager", None), mission, item, failure.resets_at
-        )
+        retry_id = new_run_id()
+        retry_at = await postpone_run(_db(app), mission, item, failure.resets_at, retry_id)
         if retry_at is not None:
+            await RunCredentialStore(_db(app)).move(run.org_id, run.id, retry_id)
             when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(retry_at))
             error = f"{error} The run starts again at {when}."
     status = "failed" if retry_at is None else "postponed"
@@ -284,6 +285,7 @@ async def _settle_failure(
     checked = await _fail_check(app, mission, run, item, reason)
     runs = RunStore(getattr(app.state, "db_manager", None))
     await runs.finish(run.org_id, run.id, status, checked, error=error, error_kind=failure.kind)
+    await _forget_credentials(app, run)
     if mission is None:
         return status
     await mission_store(app).mark_run(run.org_id, mission.id, run.session_id, status)
@@ -314,6 +316,23 @@ async def _forget_review(app: FastAPI, run: MissionRun, item: dict[str, Any]) ->
     await app.state.session_store.mutate_session(run.session_id, run.org_id, restore)
 
 
+async def _forget_credentials(app: FastAPI, run: MissionRun) -> None:
+    """The run is over: what its caller supplied goes, and its session takes messages again (its
+    next turns have none of those servers)."""
+    await RunCredentialStore(_db(app)).delete(run.org_id, run.id)
+
+    def release(record: SessionRecord) -> None:
+        known = dict(record.metadata) if isinstance(record.metadata, dict) else {}
+        restriction = restriction_of(known)
+        if restriction is not None and known.get(RUN_ID_KEY) == run.id:
+            known[RESTRICTED_KEY] = {"readers": list(restriction.readers), "running": False}
+            record.metadata = known
+
+    record = await app.state.session_store.get_session(run.session_id, include_history=False)
+    if record is not None and restriction_of(record.metadata) is not None:
+        await app.state.session_store.mutate_session(run.session_id, run.org_id, release)
+
+
 async def replace_run(app: FastAPI, mission: Mission, run_id: str) -> None:
     """End a gate mission's run a newer one of the same pull request takes over from: its check
     fails, before the newer run opens its own (a new base reviews the same commit again, and the
@@ -336,6 +355,7 @@ async def end_run(
         await _forget_review(app, run, item)
     checked = await _fail_check(app, mission, run, item, reason)
     await runs.finish(mission.org_id, run_id, status, checked, error=reason)
+    await _forget_credentials(app, run)
     return run
 
 
@@ -540,6 +560,7 @@ async def _settle(
     await RunStore(_db(app)).finish(
         mission.org_id, run.id, status, results, result=result_for_caller
     )
+    await _forget_credentials(app, run)
     await mission_store(app).mark_run(mission.org_id, mission.id, run.session_id, status)
     return status
 

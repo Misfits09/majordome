@@ -371,6 +371,13 @@ class McpHeaderInput(BaseModel):
             "An empty value then means the server is usable only by members who set one."
         ),
     )
+    caller_provided: bool = Field(
+        default=False,
+        description=(
+            "Whoever starts a mission's run provides the value, for that run only: none is kept "
+            "here, and nothing but such a run is offered the server."
+        ),
+    )
 
 
 class McpAuthInput(BaseModel):
@@ -489,6 +496,10 @@ class McpServerResponseModel(BaseModel):
     install_command: str | None = None
     overridable_env: list[str] = Field(
         default_factory=list, description="Variables members may set for themselves"
+    )
+    caller_values: list[str] = Field(
+        default_factory=list,
+        description="The headers (or variables) the caller of a mission's run provides",
     )
     member_env_set: list[str] = Field(
         default_factory=list, description="Of those, the ones the calling member has set"

@@ -1638,6 +1638,10 @@ class MissionModel(Base):
     slack_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
+    # [{server_id, required}]: the MCP servers whose credentials each run's caller provides.
+    caller_servers: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
     github_write: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     run_as: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -1733,6 +1737,26 @@ class MissionDelayedRunModel(Base):
     # Who the run acts as when the mission names nobody (the event's author).
     fallback_owner: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     due_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class MissionRunCredentialModel(Base):
+    """The values a run's caller supplied for its MCP servers, each sealed (``CredentialCipher``),
+    kept until the run ends. Forced RLS."""
+
+    __tablename__ = "mission_run_credentials"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    mission_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("missions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # {server id: {"endpoint": ..., "values": {name: sealed}}}
+    sealed: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

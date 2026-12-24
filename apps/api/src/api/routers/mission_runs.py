@@ -17,18 +17,21 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api.db.session import current_tenant_org_id
 from api.routers.missions import managed_mission
 from api.services.mission_calls import Call, access_of, authorise, claim
-from api.services.mission_control import cancel_run, run_again
-from api.services.mission_delayed import DelayedRun
-from api.services.mission_delays import delayed_run_store, start_or_delay
+from api.services.mission_control import cancel_run, run_again, start_with
+from api.services.mission_credentials import seal_given
+from api.services.mission_delayed import DelayedRun, new_run_id
+from api.services.mission_delays import delayed_run_store
 from api.services.mission_delivery import mission_store
 from api.services.mission_records import RunStore
-from api.services.mission_runs import RunOutcome, start_run
+from api.services.mission_runs import RunOutcome
+from api.services.missions import MissionError
 from api.services.ownership import manageable, request_viewer, visible
+from api.services.run_credentials import Sealed
 from specifications.interfaces.automation import (
     Mission,
     MissionRun,
@@ -41,8 +44,29 @@ router = APIRouter(prefix="/v1", tags=["Missions"])
 MAX_INBOUND_BODY_BYTES = 64_000
 
 
-class RunBody(BaseModel):
+# {MCP server id or name: {header or variable: value}}
+Credentials = dict[str, dict[str, str]]
+
+
+class RerunBody(BaseModel):
+    credentials: Credentials = Field(
+        default_factory=dict,
+        description="What the mission's `caller_servers` need, by MCP server (id or name) then "
+        "header or variable. Sealed, used by this run alone and deleted as it ends",
+    )
+
+
+class RunBody(RerunBody):
     text: str = Field(default="", max_length=8000, description="What this run is about")
+
+
+class CalledWith(BaseModel):
+    """The body of a call to a mission with `caller_servers`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input: Any = None
+    credentials: Credentials = Field(default_factory=dict)
 
 
 class RunResult(BaseModel):
@@ -93,7 +117,15 @@ async def run_mission_now(mission_id: str, body: RunBody, request: Request) -> R
         caller_user_id=viewer.user_id,
         trusted=True,
     )
-    return _run_result(await start_run(request.app, mission, event))
+    sealed = await _sealed(request, mission, body.credentials)
+    return _run_result(await start_with(request.app, mission, event, sealed, new_run_id()))
+
+
+async def _sealed(request: Request, mission: Mission, given: Credentials) -> Sealed:
+    try:
+        return await seal_given(getattr(request.app.state, "db_manager", None), mission, given)
+    except MissionError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
 
 
 def _run_result(outcome: RunOutcome) -> RunResult:
@@ -133,7 +165,8 @@ async def inbound_webhook(
     (``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
     secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
     with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
-    about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+    about (capped); a mission with ``caller_servers`` takes an object with ``input``
+    and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
     answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
     ``scheduled`` and starts the run once the delay is over."""
     raw = await request.body()
@@ -146,10 +179,10 @@ async def inbound_webhook(
         caller = await authorise(request, mission, access, stored, call)
         if not mission.enabled:
             return RunResult(status="ignored", reason="The mission is switched off.")
-        try:
-            text = json.dumps(json.loads(raw or b"{}"), indent=2)[:8000]
-        except ValueError as err:
-            raise HTTPException(status_code=422, detail="The body is not JSON.") from err
+        about, credentials = _read_call(mission, raw)
+        text = json.dumps(about, indent=2)[:8000]
+        # Before the call is taken: one refused for its credentials can be sent again.
+        sealed = await _sealed(request, mission, credentials)
         db_mgr = getattr(request.app.state, "db_manager", None)
         taken = await claim(db_mgr, mission, access, call)
         if not taken.first:
@@ -166,7 +199,27 @@ async def inbound_webhook(
         caller_user_id=caller.user_id,
         trusted=True,
     )
-    return _run_result(await start_or_delay(request.app, mission, event, run_id=taken.run_id))
+    run_id = taken.run_id or new_run_id()
+    return _run_result(await start_with(request.app, mission, event, sealed, run_id, delayed=True))
+
+
+def _read_call(mission: Mission, raw: bytes) -> tuple[Any, Credentials]:
+    """(what the run is about, its credentials) from a webhook's body. No refusal quotes the body:
+    it may hold a credential."""
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail="The body is not JSON.") from err
+    if not mission.caller_servers:
+        return body, {}
+    try:
+        call = CalledWith.model_validate(body)
+    except ValidationError as err:
+        raise HTTPException(
+            status_code=422,
+            detail='This mission takes {"input": ..., "credentials": {server: {name: value}}}.',
+        ) from err
+    return call.input, call.credentials
 
 
 # -- reading, cancelling, repeating ----------------------------------------------------------
@@ -254,13 +307,17 @@ async def cancel_mission_run(mission_id: str, run_id: str, request: Request) -> 
 
 
 @router.post("/missions/{mission_id}/runs/{run_id}/rerun", response_model=RunResult)
-async def rerun_mission_run(mission_id: str, run_id: str, request: Request) -> RunResult:
-    """Start a new run of what a finished run was about, with the mission as it is now."""
+async def rerun_mission_run(
+    mission_id: str, run_id: str, request: Request, body: RerunBody | None = None
+) -> RunResult:
+    """Start a new run of what a finished run was about, with the mission as it is now. The
+    credentials a caller gave are not kept: a mission that needs some is given them again."""
     _, viewer, mission = await managed_mission(request, mission_id)
     _, detail, _ = await _run_of(request, mission_id, run_id)
     if detail.status in ("running", "scheduled"):
         raise HTTPException(status_code=409, detail="The run is not over: cancel it first.")
-    outcome = await run_again(request.app, mission, run_id, viewer.user_id)
+    sealed = await _sealed(request, mission, body.credentials if body else {})
+    outcome = await run_again(request.app, mission, run_id, viewer.user_id, sealed)
     if outcome is None:
         raise HTTPException(status_code=409, detail="The run's event was not kept.")
     return _run_result(outcome)

@@ -27,7 +27,11 @@ from specifications.interfaces.agent import (
     AgentSessionsProtocol,
     AgentSessionSummary,
 )
-from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
+from specifications.interfaces.session import (
+    SessionRecord,
+    SessionStoreProtocol,
+    restriction_of,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +47,10 @@ PRIVATE_MARKERS = ("slack_is_dm", "slack_private", "slack_private_thread")
 
 
 def is_private(metadata: Mapping[str, Any] | None) -> bool:
-    """A direct message or a private thread: never read by another session's agent."""
+    """A direct message, a private thread or a run with its caller's credentials: never read by
+    another session's agent."""
+    if restriction_of(metadata) is not None:
+        return True
     return any(bool((metadata or {}).get(key)) for key in PRIVATE_MARKERS)
 
 

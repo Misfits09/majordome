@@ -14,10 +14,16 @@ import pytest
 from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.services.mission_delayed import DelayedRunStore
+from api.services.mission_records import RunStore
 from api.services.missions import MissionStore
+from api.services.run_credentials import (
+    MAX_AGE_SECONDS,
+    SWEEP_GRACE_SECONDS,
+    RunCredentialStore,
+)
 from sqlalchemy import text
 
-from specifications.interfaces.automation import Mission, MissionTrigger, TriggerEvent
+from specifications.interfaces.automation import Mission, MissionRun, MissionTrigger, TriggerEvent
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 ADMIN_DB_URL = os.getenv("ADMIN_DATABASE_URL", "")
@@ -201,3 +207,33 @@ async def test_a_gate_mission_and_its_runs_notes_survive_the_database(
         "check": {"id": 7},
         "pre_checks": [{"name": "paths", "exit_code": 0}],
     }
+
+
+async def test_the_sweep_keeps_the_credentials_of_runs_that_go_on_only(
+    managers: tuple[DatabaseSessionManager, DatabaseSessionManager],
+) -> None:
+    app_db, admin_db = managers
+    org, user = await _tenant(admin_db)
+    mission = await MissionStore(app_db).create(
+        replace(_mission(org, user), triggers=(MissionTrigger("webhook"),)), {}
+    )
+    store, runs = RunCredentialStore(app_db), RunStore(app_db)
+    ids = {name: f"run_{name}_{org}" for name in ("running", "over", "waiting", "crashed")}
+    for run_id in ids.values():
+        await store.put(org, mission.id, run_id, {"crm": {"endpoint": "e", "values": {"k": "s"}}})
+    for name in ("running", "over"):
+        run = MissionRun(ids[name], org, mission.id, "s", "webhook", started_at=int(time.time()))
+        await runs.create(run, {})
+    await runs.finish(org, ids["over"], "delivered", [])
+    event = TriggerEvent(source="webhook")
+    await DelayedRunStore(app_db).add(mission, event, "", int(time.time()) + 60, ids["waiting"])
+
+    async def kept(after: float) -> set[str]:
+        await store.sweep(admin_db, now=time.time() + after)
+        return {name for name, run_id in ids.items() if await store.get(org, run_id)}
+
+    assert await kept(0) == set(ids), "a run may be about to start"
+    assert await kept(SWEEP_GRACE_SECONDS + 5) == {"running", "waiting"}
+    await store.move(org, ids["waiting"], ids["over"])
+    assert await store.get(org, ids["waiting"]) == {} and await store.get(org, ids["over"])
+    assert await kept(MAX_AGE_SECONDS + 5) == set()

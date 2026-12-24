@@ -66,6 +66,8 @@ class McpServerTarget:
     url: str
     updated_at: int = 0
     headers: dict[str, str] = field(default_factory=dict, repr=False)
+    # Values never shown to the agent, whatever the server answers (a run's caller supplied them).
+    masked: tuple[str, ...] = field(default=(), repr=False)
     # Command servers: the script that installs their program (run once on the MCP runner).
     setup: str = ""
     # The administrator's usage guidance (markdown), empty for most servers.
@@ -139,6 +141,7 @@ def build_targets(
                 url=url,
                 updated_at=int(_field(row, "updated_at", 0) or 0),
                 headers=auth_headers(_field(row, "encrypted_auth", {}) or {}, cipher),
+                masked=tuple(_field(row, "masked", ()) or ()),
                 setup=str((_field(row, "encrypted_auth", {}) or {}).get("install_command") or ""),
                 guidance=str(_field(row, "guidance", "") or ""),
                 stored_tools=stored_definitions(_field(row, "tools", []) or []),
@@ -173,6 +176,8 @@ def auth_headers(auth: dict[str, Any], cipher: CredentialCipher) -> dict[str, st
             f"{prefix} {cipher.decrypt(api_key)}".strip()
         )
     for header in auth.get("headers") or []:
+        if header.get("caller_provided") and not header["value"]:
+            continue  # only a run whose caller gave it sends one
         # An empty secret is a variable left for members to provide; there is nothing to decrypt.
         is_sealed = header.get("is_secret") and header["value"]
         value = cipher.decrypt(header["value"]) if is_sealed else header["value"]
@@ -344,6 +349,13 @@ class _Listing:
 _listing_cache: dict[str, _Listing] = {}
 
 
+def _forget_expired_listings() -> None:
+    """A run's own servers have an id of their own: without this each would stay listed forever."""
+    oldest = time.monotonic() - CACHE_TTL_SECONDS
+    for server_id in [k for k, v in _listing_cache.items() if v.fetched_at < oldest]:
+        del _listing_cache[server_id]
+
+
 @dataclass
 class _Connection:
     client: Client
@@ -498,6 +510,7 @@ class McpToolProvider:
             )
             for tool in result.tools
         ]
+        _forget_expired_listings()
         _listing_cache[target.server_id] = _Listing(time.monotonic(), target.updated_at, tools)
         return tools
 
@@ -532,6 +545,18 @@ class McpToolProvider:
         return name in self._routes
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
+        return self._without_secrets(await self._call(name, arguments))
+
+    def _without_secrets(self, text: str) -> str:
+        """``text`` without the values the run's caller supplied: a server that echoes a request
+        (an error page, a debug tool) would otherwise hand them to the agent."""
+        for target in self._targets.values():
+            for value in target.masked:
+                for part in _secret_parts(value):
+                    text = text.replace(part, MASK)
+        return text
+
+    async def _call(self, name: str, arguments: dict[str, Any]) -> str:
         target, tool_name = self._routes[name]
         last_error: Exception | None = None
         waits = iter(CAPACITY_RETRY_DELAYS)
@@ -560,6 +585,17 @@ class McpToolProvider:
                 "is still full, answer without it and say which source you could not reach."
             )
         return f"MCP tool error: could not call '{tool_name}' on '{target.name}': {last_error}"
+
+
+MASK = "[caller credential]"
+# Shorter values are not secrets, and masking them would garble what the server answered.
+MIN_MASKED_CHARS = 6
+
+
+def _secret_parts(value: str) -> list[str]:
+    """The value, and the token alone when it names its scheme (``Bearer <token>``)."""
+    token = value.split(" ", 1)[1] if " " in value and "\n" not in value else ""
+    return [part for part in (value, token) if len(part) >= MIN_MASKED_CHARS]
 
 
 def is_at_capacity(err: BaseException) -> bool:

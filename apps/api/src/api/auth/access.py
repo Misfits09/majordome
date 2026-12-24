@@ -13,6 +13,7 @@ from api.auth.roles import can_write, is_admin
 from specifications.interfaces.session import (
     SessionRecord,
     owning_team_of,
+    restriction_of,
     shared_teams_of,
 )
 
@@ -60,8 +61,18 @@ def _check_session_access(
     user_id: str,
     roles: list[str],
     require_write: bool = False,
+    steers: bool = True,
 ) -> None:
-    """Enforce role permissions and user-specific isolation with sharing access."""
+    """Enforce role permissions and user-specific isolation with sharing access. ``steers``: the
+    write tells the agent something or changes what it works on (stopping it does not)."""
+    restriction = restriction_of(record.metadata)
+    if restriction is not None and restriction.running and require_write and steers:
+        _check_session_access(record, user_id, roles)
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: this run works with its caller's credentials, so nobody steers it "
+            "until it ends (it can be cancelled)",
+        )
     if administers_session(record, user_id, roles):
         return
     if not can_write(roles) and require_write:
@@ -82,6 +93,8 @@ def _check_session_access(
     # Shared with a team: its members, for as long as they are in it (bound per request).
     if set(shared_teams_of(record.metadata)) & caller_teams(user_id):
         return
+    if restriction is not None and user_id in restriction.readers and not require_write:
+        return
     # A chat thread's session (a public Slack thread): every member of the organization may read
     # it from its link, but it joins their list, and they may write in it, only once they take
     # part in the thread (they are then a collaborator).
@@ -94,7 +107,7 @@ def _check_session_access(
 
 
 async def session_for_caller(
-    request: Request, session_id: str, *, write: bool = False
+    request: Request, session_id: str, *, write: bool = False, steers: bool = True
 ) -> tuple[SessionRecord, str]:
     """The session and the caller's id: 404 when the caller's organization has no such session,
     403 when they may not read it (or, with ``write``, work in it)."""
@@ -102,8 +115,17 @@ async def session_for_caller(
     record = await request.app.state.session_store.get_session(session_id, tenant_org_id=org_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, user_id, roles, require_write=write)
+    _check_session_access(record, user_id, roles, require_write=write, steers=steers)
     return record, user_id
+
+
+def require_shareable(record: SessionRecord) -> None:
+    """A session that worked with its caller's credentials is never opened to more people."""
+    if restriction_of(record.metadata) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This run worked with its caller's credentials: its session cannot be shared",
+        )
 
 
 LINK_ACCESS_KEY = "link_access"
