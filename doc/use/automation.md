@@ -21,6 +21,7 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 * **Deliver**: where the result goes. Every run is a session you can open, review and continue; choose **Its session only** when that is enough, or add any of:
   * **Pull request**: the agent opens a pull request with its change (work missions; needs GitHub writes). The run's delivery is marked delivered with the pull request's link, or failed when it opened none;
   * **Chat**: a message in a Slack channel, through one of your organization's bots (the channel must be one your organization lets it post in). The agent is told it writes a Slack message: short Markdown, which the platform converts to Slack's format, under the mission's name, at most 1,500 characters, written for a reader who did not see the run, optionally with up to 10 files from its workspace posted under it (a chart, a CSV). The pull requests the run opened are linked under the message when it does not link them itself;
+  * **Caller**: the result goes back to whoever started the run, shaped by a **JSON Schema** you give. Nothing is sent: it is kept with the run and read through the API (see *Runs through the API*). It needs a webhook or Run now trigger;
   * **Webhook**: a signed JSON request to an https URL, shaped by a **JSON Schema** you give (the result is checked against it before it is sent);
   * **Review**: one review with inline comments on the pull or merge request the event is about, on GitHub, GitLab or Bitbucket;
   * **Comment**: a comment on the issue or pull request the event is about, on the same three;
@@ -78,7 +79,7 @@ curl -X POST "https://majordome.example.com/v1/webhooks/missions/<org>/<mission>
   -H "X-Majordome-Timestamp: $ts" -H "X-Majordome-Signature: sha256=$sig" -d "$body"
 ```
 
-A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate"}` and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again.
+A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate", "run_id": ...}`, with the run the first call started, and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again.
 
 **Who may call the webhook.** The trigger's `access` says how a caller proves itself:
 
@@ -93,6 +94,18 @@ An address that holds its secret gives it to everything that logs addresses: Maj
 With `member`, `users` and `teams` list who may call; with neither, any member who is not a viewer may. The list is read at each call, so someone who leaves the team can no longer call. A browser session or a guest token is never accepted. Whoever calls, the run keeps the mission's own rights.
 
 In any mode, `ip_ranges` (addresses or CIDR ranges) refuses calls from anywhere else. Behind a reverse proxy, your operator must first list it in [`MAJORDOME_TRUSTED_PROXIES`](/install/configuration), or every call seems to come from the proxy. `GET /v1/missions/caller-address` answers the address your own call is seen at.
+
+**Runs through the API.** Every call that starts a run answers its `run_id`, even when the run waits for its delay. With an [API token](/api/index#personal-api-tokens):
+
+| Request | What it does |
+| :--- | :--- |
+| `GET /v1/missions/{id}/runs/{run_id}` | Where the run stands, how each delivery went and, with a *caller* delivery, its `result` |
+| `POST /v1/missions/{id}/runs/{run_id}/cancel` | Stops the agent, or withdraws a waiting run. Nothing is delivered; a required check reports *failure* |
+| `POST /v1/missions/{id}/runs/{run_id}/rerun` | Starts a new run of the same event, with the mission as it is now |
+| `PATCH /v1/missions/{id}` | Changes only the fields you send (a list is replaced whole) |
+| `POST /v1/missions/validate` | Everything that would make saving the mission fail, field by field, without saving it |
+
+Whoever sees a mission reads its runs; whoever manages it cancels and repeats them. The member who started a run (Run now, or a webhook members call) reads and cancels that one, even when the mission is not shared with them.
 
 A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Majordome-Event: mission.result` and a body with the mission, the run, the item it is about and the result.
 

@@ -49,6 +49,7 @@ from api.routers.knowledge import router as knowledge_router
 from api.routers.mcp_oauth import router as mcp_oauth_router
 from api.routers.mcp_servers import router as mcp_servers_router
 from api.routers.memory import router as memory_router
+from api.routers.mission_runs import router as mission_runs_router
 from api.routers.missions import router as missions_router
 from api.routers.models_catalog import router as models_catalog_router
 from api.routers.organizations import router as organizations_router
@@ -323,6 +324,7 @@ app.include_router(processes_router)
 app.include_router(sandboxes_router)
 app.include_router(sharing_router)
 app.include_router(missions_router)
+app.include_router(mission_runs_router)
 app.include_router(templates_router)
 app.include_router(tools_router)
 # The former single sessions router, in its original route order (path matching depends on it).

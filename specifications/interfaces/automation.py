@@ -13,6 +13,9 @@ the event (an hour of logs after a deploy); the waiting run is kept until it is 
 A trigger that is called (``CALLED_SOURCES``) says who may call it (``TriggerAccess``). The run
 still acts as the mission, never as its caller, who is only recorded as the event's ``actor``.
 
+A ``caller`` delivery hands the result back to whoever started the run: it is kept with the run and
+read through the API, and nothing is sent.
+
 A **delivery** is published by the platform after the run, never by the agent: the agent hands
 its result to the ``deliver`` tool, checked against the delivery's schema
 (``delivery_schema``), and the platform posts it with the mission's own rights. The exception is
@@ -151,6 +154,9 @@ MAX_DELAYED_RUNS_PER_MISSION = 50
 # A pull request pointed at another base branch (``TriggerEvent.action``): the commit is the same,
 # what it would merge is not. Only a mission that gates the merge takes it (``event_for``).
 BASE_CHANGED = "base_changed"
+# A person asked for the run of an event again (``TriggerEvent.action``): a review reviews the
+# commit it already reviewed.
+RERUN = "rerun"
 
 
 def trigger_delay(triggers: tuple[MissionTrigger, ...], event: TriggerEvent) -> int:
@@ -164,10 +170,18 @@ def trigger_delay(triggers: tuple[MissionTrigger, ...], event: TriggerEvent) -> 
 
 
 DeliveryKind = Literal[
-    "session", "chat", "webhook", "github_review", "github_comment", "github_check", "pull_request"
+    "session",
+    "caller",
+    "chat",
+    "webhook",
+    "github_review",
+    "github_comment",
+    "github_check",
+    "pull_request",
 ]
 DELIVERY_KINDS: tuple[DeliveryKind, ...] = (
     "session",
+    "caller",
     "chat",
     "webhook",
     "github_review",
@@ -177,6 +191,10 @@ DELIVERY_KINDS: tuple[DeliveryKind, ...] = (
 )
 # Deliveries that post on the item the event is about (a pull request, an issue).
 ITEM_DELIVERIES = frozenset({"github_review", "github_comment", "github_check"})
+# Deliveries whose result follows the mission's own ``output_schema``.
+SHAPED_DELIVERIES = frozenset({"webhook", "caller"})
+# What starts a run on request: only then is there a caller to hand a result back to.
+REQUEST_SOURCES = frozenset({"webhook", "api"})
 # A check run's name is what a ruleset requires: keep it stable once a ruleset names it.
 DEFAULT_CHECK_NAME = "majordome-review"
 MAX_CHECK_NAME_CHARS = 100
@@ -199,7 +217,8 @@ class Delivery:
     channel: str = ""
     # ``webhook``: the https URL the signed result is sent to; its secret stays sealed.
     url: str = ""
-    # ``webhook``: the JSON Schema the result must follow (an object); empty: ``{summary}``.
+    # ``webhook``, ``caller``: the JSON Schema the result must follow (an object); empty:
+    # ``{summary}``.
     output_schema: dict[str, Any] = field(default_factory=dict)
     # The run may end without it (nothing to report, no change to propose): it is then skipped,
     # not failed. A required one the run gave nothing for fails: no delivery ever falls back to
@@ -323,9 +342,9 @@ NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
     },
 }
-DEFAULT_WEBHOOK_SCHEMA: dict[str, Any] = {
+DEFAULT_RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "description": "A JSON body sent to the mission's webhook.",
+    "description": "A JSON result read by a program.",
     "properties": {"summary": {**_TEXT, "description": "Plain text."}},
     "required": ["summary"],
 }
@@ -352,8 +371,8 @@ def delivery_schema(deliveries: tuple[Delivery, ...], run_id: str = "") -> dict[
     properties: dict[str, Any] = {}
     required: list[str] = []
     for delivery in deliveries:
-        if delivery.kind == "webhook":
-            properties["webhook"] = delivery.output_schema or DEFAULT_WEBHOOK_SCHEMA
+        if delivery.kind in SHAPED_DELIVERIES:
+            properties[delivery.kind] = delivery.output_schema or DEFAULT_RESULT_SCHEMA
         elif delivery.kind == "github_check":
             properties["github_check"] = _check_schema(run_id)
         elif delivery.kind in NATIVE_SCHEMAS:
@@ -400,6 +419,9 @@ class TriggerEvent:
     # The repository's topics (GitHub), for a trigger's ``topics`` filter.
     topics: tuple[str, ...] = ()
     actor: str = ""
+    # The member of the organization who asked for the run (Run now, a trigger members call).
+    # Never set from a forge event: its ``actor`` is a login, which may read like a member's id.
+    caller_user_id: str = ""
     url: str = ""
     # The event's own verb ("labeled", "synchronize", "created", ...).
     action: str = ""
@@ -416,7 +438,14 @@ class TriggerEvent:
 
 # ``postponed``: a harness limit kept the run from starting; its event waits to start again.
 MissionRunStatus = Literal[
-    "scheduled", "running", "completed", "failed", "postponed", "delivered", "delivery_failed"
+    "scheduled",
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+    "postponed",
+    "delivered",
+    "delivery_failed",
 ]
 # How one delivery of a run went; ``skipped``: an optional delivery the run had nothing for.
 DeliveryStatus = Literal["delivered", "pending", "failed", "skipped"]
@@ -522,6 +551,10 @@ class MissionRun:
     # A failed run: what ended its turn (as a person reads it) and its ``TurnErrorKind``.
     error: str | None = None
     error_kind: str | None = None
+    # The member who asked for it (``TriggerEvent.caller_user_id``).
+    caller_user_id: str = ""
+    # What a ``caller`` delivery handed back.
+    result: dict[str, Any] | None = None
 
 
 def _any_glob(value: str, patterns: tuple[str, ...]) -> bool:

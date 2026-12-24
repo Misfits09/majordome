@@ -1679,6 +1679,11 @@ class MissionRunModel(Base):
     # Why the run failed (the turn's error as a person reads it) and its ``TurnErrorKind``.
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # What a ``caller`` delivery handed back, and the member who asked for the run.
+    result: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
+    caller_user_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
 
 class MissionDeliveryModel(Base):

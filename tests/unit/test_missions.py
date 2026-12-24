@@ -274,7 +274,7 @@ def test_run_now_starts_a_session_and_records_the_run(client: TestClient) -> Non
 def test_a_webhook_mission_takes_signed_calls_only(client: TestClient, monkeypatch: Any) -> None:
     started: list[Any] = []
 
-    async def start(_app: Any, mission: Any, event: Any, fallback_owner: str = "") -> Any:
+    async def start(_app: Any, mission: Any, event: Any, **_: Any) -> Any:
         started.append(event)
         from api.services.mission_runs import RunOutcome
 

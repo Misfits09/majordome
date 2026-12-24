@@ -3092,7 +3092,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "session | chat | webhook | github_review | github_comment | github_check | pull_request",
+            "description": "session | caller | chat | webhook | github_review | github_comment | github_check | pull_request",
             "title": "Kind",
             "type": "string"
           },
@@ -3104,7 +3104,7 @@
           },
           "output_schema": {
             "additionalProperties": true,
-            "description": "JSON Schema the webhook's result follows",
+            "description": "JSON Schema the result follows (webhook, caller)",
             "title": "Output Schema",
             "type": "object"
           },
@@ -5685,7 +5685,7 @@
             "items": {
               "$ref": "#/components/schemas/DeliveryBody"
             },
-            "maxItems": 7,
+            "maxItems": 8,
             "title": "Deliveries",
             "type": "array"
           },
@@ -5800,16 +5800,173 @@
         "type": "object"
       },
       "MissionPatch": {
+        "description": "The fields of a mission to change; what is left out stays as it is.",
         "properties": {
+          "agent_id": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "auto_fix": {
+            "default": false,
+            "title": "Auto Fix",
+            "type": "boolean"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryBody"
+            },
+            "maxItems": 8,
+            "title": "Deliveries",
+            "type": "array"
+          },
           "enabled": {
+            "default": true,
             "title": "Enabled",
+            "type": "boolean"
+          },
+          "full_review": {
+            "default": false,
+            "description": "Review missions: every run reviews the whole pull request, not only the commits since the last review",
+            "title": "Full Review",
+            "type": "boolean"
+          },
+          "git_branch": {
+            "default": "",
+            "description": "Branch of the first one",
+            "maxLength": 255,
+            "title": "Git Branch",
+            "type": "string"
+          },
+          "git_repos": {
+            "description": "Repositories the runs work in (owner/name); an event's own comes first",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Git Repos",
+            "type": "array"
+          },
+          "github_write": {
+            "default": false,
+            "description": "Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix",
+            "title": "Github Write",
+            "type": "boolean"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "mode": {
+            "default": "work",
+            "maxLength": 16,
+            "title": "Mode",
+            "type": "string"
+          },
+          "model_tier": {
+            "default": "",
+            "maxLength": 16,
+            "title": "Model Tier",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "permission_mode": {
+            "default": "",
+            "maxLength": 16,
+            "title": "Permission Mode",
+            "type": "string"
+          },
+          "pre_checks": {
+            "description": "Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery",
+            "items": {
+              "$ref": "#/components/schemas/PreCheckBody"
+            },
+            "maxItems": 5,
+            "title": "Pre Checks",
+            "type": "array"
+          },
+          "sandbox_type": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Sandbox Type",
+            "type": "string"
+          },
+          "scope": {
+            "default": "user",
+            "description": "Owner: 'user', 'team' or 'org'",
+            "title": "Scope",
+            "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/TriggerBody"
+            },
+            "maxItems": 3,
+            "title": "Triggers",
+            "type": "array"
+          }
+        },
+        "title": "MissionPatch",
+        "type": "object"
+      },
+      "MissionProblem": {
+        "properties": {
+          "field": {
+            "description": "The part that is wrong (`triggers.0`, `git_repos`), or empty",
+            "title": "Field",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "message"
+        ],
+        "title": "MissionProblem",
+        "type": "object"
+      },
+      "MissionValidation": {
+        "properties": {
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/MissionProblem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "valid": {
+            "title": "Valid",
             "type": "boolean"
           }
         },
         "required": [
-          "enabled"
+          "valid",
+          "problems"
         ],
-        "title": "MissionPatch",
+        "title": "MissionValidation",
         "type": "object"
       },
       "MissionView": {
@@ -7578,6 +7735,115 @@
         "title": "RunBody",
         "type": "object"
       },
+      "RunDetail": {
+        "properties": {
+          "caller_user_id": {
+            "default": "",
+            "description": "The member who asked for the run",
+            "title": "Caller User Id",
+            "type": "string"
+          },
+          "deliveries": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a failed run failed",
+            "title": "Error"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What kind of failure (a turn error kind: harness_auth, ...)",
+            "title": "Error Kind"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mission_id": {
+            "title": "Mission Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a `caller` delivery handed back",
+            "title": "Result"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "source",
+          "title",
+          "status",
+          "deliveries",
+          "started_at",
+          "finished_at",
+          "mission_id"
+        ],
+        "title": "RunDetail",
+        "type": "object"
+      },
       "RunResult": {
         "properties": {
           "reason": {
@@ -7620,6 +7886,12 @@
       },
       "RunView": {
         "properties": {
+          "caller_user_id": {
+            "default": "",
+            "description": "The member who asked for the run",
+            "title": "Caller User Id",
+            "type": "string"
+          },
           "deliveries": {
             "items": {
               "additionalProperties": {
@@ -18120,6 +18392,48 @@
         ]
       }
     },
+    "/v1/missions/validate": {
+      "post": {
+        "description": "Check a mission without saving it: everything that would make saving it fail, by field.",
+        "operationId": "validate_mission_v1_missions_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionValidation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Validate Mission",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
     "/v1/missions/{mission_id}": {
       "delete": {
         "operationId": "delete_mission_v1_missions__mission_id__delete",
@@ -18206,8 +18520,8 @@
         ]
       },
       "patch": {
-        "description": "Switch a mission on or off.",
-        "operationId": "toggle_mission_v1_missions__mission_id__patch",
+        "description": "Change some fields of a mission (`{\"enabled\": false}` switches it off). A list\n(`triggers`, `deliveries`) is replaced whole.",
+        "operationId": "change_mission_v1_missions__mission_id__patch",
         "parameters": [
           {
             "in": "path",
@@ -18234,7 +18548,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MissionView"
+                  "$ref": "#/components/schemas/CreatedMissionView"
                 }
               }
             },
@@ -18251,7 +18565,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Toggle Mission",
+        "summary": "Change Mission",
         "tags": [
           "Missions"
         ]
@@ -18403,6 +18717,162 @@
           }
         },
         "summary": "List Runs",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
+    "/v1/missions/{mission_id}/runs/{run_id}": {
+      "get": {
+        "description": "One run: where it stands, how each delivery went and the result of a `caller` delivery.",
+        "operationId": "get_run_v1_missions__mission_id__runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
+    "/v1/missions/{mission_id}/runs/{run_id}/cancel": {
+      "post": {
+        "description": "Stop a run that waits or runs, for those who manage the mission and whoever asked for the\nrun. Its session stays; nothing is delivered (a required check reports `failure`).",
+        "operationId": "cancel_mission_run_v1_missions__mission_id__runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Mission Run",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
+    "/v1/missions/{mission_id}/runs/{run_id}/rerun": {
+      "post": {
+        "description": "Start a new run of what a finished run was about, with the mission as it is now.",
+        "operationId": "rerun_mission_run_v1_missions__mission_id__runs__run_id__rerun_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rerun Mission Run",
         "tags": [
           "Missions"
         ]
@@ -26226,7 +26696,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -26318,7 +26788,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {

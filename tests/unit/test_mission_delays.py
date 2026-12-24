@@ -62,7 +62,7 @@ def _event(source: str = "webhook", **overrides: Any) -> TriggerEvent:
 
 def _recording_start(started: list[tuple[str, TriggerEvent, str]]) -> Any:
     async def start(
-        _app: Any, mission: Mission, event: TriggerEvent, fallback_owner: str = ""
+        _app: Any, mission: Mission, event: TriggerEvent, fallback_owner: str = "", **_: Any
     ) -> Any:
         started.append((mission.id, event, fallback_owner))
         return RunOutcome("created", "s1", mission.id, "run_1")

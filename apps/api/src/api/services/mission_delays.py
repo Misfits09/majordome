@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from api.db.session import current_tenant_org_id
-from api.services.mission_delayed import DelayedRunStore
+from api.services.mission_delayed import DelayedRunStore, new_run_id
 from api.services.mission_delivery import mission_store
 from api.services.mission_runs import RunOutcome, start_run
 from api.services.missions import MissionError
@@ -34,16 +34,22 @@ def delayed_run_store(app: FastAPI) -> DelayedRunStore:
 
 
 async def start_or_delay(
-    app: FastAPI, mission: Mission, event: TriggerEvent, fallback_owner: str = ""
+    app: FastAPI,
+    mission: Mission,
+    event: TriggerEvent,
+    fallback_owner: str = "",
+    run_id: str = "",
 ) -> RunOutcome:
-    """Start the run now, or keep the event until the delay of the trigger that took it."""
+    """Start the run now, or keep the event until the delay of the trigger that took it. The run
+    has its id from here on, whenever it starts."""
+    run_id = run_id or new_run_id()
     delay = trigger_delay(mission.triggers, event)
     if not delay:
-        return await start_run(app, mission, event, fallback_owner=fallback_owner)
+        return await start_run(app, mission, event, fallback_owner=fallback_owner, run_id=run_id)
     due_at = int(time.time()) + delay
     token = current_tenant_org_id.set(mission.org_id)
     try:
-        await delayed_run_store(app).add(mission, event, fallback_owner, due_at)
+        await delayed_run_store(app).add(mission, event, fallback_owner, due_at, run_id)
     except MissionError as err:
         return RunOutcome("ignored", mission_id=mission.id, reason=str(err))
     finally:
@@ -52,6 +58,7 @@ async def start_or_delay(
     return RunOutcome(
         "scheduled",
         mission_id=mission.id,
+        run_id=run_id,
         reason=f"The run starts in {minutes} minute{'s' if minutes != 1 else ''}.",
         starts_at=due_at,
     )
@@ -66,7 +73,9 @@ async def start_due_runs(app: FastAPI, admin_db: Any) -> None:
             logger.info("Delayed run %s dropped: its mission is gone or off", run.id)
             continue
         try:
-            await start_run(app, mission, run.event, fallback_owner=run.fallback_owner)
+            await start_run(
+                app, mission, run.event, fallback_owner=run.fallback_owner, run_id=run.id
+            )
         except Exception as err:
             logger.exception("Delayed run of mission %s could not start: %s", mission.id, err)
             await store.mark_run(mission.org_id, mission.id, None, "failed")
