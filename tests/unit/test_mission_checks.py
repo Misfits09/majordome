@@ -25,6 +25,7 @@ from api.services.mission_pre_checks import pre_check_step, run_pre_checks
 from api.services.mission_records import RunStore
 from api.services.mission_runs import _for_this_run, _new_session, prompt_for, start_run
 from api.services.missions import MissionError, MissionStore, validate
+from api.services.opened_repositories import opened_repositories
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from git_engine.github_triggers import parse_github_trigger
 from sandbox_driver.exceptions import SandboxTimeoutError
@@ -672,6 +673,15 @@ def test_the_api_keeps_a_gate_missions_check_review_pre_checks_and_topics() -> N
         assert "not a GitHub topic" in client.post("/v1/missions", json=topic, headers=owner).text
         too_many = {**body, "pre_checks": [{"name": f"c{i}", "command": "true"} for i in range(6)]}
         assert client.post("/v1/missions", json=too_many, headers=owner).status_code == 422
+
+
+def test_a_missions_session_starts_with_its_repositories_open_to_git() -> None:
+    record = _new_session("s1", _gate(git_repos=("acme/rules",)), _event(), "u1", "run1")
+
+    assert set(opened_repositories(record, {})) == {
+        ("github", "acme/app"),
+        ("github", "acme/rules"),
+    }
 
 
 def test_a_new_run_takes_the_missions_agent_and_mode_as_they_are_now() -> None:

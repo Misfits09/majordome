@@ -111,6 +111,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `pull_request_review_bots` | Organization | list | empty | Review bots the agent answers, by account name (coderabbitai[bot]). A bot is not a member of the repository, so without this its reviews never start a turn. What it writes is given to the agent as information, not instructions. |
 | `app_token_permissions` | Organization; operator default `GITHUB_APP_DEFAULT_PERMISSIONS` | dict | `{'contents': 'read', 'pull_requests': 'read', 'checks': 'read', 'actions': 'read', 'statuses': 'read', 'issues': 'read'}` | Permissions requested for the GitHub App token the sandbox receives. Always lowered to read: add reads such as actions, checks or statuses to let the agent follow CI; writing goes through git_push with a token that never enters the sandbox. |
 | `app_token_target_repositories` | Organization | str | `all` | Repositories the GitHub App acts on for the agent, reading and changing: "all" or a comma-separated list of owner/name. Elsewhere the member's linked account is used. A bare name (deprecated) matches that repository under every owner. |
+| `limit_git_to_opened_repositories` | Organization | bool | `True` | The sandbox's git reads with the GitHub App's or the member's credential only the repositories the session opened (clone_repository, a mission's own) and their submodules; any other is fetched anonymously. Off: everything the credential reaches. |
 
 ## MCP policy (`mcp`)
 

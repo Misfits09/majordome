@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from api.services.mission_runs import sync_active_repository
+from api.services.opened_repositories import opened_repositories
 from api.services.session_support import (
     ACTIVE_REPOSITORY_KEY,
     active_repository_of,
@@ -93,6 +94,8 @@ async def test_a_clone_during_a_turn_is_remembered_for_the_next_turns() -> None:
     )
 
     assert outcome.session.metadata[ACTIVE_REPOSITORY_KEY] == "/workspace/api"
+    # And the git gateway reads it, with a credential, for this session's sandbox.
+    assert opened_repositories(outcome.session, {}) == {("github", "acme/api"): {""}}
 
 
 def _repositories_driver(*folders: str) -> _WorkdirDriver:

@@ -600,6 +600,9 @@ class TurnCallbacks:
     # Called with (session id, folder) after the agent cloned a repository; returns a note for
     # the agent (for example the outcome of the repository's own setup script) or None.
     repository_cloned: Callable[[str, str], Awaitable[str | None]] | None = None
+    # Called with (session id, repository, branch) before the agent's clone: the sandbox's git
+    # reads with a credential only the repositories a session has open.
+    repository_opening: Callable[[str, str, str | None], Awaitable[None]] | None = None
     # Called with (session id, folder) when the agent makes another repository the active one,
     # so later turns start there too.
     active_repository_chosen: Callable[[str, str], Awaitable[None]] | None = None

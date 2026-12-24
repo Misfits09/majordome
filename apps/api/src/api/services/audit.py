@@ -79,6 +79,8 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "settings_change",
     "login",
     "git_publish",
+    # A repository the git gateway served to a session's sandbox, once each.
+    "git_read",
     "trigger.created",
     "trigger.updated",
     "trigger.deleted",

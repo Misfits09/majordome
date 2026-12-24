@@ -4,7 +4,9 @@ The sandbox's git is configured (through a file of the sandbox user's home, outs
 written and renewed by the platform: ``services/git_gateway_config.py``) to rewrite ``https://github.com/…`` and ``git@github.com:…`` to the
 gateway and to send its gateway capability with every request. The gateway checks the capability,
 adds the GitHub App's read token for that repository or the member's own token, and passes git's
-smart-HTTP protocol through to GitHub as a stream. Only ``git-upload-pack`` (clone, fetch) is
+smart-HTTP protocol through to GitHub as a stream. A credential is added only for a repository the
+session has open (``services/opened_repositories.py``) or one of its submodules; any other is
+fetched anonymously, so public dependencies keep working and private ones are refused. Only ``git-upload-pack`` (clone, fetch) is
 served: commits leave the sandbox through ``git_push``, which publishes from the platform.
 Repositories on another forge go through ``/v1/git/<forge>/`` the same way, with the member's
 credential for it.
@@ -27,9 +29,13 @@ from git_engine.engine import GitEngine
 
 from api.auth.git_gateway_token import GitGatewayGrant
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.services.audit import AuditService
 from api.services.git_credentials import resolve_session_git_credentials
+from api.services.git_submodules import is_submodule
+from api.services.opened_repositories import opened_repositories
 from api.services.settings import effective_settings
-from specifications.interfaces.session import SessionStoreProtocol
+from specifications.interfaces.git_host import ForgeError
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,12 @@ MAX_REQUEST_BYTES = 64 * 1024 * 1024
 # reused until shortly before an App installation token would expire.
 CREDENTIAL_CACHE_SECONDS = 50 * 60
 SESSION_CONCURRENCY = 4
+SUBMODULES_CACHE_SECONDS = 5 * 60
+MAX_REMEMBERED = 10_000
+NOT_OPENED_MESSAGE = (
+    "{repository} is not open in this session, so it was fetched without credentials and was "
+    "not served. Open it with clone_repository first, then retry."
+)
 PROCESS_CONCURRENCY = 32
 
 _OWNER = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
@@ -102,6 +114,8 @@ class GitGateway:
         default_factory=lambda: asyncio.Semaphore(PROCESS_CONCURRENCY)
     )
     _session_limits: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+    _gitmodules: dict[tuple[str, str, str, str], tuple[str, float]] = field(default_factory=dict)
+    _audited: set[tuple[str, str]] = field(default_factory=set)
 
     @property
     def api_url(self) -> str:
@@ -109,7 +123,7 @@ class GitGateway:
             self.git_engine.settings.github_api_url if self.git_engine else "https://api.github.com"
         )
 
-    async def authorize(self, grant: GitGatewayGrant, *, expired: bool = False) -> None:
+    async def authorize(self, grant: GitGatewayGrant, *, expired: bool = False) -> SessionRecord:
         """The session the capability names must still exist in the organization it names.
 
         An ``expired`` capability (``GatewayCredentialExpired``) is served only while the session
@@ -117,13 +131,14 @@ class GitGateway:
         """
         tenant = current_tenant_org_id.set(grant.org_id)
         try:
-            record = await self.store.get_session(grant.session_id)
+            record = await self.store.get_session(grant.session_id, include_history=False)
         finally:
             current_tenant_org_id.reset(tenant)
         if record is None or record.tenant_org_id != grant.org_id:
             raise GatewayRefusal(403, "The session this credential belongs to is gone.")
         if expired and not record.is_processing:
             raise GatewayRefusal(401, EXPIRED_MESSAGE)
+        return record
 
     async def credential(
         self, grant: GitGatewayGrant, repository: str, forge: str = "github"
@@ -158,6 +173,93 @@ class GitGateway:
         )
         return token
 
+    def _web_urls(self) -> dict[str, str]:
+        urls = {"github": github_web_url(self.api_url)}
+        if self.git_engine is not None:
+            urls.update({kind: forge.web_url for kind, forge in self.git_engine.forges.items()})
+        return urls
+
+    async def _may_use_credential(
+        self, grant: GitGatewayGrant, session: SessionRecord, repository: str, forge: str
+    ) -> bool:
+        """Whether the session has ``repository`` open, itself or as a submodule, or its
+        organization does not limit git to those."""
+        tenant = current_tenant_org_id.set(grant.org_id)
+        try:
+            settings = await effective_settings(self.db_mgr, grant.org_id, "github")
+            if not settings["limit_git_to_opened_repositories"]:
+                return True
+            web_urls = self._web_urls()
+            opened = opened_repositories(session, web_urls)
+            wanted = repository.lower()
+            if (forge, wanted) in opened:
+                return True
+
+            async def read(path: str, ref: str) -> str:
+                return await self._read_gitmodules(grant, forge, path, ref)
+
+            parents = [(path, refs) for (kind, path), refs in opened.items() if kind == forge]
+            return await is_submodule(wanted, parents, web_urls.get(forge, ""), read)
+        finally:
+            current_tenant_org_id.reset(tenant)
+
+    async def _read_gitmodules(
+        self, grant: GitGatewayGrant, forge: str, repository: str, ref: str
+    ) -> str:
+        key = (grant.org_id, grant.user_id, f"{forge}:{repository}", ref)
+        cached = self._gitmodules.get(key)
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
+        token = await self.credential(grant, repository, forge)
+        try:
+            text = await self._fetch_gitmodules(forge, repository, ref, token)
+        except (httpx.HTTPError, ForgeError) as err:
+            logger.warning("Could not read the submodules of %s: %s", repository, err)
+            return ""
+        if len(self._gitmodules) >= MAX_REMEMBERED:
+            self._gitmodules.clear()
+        self._gitmodules[key] = (text, time.monotonic() + SUBMODULES_CACHE_SECONDS)
+        return text
+
+    async def _fetch_gitmodules(
+        self, forge: str, repository: str, ref: str, token: str | None
+    ) -> str:
+        if forge != "github" and self.git_engine is not None:
+            host = self.git_engine.forges[forge]
+            return await host.read_file(repository, ".gitmodules", ref or "HEAD", token or "")
+        headers = {"Accept": "application/vnd.github.raw+json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        response = await self.client.get(
+            f"{self.api_url.rstrip('/')}/repos/{repository}/contents/.gitmodules",
+            headers=headers,
+            params={"ref": ref} if ref else None,
+        )
+        return response.text if response.status_code == 200 else ""
+
+    async def _audit(
+        self, grant: GitGatewayGrant, repository: str, forge: str, *, credential: bool
+    ) -> None:
+        """One audit row for each repository a session is served."""
+        served = (grant.session_id, f"{forge}:{repository.lower()}")
+        if served in self._audited:
+            return
+        if len(self._audited) >= MAX_REMEMBERED:
+            self._audited.clear()
+        self._audited.add(served)
+        tenant = current_tenant_org_id.set(grant.org_id)
+        try:
+            await AuditService(self.db_mgr).record(
+                "git_read",
+                org_id=grant.org_id,
+                actor_user_id=grant.user_id,
+                session_id=grant.session_id,
+                result_summary=f"sandbox git read {repository}",
+                metadata={"repository": repository, "forge": forge, "credential": credential},
+            )
+        finally:
+            current_tenant_org_id.reset(tenant)
+
     def upstream_url(self, repository: str, suffix: str, forge: str = "github") -> str:
         if forge != "github" and self.git_engine is not None:
             return f"{self.git_engine.forges[forge].web_url}/{repository}.git/{suffix}"
@@ -173,6 +275,7 @@ class GitGateway:
     async def forward(
         self,
         grant: GitGatewayGrant,
+        session: SessionRecord,
         repository: str,
         method: str,
         suffix: str,
@@ -182,7 +285,8 @@ class GitGateway:
         forge: str = "github",
     ) -> tuple[httpx.Response, AsyncIterator[bytes]]:
         """Send the request upstream; the response and a body stream that releases its slot."""
-        token = await self.credential(grant, repository, forge)
+        allowed = await self._may_use_credential(grant, session, repository, forge)
+        token = await self.credential(grant, repository, forge) if allowed else None
         upstream_headers = {
             name: value for name, value in headers.items() if name in _FORWARDED_REQUEST_HEADERS
         }
@@ -206,15 +310,23 @@ class GitGateway:
             session_limit.release()
             raise
 
+        async def release() -> None:
+            await response.aclose()
+            self._process_limit.release()
+            session_limit.release()
+
         async def stream() -> AsyncIterator[bytes]:
             try:
                 async for chunk in response.aiter_raw():
                     yield chunk
             finally:
-                await response.aclose()
-                self._process_limit.release()
-                session_limit.release()
+                await release()
 
+        if not allowed and response.status_code in (401, 403, 404):
+            await release()
+            raise GatewayRefusal(403, NOT_OPENED_MESSAGE.format(repository=repository))
+        if response.status_code == 200 and suffix == "info/refs":
+            await self._audit(grant, repository, forge, credential=bool(token))
         return response, stream()
 
 

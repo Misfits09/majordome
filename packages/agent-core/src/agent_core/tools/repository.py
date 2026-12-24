@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -214,6 +214,7 @@ async def clone_into_workspace(
     directory: str | None = None,
     depth: int | None = None,
     forge_of: Callable[[str], ForgeApiProtocol | None] | None = None,
+    opening: Callable[[str, str | None], Awaitable[None]] | None = None,
 ) -> CloneOutcome:
     """Clone ``repository`` into ``/workspace/<name>`` and describe what is there.
 
@@ -233,6 +234,8 @@ async def clone_into_workspace(
         return CloneOutcome(f"Error: {err}")
     if (missing := await ensure_git_available(driver, session_id)) is not None:
         return CloneOutcome(f"Error: {missing}.")
+    if opening is not None:
+        await opening(repo.slug if repo.forge == "github" else repo.url, branch_name)
 
     branch_option = f"--branch {shlex.quote(branch_name)} " if branch_name else ""
     shallow = f"--depth {max(1, int(depth))} " if depth else ""

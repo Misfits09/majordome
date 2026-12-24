@@ -51,11 +51,19 @@ async def _proxy(
     try:
         repository = parse_repository_path(repository_path, nested=forge == "gitlab")
         gateway = _gateway(request)
-        await gateway.authorize(grant, expired=expired)
+        session = await gateway.authorize(grant, expired=expired)
         headers = {name.lower(): value for name, value in request.headers.items()}
         body = request.stream() if request.method == "POST" else None
         upstream, stream = await gateway.forward(
-            grant, repository, request.method, suffix, request.url.query, headers, body, forge
+            grant,
+            session,
+            repository,
+            request.method,
+            suffix,
+            request.url.query,
+            headers,
+            body,
+            forge,
         )
     except GatewayRefusal as refusal:
         refusal_headers = _ERROR_HEADER_EXPIRED if str(refusal) == EXPIRED_MESSAGE else None

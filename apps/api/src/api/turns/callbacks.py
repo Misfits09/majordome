@@ -35,6 +35,7 @@ from api.services.harness.launch import (
 from api.services.knowledge import search_knowledge
 from api.services.memory import MemoryService, configured_embedding_model
 from api.services.mission_checks import checks_refusal_of
+from api.services.opened_repositories import remember_opened
 from api.services.plan_approval import plan_decision_reader
 from api.services.process_tracker import ProcessTracker
 from api.services.proposals import BoundProposals
@@ -433,6 +434,7 @@ def _harness_callbacks(ctx: TurnContext) -> dict[str, Any]:
 
 class _SessionRecordCallbacks(TypedDict):
     repository_cloned: Callable[[str, str], Awaitable[str | None]] | None
+    repository_opening: Callable[[str, str, str | None], Awaitable[None]]
     active_repository_chosen: Callable[[str, str], Awaitable[None]] | None
     tools_loaded: Callable[[str, list[str]], Awaitable[None]]
     guidance_read: Callable[[str, dict[str, str]], Awaitable[None]]
@@ -474,6 +476,9 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
             pass
         return "\n\n".join(notes) if notes else None
 
+    async def repository_opening(target_session_id: str, repository: str, ref: str | None) -> None:
+        await store.mutate_session(target_session_id, org, remember_opened(repository, ref))
+
     async def active_repository_chosen(target_session_id: str, folder: str) -> None:
         await choose_active_repository(store, target_session_id, org, folder)
 
@@ -503,6 +508,7 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
 
     return _SessionRecordCallbacks(
         repository_cloned=repository_cloned if driver else None,
+        repository_opening=repository_opening,
         active_repository_chosen=active_repository_chosen if driver else None,
         tools_loaded=tools_loaded,
         guidance_read=guidance_read,

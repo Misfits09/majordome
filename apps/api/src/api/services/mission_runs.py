@@ -47,6 +47,7 @@ from api.services.mission_records import (
 )
 from api.services.mission_settling import run_turn_ended
 from api.services.missions import MissionStore, service_member_id
+from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_entries
 from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
 from api.turns.tasks import start_turn
@@ -337,6 +338,8 @@ def _new_session(
         restricted = {"readers": readers, "running": True}
         metadata.update({"is_shared": False, "shared_teams": [], RESTRICTED_KEY: restricted})
     schema = delivery_schema(mission.deliveries, run_id)
+    if repositories := _repositories(mission, event):
+        metadata[OPENED_REPOSITORIES_KEY] = opened_entries(repositories, event.branch)
     if schema is not None:
         metadata.update({SCHEMA_KEY: schema, "toolsets": [MISSION_TOOLSET]})
     if event.repository:
