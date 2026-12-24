@@ -78,6 +78,22 @@ curl -X POST "https://majordome.example.com/v1/webhooks/missions/<org>/<mission>
   -H "X-Majordome-Timestamp: $ts" -H "X-Majordome-Signature: sha256=$sig" -d "$body"
 ```
 
+A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate"}` and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again.
+
+**Who may call the webhook.** The trigger's `access` says how a caller proves itself:
+
+| `mode` | The caller | Use it when |
+| :--- | :--- | :--- |
+| `signature` (default) | signs each call with the mission's secret, as above | the sender can compute a signature |
+| `url_secret` | calls the webhook's URL followed by `/<secret>` | the sender only takes a URL |
+| `member` | sends its own [API token](/api/index#personal-api-tokens) as `Authorization: Bearer <token>` | people or scripts of the organization start the run |
+
+An address that holds its secret gives it to everything that logs addresses: Majordome masks it in its own logs, but your proxy and the sender may not. Prefer `signature` where you can, and rotate the secret from the mission's card if it leaks.
+
+With `member`, `users` and `teams` list who may call; with neither, any member who is not a viewer may. The list is read at each call, so someone who leaves the team can no longer call. A browser session or a guest token is never accepted. Whoever calls, the run keeps the mission's own rights.
+
+In any mode, `ip_ranges` (addresses or CIDR ranges) refuses calls from anywhere else. Behind a reverse proxy, your operator must first list it in [`MAJORDOME_TRUSTED_PROXIES`](/install/configuration), or every call seems to come from the proxy. `GET /v1/missions/caller-address` answers the address your own call is seen at.
+
 A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Majordome-Event: mission.result` and a body with the mission, the run, the item it is about and the result.
 
 **Supervision and access.** A mission has nobody watching, so a run that needs an approval waits in its session: use a permission mode that fits unattended work. If the agent a mission runs with stops being usable by its runs (access withdrawn), the mission is turned off with the status *blocked: agent access revoked*; pick another agent and turn it back on.

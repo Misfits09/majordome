@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `orchestrator`:
 - `sandboxes`:
-- `api`:
+- `api`: a mission's webhook says who may call it: signed calls (as before), a secret in the address for senders that cannot sign, or members of the organization by API token, held to chosen members and teams. Any of them can be limited to **IP ranges**; behind a reverse proxy, list it in the new `MAJORDOME_TRUSTED_PROXIES`.
 - `web`:
 - `settings`:
 - `git`:
@@ -21,8 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `api`: a signed call to a mission's webhook sent twice within five minutes started two runs. An accepted call now starts one, and `Idempotency-Key` makes a sender's retries safe.
 
 ### Security
+- `api`: behind an authenticating proxy (`MAJORDOME_TRUST_PROXY_HEADERS`), the sign-in throttle counted attempts by the first `X-Forwarded-For` address, which the caller writes: it could be escaped by changing it. The address the proxy added is used instead.
 
 ## [0.17.0] - 2026-12-24
 

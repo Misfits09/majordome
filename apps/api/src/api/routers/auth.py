@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from api.auth import oauth_state
 from api.auth.context import RequestContext
-from api.auth.identity import dev_identity_enabled, is_production, trust_proxy_headers
+from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import (
     MAX_PASSWORD_LENGTH,
     AccountLocked,
@@ -48,6 +48,7 @@ from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.routers.github_app import is_install_state, map_installation
 from api.services.audit import AuditService
+from api.services.client_address import client_address
 from api.services.credentials import store_user_credential
 from api.services.git_credentials import expiring_token_metadata
 from api.services.memberships import ensure_membership, member_count, membership_row
@@ -359,15 +360,6 @@ async def dev_login(req: DevLoginRequest, response: Response, request: Request) 
     }
 
 
-def _client_address(request: Request) -> str:
-    """The caller's address; behind a trusted proxy, the first ``X-Forwarded-For`` hop."""
-    if trust_proxy_headers():
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
-
-
 _login_throttle = AddressThrottle()
 GENERIC_LOGIN_FAILURE = "Incorrect e-mail or password."
 
@@ -381,7 +373,7 @@ async def local_login(
     accounts = LocalAccounts(db_mgr)
     if not accounts.available:
         raise HTTPException(status_code=403, detail="Password sign-in is not enabled")
-    address = _client_address(request)
+    address = client_address(request)
     if not _login_throttle.hit(address):
         raise HTTPException(
             status_code=429,

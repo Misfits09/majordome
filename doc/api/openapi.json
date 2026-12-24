@@ -1104,6 +1104,20 @@
         "title": "BotTestResponse",
         "type": "object"
       },
+      "CallerAddress": {
+        "properties": {
+          "address": {
+            "description": "The address this request is seen to come from",
+            "title": "Address",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "CallerAddress",
+        "type": "object"
+      },
       "CandidateList": {
         "properties": {
           "members": {
@@ -2270,6 +2284,17 @@
               }
             ],
             "title": "Inbound Secret"
+          },
+          "inbound_url_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbound Url Secret"
           },
           "instructions": {
             "title": "Instructions",
@@ -11583,8 +11608,56 @@
         "title": "TreeResponse",
         "type": "object"
       },
+      "TriggerAccessBody": {
+        "properties": {
+          "ip_ranges": {
+            "description": "Addresses or CIDR ranges calls must come from; empty: anywhere",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Ip Ranges",
+            "type": "array"
+          },
+          "mode": {
+            "default": "signature",
+            "description": "signature: each call is signed with the mission's secret. url_secret: the address holds the secret. member: a member's API token",
+            "enum": [
+              "signature",
+              "url_secret",
+              "member"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "teams": {
+            "description": "member: the teams whose members may call (ids); with no member and no team, every member who may write",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Teams",
+            "type": "array"
+          },
+          "users": {
+            "description": "member: the members who may call (ids)",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "title": "TriggerAccessBody",
+        "type": "object"
+      },
       "TriggerBody": {
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/TriggerAccessBody",
+            "description": "Who may call the trigger (webhook)"
+          },
           "delay_minutes": {
             "default": 0,
             "description": "Minutes the run waits after the event (events and webhook only, 24 h max)",
@@ -17973,6 +18046,28 @@
         ]
       }
     },
+    "/v1/missions/caller-address": {
+      "get": {
+        "description": "The address the platform sees the caller at: what an IP range is checked against. A\nproxy's own address here means ``MAJORDOME_TRUSTED_PROXIES`` does not list that proxy.",
+        "operationId": "caller_address_v1_missions_caller_address_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerAddress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Caller Address",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
     "/v1/missions/chat-bots": {
       "get": {
         "description": "The organization's enabled Slack bots a chat delivery may name (ids and names only).",
@@ -18315,7 +18410,7 @@
     },
     "/v1/missions/{mission_id}/secrets/{which}": {
       "post": {
-        "description": "Replace the inbound webhook's secret (``inbound``) or the webhook delivery's signing\nsecret (``webhook``); the new one is shown once.",
+        "description": "Replace the inbound webhook's signing secret (``inbound``) or the one its address ends with\n(``inbound_url``), or the webhook delivery's signing secret (``webhook``); the new one is\nshown once and the old one stops working at once.",
         "operationId": "rotate_secret_v1_missions__mission_id__secrets__which__post",
         "parameters": [
           {
@@ -26131,7 +26226,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook: ``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">``\nwith the mission's inbound secret and ``X-Majordome-Timestamp`` within five minutes. The JSON\nbody is what the run is about (capped). A webhook trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -26153,6 +26248,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "url_secret",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Url Secret",
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "X-Majordome-Timestamp",
             "required": false,
@@ -26169,6 +26274,107 @@
             "schema": {
               "default": "",
               "title": "X-Majordome-Signature",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inbound Webhook",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
+    "/v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}": {
+      "post": {
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate`` and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id___url_secret__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "url_secret",
+            "required": true,
+            "schema": {
+              "title": "Url Secret",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Timestamp",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Timestamp",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Signature",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Signature",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Idempotency-Key",
               "type": "string"
             }
           }

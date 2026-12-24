@@ -114,6 +114,9 @@ backend:
     # turns per user and per org the same way the Slack path is bounded.
     MAJORDOME_API_RATE_LIMIT_PER_USER: "60"
     MAJORDOME_API_RATE_LIMIT_PER_ORG: "300"
+    # CIDR ranges of the ingress and load balancers in front of the API (comma separated): only
+    # their X-Forwarded-For is believed. Needed by a mission webhook restricted to IP ranges.
+    MAJORDOME_TRUSTED_PROXIES: ""
 
   migrations:
     # Run `alembic upgrade head` in an init container before each rollout. Disable only if your

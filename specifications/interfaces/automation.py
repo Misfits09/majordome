@@ -10,6 +10,9 @@ mission's trigger takes it, so no source has rules of its own. A trigger on an e
 schedule) may wait ``delay_minutes`` before its run starts, so the run sees what happened after
 the event (an hour of logs after a deploy); the waiting run is kept until it is due.
 
+A trigger that is called (``CALLED_SOURCES``) says who may call it (``TriggerAccess``). The run
+still acts as the mission, never as its caller, who is only recorded as the event's ``actor``.
+
 A **delivery** is published by the platform after the run, never by the agent: the agent hands
 its result to the ``deliver`` tool, checked against the delivery's schema
 (``delivery_schema``), and the platform posts it with the mission's own rights. The exception is
@@ -99,12 +102,38 @@ class TriggerFilter:
     topics: tuple[str, ...] = ()
 
 
+# Who may call a trigger that has an address of its own (``CALLED_SOURCES``). ``signature``: a
+# caller that signs each call with the mission's secret. ``url_secret``: whoever holds the address
+# (for senders that cannot sign). ``member``: a member of the organization, by API token.
+AccessMode = Literal["signature", "url_secret", "member"]
+ACCESS_MODES: tuple[AccessMode, ...] = ("signature", "url_secret", "member")
+CALLED_SOURCES = frozenset({"webhook"})
+MAX_IP_RANGES = 50
+MAX_ACCESS_SUBJECTS = 100
+
+
+@dataclass(frozen=True)
+class TriggerAccess:
+    """Who may call the trigger. ``ip_ranges`` narrows any mode; the lists narrow ``member``."""
+
+    mode: AccessMode = "signature"
+    # CIDR ranges the call must come from (its real address, read behind trusted proxies only);
+    # empty: from anywhere.
+    ip_ranges: tuple[str, ...] = ()
+    # ``member``: these members, and the members of these teams; both empty: any member who may
+    # write. Read at each call, so leaving a team ends the right at once.
+    users: tuple[str, ...] = ()
+    teams: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class MissionTrigger:
     """One way a mission starts: a source and the filter its events must pass."""
 
     source: str
     filter: TriggerFilter = field(default_factory=TriggerFilter)
+    # Called sources only (``CALLED_SOURCES``).
+    access: TriggerAccess = field(default_factory=TriggerAccess)
     # ``schedule``: a five-field cron expression, read in ``timezone``.
     schedule: str = ""
     timezone: str = "UTC"

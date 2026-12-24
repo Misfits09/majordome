@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -47,6 +48,26 @@ class CorrelationFilter(logging.Filter):
         record.trace_id = f"{span_context.trace_id:032x}" if span_context.is_valid else ""
         record.span_id = f"{span_context.span_id:016x}" if span_context.is_valid else ""
         return True
+
+
+# A mission's webhook may carry its secret in the address (``url_secret`` access).
+_ADDRESS_SECRET = re.compile(r"(/webhooks/missions/[^/\s]+/[^/\s]+/)[^/\s?\"']+")
+
+
+class AddressSecretFilter(logging.Filter):
+    """Mask the secret of a mission's webhook address wherever a request's path is logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Inside the arguments, never by formatting them: uvicorn's access formatter unpacks them.
+        if isinstance(record.msg, str):
+            record.msg = _masked(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_masked(a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+def _masked(text: str) -> str:
+    return _ADDRESS_SECRET.sub(r"\1***", text)
 
 
 class JsonFormatter(logging.Formatter):
@@ -124,6 +145,7 @@ def setup_logging(
 
     handler.setFormatter(formatter)
     handler.addFilter(CorrelationFilter())
+    handler.addFilter(AddressSecretFilter())
 
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
@@ -143,6 +165,11 @@ def setup_logging(
         "config_engine",
     ):
         logging.getLogger(pkg).setLevel(log_level)
+
+    # uvicorn logs requests through its own handler.
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, AddressSecretFilter) for f in access_logger.filters):
+        access_logger.addFilter(AddressSecretFilter())
 
     # Silence noisy third-party loggers unless in TRACE/DEBUG
     if log_level > logging.DEBUG:
