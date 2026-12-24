@@ -107,3 +107,29 @@ test("a sign-in whose tools could not be listed says why", async ({ page }) => {
   ).toBeVisible();
   await expect(page).toHaveURL(/\/settings\/mcp$/);
 });
+
+test("a header provided by the caller stores no value", async ({ page }) => {
+  const name = `Caller CRM ${Date.now().toString(36)}`;
+  await page.goto("/settings/mcp");
+  await openNew(page, "mcp");
+  await page.getByTestId("mcp-next").click();
+  await page.getByPlaceholder("e.g. Stripe Billing MCP").fill(name);
+  await page.getByPlaceholder("https://api.internal.service/mcp").fill("https://203.0.113.9/mcp");
+  await page.getByTestId("mcp-next").click();
+  await page.getByLabel("Authentication Mode").selectOption("custom_headers");
+  await page.getByLabel("Header key").fill("Authorization");
+  // A value typed first is dropped with the choice.
+  await page.getByLabel("Header value").fill("Bearer typed-by-mistake");
+  await page.getByTestId("mcp-header-from-caller").check();
+  await expect(page.getByLabel("Header value")).toBeDisabled();
+  await page.getByRole("button", { name: "Add Header" }).click();
+  await expect(page.getByText("Authorization: provided by the caller")).toBeVisible();
+
+  const answered = page.waitForResponse((res) => res.url().endsWith("/v1/mcp/servers") && res.request().method() === "POST");
+  await page.getByTestId("mcp-save-label").click();
+  const response = await answered;
+  expect(response.request().postData()).not.toContain("typed-by-mistake");
+  expect(response.status(), await response.text()).toBe(200);
+  const saved = (await response.json()) as { id: string; caller_values: string[] };
+  expect(saved.caller_values).toEqual(["Authorization"]);
+});
