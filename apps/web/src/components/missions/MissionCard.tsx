@@ -65,16 +65,16 @@ const SlackBindingLine: React.FC<{ mission: Mission; onUnbind: (mission: Mission
 const Callable: React.FC<{ mission: Mission }> = ({ mission }) => (
   <>
     {([
-      ["webhook", "Webhook", mission.inbound_path],
-      ["live", "Live", mission.live_path],
+      ["webhook", "Webhook", "How to call the webhook", mission.inbound_path],
+      ["live", "Live", "How to open a live run", mission.live_path],
     ] as const).map(
-      ([source, label, path]) =>
+      ([source, label, how, path]) =>
         path && (
           <div key={source} className="space-y-1">
             <p className="truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400" data-testid={source === "live" ? "mission-live-path" : "mission-inbound-path"}>
               {label}: POST {path}
             </p>
-            <Disclosure summary="How to call it" testId={`mission-call-${source}`}>
+            <Disclosure summary={how} testId={`mission-call-${source}`}>
               <CopyBlock label="Example" text={callExample(mission, source, window.location.origin)} testId={`mission-call-example-${source}`} />
             </Disclosure>
           </div>
@@ -120,7 +120,7 @@ export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onR
     <Card className="space-y-3 p-4" data-testid="mission-item">
       {asking && <RunDialog mission={mission} onStart={run} onClose={() => setAsking(false)} />}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 flex-1 basis-80 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground">{mission.name}</h3>
             <OwnerBadge owned={mission} />
@@ -152,7 +152,7 @@ export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onR
           <SlackBindingLine mission={mission} onUnbind={onUnbind} />
           <Callable mission={mission} />
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 sm:shrink-0">
           {mission.can_manage && (
             <label className="mr-1 inline-flex items-center gap-1.5 text-xs text-foreground">
               <input

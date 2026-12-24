@@ -128,7 +128,7 @@ const IpRanges: React.FC<{ access: TriggerAccess; onChange: (access: TriggerAcce
     };
   }, []);
   const hint = `Addresses or ranges, such as 203.0.113.0/24; empty: anywhere.${
-    seen ? ` You are seen at ${seen}: if that is your proxy's address, the operator must list it in MAJORDOME_TRUSTED_PROXIES.` : ""
+    seen ? ` You are seen at ${seen}. If that is your proxy's address, the operator must list it in MAJORDOME_TRUSTED_PROXIES.` : ""
   }`;
   return (
     <Field label="Only from these IP addresses" hint={hint}>

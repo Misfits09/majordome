@@ -79,7 +79,7 @@ export const RunDialog: React.FC<{
           );
         })}
         <p className="text-xs text-neutral-600 dark:text-neutral-400">
-          Used for this run only: encrypted while it lasts, then deleted. Give a header&apos;s whole value, such as Bearer eyJ….
+          Used for this run only: encrypted while it lasts, then deleted. For a header, give the whole value: &quot;Bearer&quot; and the token, for example.
         </p>
         {error && (
           <p role="alert" data-testid="mission-run-problem" className="text-sm text-rose-600 dark:text-rose-400">
