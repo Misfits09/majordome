@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Security
+- `agent`: `github_api` judges a call on what GitHub receives. A GraphQL change can no longer pass for a read, a refused endpoint cannot be reached by spelling its address differently, and merging, forcing a branch or deleting asks for approval however it is done. Some repository settings the tool could change before (environments, runners, Actions permissions, Pages, topics, security alerts) are now refused.
 
 ## [0.18.0] - 2026-12-24
 

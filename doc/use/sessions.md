@@ -72,7 +72,7 @@ The permission mode, shown in the composer's status line (a green dot for the ca
 | **Read-only** | Plan only. The agent investigates and proposes a plan; nothing changes. |
 | **Ask first** | Every edit, command and publish (commit, branch, pull request) needs your approval. |
 | **Auto-edit** | Edits run freely; commands and publishing need approval. |
-| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging a pull request, deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine. |
+| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging (a pull request or a branch), forcing a ref or deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine. |
 | **No approvals** | Nothing waits, not even those irreversible actions. Only if your organization allows it; otherwise it runs as *Ask*. |
 
 In **Read-only** the agent ends its investigation by proposing a plan. The plan card shows the plan and its checklist: **Approve plan** in the mode the work should continue in (*Ask*, *Auto-edit*, *Auto*, or *No approvals* when allowed), edit the checklist first if you like, or **Send back** with notes. Approving changes the session's mode; it takes the session's owner or an administrator. With **Review plans before approval** on (*Settings → Organization*), a reviewer subagent reads the plan first and its notes appear on the card.

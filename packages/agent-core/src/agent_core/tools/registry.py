@@ -34,7 +34,7 @@ from agent_core.permissions import (
 )
 from agent_core.standing import put_skill_in_effect
 from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of
-from agent_core.tools import git_tools, memory_tools
+from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.gate_repository import repository_of_folder
@@ -549,6 +549,8 @@ class ToolRegistry:
         """
         ctx = current_execution_ctx.get()
         # Before any gate: a person is never asked to approve a call that is refused anyway.
+        if name == "github_api" and (reason := github_generic.refusal_of(arguments)):
+            return f"Error: {reason}"
         if ctx is not None and not ctx.policy.git.forge_writes and changes_forge(name, arguments):
             return (
                 f"Refused: '{name}' changes the forge, and this session may only read it (the "
@@ -612,6 +614,9 @@ class ToolRegistry:
         Starts the sandbox only for a call that would start it anyway; remembered per folder
         for the turn, since a folder's ``origin`` does not change under a running turn.
         """
+        if name == "github_api" and (named := github_generic.call_repository(arguments)):
+            # The repository the call writes to, not the one the sandbox happens to be in.
+            return named
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
         if ctx is None or target is None or not ctx.active_repository:

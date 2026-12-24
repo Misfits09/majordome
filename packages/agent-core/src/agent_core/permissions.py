@@ -18,7 +18,7 @@ from typing import Any
 from agent_core.edit_preview import CUT_NOTICE, clamp_text, edit_preview
 from agent_core.tools.forge import CHANGE_READ_ACTIONS, CI_READ_ACTIONS, ISSUE_READ_ACTIONS
 from agent_core.tools.github_ci import ACTIONS_READ, RELEASES_READ
-from agent_core.tools.github_generic import call_is_critical, call_is_read
+from agent_core.tools.github_generic import call_is_critical, call_is_read, call_summary
 from agent_core.tools.github_prs import PR_READ_ACTIONS
 from specifications.interfaces.agent import (
     APPROVAL_RULE_SCOPES,
@@ -174,13 +174,13 @@ class ApprovalNeed:
 
 def _summarise(name: str, arguments: dict[str, Any]) -> str:
     """A bounded, human-readable account of what the call is about to do."""
+    text = call_summary(arguments) if name == "github_api" else ""
     for key in ("command", "path", "title", "name", "reference", "action", "actions"):
-        value = arguments.get(key)
-        if value:
-            text = str(value)
+        if text:
             break
-    else:
-        text = json.dumps(arguments, default=str, sort_keys=True)
+        if value := arguments.get(key):
+            text = str(value)
+    text = text or json.dumps(arguments, default=str, sort_keys=True)
     text = f"{name}: {text}"
     if len(text) > MAX_DESCRIPTION_CHARS:
         return text[: MAX_DESCRIPTION_CHARS - 1] + "…"

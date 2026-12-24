@@ -302,11 +302,7 @@ def _register_api(registry: ToolRegistry) -> None:
         async def checked_write(slug: str) -> GithubAccess:
             return await _write(registry, slug)
 
-        target_repo = repository
-        if not target_repo and path and path.startswith("/repos/"):
-            parts = [p for p in path.removeprefix("/repos/").split("/") if p]
-            if len(parts) >= 2:
-                target_repo = f"{parts[0]}/{parts[1]}"
+        target_repo = repository or github_generic.call_repository(arguments)
         read_access = await registry._github_access(target_repo)
         return await _guarded(
             github_generic.call(read_access, checked_write if write_for else None, arguments)

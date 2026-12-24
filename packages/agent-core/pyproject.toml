@@ -13,6 +13,7 @@ dependencies = [
     "llm-gateway",
     "litellm>=1.103.2",
     "opentelemetry-api>=1.45.0",
+    "graphql-core>=3.2,<4",
 ]
 
 [build-system]
