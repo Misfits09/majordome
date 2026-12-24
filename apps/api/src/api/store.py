@@ -12,6 +12,7 @@ from specifications.interfaces.session import (
     SessionStoreProtocol,
     encode_session_cursor,
     owning_team_of,
+    restriction_of,
     session_list_view,
     shared_teams_of,
 )
@@ -35,6 +36,7 @@ def _is_visible_to(
         user_id in collaborators
         or bool(set(shared_teams_of(meta)) & set(teams))
         or owning_team_of(meta) in administered
+        or user_id in getattr(restriction_of(meta), "readers", ())
     )
 
 

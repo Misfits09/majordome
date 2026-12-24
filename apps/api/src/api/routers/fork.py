@@ -38,9 +38,11 @@ from api.services.artifacts import get_artifact_store
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
 from specifications.interfaces.session import (
     OWNING_TEAM_KEY,
+    RESTRICTED_KEY,
     SessionArtifact,
     SessionRecord,
     SessionStoreProtocol,
+    restriction_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,6 +136,9 @@ async def fork_session(
     metadata["forked_from"] = {"session_id": parent.session_id, "turn": req.up_to_turn}
     metadata["is_shared"] = False
     metadata["collaborators"] = []
+    if restriction_of(raw_meta) is not None:
+        # It holds what the caller's credentials gave access to, without holding them.
+        metadata[RESTRICTED_KEY] = {"readers": [], "running": False}
 
     record = SessionRecord(
         session_id=child_id,

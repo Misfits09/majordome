@@ -65,6 +65,7 @@ from specifications.interfaces.automation import (
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import (
     OWNING_TEAM_KEY,
+    RESTRICTED_KEY,
     SLACK_BINDINGS_KEY,
     SessionRecord,
     SessionSource,
@@ -329,6 +330,10 @@ def _new_session(
         "shared_teams": [mission.team_id] if mission.team_id else [],
         OWNING_TEAM_KEY: mission.team_id,
     }
+    if mission.caller_servers:
+        readers = [event.caller_user_id] if event.caller_user_id else []
+        restricted = {"readers": readers, "running": True}
+        metadata.update({"is_shared": False, "shared_teams": [], RESTRICTED_KEY: restricted})
     schema = delivery_schema(mission.deliveries, run_id)
     if schema is not None:
         metadata.update({SCHEMA_KEY: schema, "toolsets": [MISSION_TOOLSET]})
@@ -356,7 +361,7 @@ def _new_session(
         session_id=session_id,
         tenant_org_id=mission.org_id,
         tenant_user_id=owner,
-        is_shared=mission.scope == "org",
+        is_shared=bool(metadata["is_shared"]),
         title=title[:120],
         # An event from a forge or tracker keeps the source its sessions always had; a run the
         # mission starts itself (schedule, its webhook, Run now) is a scheduled session.

@@ -9,6 +9,7 @@ from api.db.models import (
     MissionDelayedRunModel,
     MissionDeliveryModel,
     MissionModel,
+    MissionRunCredentialModel,
     MissionRunModel,
     OutboundDeliveryModel,
     OutboundWebhookModel,
@@ -59,6 +60,13 @@ def _delayed_run(org: str, mission_id: str) -> MissionDelayedRunModel:
     )  # fmt: skip
 
 
+def _credentials(org: str, mission_id: str) -> MissionRunCredentialModel:
+    return MissionRunCredentialModel(
+        run_id=new_id("run"), org_id=org, mission_id=mission_id, sealed={},
+        created_at=int(time.time()),
+    )  # fmt: skip
+
+
 def _delivery(org: str) -> WebhookDeliveryModel:
     return WebhookDeliveryModel(
         id=new_id("dlv"), org_id=org, source="github", delivery_id=new_id("d"),
@@ -98,6 +106,7 @@ async def test_automation_tables_are_isolated_in_postgres() -> None:
             (lambda org: _run(org, mission_id), MissionRunModel),
             (lambda org: _mission_delivery(org, run_id), MissionDeliveryModel),
             (lambda org: _delayed_run(org, mission_id), MissionDelayedRunModel),
+            (lambda org: _credentials(org, mission_id), MissionRunCredentialModel),
             (_delivery, WebhookDeliveryModel),
             (lambda org: _outbound(org, webhook_id), OutboundDeliveryModel),
         ):

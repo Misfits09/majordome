@@ -40,7 +40,7 @@ from api.services.github_watches import GithubWatchStore
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
-from api.services.mcp_turn import _mcp_tools_for_turn
+from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore
 from api.services.redaction import RedactionPolicy, Redactor
@@ -550,13 +550,17 @@ class TurnRunner:
         git_bundle = await self._resolve_git(ctx, member_prefs)
         # Before the prompt, which names the servers the member still has to sign in to.
         agent_team = ctx.binding.policy.attribution.team_id
+        given, run_id = await credentials_of_run(req.db_mgr, session)
         mcp = await _mcp_tools_for_turn(
             req.db_mgr,
             session.tenant_org_id,
             session.tenant_user_id,
             agent_team,
             ctx.binding.whitelisted_tools,
+            given,
+            run_id,
         )
+        self.state.mcp_refused = mcp.refused
         self.state.mcp_tools = mcp.provider
         self.state.mcp_needs_sign_in = mcp.needs_sign_in
         self.state.mcp_unavailable = mcp.unavailable

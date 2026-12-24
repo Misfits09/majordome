@@ -1118,6 +1118,28 @@
         "title": "CallerAddress",
         "type": "object"
       },
+      "CallerServerBody": {
+        "properties": {
+          "required": {
+            "default": true,
+            "description": "Refuse to start a run whose caller gives no credentials for it",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "server_id": {
+            "description": "An MCP server's id",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "title": "CallerServerBody",
+        "type": "object"
+      },
       "CandidateList": {
         "properties": {
           "members": {
@@ -2210,6 +2232,13 @@
             "title": "Auto Fix",
             "type": "boolean"
           },
+          "caller_servers": {
+            "items": {
+              "$ref": "#/components/schemas/CallerServerBody"
+            },
+            "title": "Caller Servers",
+            "type": "array"
+          },
           "can_manage": {
             "default": false,
             "title": "Can Manage",
@@ -2452,6 +2481,7 @@
           "github_write",
           "full_review",
           "pre_checks",
+          "caller_servers",
           "enabled",
           "run_as",
           "next_run_at",
@@ -5166,6 +5196,12 @@
       },
       "McpHeaderInput": {
         "properties": {
+          "caller_provided": {
+            "default": false,
+            "description": "Whoever starts a mission's run provides the value, for that run only: none is kept here, and nothing but such a run is offered the server.",
+            "title": "Caller Provided",
+            "type": "boolean"
+          },
           "is_secret": {
             "default": false,
             "description": "Whether this header is a write-only secret",
@@ -5245,6 +5281,14 @@
             "default": "none",
             "title": "Auth Type",
             "type": "string"
+          },
+          "caller_values": {
+            "description": "The headers (or variables) the caller of a mission's run provides",
+            "items": {
+              "type": "string"
+            },
+            "title": "Caller Values",
+            "type": "array"
           },
           "description": {
             "default": "",
@@ -5681,6 +5725,15 @@
             "title": "Auto Fix",
             "type": "boolean"
           },
+          "caller_servers": {
+            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called",
+            "items": {
+              "$ref": "#/components/schemas/CallerServerBody"
+            },
+            "maxItems": 5,
+            "title": "Caller Servers",
+            "type": "array"
+          },
           "deliveries": {
             "items": {
               "$ref": "#/components/schemas/DeliveryBody"
@@ -5812,6 +5865,15 @@
             "default": false,
             "title": "Auto Fix",
             "type": "boolean"
+          },
+          "caller_servers": {
+            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called",
+            "items": {
+              "$ref": "#/components/schemas/CallerServerBody"
+            },
+            "maxItems": 5,
+            "title": "Caller Servers",
+            "type": "array"
           },
           "deliveries": {
             "items": {
@@ -5978,6 +6040,13 @@
           "auto_fix": {
             "title": "Auto Fix",
             "type": "boolean"
+          },
+          "caller_servers": {
+            "items": {
+              "$ref": "#/components/schemas/CallerServerBody"
+            },
+            "title": "Caller Servers",
+            "type": "array"
           },
           "can_manage": {
             "default": false,
@@ -6188,6 +6257,7 @@
           "github_write",
           "full_review",
           "pre_checks",
+          "caller_servers",
           "enabled",
           "run_as",
           "next_run_at",
@@ -7413,6 +7483,23 @@
         "title": "RepositorySetup",
         "type": "object"
       },
+      "RerunBody": {
+        "properties": {
+          "credentials": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "What the mission's `caller_servers` need, by MCP server (id or name) then header or variable. Sealed, used by this run alone and deleted as it ends",
+            "title": "Credentials",
+            "type": "object"
+          }
+        },
+        "title": "RerunBody",
+        "type": "object"
+      },
       "ResetSessionsResponse": {
         "description": "Response payload after resetting and creating a clean session.",
         "properties": {
@@ -7724,6 +7811,17 @@
       },
       "RunBody": {
         "properties": {
+          "credentials": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "What the mission's `caller_servers` need, by MCP server (id or name) then header or variable. Sealed, used by this run alone and deleted as it ends",
+            "title": "Credentials",
+            "type": "object"
+          },
           "text": {
             "default": "",
             "description": "What this run is about",
@@ -18828,7 +18926,7 @@
     },
     "/v1/missions/{mission_id}/runs/{run_id}/rerun": {
       "post": {
-        "description": "Start a new run of what a finished run was about, with the mission as it is now.",
+        "description": "Start a new run of what a finished run was about, with the mission as it is now. The\ncredentials a caller gave are not kept: a mission that needs some is given them again.",
         "operationId": "rerun_mission_run_v1_missions__mission_id__runs__run_id__rerun_post",
         "parameters": [
           {
@@ -18850,6 +18948,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RerunBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -26696,7 +26811,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -26788,7 +26903,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {

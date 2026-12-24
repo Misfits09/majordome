@@ -32,6 +32,12 @@ SESSIONS: dict[str, tuple[str, dict[str, Any], SessionListView | None]] = {
     "bobs_with_me_as_collaborator": ("bob", {"collaborators": ["me"]}, "shared"),
     "my_organization_mission_run": ("me", {"mission_id": "m3", "is_shared": True}, "shared"),
     "bobs_private": ("bob", {}, None),
+    "run_i_called": (
+        "bob",
+        {"mission_id": "m6", "restricted": {"readers": ["me"], "running": True}},
+        "shared",
+    ),
+    "run_someone_called": ("bob", {"restricted": {"readers": ["eve"], "running": True}}, None),
     # A team's mission whose session is shared with nobody: its administrators see it.
     "run_of_a_team_i_administer": ("bob", {"mission_id": "m4", "mission_team": TEAM}, "team"),
     "run_of_a_team_i_am_in": ("bob", {"mission_id": "m5", "mission_team": MEMBER_OF}, None),
@@ -71,7 +77,11 @@ async def store(
 
 def _metadata(raw: dict[str, Any], users: dict[str, str]) -> dict[str, Any]:
     collaborators = [users[name] for name in raw.get("collaborators", [])]
-    return {**raw, **({"collaborators": collaborators} if collaborators else {})}
+    changed = {**raw, **({"collaborators": collaborators} if collaborators else {})}
+    if restricted := raw.get("restricted"):
+        readers = [users.get(name, name) for name in restricted["readers"]]
+        changed["restricted"] = {**restricted, "readers": readers}
+    return changed
 
 
 @pytest.mark.asyncio

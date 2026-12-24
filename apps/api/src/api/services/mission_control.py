@@ -7,19 +7,22 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from api.services.mission_delayed import DelayedRunStore, event_from_json
+from api.services.mission_delayed import DelayedRunStore, event_from_json, new_run_id
+from api.services.mission_delays import start_or_delay
 from api.services.mission_delivery import end_run, mission_store
 from api.services.mission_records import RunStore
 from api.services.mission_runs import RunOutcome, start_run
+from api.services.run_credentials import RunCredentialStore, Sealed
 from api.services.waits import get_wait_store
 from api.turns.stop import withdraw_what_follows
-from specifications.interfaces.automation import RERUN, Mission
+from specifications.interfaces.automation import RERUN, Mission, TriggerEvent
 
 
 async def cancel_run(app: FastAPI, mission: Mission, run_id: str, reason: str) -> bool:
     """Cancel a run that waits or runs; ``False`` when it is over already."""
     db_mgr = getattr(app.state, "db_manager", None)
     if await DelayedRunStore(db_mgr).withdraw(mission.org_id, run_id):
+        await RunCredentialStore(db_mgr).delete(mission.org_id, run_id)
         return True
     # The run's end is taken before its turn is stopped: the turn's own end would otherwise
     # settle it as a run that failed.
@@ -47,9 +50,9 @@ async def stop_session(app: FastAPI, org_id: str, session_id: str) -> None:
 
 
 async def run_again(
-    app: FastAPI, mission: Mission, run_id: str, caller_user_id: str
+    app: FastAPI, mission: Mission, run_id: str, caller_user_id: str, sealed: Sealed
 ) -> RunOutcome | None:
-    """A new run of the event ``run_id`` was about; ``None`` for a run kept without its event."""
+    """A new run of the event ``run_id`` was about, with its own credentials; ``None`` for a run kept without its event."""
     found = await RunStore(getattr(app.state, "db_manager", None)).get(mission.org_id, run_id)
     if found is None:
         return None
@@ -58,4 +61,31 @@ async def run_again(
     if not isinstance(raw, dict):
         return None
     event = replace(event_from_json(raw), attempt=0, action=RERUN, caller_user_id=caller_user_id)
-    return await start_run(app, mission, event, fallback_owner=str(item.get("owner") or ""))
+    owner = str(item.get("owner") or "")
+    return await start_with(app, mission, event, sealed, new_run_id(), fallback_owner=owner)
+
+
+async def start_with(
+    app: FastAPI,
+    mission: Mission,
+    event: TriggerEvent,
+    sealed: Sealed,
+    run_id: str,
+    *,
+    fallback_owner: str = "",
+    delayed: bool = False,
+) -> RunOutcome:
+    """Start the run (after its trigger's delay, when ``delayed``) with its caller's credentials
+    stored first; they go if it does not start."""
+    start = start_or_delay if delayed else start_run
+    store = RunCredentialStore(getattr(app.state, "db_manager", None))
+    if sealed:
+        await store.put(mission.org_id, mission.id, run_id, sealed)
+    kept = False
+    try:
+        outcome = await start(app, mission, event, fallback_owner=fallback_owner, run_id=run_id)
+        kept = outcome.status != "ignored"
+        return outcome
+    finally:
+        if sealed and not kept:
+            await store.delete(mission.org_id, run_id)

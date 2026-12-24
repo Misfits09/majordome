@@ -25,12 +25,14 @@ from api.services.cluster import LeaderElection
 from api.services.interrupted_work import clear_stuck_processing, save_interrupted_turns
 from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
+from api.services.mcp_turn import AWAITS_CALLER
 from api.services.mission_delays import start_due_runs
 from api.services.mission_runs import start_run
 from api.services.mission_settling import settle_ended_runs
 from api.services.missions import MissionStore
 from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
 from api.services.queued_messages import stranded_sessions
+from api.services.run_credentials import RunCredentialStore, caller_value_names
 from api.services.settings import load_org_config
 from api.services.source_management import SWEEP_SECONDS, synchronise_due
 from api.services.subagent_runs import supervise_subagent_runs
@@ -361,6 +363,7 @@ class BackgroundServices:
         async def _retries() -> None:
             await outbound_webhooks.retry_due(admin_manager, db_mgr)
             await mission_delivery.retry_due(app, admin_manager)
+            await RunCredentialStore(db_mgr).sweep(admin_manager)
 
         async def _retention() -> None:
             await forget_old_deliveries(admin_manager)
@@ -545,6 +548,8 @@ async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -
     except Exception as err:
         logger.debug("MCP refresh of %s failed: %s", server.id, err)
         return
+    if status != "connected" and caller_value_names(server.encrypted_auth or {}):
+        status = AWAITS_CALLER
     server.status = status
     server.last_probed = datetime.now(UTC).isoformat(timespec="seconds")
     if tools:

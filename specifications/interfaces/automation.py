@@ -112,6 +112,7 @@ AccessMode = Literal["signature", "url_secret", "member"]
 ACCESS_MODES: tuple[AccessMode, ...] = ("signature", "url_secret", "member")
 CALLED_SOURCES = frozenset({"webhook"})
 MAX_IP_RANGES = 50
+MAX_CALLER_SERVERS = 5
 MAX_ACCESS_SUBJECTS = 100
 
 
@@ -480,6 +481,16 @@ def confines_posts(bindings: tuple[SlackBinding, ...]) -> frozenset[str] | None:
     return None
 
 
+@dataclass(frozen=True)
+class CallerServer:
+    """An MCP server whose credentials each run's caller provides (the headers or variables its
+    administrator marked so). Without them a run does not start, or, when they are not
+    ``required``, does its work without the server."""
+
+    server_id: str
+    required: bool = True
+
+
 @dataclass
 class Mission:
     """A mission as stored. ``scope``/``user_id``/``team_id`` is its owner (ownership.py)."""
@@ -517,6 +528,8 @@ class Mission:
     github_write: bool = False
     # Set only from Slack (``<command> bind``) and removed by an editor; saving a mission keeps it.
     slack_bindings: tuple[SlackBinding, ...] = ()
+    # Only a mission that is always started by a caller (``REQUEST_SOURCES``) may have some.
+    caller_servers: tuple[CallerServer, ...] = ()
     enabled: bool = True
     # Who its runs are: the owner for a personal mission; a service member of the mission for a
     # team's or the organization's (``mission_<id>``), never the person who triggered it.

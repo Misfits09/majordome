@@ -1617,6 +1617,7 @@ Create a mission for the caller, one of their teams or the organization.
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1665,6 +1666,7 @@ Check a mission without saving it: everything that would make saving it fail, by
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1712,6 +1714,7 @@ Replace a mission; naming another owner moves it (managing both sides).
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1748,6 +1751,7 @@ Change some fields of a mission (`{"enabled": false}` switches it off). A list
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1778,6 +1782,7 @@ Start a run now, without moving the schedule (``text``: what this run is about).
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
+| credentials | object | no | What the mission's `caller_servers` need, by MCP server (id or name) then header or variable. Sealed, used by this run alone and deleted as it ends |
 | text | string | no | What this run is about |
 
 **Responses:** `200`
@@ -1824,7 +1829,8 @@ run. Its session stays; nothing is delivered (a required check reports `failure`
 
 ### `POST /v1/missions/{mission_id}/runs/{run_id}/rerun`
 
-Start a new run of what a finished run was about, with the mission as it is now.
+Start a new run of what a finished run was about, with the mission as it is now. The
+credentials a caller gave are not kept: a mission that needs some is given them again.
 
 **Parameters**
 
@@ -1871,7 +1877,8 @@ A mission's own webhook. Its trigger's access says how the caller proves itself:
 (``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
 secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
-about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+about (capped); a mission with ``caller_servers`` takes an object with ``input``
+and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
 answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 
@@ -1894,7 +1901,8 @@ A mission's own webhook. Its trigger's access says how the caller proves itself:
 (``X-Majordome-Signature: sha256=<hex HMAC of "<timestamp>.<body>">`` with the mission's
 secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
-about (capped). A call already taken (the same signature or ``Idempotency-Key``, for a day)
+about (capped); a mission with ``caller_servers`` takes an object with ``input``
+and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
 answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
 ``scheduled`` and starts the run once the delay is over.
 

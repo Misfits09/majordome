@@ -16,6 +16,7 @@ from api.auth.access import (
     _get_request_identity,
     _require_admin,
     owns_or_administers_session,
+    require_shareable,
     session_for_caller,
 )
 from api.auth.roles import can_write
@@ -282,6 +283,8 @@ async def update_session(
     _, _, roles = _get_request_identity(request)
 
     _check_patch_rights(req, owns_or_administers_session(record, req_user, roles))
+    if req.is_shared is not None or req.collaborators is not None:
+        require_shareable(record)
     await _usable_agent(request, record.tenant_org_id, req_user, roles, req.agent_id)
     # Applied to the stored record under its row lock: a turn may be recording its answer or
     # its active repository at the same moment, and a whole-record write would erase them.
@@ -405,6 +408,7 @@ async def share_session(
             status_code=403,
             detail="Forbidden: Only session owner or admin can configure sharing",
         )
+    require_shareable(record)
 
     updated = await store.mutate_session(
         session_id,

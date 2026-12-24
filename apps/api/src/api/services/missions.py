@@ -40,6 +40,7 @@ from specifications.interfaces.automation import (
     ITEM_DELIVERIES,
     ITEM_SOURCES,
     MAX_ACCESS_SUBJECTS,
+    MAX_CALLER_SERVERS,
     MAX_CHECK_NAME_CHARS,
     MAX_DELIVERIES,
     MAX_IP_RANGES,
@@ -56,6 +57,7 @@ from specifications.interfaces.automation import (
     REVIEW_SOURCES,
     SHAPED_DELIVERIES,
     TRIGGER_SOURCES,
+    CallerServer,
     Delivery,
     Mission,
     MissionTrigger,
@@ -308,6 +310,19 @@ def _check_writes(mission: Mission) -> None:
         raise MissionError("Following up a pull request pushes fixes: allow GitHub writes.")
 
 
+def _check_caller_servers(mission: Mission) -> None:
+    ids = [server.server_id for server in mission.caller_servers]
+    if not ids:
+        return
+    if len(ids) > MAX_CALLER_SERVERS or len(set(ids)) != len(ids):
+        raise MissionError(f"At most {MAX_CALLER_SERVERS} servers take their caller's credentials.")
+    if any(t.source not in REQUEST_SOURCES for t in mission.triggers):
+        raise MissionError(
+            "Nobody provides credentials when a schedule or an event starts the run: such a "
+            "mission is only started by a webhook or Run now."
+        )
+
+
 def _check_name(mission: Mission) -> None:
     if not mission.name:
         raise MissionError("A mission needs a name.")
@@ -339,6 +354,7 @@ def _checks(mission: Mission) -> Iterator[tuple[str, Callable[[], None]]]:
     yield "git_repos", partial(_check_repositories, mission)
     yield "github_write", partial(_check_writes, mission)
     yield "pre_checks", partial(_check_pre_checks, mission)
+    yield "caller_servers", partial(_check_caller_servers, mission)
 
 
 def _tidied(mission: Mission) -> Mission:
@@ -504,6 +520,11 @@ def from_row(row: MissionModel | dict[str, Any]) -> Mission:
         git_repos=tuple(str(r) for r in field("git_repos") or [] if r),
         pre_checks=_pre_checks(field("pre_checks")),
         slack_bindings=_bindings(field("slack_bindings")),
+        caller_servers=tuple(
+            CallerServer(str(s.get("server_id") or ""), bool(s.get("required", True)))
+            for s in field("caller_servers") or []
+            if isinstance(s, dict)
+        ),
     )
 
 
@@ -516,6 +537,7 @@ def _columns(mission: Mission) -> dict[str, Any]:
         "deliveries": deliveries_json(mission),
         "git_repos": list(mission.git_repos),
         "pre_checks": [asdict(check) for check in mission.pre_checks],
+        "caller_servers": [asdict(server) for server in mission.caller_servers],
     }
 
 

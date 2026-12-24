@@ -80,6 +80,27 @@ def owning_team_of(metadata: object) -> str | None:
     return str(team) if team else None
 
 
+# A session whose agent uses credentials its caller supplied (session metadata, written by the
+# platform only): ``{"readers": [user ids], "running": bool}``. Besides administrators (the
+# organization's, and the owning team's) and its owner, only ``readers`` may read it, and it is
+# never shared. While ``running``, nobody steers it: whoever wrote in it would act with the
+# caller's credentials.
+RESTRICTED_KEY = "restricted"
+
+
+@dataclass(frozen=True)
+class Restriction:
+    readers: tuple[str, ...]
+    running: bool
+
+
+def restriction_of(metadata: object) -> Restriction | None:
+    raw = metadata.get(RESTRICTED_KEY) if isinstance(metadata, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    return Restriction(tuple(str(r) for r in raw.get("readers") or ()), bool(raw.get("running")))
+
+
 # How the sidebar splits what a person can see (``list_sessions_page(view=...)``): ``personal``
 # their own sessions, ``team`` the other sessions of their teams (a team mission's runs), and
 # ``shared`` everything else shared with them or the organization; ``all`` is every one.

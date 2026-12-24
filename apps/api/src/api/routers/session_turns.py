@@ -159,7 +159,7 @@ async def submit_approval(
     request: Request,
 ) -> dict[str, Any]:
     """Approve or deny an agent confirmation gate."""
-    record, req_user = await session_for_caller(request, session_id, write=True)
+    record, req_user = await session_for_caller(request, session_id, write=True, steers=False)
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
@@ -189,7 +189,7 @@ async def submit_approval(
 @router.delete("/sessions/{session_id}/turns")
 async def cancel_turn(session_id: str, request: Request) -> dict[str, str]:
     """Halt current autonomous execution immediately."""
-    record, _ = await session_for_caller(request, session_id, write=True)
+    record, _ = await session_for_caller(request, session_id, write=True, steers=False)
 
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     await orchestrator.cancel_turn(session_id)

@@ -95,6 +95,25 @@ With `member`, `users` and `teams` list who may call; with neither, any member w
 
 In any mode, `ip_ranges` (addresses or CIDR ranges) refuses calls from anywhere else. Behind a reverse proxy, your operator must first list it in [`MAJORDOME_TRUSTED_PROXIES`](/install/configuration), or every call seems to come from the proxy. `GET /v1/missions/caller-address` answers the address your own call is seen at.
 
+**Credentials from the caller.** A run can use MCP servers with credentials that whoever starts it supplies, so the platform keeps none:
+
+1. On the MCP server, mark the header (or the command server's variable) *Provided by the caller*; see [Extend the agent](/use/extend). No value is stored, and no ordinary session is offered the server.
+2. In the mission, list the server under `caller_servers`: `[{"server_id": "mcp-1a2b3c4d", "required": true}]`. Without `required`, a run whose caller gives nothing works without the server. Only a mission started by its webhook or *Run now* can list one: nobody supplies credentials when a schedule or an event starts a run. The mission's agent must be allowed the server's tools.
+3. Each call then carries both what the run is about and the values, by server (id or name). For a header, give all of it, scheme included:
+
+```json
+{
+  "input": {"deal": 7},
+  "credentials": {"CRM": {"Authorization": "Bearer eyJ..."}}
+}
+```
+
+Only `input` reaches the agent. A missing or unknown value is refused with `422` before anything starts. *Run now* and *rerun* take the same `credentials`.
+
+The values are encrypted as they arrive, used by that run alone, removed from anything the server answers and deleted when the run ends. A value is only sent to the address the server had when it was given. If the server refuses them, the agent is told which one did.
+
+The session of such a run is visible to those who manage the mission (a team's administrators for a team's mission), to administrators and to the member who started it; it cannot be shared. Until the run ends nobody can write in it, since they would act with the caller's credentials, but it can be cancelled.
+
 **Runs through the API.** Every call that starts a run answers its `run_id`, even when the run waits for its delay. With an [API token](/api/index#personal-api-tokens):
 
 | Request | What it does |
