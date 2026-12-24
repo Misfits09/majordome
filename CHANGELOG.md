@@ -12,15 +12,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `orchestrator`:
 - `sandboxes`:
+- `api`:
+- `web`:
+- `settings`:
+- `git`:
+- `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.18.0] - 2026-12-24
+
+### Added
 - `api`: a mission's webhook says who may call it: signed calls (as before), a secret in the address for senders that cannot sign, or members of the organization by API token, held to chosen members and teams. Any of them can be limited to **IP ranges**; behind a reverse proxy, list it in the new `MAJORDOME_TRUSTED_PROXIES`.
 - `api`: a mission's runs can be read one by one, **cancelled** and **run again**; a call that starts a run answers its `run_id` at once, even when the run waits. The new `caller` delivery hands the result, in your JSON Schema, back to whoever started the run.
 - `missions`: **MCP credentials supplied by the caller.** A header or variable of an MCP server can be *provided by the caller*: a mission that lists the server takes its value with each webhook call, *Run now* or rerun. Values are encrypted, used by that run alone, never shown to the agent and deleted as the run ends; the run's session is kept to those who manage the mission and the member who called.
 - `missions`: **live runs.** With a `live` trigger, the program that starts a run stays connected over a WebSocket: it declares tools the agent can call, follows the work, sends messages and fresh credentials, and gets the result. A lost connection stops the work after a grace period, and a one-time token resumes it, on any replica.
 - `api`: `POST /v1/missions/validate` checks a mission without saving it and names every wrong field.
 - `web`: the mission editor sets who may call a mission (with the address you are seen at), live runs and the MCP servers used with the caller's credentials, and names each problem the API finds with the step that holds it. A mission's card shows how to call it, duplicates it, and cancels, repeats and reads the result of its runs.
-- `settings`:
-- `git`:
-- `helm`:
 
 ### Changed
 - `teams`: a team's administrators have an administrator's rights (open, write, share, delete, permission mode) on the sessions of the team's missions, past runs included.
