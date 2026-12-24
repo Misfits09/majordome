@@ -93,8 +93,7 @@ test.describe("MCP Servers & Subagents Settings E2E Verification", () => {
     await page.getByPlaceholder("Header Value").fill("super-secret-custom-token");
 
     // Check "Secret" toggle
-    const secretCheckbox = page.locator("input[type='checkbox']").last();
-    await secretCheckbox.check();
+    await page.getByLabel("Secret", { exact: true }).check();
 
     // Click Add Header
     await page.getByRole("button", { name: /Add Header/i }).click();
