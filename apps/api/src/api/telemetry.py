@@ -31,7 +31,7 @@ _tracer = trace.get_tracer("api.turn")
 
 # Probes and scrapes would otherwise dominate the trace volume.
 # A mission's webhook address may hold its secret, which a span would export.
-_UNTRACED_URLS = "health,ready,metrics,drain,webhooks/missions/[^/]+/[^/]+/.+"
+_UNTRACED_URLS = "health,ready,metrics,drain,(webhooks|live)/missions/[^/]+/[^/]+/.+"
 
 
 def tracing_enabled() -> bool:

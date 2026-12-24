@@ -10,7 +10,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from typing import Any
@@ -470,15 +470,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self._cancel_flags: dict[str, bool] = {}
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
 
-    async def _wait_for_human(self, wait_event: asyncio.Event) -> None:
-        # A person may take hours: the waiting tool call keeps no concurrency permit and its
-        # clock stops (human_wait), and the host may release the process-wide turn slot.
+    @asynccontextmanager
+    async def parked(self) -> AsyncIterator[None]:
+        """Wrap a wait for someone outside (a person, a run's caller), which may take hours: the
+        waiting tool call keeps no concurrency permit and its clock stops (human_wait), and the
+        host may release the process-wide turn slot."""
         async with human_wait():
             if self.human_wait_scope is None:
-                await wait_event.wait()
+                yield
                 return
             async with self.human_wait_scope():
-                await wait_event.wait()
+                yield
+
+    async def _wait_for_human(self, wait_event: asyncio.Event) -> None:
+        async with self.parked():
+            await wait_event.wait()
 
     async def _conversation_for(self, session_id: str, org_id: str) -> list[ChatMessage]:
         """The live conversation for a session, rehydrated from the durable log if needed."""
@@ -1452,7 +1458,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             needed.add("deliver")
         # An agent's list never takes away what a platform gate sends it to (ESSENTIAL_TOOLS).
         allowed += [
-            t for t in all_tools if t.name in needed & ESSENTIAL_TOOLS and t.name not in listed
+            t
+            for t in all_tools
+            if t.name not in listed
+            and (t.name in needed & ESSENTIAL_TOOLS or self._registry.granted(t.name))
         ]
         return allowed
 

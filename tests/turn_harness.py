@@ -127,6 +127,18 @@ class ScriptedModel(LLMGatewayProtocol):
                         is_finished=True, finish_reason="tool_calls", token_usage=usage
                     )
                     return
+                if kind == "calls":
+                    # Several tools called in one reply: they run side by side.
+                    for index, (name, arguments) in enumerate(step[1]):
+                        yield StreamChunk(
+                            tool_call_delta={
+                                "index": index,
+                                "id": f"call_{self.step_index}_{index}",
+                                "function": {"name": name, "arguments": json.dumps(arguments)},
+                            }
+                        )
+                    yield StreamChunk(is_finished=True, finish_reason="tool_calls")
+                    return
                 if kind == "think_and_call":
                     # Reasoning, then a tool call, in one reply.
                     yield StreamChunk(reasoning_delta=step[1])

@@ -1760,6 +1760,53 @@ class MissionRunCredentialModel(Base):
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class LiveRunModel(Base):
+    """A live mission run's connection (``LiveRun``), from its ticket on. Forced RLS."""
+
+    __tablename__ = "mission_live_runs"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    mission_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("missions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    state: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    # The rest of the ``LiveRun``: its tools, options, token hashes and pending event.
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    seen_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    changed_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class LiveCallModel(Base):
+    """What the agent asked of a live run's caller, and the answer. Forced RLS."""
+
+    __tablename__ = "mission_live_calls"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("mission_live_runs.run_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    output: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_error: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class SessionTemplateModel(Base):
     """A reusable way to start a session; ``user_id`` NULL means organization-wide."""
 

@@ -53,6 +53,7 @@ from specifications.interfaces.automation import (
     CALLED_SOURCES,
     DEFAULT_CHECK_NAME,
     DELIVERY_KINDS,
+    LIVE_SOURCE,
     MAX_ACCESS_SUBJECTS,
     MAX_CALLER_SERVERS,
     MAX_CHECK_NAME_CHARS,
@@ -74,6 +75,7 @@ from specifications.interfaces.automation import (
 )
 from specifications.interfaces.git_host import ForgeApiProtocol
 from specifications.interfaces.harness import HarnessSpec
+from specifications.interfaces.live import LiveEvents, LiveOptions
 from specifications.interfaces.ownership import Owner, Viewer
 
 router = APIRouter(prefix="/v1", tags=["Missions"])
@@ -114,6 +116,23 @@ class TriggerAccessBody(BaseModel):
     )
 
 
+class LiveOptionsBody(BaseModel):
+    ping_seconds: int = Field(default=20, description="Seconds between two pings (5 to 300)")
+    allowed_misses: int = Field(
+        default=2, description="Unanswered pings in a row before the caller is taken for gone"
+    )
+    grace_seconds: int = Field(
+        default=15, description="How long the work goes on without its caller (0 to 600)"
+    )
+    resume_minutes: int = Field(
+        default=60, description="How long a paused run can be resumed; 0: it ends instead"
+    )
+    events: LiveEvents = Field(
+        default="status",
+        description="What the caller is told: what the agent does, or also what it writes",
+    )
+
+
 class TriggerBody(BaseModel):
     source: str = Field(..., max_length=40)
     filter: TriggerFilterBody = Field(default_factory=TriggerFilterBody)
@@ -126,7 +145,10 @@ class TriggerBody(BaseModel):
         description="Minutes the run waits after the event (events and webhook only, 24 h max)",
     )
     access: TriggerAccessBody = Field(
-        default_factory=TriggerAccessBody, description="Who may call the trigger (webhook)"
+        default_factory=TriggerAccessBody, description="Who may call the trigger (webhook, live)"
+    )
+    live: LiveOptionsBody = Field(
+        default_factory=LiveOptionsBody, description="How the caller stays connected (live)"
     )
 
 
@@ -209,7 +231,7 @@ class MissionBody(BaseModel):
         default_factory=list,
         max_length=MAX_CALLER_SERVERS,
         description="MCP servers whose credentials each run's caller provides; only a mission "
-        "started by a webhook or Run now has some, and its sessions are visible to those who "
+        "started by a webhook, a live call or Run now has some, and its sessions are visible to those who "
         "manage it and to the member who called",
     )
     enabled: bool = True
@@ -270,6 +292,8 @@ class MissionView(BaseModel):
     )
     # The inbound webhook's path (``webhook`` trigger) and whether the delivery is signed.
     inbound_path: str | None = None
+    # Where a live run is opened (``live`` trigger).
+    live_path: str | None = None
     has_inbound_secret: bool = False
     has_webhook_secret: bool = False
 
@@ -316,6 +340,7 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
                 users=_unique(t.access.users),
                 teams=_unique(t.access.teams),
             ),
+            live=LiveOptions(**t.live.model_dump()),
         )
         for t in body.triggers
     )
@@ -366,7 +391,8 @@ def _kind(value: str) -> DeliveryKind:
 
 
 def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionView:
-    inbound = any(t.source == "webhook" for t in mission.triggers)
+    sources = {t.source for t in mission.triggers}
+    address = f"missions/{mission.org_id}/{mission.id}"
     return MissionView(
         **{
             name: getattr(mission, name)
@@ -386,12 +412,14 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
                 timezone=t.timezone,
                 delay_minutes=t.delay_minutes,
                 access=TriggerAccessBody(**asdict(t.access)),
+                live=LiveOptionsBody(**asdict(t.live)),
             )
             for t in mission.triggers
         ],
         deliveries=[DeliveryBody(**asdict(d)) for d in mission.deliveries],
         can_manage=manageable(mission, viewer),
-        inbound_path=f"/v1/webhooks/missions/{mission.org_id}/{mission.id}" if inbound else None,
+        inbound_path=f"/v1/webhooks/{address}" if "webhook" in sources else None,
+        live_path=f"/v1/live/{address}" if LIVE_SOURCE in sources else None,
         has_inbound_secret=any(secrets.get(which) for which in SECRET_OF_MODE.values()),
         has_webhook_secret=bool(secrets.get("webhook")),
     )

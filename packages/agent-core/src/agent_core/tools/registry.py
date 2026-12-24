@@ -434,6 +434,9 @@ class ToolRegistry:
             return False
         if name in ACTION_CLASSIFIED_TOOLS:
             return not is_read_call(name, arguments)
+        provider = self._external_provider()
+        if provider is not None and provider.owns(name) and provider.read_only(name):
+            return False
         return name not in self.PLAN_READ_ONLY_TOOLS
 
     @staticmethod
@@ -553,6 +556,9 @@ class ToolRegistry:
                 "Do not retry: finish the work locally and say in your answer what should be "
                 "published."
             )
+        if self.granted(name):
+            # The run's caller runs it, and nobody else is there to approve it.
+            return None
         mode = ctx.policy.permission_mode if ctx is not None else DEFAULT_PERMISSION_MODE
         always_gated = ctx is not None and name in ctx.policy.gated_tools
         need = approval_needed(mode, name, arguments) or (
@@ -634,11 +640,14 @@ class ToolRegistry:
 
     def enabled_for_this_turn(self, name: str) -> bool:
         """A tool the session or transport switched on for this turn: a toolset's (Slack's own
-        tools on a Slack turn) or a sandbox capability's (the browser of a browser sandbox).
-        They are sent with every step like the core tools: whoever enabled them meant them."""
+        tools on a Slack turn), a sandbox capability's (the browser of a browser sandbox) or one
+        the run's caller declared. They are sent with every step like the core tools: whoever
+        enabled them meant them."""
         ctx = current_execution_ctx.get()
         if ctx is None:
             return False
+        if self.granted(name):
+            return True
         tag = self._dynamic_tool_toolsets.get(name)
         if tag is not None:
             return tag in ctx.enabled_toolsets
@@ -675,6 +684,7 @@ class ToolRegistry:
             ctx.allowed_tools is not None
             and name not in ctx.allowed_tools
             and name not in ESSENTIAL_TOOLS
+            and not self.granted(name)
         )
 
     def blocked_for_turn(self, name: str) -> bool:
@@ -866,6 +876,11 @@ class ToolRegistry:
         """Whether ``name`` is one of the turn's borrowed tools (its MCP servers)."""
         provider = self._external_provider()
         return provider is not None and provider.owns(name)
+
+    def granted(self, name: str) -> bool:
+        """Whether the run's caller declared ``name`` for this run (``ExternalToolProvider``)."""
+        provider = self._external_provider()
+        return provider is not None and provider.owns(name) and provider.granted(name)
 
     @staticmethod
     def is_deferred(name: str) -> bool:

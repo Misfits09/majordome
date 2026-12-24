@@ -23,6 +23,7 @@ from api.services.audit import RetentionPolicy, RetentionSweeper
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
 from api.services.interrupted_work import clear_stuck_processing, save_interrupted_turns
+from api.services.live import lifecycle as live_runs
 from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
 from api.services.mcp_turn import AWAITS_CALLER
@@ -351,6 +352,7 @@ class BackgroundServices:
 
     def _start_run_settling(self, admin_manager: DatabaseSessionManager | None) -> None:
         async def _settle() -> None:
+            await live_runs.sweep(self._app, admin_manager)
             await settle_ended_runs(self._app, admin_manager)
 
         self._spawn(_run_periodically("Mission run settling", RUN_SETTLING_SECONDS, _settle))

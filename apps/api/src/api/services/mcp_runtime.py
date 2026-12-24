@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -30,6 +30,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 
 from specifications.interfaces.agent import ServerGuidance
+from specifications.interfaces.live import CALLER_SLUG
 from specifications.interfaces.llm import ToolDefinition
 
 logger = logging.getLogger(__name__)
@@ -339,6 +340,10 @@ async def probe_target(
     return "connected", ProbedTools((summarize_tool(t) for t in result.tools), instructions), None
 
 
+# Given a server's id, the headers and the values to mask of its new credentials, or ``None``.
+Renew = Callable[[str], Awaitable[tuple[dict[str, str], tuple[str, ...]] | None]]
+
+
 @dataclass
 class _Listing:
     fetched_at: float
@@ -378,6 +383,7 @@ class McpToolProvider:
         stdio_connector: McpConnector | None = None,
         guard: Callable[[McpServerTarget], Any] = _assert_reachable_target,
         offered: Callable[[str], bool] | None = None,
+        renew: Renew | None = None,
     ) -> None:
         self._targets = {t.server_id: t for t in targets}
         self._connector = connector
@@ -396,6 +402,9 @@ class McpToolProvider:
         # Whether a server (by the <server> of its tool names) may be used at all this turn: the
         # agent's tool list decides, so a server it cannot call is neither listed nor started.
         self._offered = offered
+        # Asks for new credentials when a server refuses the ones the run's caller supplied.
+        self._renew = renew
+        self._renewing: dict[str, asyncio.Lock] = {}
 
     # -- connections --------------------------------------------------------------------
 
@@ -467,7 +476,7 @@ class McpToolProvider:
         slugs: dict[str, str] = {}
         for target in self._targets.values():
             slug = slugify(target.name)
-            while slug in slugs.values():
+            while slug == CALLER_SLUG or slug in slugs.values():
                 slug = f"{slug}-{target.server_id[-4:]}"
             slugs[target.server_id] = slug
         return slugs
@@ -528,6 +537,35 @@ class McpToolProvider:
             routed.server_id == server_id for routed, _ in self._routes.values()
         )
 
+    async def _renewed(self, refused: McpServerTarget) -> bool:
+        """Whether the run's caller gave a server that refused its credentials new ones. Calls
+        refused together ask once."""
+        server_id = refused.server_id
+        if self._renew is None or not refused.masked:
+            return False
+        async with self._renewing.setdefault(server_id, asyncio.Lock()):
+            current = self._targets[server_id]
+            if current.headers != refused.headers:
+                return True
+            fresh = await self._renew(server_id)
+            if fresh is None:
+                return False
+            # What the old values were stays masked: the server may still quote them.
+            target = replace(current, headers=fresh[0], masked=(*fresh[1], *current.masked))
+            await self._drop(current)
+            self._targets[server_id] = target
+            for name, (routed, tool) in self._routes.items():
+                if routed.server_id == server_id:
+                    self._routes[name] = (target, tool)
+            return True
+
+    async def renew_and_list(self, server_id: str) -> bool:
+        """Ask for new credentials for a server that refused to list its tools; whether they are
+        now available."""
+        if not await self._renewed(self._targets[server_id]):
+            return False
+        return await self.retry(server_id, self._targets[server_id].headers)
+
     def definitions(self) -> list[ToolDefinition]:
         return list(self._definitions.values())
 
@@ -544,6 +582,12 @@ class McpToolProvider:
     def owns(self, name: str) -> bool:
         return name in self._routes
 
+    def granted(self, name: str) -> bool:
+        return False
+
+    def read_only(self, name: str) -> bool:
+        return False
+
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         return self._without_secrets(await self._call(name, arguments))
 
@@ -557,11 +601,13 @@ class McpToolProvider:
         return text
 
     async def _call(self, name: str, arguments: dict[str, Any]) -> str:
-        target, tool_name = self._routes[name]
+        tool_name = self._routes[name][1]
         last_error: Exception | None = None
+        may_renew = True
         waits = iter(CAPACITY_RETRY_DELAYS)
         failures = 0
         while failures < 2:  # a pooled connection may have died since it was opened
+            target = self._routes[name][0]
             try:
                 async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
                     result = await (await self._client(target)).call_tool(tool_name, arguments)
@@ -572,6 +618,10 @@ class McpToolProvider:
             except Exception as err:
                 last_error = err
                 await self._drop(target)
+                if may_renew and is_unauthorized(err):
+                    may_renew = False
+                    if await self._renewed(target):
+                        continue
                 if is_at_capacity(err) and (wait := next(waits, None)) is not None:
                     logger.info("MCP runner full for %s; retrying in %.0fs", name, wait)
                     await asyncio.sleep(wait)

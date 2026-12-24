@@ -148,6 +148,12 @@ class _DummyMcpProvider:
             for name in self.names
         ]
 
+    def granted(self, name: str) -> bool:
+        return False
+
+    def read_only(self, name: str) -> bool:
+        return False
+
     def owns(self, name: str) -> bool:
         return name in self.names
 

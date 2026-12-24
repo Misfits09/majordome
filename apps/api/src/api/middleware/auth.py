@@ -41,6 +41,8 @@ EXEMPT_PREFIXES = (
     # public (it holds no secret).
     "/v1/runners/connect",
     "/v1/runners/package",
+    # A live mission run: opened as the mission's trigger says, then connected with its ticket.
+    "/v1/live/",
     # The git gateway authenticates sandbox git with the session's gateway capability header.
     "/v1/git/",
     # Read by an MCP server's authorization server when our client ID is this document's URL.

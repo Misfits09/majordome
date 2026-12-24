@@ -28,6 +28,12 @@ class _SigNoz:
     def definitions(self) -> list[ToolDefinition]:
         return [MCP_TOOL]
 
+    def granted(self, name: str) -> bool:
+        return False
+
+    def read_only(self, name: str) -> bool:
+        return False
+
     def owns(self, name: str) -> bool:
         return name == MCP_TOOL.name
 
