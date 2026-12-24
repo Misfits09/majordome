@@ -1,6 +1,6 @@
 {
   "name": "majordome-monorepo",
-  "version": "0.16.4",
+  "version": "0.17.0",
   "license": "GPL-3.0-or-later",
   "private": true,
   "scripts": {
