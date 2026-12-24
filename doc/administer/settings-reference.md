@@ -143,7 +143,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
-| `hooks` | Organization | dict | `{}` | Commands run in the sandbox around tool calls: \{pre_tool: [\{match, command\}], post_tool: [...]\}. A failing pre_tool command blocks the call (a policy gate); a failing post_tool command is reported to the agent. match is a tool-name pattern. |
+| `hooks` | Organization | dict | `{}` | Commands run in the sandbox around tool calls: \{pre_tool: [\{match, command\}], post_tool: [...]\}. A failing pre_tool command blocks the call (a policy gate); a failing post_tool command is reported to the agent. match is a tool-name pattern. A hook is given the whole call (MAJORDOME_TOOL_ARGS, MAJORDOME_TOOL_RESULT); one over 100,000 bytes is refused rather than checked in part. |
 | `auto_resume_turns` | Organization | bool | `True` | Resume a turn automatically when the server running it restarted mid-task (the agent is told it was interrupted and continues from the saved conversation). |
 | `approval_policy` | Organization | dict | `{}` | Risk levels to auto-approve or deny: \{auto_approve: [...], deny: [...]\}. |
 | `remembered_approvals` | Organization | `session_and_repository` / `session` / `off` | `session_and_repository` | Whether members may answer an approval once for good: session_and_repository ("Allow for this session" and "Always for this command in this repository"), session (only the first) or off. Never applies to irreversible actions, to risk levels the approval policy denies or auto-approves, or while the permission mode is locked. Switching it off stops existing rules from applying. |

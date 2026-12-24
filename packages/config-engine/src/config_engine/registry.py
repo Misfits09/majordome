@@ -1136,7 +1136,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             _TURN,
             "Commands run in the sandbox around tool calls: {pre_tool: [{match, command}], "
             "post_tool: [...]}. A failing pre_tool command blocks the call (a policy gate); a "
-            "failing post_tool command is reported to the agent. match is a tool-name pattern.",
+            "failing post_tool command is reported to the agent. match is a tool-name pattern. A "
+            "hook is given the whole call (MAJORDOME_TOOL_ARGS, MAJORDOME_TOOL_RESULT); one over "
+            "100,000 bytes is refused rather than checked in part.",
         ),
         _spec(
             "auto_resume_turns",

@@ -64,6 +64,7 @@ class CodexAdapter(CliAdapter):
             f"model = {json.dumps(launch.model)}",
             'model_provider = "openai"',
             'cli_auth_credentials_store = "ephemeral"',
+            f"approval_policy = {json.dumps(self._approval_policy)}",
             "",
             "[shell_environment_policy]",
             'inherit = "core"',
@@ -113,7 +114,11 @@ class CodexAdapter(CliAdapter):
     async def _turn(self, prompt: str) -> None:
         await self._request(
             "turn/start",
-            {"threadId": self._thread_id, "input": [{"type": "text", "text": prompt}]},
+            {
+                "threadId": self._thread_id,
+                "input": [{"type": "text", "text": prompt}],
+                "approvalPolicy": self._approval_policy,
+            },
         )
 
     async def steer(self, text: str) -> bool:
@@ -218,19 +223,31 @@ class CodexAdapter(CliAdapter):
             self._turn_id = str(turn.get("id") or self._turn_id or "")
         return None
 
+    @property
+    def _approval_policy(self) -> str:
+        """When Codex asks the platform, which applies the permission mode and the hooks.
+
+        ``untrusted`` sends every command and patch but Codex's own read-only commands, in
+        ``bypass`` too: nobody is asked there, but the organization's hooks still run.
+        ``on-request`` lets Codex run what its sandbox contains, so it is for ``plan``'s
+        read-only sandbox alone: with full access it would ask for next to nothing.
+        """
+        return "on-request" if self.permission_mode == "plan" else "untrusted"
+
     async def _start_thread(self) -> None:
+        # Stated on a resumed thread too, which would otherwise keep Codex's own defaults.
         params: dict[str, Any] = {
-            "model": self.launch.model,
-            "cwd": self.launch.workdir,
-            "approvalPolicy": "never" if self.permission_mode == "bypass" else "on-request",
+            "approvalPolicy": self._approval_policy,
             "sandbox": "read-only" if self.permission_mode == "plan" else "danger-full-access",
         }
         if self._thread_id:
-            await self._request("thread/resume", {"threadId": self._thread_id})
+            await self._request("thread/resume", {"threadId": self._thread_id, **params})
         else:
+            params = {"model": self.launch.model, "cwd": self.launch.workdir, **params}
             await self._request("thread/start", params)
 
     async def _server_request(self, request_id: Any, method: str, params: dict[str, Any]) -> None:
+        params = self._with_item(params)
         if method.endswith("commandExecution/requestApproval"):
             await self._decide(request_id, codex_gate("command", params))
         elif method.endswith("fileChange/requestApproval"):
@@ -251,6 +268,14 @@ class CodexAdapter(CliAdapter):
                     }
                 )
             )
+
+    def _with_item(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A request names its item and may carry neither the command nor the change: they are
+        in the item announced before it, and the gates and hooks judge the whole call."""
+        started = self._items.get(str(params.get("itemId") or ""))
+        if started is None:
+            return params
+        return {**started[1], **{k: v for k, v in params.items() if v not in (None, "", [], {})}}
 
     async def _decide(self, request_id: Any, call: Any) -> None:
         refusal = await self.sink.gate(call)

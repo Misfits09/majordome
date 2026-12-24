@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Security
+- `agents`: a Codex agent now asks for approval before its commands and edits in the *Ask* and *Auto-edit* modes, and the organization's hooks apply to them. Before, only a few commands Codex itself considered dangerous asked. Choose *No approvals* to work without being asked.
+- `hooks`: organization hooks receive the whole tool call. Before, only its first 4,000 characters reached them, so a forbidden command further down was not seen and large file writes could be refused by mistake. A call over 100,000 bytes that a hook cannot be given whole is refused.
 - `redaction`: the values of a sandbox type's secret variables are now removed exactly from what the model reads and what the session records. The documentation said the model never received them, which was not true; it now says what is protected and what is not (commands can still use and send them).
 - `redaction`: secrets written into a command or another tool call are redacted in the finished step, the session history and traces, not only while it runs. More shapes are recognised: whole private keys, dotenv, JSON and URL credentials, and OpenRouter, GitLab, Google, Stripe and AWS keys.
 - `agent`: `github_api` judges a call on what GitHub receives. A GraphQL change can no longer pass for a read, a refused endpoint cannot be reached by spelling its address differently, and merging, forcing a branch or deleting asks for approval however it is done. Some repository settings the tool could change before (environments, runners, Actions permissions, Pages, topics, security alerts) are now refused.

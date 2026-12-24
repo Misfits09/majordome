@@ -9,6 +9,8 @@ command, a diff for an edit).
 
 from __future__ import annotations
 
+import posixpath
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +22,7 @@ from specifications.interfaces.harness import (
 )
 
 BRIDGE_PREFIX = f"mcp__{HARNESS_MCP_SERVER}__"
+_SHELLS = frozenset({"bash", "sh", "zsh"})
 _MCP_PREFIX = "mcp__"
 _PLATFORM_NAMES = frozenset(HARNESS_PLATFORM_TOOLS)
 
@@ -119,17 +122,30 @@ def claude_gate(name: str, arguments: Mapping[str, Any]) -> PlatformCall | None:
 def codex_gate(kind: str, params: Mapping[str, Any]) -> PlatformCall:
     """The platform call a Codex approval request is judged as."""
     if kind == "command":
-        command = params.get("command")
-        if isinstance(command, list):
-            command = " ".join(str(part) for part in command)
         return PlatformCall(
-            "bash_exec", {"command": str(command or ""), "cwd": params.get("cwd", "")}
+            "bash_exec",
+            {"command": _unwrapped(params.get("command")), "cwd": params.get("cwd", "")},
         )
     if kind == "file_change":
         return PlatformCall(
             "apply_patch", {"changes": params.get("changes", params.get("fileChanges", {}))}
         )
     return PlatformCall(f"cli:{kind}", dict(params))
+
+
+def _unwrapped(command: Any) -> str:
+    """The command itself, without the ``bash -lc '…'`` Codex runs it through, so that a
+    remembered rule and the critical-command list read what the agent asked for."""
+    if isinstance(command, list):
+        parts = [str(part) for part in command]
+    else:
+        try:
+            parts = shlex.split(str(command or ""))
+        except ValueError:
+            return str(command)
+    if len(parts) == 3 and posixpath.basename(parts[0]) in _SHELLS and parts[1] in ("-c", "-lc"):
+        return parts[2]
+    return " ".join(parts) if isinstance(command, list) else str(command or "")
 
 
 def bridge_tool_name(exposed: str) -> str:
