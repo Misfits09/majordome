@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from api.auth.session_manager import create_session_token
 from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.db.store import ResumableTurn
@@ -371,3 +372,74 @@ async def _two_replicas(
     done = await again.next("run.completed")
     assert (done["status"], done["result"]) == ("delivered", {"summary": "Deployed."})
     assert len(here.model.requests) == 2, "the stopped turn asked its model nothing more"
+
+
+async def test_a_member_who_calls_may_read_the_session_and_others_are_refused(
+    deployment: MissionDeployment,
+) -> None:
+    access = {"mode": "member", "users": ["olive"]}
+    trigger = {"source": "live", "access": access, "live": {**LIVE, "events": "messages"}}
+    mission = await _open(deployment, LIVE, triggers=[trigger])
+
+    async def call(user: str) -> Any:
+        bearer = {"Authorization": f"Bearer {create_session_token(user, deployment.org)}"}
+        async with deployment.client(user, "member") as member:
+            return await member.post(mission["live_path"], json={"tools": [ASK]}, headers=bearer)
+
+    assert (await call("stranger")).status_code == 403
+    opened = await call("olive")
+    assert opened.status_code == 201, opened.text
+    deployment.model.steps = [("say_and_call", "Asking first.", *CALL[1:]), DELIVER]
+    caller = LiveCaller(deployment.app)
+    ticket = opened.json()["ticket"]
+    started = await caller.start(ticket)
+    again = LiveCaller(deployment.app)
+    again.send({"type": "start", "ticket": ticket})
+    await again.next("closed")
+    assert again.close_code == 4401, "a ticket starts one run, once"
+
+    asked = await caller.next("tool.call")
+    path = f"/v1/sessions/{started['session_id']}"
+    async with deployment.client("olive", "member") as olive:
+        assert (await olive.get(path)).status_code == 200
+    async with deployment.client("stranger", "member") as stranger:
+        assert (await stranger.get(path)).status_code in (403, 404)
+    caller.send({"type": "tool.result", "call_id": asked["call_id"], "output": "yes"})
+    await caller.next("run.completed")
+    said = [f for f in caller.received if f["type"] == "event" and f["kind"] == "text"]
+    assert "Asking first." in "".join(f["text"] for f in said)
+
+    # Without a member behind the call there is nobody to open the session to.
+    anonymous = await _open(deployment, LIVE)
+    deployment.model.steps = [*deployment.model.steps, CALL]
+    program = LiveCaller(deployment.app)
+    welcome = await program.start((await _ticket(deployment, anonymous))["ticket"])
+    assert "session_id" not in welcome
+    program.send({"type": "cancel"})
+    await program.next("run.completed")
+
+
+async def test_a_planning_run_calls_only_the_tools_said_to_change_nothing(
+    deployment: MissionDeployment,
+) -> None:
+    mission = await _open(deployment, LIVE, permission_mode="plan")
+    look = {"name": "look", "description": "Reads the state.", "read_only": True}
+    deployment.model.steps = [CALL, ("call", "mcp__caller__look", {}), DELIVER]
+    caller = LiveCaller(deployment.app)
+    opened = await _ticket(deployment, mission, tools=[ASK, look])
+    await caller.start(opened["ticket"])
+    asked = await caller.next("tool.call")
+    assert asked["name"] == "look", "the tool that may change something never reached the caller"
+    caller.send({"type": "tool.result", "call_id": asked["call_id"], "output": {"up": True}})
+    await caller.next("run.completed")
+    assert [f["name"] for f in caller.received if f["type"] == "tool.call"] == ["look"]
+
+
+async def test_a_mission_switched_off_opens_no_live_run(deployment: MissionDeployment) -> None:
+    mission = await _open(deployment, LIVE)
+    async with deployment.client() as admin:
+        off = await admin.patch(f"/v1/missions/{mission['id']}", json={"enabled": False})
+        assert off.status_code == 200, off.text
+        address = f"{mission['live_path']}/{mission['inbound_url_secret']}"
+        assert (await admin.post(address, json={"tools": [ASK]})).status_code == 409
+    assert LiveRunStore._MEMORY == {}

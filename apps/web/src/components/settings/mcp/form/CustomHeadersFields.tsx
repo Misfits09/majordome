@@ -46,7 +46,7 @@ export const CustomHeadersFields: React.FC<{ form: McpServerFormState }> = ({ fo
           className={FIELD}
         />
         <label className="flex cursor-pointer select-none items-center gap-1 text-[12px] text-muted-foreground">
-          <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} className={CHECKBOX_CLASS} />
+          <input type="checkbox" checked={secret || fromCaller} disabled={fromCaller} onChange={(e) => setSecret(e.target.checked)} className={CHECKBOX_CLASS} />
           <span>Secret</span>
         </label>
         <label className="flex cursor-pointer select-none items-center gap-1 text-[12px] text-muted-foreground" title="Nothing is stored: whoever starts a mission's run gives the value">

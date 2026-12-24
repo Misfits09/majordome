@@ -166,7 +166,7 @@ const Missing: React.FC<{
       {items.map(({ step, text }) => (
         <li key={`${step}-${text}`} className="text-neutral-700 dark:text-neutral-300">
           {step ? (
-            <button type="button" className="underline-offset-2 hover:underline" onClick={() => onChoose(step)}>
+            <button type="button" className="text-left underline-offset-2 hover:underline" onClick={() => onChoose(step)}>
               {STEP_TITLES[step]}: {text}
             </button>
           ) : (

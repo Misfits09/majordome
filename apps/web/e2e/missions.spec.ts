@@ -574,6 +574,68 @@ test.describe("Missions something calls", () => {
     expect((await request.post(`${API_URL}${address}`, { data: call })).status()).toBe(401);
   });
 
+  test("a program that leaves pauses its run and comes back to finish it; a paused run is cancelled from the page", async ({ page, request }) => {
+    const name = `Paused ${Date.now().toString(36)}`;
+    const created = await request.post(`${API_URL}/v1/missions`, {
+      data: {
+        name, instructions: '[stub:call mcp__caller__show {"text": "Hello"}]',
+        triggers: [{ source: "live", access: { mode: "url_secret" }, live: { grace_seconds: 0 } }],
+      },
+    });
+    const { live_path, inbound_url_secret } = (await created.json()) as { live_path: string; inbound_url_secret: string };
+    const tools = [{ name: "show", description: "Shows a message.", input_schema: { type: "object", properties: { text: { type: "string" } } } }];
+    const connect = async () => {
+      const opened = await request.post(`${API_URL}${live_path}/${inbound_url_secret}`, { data: { tools } });
+      const { ticket, connect_path } = (await opened.json()) as { ticket: string; connect_path: string };
+      const program = new LiveProgram(connect_path, { type: "start", ticket });
+      const { resume_token } = await program.until("started");
+      return { program, comeBack: () => new LiveProgram(connect_path, { type: "resume", resume_token }) };
+    };
+    const { program, comeBack } = await connect();
+    expect(await program.until("tool.call")).toMatchObject({ name: "show", arguments: { text: "Hello" } });
+
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-runs-toggle").click();
+    const run = card.getByTestId("mission-runs").getByTestId("mission-run").first();
+    await expect(run).toContainText("running");
+    program.leave();
+    // The open list follows the run without being reloaded.
+    await expect(run).toContainText("paused", { timeout: 20_000 });
+
+    const back = comeBack();
+    await back.until("resumed");
+    expect((await back.until("run.completed")).status).toBe("completed");
+    await expect(run).toContainText("completed");
+
+    const second = await connect();
+    await second.program.until("tool.call");
+    second.program.leave();
+    await page.reload();
+    await card.getByTestId("mission-runs-toggle").click();
+    await expect(run).toContainText("paused", { timeout: 20_000 });
+    await run.getByTestId("mission-run-cancel").click();
+    await expect(run).toContainText("cancelled");
+    expect((await second.comeBack().until("run.completed")).status).toBe("cancelled");
+  });
+
+  test("on a phone, every action of a mission stays within reach", async ({ page, request }) => {
+    const name = `Phone ${Date.now().toString(36)}`;
+    await request.post(`${API_URL}/v1/missions`, {
+      data: { name, instructions: "x", triggers: [{ source: "webhook", access: { mode: "url_secret" } }] },
+    });
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    const remove = card.getByRole("button", { name: `Delete ${name}` });
+    await expect(remove).toBeVisible();
+    const box = await remove.boundingBox();
+    expect((box?.x ?? 999) + (box?.width ?? 0)).toBeLessThanOrEqual(375);
+    await remove.click();
+    await page.getByTestId("confirm-accept").click();
+    await expect(card).toHaveCount(0);
+  });
+
   test("Run now asks for the caller's credentials, and so does running again", async ({ page, request }) => {
     const serverName = `CRM ${Date.now().toString(36)}`;
     const server = await request.post(`${API_URL}/v1/mcp/servers`, {

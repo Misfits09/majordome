@@ -418,3 +418,28 @@ async def test_a_live_caller_replaces_credentials_a_server_refuses_mid_turn(
     assert "secret-token" not in told and run_id not in RunCredentialStore._MEMORY
     LiveRunStore._MEMORY.clear()
     LiveCallStore._MEMORY.clear()
+
+
+async def test_a_live_caller_replaces_credentials_a_server_refuses_from_the_start(
+    deployment: MissionDeployment, crm: _Crm
+) -> None:
+    deployment.app.include_router(live_router)
+    crm.refuses = {ANNA}
+    body = {
+        "name": "Live", "scope": "org", "caller_servers": [{"server_id": "crm"}],
+        "triggers": [{"source": "live", "access": {"mode": "url_secret"}}],
+    }  # fmt: skip
+    async with deployment.client() as admin:
+        mission = (await admin.post("/v1/missions", json=body)).json()
+        address = f"{mission['live_path']}/{mission['inbound_url_secret']}"
+        opened = await admin.post(address, json=_with(ANNA))
+    deployment.model.steps = [WHOAMI]
+    caller = LiveCaller(deployment.app)
+    await caller.start(opened.json()["ticket"])
+    await caller.next("credentials.rejected")
+    caller.send({"type": "credentials.update", "credentials": _with(BORIS)["credentials"]})
+    await caller.next("run.completed")
+    assert crm.seen == [BORIS], "the agent had the server's tools, with the new credentials"
+    assert "Refused the credentials" not in str(deployment.model.requests[0].messages)
+    LiveRunStore._MEMORY.clear()
+    LiveCallStore._MEMORY.clear()
