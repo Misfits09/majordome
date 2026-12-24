@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Security
+- `memory`: what an agent writes to the organization's memory now waits for an administrator's approval (Memory inspector) before anyone recalls it, and can no longer overwrite an existing memory on its own. Memories already stored stay as they are.
 - `agents`: a Codex agent now asks for approval before its commands and edits in the *Ask* and *Auto-edit* modes, and the organization's hooks apply to them. Before, only a few commands Codex itself considered dangerous asked. Choose *No approvals* to work without being asked.
 - `hooks`: organization hooks receive the whole tool call. Before, only its first 4,000 characters reached them, so a forbidden command further down was not seen and large file writes could be refused by mistake. A call over 100,000 bytes that a hook cannot be given whole is refused.
 - `redaction`: the values of a sandbox type's secret variables are now removed exactly from what the model reads and what the session records. The documentation said the model never received them, which was not true; it now says what is protected and what is not (commands can still use and send them).

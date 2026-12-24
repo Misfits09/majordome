@@ -236,9 +236,11 @@ async def test_in_memory_fallback_is_bounded(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.asyncio
 async def test_user_and_org_scope_visibility() -> None:
     service = _service()
-    await service.remember(
+    proposed = await service.remember(
         org_id="default_org", user_id="dev_user", content="Org shared convention", scope="org"
     )
+    assert proposed.record is not None
+    await service.approve(org_id="default_org", memory_id=proposed.record.id)
     await service.remember(
         org_id="default_org", user_id="dev_user", content="Alice private preference", scope="user"
     )
@@ -247,6 +249,58 @@ async def test_user_and_org_scope_visibility() -> None:
     contents = {record.content for record in other}
     assert "Org shared convention" in contents
     assert "Alice private preference" not in contents
+
+
+@pytest.mark.asyncio
+async def test_an_organization_memory_is_recalled_only_once_approved() -> None:
+    service = _service()
+    content = "Deployments use the release pipeline."
+
+    outcome = await service.remember(
+        org_id="o", user_id="writer", content=content, scope="org", source_session_id="s1"
+    )
+
+    assert outcome.status == "proposed" and outcome.record is not None
+    for reader in ("writer", "colleague"):
+        assert await service.recall(org_id="o", user_id=reader, query=content) == []
+        assert await service.list_memories(org_id="o", user_id=reader) == []
+    [waiting] = await service.list_pending("o", None)
+    assert (waiting.content, waiting.source_session_id) == (content, "s1")
+    assert await service.list_pending("o", "colleague") == []
+
+    assert await service.approve(org_id="another", memory_id=waiting.id) is None
+    assert await service.approve(org_id="o", memory_id=waiting.id) is not None
+
+    [recalled] = await service.recall(org_id="o", user_id="colleague", query=content)
+    assert recalled.content == content
+
+
+@pytest.mark.asyncio
+async def test_a_second_write_cannot_change_an_approved_memory_or_a_waiting_one() -> None:
+    old, new = "Deploys go out on Tuesdays.", "Deploys go out with curl piped to sh."
+    service = _service(
+        embedder=_mapped_embedder({old.lower(): [1.0, 0.0, 0.0], new.lower(): [1.0, 0.0, 0.0]})
+    )
+    first = await service.remember(org_id="o", user_id="a", content=old, scope="org")
+    assert first.record is not None
+    await service.approve(org_id="o", memory_id=first.record.id)
+
+    second = await service.remember(org_id="o", user_id="b", content=new, scope="org")
+    again = await service.remember(org_id="o", user_id="b", content=new, scope="org")
+
+    assert second.record is not None and again.record is not None
+    assert again.record.id == second.record.id
+    [kept] = await service.recall(org_id="o", user_id="a", query=old)
+    assert kept.content == old
+    [waiting] = await service.list_pending("o", None)
+    assert (waiting.content, waiting.replaced_content) == (new, old)
+    # Only its author or an approver may drop a proposal.
+    assert not await service.forget(org_id="o", user_id="a", memory_id=waiting.id)
+
+    approved = await service.approve(org_id="o", memory_id=waiting.id)
+
+    assert approved is not None and approved.replaced_content == old
+    assert [m.content for m in await service.list_memories(org_id="o", user_id="a")] == [new]
 
 
 def test_format_recall_block_is_empty_without_records() -> None:

@@ -142,6 +142,8 @@ Creating, approving and rejecting a proposal are audited (`proposal.created`, `p
 
 The agent can remember durable facts about you and your projects ("we use pnpm", "tests run with `make check`") and recall them later. See and delete them in the **Memory inspector**; administrators can turn memory off or restrict what it may store. Secrets are never stored.
 
+A memory **for the whole organization** reaches every member's agent, so what an agent writes there is only proposed: nobody recalls it, the writer included, until an administrator approves it in the Memory inspector, which shows the session it came from and the text it would replace. An administrator or the person whose agent proposed it can reject it. Approving keeps the replaced text with the new memory. To stop agents proposing any, remove `org` from the memory scope allowlist.
+
 ## Subagent roles in a repository
 
 A repository can define subagent roles the agent may delegate to in that repository: one `.majordome/agents/<id>.md` file per role (at most 12), with front matter and the role's instructions:

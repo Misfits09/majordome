@@ -87,4 +87,58 @@ test.describe("Cockpit Memory Inspector", () => {
     await page.getByLabel("Close memory inspector").click();
     await expect(inspector).toHaveCount(0);
   });
+
+  test("an administrator approves a memory proposed for the organization", async ({
+    page,
+    request,
+  }) => {
+    const createRes = await request.post(`${API_URL}/v1/sessions`, {
+      data: { title: "Memory Approval Mission" },
+    });
+    const sessionId: string = (await createRes.json()).session_id;
+    const proposed = {
+      memory_id: "mem-new",
+      scope: "org",
+      kind: "convention",
+      content: "Releases are tagged from the release branch.",
+      confidence: 1.0,
+      source_session_id: sessionId,
+      created_at: 1_700_000_000,
+      last_used_at: null,
+      replaced_content: "Releases are tagged from master.",
+    };
+    let approved = false;
+
+    await page.route(/\/v1\/memories(\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          total: approved ? 1 : 0,
+          memories: approved ? [proposed] : [],
+          pending: approved ? [] : [proposed],
+          can_approve: true,
+        }),
+      });
+    });
+    await page.route(/\/v1\/memories\/mem-new\/approve$/, async (route) => {
+      approved = route.request().method() === "POST";
+      await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    });
+
+    await page.goto(`/chat/${sessionId}`);
+    await page.getByTestId("view-menu-trigger").click();
+    await page.getByTestId("memory-inspector-trigger").click();
+
+    const inspector = page.getByTestId("memory-inspector");
+    const waiting = inspector.getByTestId("memory-pending");
+    await expect(waiting).toContainText("Releases are tagged from the release branch.");
+    await expect(waiting).toContainText("Replaces: Releases are tagged from master.");
+    await expect(inspector.getByTestId("memory-item")).toHaveCount(0);
+
+    await waiting.getByRole("button", { name: "Approve" }).click();
+
+    await expect(inspector.getByTestId("memory-pending")).toHaveCount(0);
+    await expect(inspector.getByTestId("memory-item")).toHaveCount(1);
+  });
 });

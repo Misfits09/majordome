@@ -1574,7 +1574,21 @@ List the caller's visible long-term memories for the cockpit inspector.
 
 ### `DELETE /v1/memories/{memory_id}`
 
-Delete one memory the caller can see (the inspector's "forget" action).
+Delete one memory the caller can see (the inspector's "forget" action), or reject a
+pending one (an administrator, or its author).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| memory_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/memories/{memory_id}/approve`
+
+Approve a proposed organization memory (administrators): everyone's agents may then
+recall it. It takes the place of the memory it replaces, whose text it keeps.
 
 **Parameters**
 
