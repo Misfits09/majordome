@@ -10,9 +10,41 @@ export interface MissionTrigger {
   timezone: string;
   /** Events and the webhook only: minutes the run waits after the event (0: at once). */
   delay_minutes: number;
+  /** `webhook` and `live`: who may call. */
+  access: TriggerAccess;
+  /** `live`: how the caller stays connected. */
+  live: LiveOptions;
 }
 
-export type DeliveryKind = "session" | "chat" | "webhook" | "github_review" | "github_comment" | "github_check" | "pull_request";
+export type AccessMode = "signature" | "url_secret" | "member";
+
+export interface TriggerAccess {
+  mode: AccessMode;
+  /** Addresses or CIDR ranges calls must come from; empty: anywhere. */
+  ip_ranges: string[];
+  /** `member`: who may call; with neither, every member who may write. */
+  users: string[];
+  teams: string[];
+}
+
+export interface LiveOptions {
+  ping_seconds: number;
+  allowed_misses: number;
+  grace_seconds: number;
+  resume_minutes: number;
+  events: "status" | "messages";
+}
+
+/** An MCP server whose credentials the caller of each run supplies. */
+export interface CallerServer {
+  server_id: string;
+  required: boolean;
+}
+
+/** Credentials for one run, by server id then header or variable. */
+export type RunCredentials = Record<string, Record<string, string>>;
+
+export type DeliveryKind = "session" | "caller" | "chat" | "webhook" | "github_review" | "github_comment" | "github_check" | "pull_request";
 
 export interface MissionDelivery {
   kind: DeliveryKind;
@@ -56,6 +88,7 @@ export interface MissionBody {
   full_review: boolean;
   /** Failing one fails the `github_check` delivery, whatever the agent concludes. */
   pre_checks: PreCheck[];
+  caller_servers: CallerServer[];
   enabled: boolean;
 }
 
@@ -83,6 +116,8 @@ export interface Mission extends MissionBody {
   can_manage: boolean;
   /** The mission's own inbound webhook, for a `webhook` trigger. */
   inbound_path: string | null;
+  /** Where a live run is opened, for a `live` trigger. */
+  live_path: string | null;
   has_inbound_secret: boolean;
   has_webhook_secret: boolean;
   slack_bindings: SlackBinding[];
@@ -91,6 +126,8 @@ export interface Mission extends MissionBody {
 /** A mission as created or replaced: secrets made by that save are shown once. */
 export interface SavedMission extends Mission {
   inbound_secret?: string | null;
+  /** The secret the address ends with (`url_secret`). */
+  inbound_url_secret?: string | null;
   webhook_secret?: string | null;
 }
 
@@ -101,7 +138,7 @@ export interface MissionRun {
   title: string;
   /** `scheduled`: waiting for its trigger's delay; `started_at` is then when it starts. */
   /** `postponed`: a harness usage limit kept it from starting; it starts again (see `error`). */
-  status: "scheduled" | "running" | "completed" | "failed" | "postponed" | "delivered" | "delivery_failed";
+  status: "scheduled" | "running" | "completed" | "failed" | "postponed" | "delivered" | "delivery_failed" | "cancelled" | "paused";
   deliveries: { kind: string; status: string; error?: string; url?: string }[];
   started_at: number;
   finished_at: number | null;
@@ -117,6 +154,11 @@ export interface MissionPreset {
   mission: Partial<MissionBody>;
 }
 
+/** A run still in progress or waiting: it can be cancelled, not repeated. */
+export function runIsOpen(run: MissionRun): boolean {
+  return ["scheduled", "running", "paused", "postponed"].includes(run.status);
+}
+
 export const MAX_TRIGGERS = 3;
 export const MAX_OUTPUT_SCHEMA_CHARS = 4000;
 export const MAX_REPOSITORIES = 10;
@@ -129,6 +171,7 @@ const TOPIC = /^[a-z0-9][a-z0-9-]{0,49}$/;
 export const TRIGGER_SOURCES: { value: string; label: string; group: string }[] = [
   { value: "schedule", label: "On a schedule", group: "Its own" },
   { value: "webhook", label: "When its webhook is called", group: "Its own" },
+  { value: "live", label: "A program that stays connected", group: "Its own" },
   { value: "github_pr", label: "A pull request is opened or updated", group: "GitHub" },
   { value: "github_issue_label", label: "An issue gets a label", group: "GitHub" },
   { value: "github_issue_comment", label: "A comment addresses the agent", group: "GitHub" },
@@ -145,7 +188,11 @@ export const TRIGGER_SOURCES: { value: string; label: string; group: string }[] 
   { value: "linear_issue", label: "A Linear issue", group: "Trackers" },
 ];
 
-export const OWN_SOURCES = new Set(["schedule", "webhook", "api"]);
+export const OWN_SOURCES = new Set(["schedule", "webhook", "live", "api"]);
+/** The deliveries whose result may follow a JSON Schema. */
+export const SHAPED_DELIVERIES = new Set<DeliveryKind>(["webhook", "caller"]);
+/** The triggers something calls: they say who may. */
+export const CALLED_SOURCES = new Set(["webhook", "live"]);
 export const REVIEW_SOURCES = new Set(["github_pr", "gitlab_mr", "bitbucket_pr"]);
 /** Events about a pull or merge request or an issue: what a review or a comment is posted on. */
 export const ITEM_SOURCES = new Set([
@@ -162,6 +209,7 @@ export const DELIVERY_OPTIONS: { kind: Exclude<DeliveryKind, "session">; label: 
   { kind: "pull_request", label: "A pull request" },
   { kind: "chat", label: "A Slack message" },
   { kind: "webhook", label: "A webhook (JSON)" },
+  { kind: "caller", label: "Back to the caller" },
   { kind: "github_review", label: "A pull request review" },
   { kind: "github_comment", label: "A comment on the issue or pull request" },
   { kind: "github_check", label: "A required check on the pull request" },
@@ -183,7 +231,7 @@ export const MODEL_TIERS: { value: string; label: string }[] = [
 
 /** Sources whose run may wait after the event: not a schedule, which already says when. */
 export function canDelay(source: string): boolean {
-  return source !== "schedule" && source !== "api";
+  return source !== "schedule" && source !== "api" && source !== "live";
 }
 
 export const MAX_TRIGGER_DELAY_MINUTES = 24 * 60;
@@ -237,6 +285,9 @@ export function blankTrigger(source = "schedule"): MissionTrigger {
     schedule: source === "schedule" ? SCHEDULES[0].cron : "",
     timezone: "UTC",
     delay_minutes: 0,
+    // Someone connected to a run is usually a person's own program, holding their token.
+    access: { mode: source === "live" ? "member" : "signature", ip_ranges: [], users: [], teams: [] },
+    live: { ping_seconds: 20, allowed_misses: 2, grace_seconds: 15, resume_minutes: 60, events: "status" },
   };
 }
 
@@ -273,6 +324,7 @@ export function blankMission(): MissionBody {
     github_write: false,
     full_review: false,
     pre_checks: [],
+    caller_servers: [],
     enabled: true,
   };
 }
@@ -287,9 +339,12 @@ export function completeMission(partial: Partial<MissionBody>): MissionBody {
       ...blankTrigger(t.source),
       ...t,
       filter: { ...blankTrigger().filter, ...(t.filter ?? {}) },
+      access: { ...blankTrigger().access, ...(t.access ?? {}) },
+      live: { ...blankTrigger().live, ...(t.live ?? {}) },
     })),
     deliveries: (partial.deliveries ?? []).filter((d) => d.kind !== "session").map((d) => ({ ...blankDelivery(d.kind), ...d })),
     pre_checks: partial.pre_checks ?? [],
+    caller_servers: partial.caller_servers ?? [],
     team_id: partial.team_id ?? null,
   };
 }
@@ -366,6 +421,9 @@ function deliverProblem(mission: MissionBody, choices: MissionChoices): string |
   if (kinds.includes("github_comment") && ![...sources].some((s) => ITEM_SOURCES.has(s))) {
     return "A comment needs an issue or pull request trigger.";
   }
+  if (kinds.includes("caller") && ![...sources].some((s) => CALLED_SOURCES.has(s) || s === "api")) {
+    return "Only a run that something calls has a caller to answer: add a webhook or live trigger.";
+  }
   if (kinds.includes("github_check") && !sources.has("github_pr")) return "A check needs a GitHub pull request trigger.";
   for (const delivery of mission.deliveries) {
     if (delivery.kind === "chat" && !/^[CGD][A-Z0-9]{2,31}$/.test(delivery.channel.trim())) {
@@ -404,17 +462,56 @@ export function parseOutputSchema(text: string): { schema: Record<string, unknow
   }
 }
 
-/** A curl call that runs the mission through its own webhook, signed as the API expects. */
-export function inboundCurl(url: string, secret: string): string {
-  return [
-    `SECRET='${secret}'`,
-    `BODY='{"text": "What this run is about"}'`,
-    "TS=$(date +%s)",
-    `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
+/** The form's step that holds a field the API names (`triggers.0`, `git_repos`). */
+export function stepOfField(field: string): MissionStep | null {
+  const name = field.split(".")[0];
+  if (name === "triggers") return "when";
+  if (name === "deliveries") return "deliver";
+  if (["instructions", "git_repos", "git_branch", "github_write", "pre_checks"].includes(name)) return "task";
+  if (["agent_id", "mode", "permission_mode", "model_tier", "sandbox_type", "auto_fix", "caller_servers"].includes(name)) return "agent";
+  return null;
+}
+
+/** The stored secrets of a mission's callers, as the rotation route names them. */
+export function callerSecrets(mission: Pick<MissionBody, "triggers">): ("inbound" | "inbound_url")[] {
+  const modes = new Set(mission.triggers.filter((t) => CALLED_SOURCES.has(t.source)).map((t) => t.access.mode));
+  return [...(modes.has("signature") ? (["inbound"] as const) : []), ...(modes.has("url_secret") ? (["inbound_url"] as const) : [])];
+}
+
+export interface CallSecrets {
+  inbound?: string;
+  inbound_url?: string;
+}
+
+/** Shell commands that call one of the mission's triggers the way its access asks for. */
+export function callExample(mission: Mission, source: "webhook" | "live", origin: string, secrets: CallSecrets = {}): string {
+  const mode = mission.triggers.find((t) => t.source === source)?.access.mode ?? "signature";
+  const path = (source === "live" ? mission.live_path : mission.inbound_path) ?? "";
+  const about: Record<string, unknown> = { text: "What this run is about" };
+  const credentials = Object.fromEntries(mission.caller_servers.map((s) => [s.server_id, { Authorization: "Bearer ..." }]));
+  const enveloped = source === "live" || mission.caller_servers.length > 0;
+  const body = JSON.stringify(
+    enveloped ? { input: about, ...(source === "live" ? { tools: [] } : {}), ...(mission.caller_servers.length ? { credentials } : {}) } : about,
+  );
+  const url = mode === "url_secret" ? `${origin}${path}/${secrets.inbound_url ?? "<secret>"}` : `${origin}${path}`;
+  const lines = [
+    ...(mode === "signature" ? [`SECRET='${secrets.inbound ?? "<secret>"}'`] : []),
+    `BODY='${body}'`,
+    ...(mode === "signature"
+      ? ["TS=$(date +%s)", `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`]
+      : []),
     `curl -X POST '${url}' \\`,
     "  -H 'Content-Type: application/json' \\",
-    '  -H "X-Majordome-Timestamp: $TS" \\',
-    '  -H "X-Majordome-Signature: sha256=$SIG" \\',
+    ...(mode === "signature" ? ['  -H "X-Majordome-Timestamp: $TS" \\', '  -H "X-Majordome-Signature: sha256=$SIG" \\'] : []),
+    ...(mode === "member" ? ['  -H "Authorization: Bearer $MAJORDOME_TOKEN" \\'] : []),
     '  -d "$BODY"',
+  ];
+  if (source === "webhook") return lines.join("\n");
+  return [
+    ...lines,
+    "",
+    "# It answers a ticket. Within a minute, connect a WebSocket to",
+    `#   ${origin.replace(/^http/, "ws")}/v1/live/connect`,
+    '# and send {"type": "start", "ticket": "..."}',
   ].join("\n");
 }

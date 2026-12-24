@@ -8,6 +8,7 @@ import {
   GitMerge,
   GitPullRequest,
   MessageSquare,
+  PlugZap,
   Plus,
   Tag,
   Ticket,
@@ -21,6 +22,7 @@ import { Field, Input, Select } from "../../ui/Field";
 import {
   MAX_TRIGGER_DELAY_MINUTES,
   MAX_TRIGGERS,
+  CALLED_SOURCES,
   OWN_SOURCES,
   TRIGGER_DELAYS,
   TRIGGER_SOURCES,
@@ -38,11 +40,13 @@ import {
   writeSchedule,
   type FriendlySchedule,
 } from "../../../lib/mission-schedule";
+import { AccessFields, LiveFields } from "./AccessFields";
 import { Tile, TileGroup } from "./Tile";
 
 const SOURCE_ICONS: Record<string, LucideIcon> = {
   schedule: Clock,
   webhook: Webhook,
+  live: PlugZap,
   github_pr: GitPullRequest,
   github_issue_label: Tag,
   github_issue_comment: MessageSquare,
@@ -60,7 +64,7 @@ const SOURCE_ICONS: Record<string, LucideIcon> = {
 };
 
 // The sources most missions start from; Advanced lists every one.
-const SIMPLE_SOURCES = new Set(["schedule", "webhook", "github_pr", "github_issue_label", "github_workflow_failed"]);
+const SIMPLE_SOURCES = new Set(["schedule", "webhook", "live", "github_pr", "github_issue_label", "github_workflow_failed"]);
 
 const tileLabel = (label: string, group: string) => (group === "Its own" ? label : `${group}: ${label}`);
 
@@ -312,9 +316,11 @@ const TriggerEditor: React.FC<{
       {trigger.source === "schedule" && <SchedulePicker index={index} trigger={trigger} advanced={advanced} onChange={onChange} />}
       {trigger.source === "webhook" && (
         <p className="text-xs text-neutral-600 dark:text-neutral-400">
-          The mission gets a URL of its own and a secret to sign calls with; both are shown once it is saved.
+          The mission gets a URL of its own, and a secret shown once when one is needed to call it.
         </p>
       )}
+      {trigger.source === "live" && <LiveFields trigger={trigger} advanced={advanced} onChange={onChange} />}
+      {CALLED_SOURCES.has(trigger.source) && <AccessFields trigger={trigger} advanced={advanced} onChange={onChange} />}
       {canDelay(trigger.source) && <DelayPicker index={index} trigger={trigger} advanced={advanced} onChange={onChange} />}
       {!OWN_SOURCES.has(trigger.source) &&
         (advanced ? (

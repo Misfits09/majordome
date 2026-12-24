@@ -447,3 +447,209 @@ test.describe("Session templates", () => {
     await expect(item).toContainText("of the week");
   });
 });
+
+/** A program connected to a live run: it answers pings and keeps what it receives. */
+class LiveProgram {
+  readonly received: Record<string, unknown>[] = [];
+  private readonly socket: WebSocket;
+
+  constructor(path: string, first: Record<string, unknown>) {
+    this.socket = new WebSocket(`${API_URL.replace(/^http/, "ws")}${path}`);
+    this.socket.onopen = () => this.send(first);
+    this.socket.onmessage = (event) => {
+      const message = JSON.parse(String(event.data)) as Record<string, unknown>;
+      this.received.push(message);
+      if (message.type === "ping") this.send({ type: "pong", id: message.id });
+    };
+  }
+
+  send(message: Record<string, unknown>): void {
+    this.socket.send(JSON.stringify(message));
+  }
+
+  leave(): void {
+    this.socket.close();
+  }
+
+  async until(type: string): Promise<Record<string, unknown>> {
+    await expect.poll(() => this.received.map((m) => m.type), { timeout: 30_000 }).toContain(type);
+    return this.received.find((m) => m.type === type) as Record<string, unknown>;
+  }
+}
+
+async function chooseSessionOnly(page: Page, instructions: string): Promise<void> {
+  await page.getByTestId("mission-step-task").click();
+  await page.getByTestId("mission-instructions").fill(instructions);
+  await page.getByTestId("mission-step-deliver").click();
+  await page.getByTestId("mission-delivery-toggle-session").click();
+}
+
+async function save<T>(page: Page): Promise<T> {
+  const answered = page.waitForResponse((res) => res.url().endsWith("/v1/missions") && res.request().method() === "POST");
+  await page.getByTestId("mission-save").click();
+  const response = await answered;
+  expect(response.status(), await response.text()).toBe(200);
+  return (await response.json()) as T;
+}
+
+test.describe("Missions something calls", () => {
+  test("a webhook is held to a team and to IP ranges", async ({ page, request }) => {
+    const team = await newTeam(request, "Callers");
+    await page.goto("/missions");
+    await page.getByTestId("mission-new").click();
+    const name = `Team hook ${Date.now().toString(36)}`;
+    await page.getByTestId("mission-name").fill(name);
+    await page.getByTestId("mission-start-webhook").click();
+    await page.getByTestId("mission-access-mode").selectOption("member");
+    await expect(page.getByTestId("mission-access-who")).toHaveText("Any member who may write can call it.");
+    await page.getByTestId(`mission-access-team-${team.id}`).check();
+    await page.getByTestId("mission-advanced").click();
+    // The form says which address the platform sees, the one a range is compared with.
+    const { address } = (await (await page.request.get("/v1/missions/caller-address")).json()) as { address: string };
+    expect(address).not.toBe("");
+    await expect(page.getByText(`You are seen at ${address}`)).toBeVisible();
+    await page.getByTestId("mission-access-ips").fill("203.0.113.0/24, 198.51.100.7");
+    await expectNoBlockingViolations(page);
+    await chooseSessionOnly(page, "Do it");
+    const saved = await save<{ id: string; inbound_path: string; triggers: { access: unknown }[] }>(page);
+    expect(saved.triggers[0].access).toEqual({ mode: "member", ip_ranges: ["198.51.100.7", "203.0.113.0/24"], users: [], teams: [team.id] });
+
+    // From another address the call is refused before anything else is looked at.
+    const refused = await request.post(`${API_URL}${saved.inbound_path}`, { data: {} });
+    expect(refused.status()).toBe(403);
+
+    // No secret to show: the card says how a member calls it.
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-call-webhook").click();
+    await expect(card.getByTestId("mission-call-example-webhook")).toContainText("Authorization: Bearer $MAJORDOME_TOKEN");
+
+    // Reopened, the form shows the same rule.
+    await card.getByTestId("mission-edit").click();
+    await expect(page.getByTestId("mission-access-mode")).toHaveValue("member");
+    await expect(page.getByTestId(`mission-access-team-${team.id}`)).toBeChecked();
+    await expect(page.getByTestId("mission-access-ips")).toHaveValue("198.51.100.7, 203.0.113.0/24");
+  });
+
+  test("a program runs a live mission, and the page follows it", async ({ page, request }) => {
+    await page.goto("/missions");
+    await page.getByTestId("mission-new").click();
+    const name = `Live ${Date.now().toString(36)}`;
+    await page.getByTestId("mission-name").fill(name);
+    await page.getByTestId("mission-start-live").click();
+    await page.getByTestId("mission-access-mode").selectOption("url_secret");
+    await page.getByTestId("mission-advanced").click();
+    await page.getByTestId("mission-live-grace_seconds").fill("0");
+    await expectNoBlockingViolations(page);
+    await chooseSessionOnly(page, "Greet the caller");
+    const saved = await save<{ live_path: string; inbound_url_secret: string }>(page);
+
+    const dialog = page.getByTestId("mission-secret-dialog");
+    const address = `${saved.live_path}/${saved.inbound_url_secret}`;
+    await expect(dialog.getByTestId("mission-live-curl")).toContainText(address);
+    await dialog.getByTestId("mission-secret-close").click();
+
+    const call = { input: { text: "Hello" }, tools: [{ name: "show", description: "Shows a message." }] };
+    expect((await request.post(`${API_URL}${saved.live_path}/wrong`, { data: call })).status()).toBe(401);
+    const opened = await request.post(`${API_URL}${address}`, { data: call });
+    expect(opened.status(), await opened.text()).toBe(201);
+    const { ticket, connect_path } = (await opened.json()) as { ticket: string; connect_path: string };
+    const program = new LiveProgram(connect_path, { type: "start", ticket });
+    const started = await program.until("started");
+    expect(started.resume_token).toBeTruthy();
+    const done = await program.until("run.completed");
+    expect(done.status).toBe("completed");
+
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-runs-toggle").click();
+    const run = card.getByTestId("mission-runs").getByTestId("mission-run").first();
+    await expect(run).toContainText("completed");
+    await expect(run).toContainText("A program that stays connected");
+    // Only its caller can start a live run.
+    await expect(run.getByTestId("mission-run-again")).toHaveCount(0);
+
+    // Rotating makes a new address; the old one is refused.
+    await card.getByRole("button", { name: `Rotate the secrets of ${name}` }).click();
+    await page.getByTestId("confirm-accept").click();
+    await expect(dialog.getByTestId("mission-inbound-url-secret")).not.toHaveText(saved.inbound_url_secret);
+    expect((await request.post(`${API_URL}${address}`, { data: call })).status()).toBe(401);
+  });
+
+  test("Run now asks for the caller's credentials, and so does running again", async ({ page, request }) => {
+    const serverName = `CRM ${Date.now().toString(36)}`;
+    const server = await request.post(`${API_URL}/v1/mcp/servers`, {
+      data: {
+        name: serverName, transport: "http", endpoint_or_command: "https://203.0.113.9/mcp", scope: "org",
+        auth: { auth_type: "custom_headers", headers: [{ name: "Authorization", value: "", is_secret: true, caller_provided: true }] },
+      },
+    });
+    expect(server.status(), await server.text()).toBe(200);
+    const { id } = (await server.json()) as { id: string };
+
+    await page.goto("/missions");
+    await page.getByTestId("mission-new").click();
+    const name = `Sync ${Date.now().toString(36)}`;
+    await page.getByTestId("mission-name").fill(name);
+    await page.getByTestId("mission-start-by-hand").click();
+    await page.getByTestId("mission-step-agent").click();
+    await page.getByTestId(`mission-caller-server-${id}`).check();
+    await chooseSessionOnly(page, "Sync the deals");
+    const saved = await save<{ id: string; caller_servers: unknown }>(page);
+    expect(saved.caller_servers).toEqual([{ server_id: id, required: true }]);
+
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-run").click();
+    const dialog = page.getByTestId("mission-run-dialog");
+    await expect(dialog).toContainText(serverName);
+    await expectNoBlockingViolations(page);
+    // The browser holds the form back until the required value is given.
+    await dialog.getByTestId("mission-run-start").click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("mission-run-credential-Authorization").fill("Bearer e2e-secret-value");
+    await dialog.getByTestId("mission-run-start").click();
+    await expect(dialog).toHaveCount(0);
+    const run = card.getByTestId("mission-runs").getByTestId("mission-run").first();
+    await expect(run.getByTestId("mission-run-again")).toBeVisible({ timeout: 30_000 });
+    const runs = await (await request.get(`${API_URL}/v1/missions/${saved.id}/runs`)).text();
+    expect(runs).not.toContain("e2e-secret-value");
+
+    // The value was deleted with the run: running again asks for one.
+    await run.getByTestId("mission-run-again").click();
+    await expect(dialog.getByTestId("mission-run-credential-Authorization")).toHaveValue("");
+    await expect(dialog.getByTestId("mission-run-text")).toHaveCount(0);
+    await dialog.getByTestId("mission-run-credential-Authorization").fill("Bearer another");
+    await dialog.getByTestId("mission-run-start").click();
+    await expect(card.getByTestId("mission-runs").getByTestId("mission-run")).toHaveCount(2);
+  });
+
+  test("a mission is duplicated, a refusal names its step, and a waiting run is cancelled", async ({ page, request }) => {
+    const name = `Original ${Date.now().toString(36)}`;
+    const created = await request.post(`${API_URL}/v1/missions`, {
+      data: { name, instructions: "Look at it", triggers: [{ source: "webhook", delay_minutes: 60, access: { mode: "url_secret" } }] },
+    });
+    const original = (await created.json()) as { inbound_path: string; inbound_url_secret: string };
+    expect((await request.post(`${API_URL}${original.inbound_path}/${original.inbound_url_secret}`, { data: { a: 1 } })).status()).toBe(200);
+
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ has: page.getByRole("heading", { name, exact: true }) });
+    await card.getByTestId("mission-runs-toggle").click();
+    await expect(card.getByTestId("mission-runs").getByTestId("mission-run")).toContainText("scheduled");
+    await card.getByTestId("mission-run-cancel").click();
+    await expect(card.getByTestId("mission-run-cancel")).toHaveCount(0);
+
+    await card.getByTestId("mission-duplicate").click();
+    await expect(page.getByTestId("mission-name")).toHaveValue(`${name} (copy)`);
+    await expect(page.getByTestId("mission-access-mode")).toHaveValue("url_secret");
+    // An address only the API can judge: the refusal opens the step that holds it.
+    await page.getByTestId("mission-advanced").click();
+    await page.getByTestId("mission-access-ips").fill("300.1.2.3");
+    await page.getByTestId("mission-step-task").click();
+    await page.getByTestId("mission-save").click();
+    const refused = page.getByTestId("mission-refused");
+    await expect(refused).toContainText("'300.1.2.3' is not an IP address or range");
+    await refused.getByRole("button").first().click();
+    await page.getByTestId("mission-access-ips").fill("");
+    const copy = await save<{ inbound_path: string; inbound_url_secret: string }>(page);
+    expect(copy.inbound_url_secret).not.toBe(original.inbound_url_secret);
+    expect(copy.inbound_path).not.toBe(original.inbound_path);
+  });
+});

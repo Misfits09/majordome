@@ -10,16 +10,17 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { PageBody, PageHeader } from "../../components/ui/PageHeader";
 import { MissionCard } from "../../components/missions/MissionCard";
 import { MissionForm } from "../../components/missions/MissionForm";
+import type { RunRequest } from "../../components/missions/RunDialog";
 import { SecretDialog, type ShownSecrets } from "../../components/missions/SecretDialog";
 import { OwnerScopeNotice } from "../../components/settings/resources/OwnerScopeNotice";
 import { OwnerFilterControl } from "../../components/settings/OwnerFilterControl";
 import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter, useOwnerFilterSync } from "../../lib/useOwnerFilter";
-import { creatableOwners, defaultOwner, listGroups, matchesOwner, ownerFields } from "../../lib/ownership";
-import { blankMission, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission, type SlackBinding } from "../../lib/missions";
+import { creatableOwners, defaultOwner, listGroups, matchesOwner, ownerFields, ownerKey } from "../../lib/ownership";
+import { blankMission, callerSecrets, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission, type SlackBinding } from "../../lib/missions";
 
-type Editing = { kind: "new"; initial: MissionBody } | { kind: "edit"; mission: Mission } | null;
+type Editing = { kind: "new"; initial: MissionBody; copyOf?: string } | { kind: "edit"; mission: Mission } | null;
 
 /**
  * Missions: agent runs the platform starts on its own (a schedule, a forge or tracker event,
@@ -68,12 +69,20 @@ export default function MissionsPage() {
     setEditing({ kind: "new", initial: { ...blankMission(), ...ownerFields(startOwner) } });
   };
 
+  /** A copy to change and save: its owner may differ, and its secrets are its own. */
+  const duplicate = (mission: Mission) => {
+    const own = creatable.some((o) => o === ownerKey(mission));
+    if (!own && !startOwner) return;
+    const owned = own || !startOwner ? {} : ownerFields(startOwner);
+    setEditing({ kind: "new", copyOf: mission.id, initial: { ...completeMission(mission), ...owned, name: `${mission.name} (copy)`.slice(0, 120) } });
+    window.scrollTo({ top: 0 });
+  };
+
   const showSecrets = (saved: SavedMission) => {
-    const origin = window.location.origin;
-    if (!saved.inbound_secret && !saved.webhook_secret) return;
+    if (!saved.inbound_secret && !saved.inbound_url_secret && !saved.webhook_secret) return;
     setSecrets({
-      missionName: saved.name,
-      inbound: saved.inbound_secret && saved.inbound_path ? { url: `${origin}${saved.inbound_path}`, secret: saved.inbound_secret } : undefined,
+      mission: saved,
+      caller: { inbound: saved.inbound_secret ?? undefined, inbound_url: saved.inbound_url_secret ?? undefined },
       webhook: saved.webhook_secret ?? undefined,
     });
   };
@@ -106,14 +115,20 @@ export default function MissionsPage() {
     await load();
   };
 
-  const run = async (mission: Mission) => {
-    const res = await request(`/v1/missions/${mission.id}/run`, "POST", {});
-    if (res) {
-      const outcome = (await res.json()) as { status: string; reason?: string };
-      setNotice(outcome.reason ? `${mission.name}: ${outcome.reason}` : `${mission.name}: run ${outcome.status}.`);
-    }
+  const run = async (mission: Mission, asked?: RunRequest): Promise<string | null> => {
+    const res = await fetch(`/v1/missions/${mission.id}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(asked ?? {}),
+    });
+    const outcome = (await res.json().catch(() => ({}))) as { status?: string; reason?: string; detail?: unknown };
+    const problem = res.ok ? null : typeof outcome.detail === "string" ? outcome.detail : "The run did not start.";
+    // Asked for in a dialog, the dialog says it.
+    setError(asked ? null : problem);
+    if (res.ok) setNotice(outcome.reason ? `${mission.name}: ${outcome.reason}` : `${mission.name}: run ${outcome.status}.`);
     setRunsVersion((v) => v + 1);
     await load();
+    return problem;
   };
 
   const remove = async (mission: Mission) => {
@@ -141,14 +156,13 @@ export default function MissionsPage() {
       confirmLabel: "Rotate",
     });
     if (!ok) return;
-    const shown: ShownSecrets = { missionName: mission.name };
-    for (const which of ["inbound", "webhook"] as const) {
-      if (which === "inbound" ? !mission.has_inbound_secret : !mission.has_webhook_secret) continue;
+    const shown: ShownSecrets = { mission, caller: {} };
+    for (const which of [...callerSecrets(mission), ...(mission.has_webhook_secret ? (["webhook"] as const) : [])]) {
       const res = await request(`/v1/missions/${mission.id}/secrets/${which}`, "POST");
       if (!res) return;
       const { secret } = (await res.json()) as { secret: string };
-      if (which === "inbound" && mission.inbound_path) shown.inbound = { url: `${window.location.origin}${mission.inbound_path}`, secret };
       if (which === "webhook") shown.webhook = secret;
+      else shown.caller[which] = secret;
     }
     setSecrets(shown);
   };
@@ -179,10 +193,11 @@ export default function MissionsPage() {
       {editing && (
         <Card className="mb-6 p-5">
           <MissionForm
-            key={editing.kind === "edit" ? editing.mission.id : "new"}
+            key={editing.kind === "edit" ? editing.mission.id : `new-${editing.copyOf ?? ""}`}
             initial={editing.kind === "edit" ? completeMission(editing.mission) : editing.initial}
             editingId={editing.kind === "edit" ? editing.mission.id : undefined}
             presets={presets}
+            copied={editing.kind === "new" && !!editing.copyOf}
             onSaved={(saved) => void onSaved(saved)}
             onCancel={() => setEditing(null)}
           />
@@ -228,6 +243,7 @@ export default function MissionsPage() {
                     runsVersion={runsVersion}
                     onToggle={(m) => void toggle(m)}
                     onRun={run}
+                    onDuplicate={duplicate}
                     onEdit={(m) => setEditing({ kind: "edit", mission: m })}
                     onDelete={(m) => void remove(m)}
                     onUnbind={(m, b) => void unbind(m, b)}
@@ -247,6 +263,7 @@ export default function MissionsPage() {
                         runsVersion={runsVersion}
                         onToggle={(m) => void toggle(m)}
                         onRun={run}
+                    onDuplicate={duplicate}
                         onEdit={(m) => setEditing({ kind: "edit", mission: m })}
                         onDelete={(m) => void remove(m)}
                     onUnbind={(m, b) => void unbind(m, b)}
