@@ -20,6 +20,7 @@ from specifications.interfaces.session import (
 from tests.support.rls import TEST_DATABASE_URL, add_row, two_orgs
 
 TEAM = "team_platform"
+MEMBER_OF = "team_sales"
 # Each session, its owner, its metadata, and the view the viewer ("me") sees it in.
 SESSIONS: dict[str, tuple[str, dict[str, Any], SessionListView | None]] = {
     "mine": ("me", {}, "personal"),
@@ -31,6 +32,9 @@ SESSIONS: dict[str, tuple[str, dict[str, Any], SessionListView | None]] = {
     "bobs_with_me_as_collaborator": ("bob", {"collaborators": ["me"]}, "shared"),
     "my_organization_mission_run": ("me", {"mission_id": "m3", "is_shared": True}, "shared"),
     "bobs_private": ("bob", {}, None),
+    # A team's mission whose session is shared with nobody: its administrators see it.
+    "run_of_a_team_i_administer": ("bob", {"mission_id": "m4", "mission_team": TEAM}, "team"),
+    "run_of_a_team_i_am_in": ("bob", {"mission_id": "m5", "mission_team": MEMBER_OF}, None),
 }
 
 
@@ -88,7 +92,12 @@ async def test_each_view_lists_exactly_its_sessions(
 
     async def listed(view: SessionListView) -> set[str]:
         page = await sessions.list_sessions_page(
-            org, visible_to_user_id=users["me"], visible_to_teams=(TEAM,), view=view, limit=50
+            org,
+            visible_to_user_id=users["me"],
+            visible_to_teams=(TEAM, MEMBER_OF),
+            administered_teams=(TEAM,),
+            view=view,
+            limit=50,
         )
         return {record.title for record in page.records}
 

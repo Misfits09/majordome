@@ -36,7 +36,12 @@ from api.routers.sessions_list import (
 )
 from api.services.artifacts import get_artifact_store
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
-from specifications.interfaces.session import SessionArtifact, SessionRecord, SessionStoreProtocol
+from specifications.interfaces.session import (
+    OWNING_TEAM_KEY,
+    SessionArtifact,
+    SessionRecord,
+    SessionStoreProtocol,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +122,8 @@ async def fork_session(
         "turn_lease_expires",
         "processes_reported",
         "active_wait",
+        # The fork is its author's own session, not the team's.
+        OWNING_TEAM_KEY,
     }
     raw_meta = dict(parent.metadata) if isinstance(parent.metadata, dict) else {}
     metadata: dict[str, Any] = {

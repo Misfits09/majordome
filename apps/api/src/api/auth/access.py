@@ -7,11 +7,12 @@ from fastapi import (
     Request,
 )
 
-from api.auth.context import caller_teams
+from api.auth.context import caller_admin_teams, caller_teams
 from api.auth.identity import resolve_identity
 from api.auth.roles import can_write, is_admin
 from specifications.interfaces.session import (
     SessionRecord,
+    owning_team_of,
     shared_teams_of,
 )
 
@@ -38,6 +39,22 @@ def _require_admin(request: Request) -> tuple[str, str, list[str]]:
     return org_id, user_id, roles
 
 
+def administered_teams(user_id: str, roles: list[str]) -> frozenset[str]:
+    """The teams the caller administers. A viewer (read-only role) administers none."""
+    return caller_admin_teams(user_id) if can_write(roles) else frozenset()
+
+
+def administers_session(record: SessionRecord, user_id: str, roles: list[str]) -> bool:
+    """Whether the caller has an administrator's rights on the session: the organization's
+    administrators on any, a team's on those its missions run."""
+    return is_admin(roles) or owning_team_of(record.metadata) in administered_teams(user_id, roles)
+
+
+def owns_or_administers_session(record: SessionRecord, user_id: str, roles: list[str]) -> bool:
+    """Who may share, delete and change the supervision of a session."""
+    return record.tenant_user_id == user_id or administers_session(record, user_id, roles)
+
+
 def _check_session_access(
     record: SessionRecord,
     user_id: str,
@@ -45,7 +62,7 @@ def _check_session_access(
     require_write: bool = False,
 ) -> None:
     """Enforce role permissions and user-specific isolation with sharing access."""
-    if is_admin(roles):
+    if administers_session(record, user_id, roles):
         return
     if not can_write(roles) and require_write:
         raise HTTPException(

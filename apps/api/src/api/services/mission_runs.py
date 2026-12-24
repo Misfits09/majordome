@@ -63,7 +63,12 @@ from specifications.interfaces.automation import (
     delivery_schema,
 )
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
-from specifications.interfaces.session import SLACK_BINDINGS_KEY, SessionRecord, SessionSource
+from specifications.interfaces.session import (
+    OWNING_TEAM_KEY,
+    SLACK_BINDINGS_KEY,
+    SessionRecord,
+    SessionSource,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +327,7 @@ def _new_session(
         # Shared missions' sessions are their scope's to see; a personal one is its owner's.
         "is_shared": mission.scope == "org",
         "shared_teams": [mission.team_id] if mission.team_id else [],
+        OWNING_TEAM_KEY: mission.team_id,
     }
     schema = delivery_schema(mission.deliveries, run_id)
     if schema is not None:
@@ -397,6 +403,7 @@ def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
         known.pop(OUTPUT_KEY, None)
         known[RUN_ID_KEY] = run_id
         known[GITHUB_WRITE_KEY] = mission.github_write
+        known[OWNING_TEAM_KEY] = mission.team_id
         known.update(_agent_settings(mission))
         if schema is not None:
             known[SCHEMA_KEY] = schema

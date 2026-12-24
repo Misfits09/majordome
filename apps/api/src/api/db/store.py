@@ -28,6 +28,7 @@ from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     MISSION_RUN_KEY,
+    OWNING_TEAM_KEY,
     SHARED_TEAMS_KEY,
     SessionCursor,
     SessionListView,
@@ -762,6 +763,7 @@ class PostgresSessionStore(SessionStoreProtocol):
         limit: int = 50,
         cursor: SessionCursor | None = None,
         visible_to_teams: Sequence[str] = (),
+        administered_teams: Sequence[str] = (),
         view: SessionListView = "all",
     ) -> SessionPage:
         """List one keyset page of sessions, newest ``(updated_at, session_id)`` first.
@@ -794,6 +796,7 @@ class PostgresSessionStore(SessionStoreProtocol):
                             if visible_to_teams
                             else []
                         ),
+                        metadata[OWNING_TEAM_KEY].astext.in_(list(administered_teams)),
                     )
                 )
                 if view != "all":
@@ -889,11 +892,15 @@ def _list_view_clause(
         or_(
             func.coalesce(metadata[SHARED_TEAMS_KEY], empty) != empty,
             func.coalesce(metadata["is_shared"].as_boolean(), False),
+            func.coalesce(metadata[OWNING_TEAM_KEY].astext, "") != "",
         ),
     )
     personal = and_(SessionModel.user_id == user_id, not_(shared_run))
     team = (
-        func.coalesce(metadata[SHARED_TEAMS_KEY].has_any(sql_array(list(teams))), False)
+        or_(
+            func.coalesce(metadata[SHARED_TEAMS_KEY].has_any(sql_array(list(teams))), False),
+            func.coalesce(metadata[OWNING_TEAM_KEY].astext, "").in_(list(teams)),
+        )
         if teams
         else false()
     )

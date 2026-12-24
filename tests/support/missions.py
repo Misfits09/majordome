@@ -12,8 +12,12 @@ import httpx
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
+from api.middleware.auth import AuthMiddleware
 from api.routers.mission_runs import router as mission_runs_router
 from api.routers.missions import router as missions_router
+from api.routers.session_crud import router as session_crud_router
+from api.routers.sessions_list import router as sessions_list_router
+from api.routers.sharing import router as sharing_router
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_delivery import register_deliver_tool
 from api.services.mission_records import RunStore
@@ -53,8 +57,15 @@ class MissionDeployment:
         driver = FakeSandboxDriver()
         registry = ToolRegistry(driver=driver, session_id="missions")
         self.app = FastAPI()
-        self.app.include_router(missions_router)
-        self.app.include_router(mission_runs_router)
+        self.app.add_middleware(AuthMiddleware)
+        for router in (
+            missions_router,
+            mission_runs_router,
+            session_crud_router,
+            sessions_list_router,
+            sharing_router,
+        ):
+            self.app.include_router(router)
         self.state: Any = self.app.state
         for name, service in dict(
             session_store=InMemorySessionStore(),

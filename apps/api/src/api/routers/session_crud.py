@@ -15,9 +15,10 @@ from pydantic import BaseModel
 from api.auth.access import (
     _get_request_identity,
     _require_admin,
+    owns_or_administers_session,
     session_for_caller,
 )
-from api.auth.roles import can_write, is_admin
+from api.auth.roles import can_write
 from api.models import (
     CreateSessionRequest,
     ResetSessionsResponse,
@@ -280,7 +281,7 @@ async def update_session(
     record, req_user = await session_for_caller(request, session_id, write=True)
     _, _, roles = _get_request_identity(request)
 
-    _check_patch_rights(req, is_admin(roles) or record.tenant_user_id == req_user)
+    _check_patch_rights(req, owns_or_administers_session(record, req_user, roles))
     await _usable_agent(request, record.tenant_org_id, req_user, roles, req.agent_id)
     # Applied to the stored record under its row lock: a turn may be recording its answer or
     # its active repository at the same moment, and a whole-record write would erase them.
@@ -399,7 +400,7 @@ async def share_session(
         record = await store.get_session(session_id)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
-    if not is_admin(roles) and record.tenant_user_id != req_user:
+    if not owns_or_administers_session(record, req_user, roles):
         raise HTTPException(
             status_code=403,
             detail="Forbidden: Only session owner or admin can configure sharing",
@@ -431,7 +432,7 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    if not is_admin(roles) and record.tenant_user_id != req_user:
+    if not owns_or_administers_session(record, req_user, roles):
         raise HTTPException(
             status_code=403,
             detail="Forbidden: Only session owner or admin can delete session",
