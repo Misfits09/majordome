@@ -6,12 +6,15 @@ import asyncio
 import dataclasses
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
 from agent_core.tools.repository import clone_into_workspace
 from api.auth import oauth_state
 from api.main import app
 from api.routers import github_app
+from api.services import credentials
 from api.services import github_installations as installations
 from api.services.git_credentials import resolve_session_git_credentials
 from api.services.repository_hint import with_repository_hint
@@ -191,6 +194,70 @@ def _install_state(client: TestClient, headers: dict[str, str] = ADMIN) -> str:
     return str(sent.headers["location"].split("state=", 1)[1])
 
 
+def _with_access(monkeypatch: pytest.MonkeyPatch, listed: dict[str, list[int]]) -> None:
+    """GitHub as the member's check sees it: the installations each user token can reach. The
+    authorization code ``c-<name>`` is exchanged for that person's token ``ghu_<name>``."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            code = parse_qs(request.content.decode())["code"][0]
+            return httpx.Response(200, json={"access_token": f"ghu_{code.removeprefix('c-')}"})
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        assert request.url.path == "/user/installations"
+        return httpx.Response(200, json={"installations": [{"id": i} for i in listed[token]]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(answer), **kwargs),
+    )
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "Iv1.app")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "secret")
+    monkeypatch.setattr(credentials, "_in_memory_credentials", {})
+
+
+def test_an_installation_is_mapped_only_by_someone_with_access_to_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(installations, "_memory", {})
+    engine = GitEngine(
+        settings=GitEngineSettings(
+            github_app_id="1", github_app_private_key="k", github_app_slug="s"
+        )
+    )
+    engine.get_installation_account = AsyncMock(return_value="victim-corp")  # type: ignore[method-assign]
+    app.state.git_engine = engine
+    _with_access(monkeypatch, {"ghu_mallory": [7], "ghu_owner": [424242]})
+    state = _install_state(client)
+
+    def finish(installation_id: int, code: str) -> str:
+        done = client.get(
+            f"/api/auth/github/callback?code={code}&installation_id={installation_id}&state={state}",
+            headers=ADMIN,
+            follow_redirects=False,
+        )
+        return str(done.headers["location"])
+
+    def mapped() -> list[dict[str, Any]]:
+        listing = client.get("/v1/admin/github/installations", headers=ADMIN).json()
+        return list(listing["installations"])
+
+    # Typed into the address, with no linked account and with an account that cannot see it.
+    typed = f"/v1/github/setup?installation_id=424242&state={state}"
+    refused = client.get(typed, headers=ADMIN)
+    assert refused.status_code == 403 and "Link your GitHub account" in refused.json()["detail"]
+    assert "installation_error" in finish(424242, "c-mallory")
+    asyncio.run(
+        credentials.store_user_credential(None, "gh_admin", "gh_org", "github", "ghu_mallory", {})
+    )
+    assert client.get(typed, headers=ADMIN).status_code == 403
+    assert mapped() == []
+
+    assert finish(424242, "c-owner") == "/settings/org/git?installation=connected"
+    assert mapped() == [{"installation_id": 424242, "account_login": "victim-corp"}]
+
+
 def test_the_install_flow_maps_an_installation_only_with_a_matching_signed_state(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -201,6 +268,10 @@ def test_the_install_flow_maps_an_installation_only_with_a_matching_signed_state
         )
     )
     engine.get_installation_account = AsyncMock(return_value="acme")  # type: ignore[method-assign]
+    _with_access(monkeypatch, {"ghu_admin": [9]})
+    asyncio.run(
+        credentials.store_user_credential(None, "gh_admin", "gh_org", "github", "ghu_admin", {})
+    )
     app.state.git_engine = engine
 
     listing = client.get("/v1/admin/github/installations", headers=ADMIN).json()
@@ -285,17 +356,18 @@ def test_an_app_that_authorizes_users_during_install_is_mapped_through_the_oauth
         )
     )
     engine.get_installation_account = AsyncMock(return_value="acme")  # type: ignore[method-assign]
+    _with_access(monkeypatch, {"ghu_admin": [9]})
     app.state.git_engine = engine
     state = _install_state(client)
 
     other = {**ADMIN, "X-Tenant-User-Id": "someone_else"}
     refused = client.get(
-        f"/api/auth/github/callback?code=c&installation_id=9&setup_action=install&state={state}",
+        f"/api/auth/github/callback?code=c-admin&installation_id=9&setup_action=install&state={state}",
         headers=other,
         follow_redirects=False,
     )
     done = client.get(
-        f"/api/auth/github/callback?code=c&installation_id=9&setup_action=install&state={state}",
+        f"/api/auth/github/callback?code=c-admin&installation_id=9&setup_action=install&state={state}",
         headers=ADMIN,
         follow_redirects=False,
     )
@@ -329,11 +401,12 @@ def test_an_installation_github_only_knows_a_moment_later_is_still_mapped(
         )
     )
     engine.get_installation_account = AsyncMock(side_effect=[None, None, "acme"])  # type: ignore[method-assign]
+    _with_access(monkeypatch, {"ghu_admin": [9]})
     app.state.git_engine = engine
     state = _install_state(client)
 
     done = client.get(
-        f"/api/auth/github/callback?code=c&installation_id=9&setup_action=install&state={state}",
+        f"/api/auth/github/callback?code=c-admin&installation_id=9&setup_action=install&state={state}",
         headers=ADMIN,
         follow_redirects=False,
     )
@@ -434,6 +507,7 @@ def test_the_callback_judges_the_administrator_by_their_roles_now(
     )
     engine.get_installation_account = AsyncMock(return_value="acme")  # type: ignore[method-assign]
     app.state.git_engine = engine
+    _with_access(monkeypatch, {"ghu_admin": [9]})
     state = _install_state(client)
 
     async def promoted(ctx: Any, _db: Any) -> Any:
@@ -442,7 +516,7 @@ def test_the_callback_judges_the_administrator_by_their_roles_now(
     monkeypatch.setattr(github_app, "with_live_roles", promoted)
     signed_in_as_developer = {**ADMIN, "X-User-Role": "developer"}
     done = client.get(
-        f"/api/auth/github/callback?code=c&installation_id=9&setup_action=install&state={state}",
+        f"/api/auth/github/callback?code=c-admin&installation_id=9&setup_action=install&state={state}",
         headers=signed_in_as_developer,
         follow_redirects=False,
     )

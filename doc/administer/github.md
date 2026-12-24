@@ -179,7 +179,7 @@ One GitHub App serves the whole platform, but an installation belongs to one Git
 
 1. Set `GITHUB_APP_SLUG` (the `github.com/apps/<slug>` part of your App's URL).
 2. As an organization administrator open **Settings > Organization > Git & GitHub > GitHub App installations** and choose **Install on a GitHub account**. The link carries a signed, short-lived `state` naming your organization and you.
-3. GitHub sends you back with the installation id; Majordome confirms with GitHub that it is a real installation of this App and maps it to your organization.
+3. GitHub sends you back with the installation id; Majordome confirms with GitHub that it is a real installation of this App, checks that **your own GitHub account has access to it** (`GET /user/installations`), and maps it to your organization. The check uses the authorization GitHub sends back with **Request user authorization (OAuth) during installation**; with that box off, link your GitHub account first (**Settings > Git identity**). Either way `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` must be the App's own: GitHub does not list installations for a separate OAuth App's token. A deployment with a single organization that cannot do this can set `GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING=true` (`github.allowUnverifiedInstallationMapping` in the Helm chart).
 
 GitHub sends you back through the App's Callback URL or its Setup URL, as configured in [Sign-in and installation redirects](#sign-in-and-installation-redirects).
 

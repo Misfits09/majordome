@@ -184,6 +184,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
+| `GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING` | bool | `false` | By default an administrator maps an App installation only if their own GitHub account (the authorization given during the installation, else their linked account) has access to it. `true` maps any installation GitHub knows: only for a deployment with a single organization. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
 | `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.18.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
 | `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.18.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |

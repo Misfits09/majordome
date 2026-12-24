@@ -36,6 +36,9 @@ from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
 
+# A person with access to more than a thousand installations of one App is not expected.
+MAX_INSTALLATION_PAGES = 10
+
 # GitHub `author_association` values that imply write access to the repository.
 _TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
@@ -285,6 +288,32 @@ class GitEngine(GitEngineProtocol):
             return None
         login = (res.json().get("account") or {}).get("login")
         return str(login) if login else None
+
+    async def user_has_installation(self, user_token: str, installation_id: int) -> bool:
+        """Whether GitHub lists ``installation_id`` among those ``user_token``'s person has
+        access to (``GET /user/installations``, which takes a user token of this App)."""
+        headers = {
+            "Authorization": f"Bearer {user_token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        url = f"{self.settings.github_api_url.rstrip('/')}/user/installations"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for page in range(1, MAX_INSTALLATION_PAGES + 1):
+                res = await client.get(url, headers=headers, params={"per_page": 100, "page": page})
+                if res.status_code != 200:
+                    logger.warning(
+                        "GitHub answered %s listing a member's installations: %s",
+                        res.status_code,
+                        res.text[:200],
+                    )
+                    return False
+                listed = res.json().get("installations") or []
+                if any(int(item.get("id") or 0) == installation_id for item in listed):
+                    return True
+                if len(listed) < 100:
+                    break
+        return False
 
     async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
         """Publish the working branch: a push, or GitHub-signed commits created through the API.
