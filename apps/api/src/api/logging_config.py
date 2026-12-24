@@ -51,7 +51,7 @@ class CorrelationFilter(logging.Filter):
 
 
 # A mission's webhook may carry its secret in the address (``url_secret`` access).
-_ADDRESS_SECRET = re.compile(r"(/webhooks/missions/[^/\s]+/[^/\s]+/)[^/\s?\"']+")
+_ADDRESS_SECRET = re.compile(r"(/(?:webhooks|live)/missions/[^/\s]+/[^/\s]+/)[^/\s?\"']+")
 
 
 class AddressSecretFilter(logging.Filter):

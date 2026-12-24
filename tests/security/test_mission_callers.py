@@ -211,10 +211,11 @@ def test_a_policy_that_would_not_hold_is_refused(
     assert refused.status_code == 422 and reason in refused.json()["detail"]
 
 
-def test_the_address_secret_is_masked_in_uvicorns_access_log() -> None:
+@pytest.mark.parametrize("surface", ["webhooks", "live"])
+def test_the_address_secret_is_masked_in_uvicorns_access_log(surface: str) -> None:
     from uvicorn.logging import AccessFormatter
 
-    path = "/v1/webhooks/missions/org/mission_1/rcu_topsecret"
+    path = f"/v1/{surface}/missions/org/mission_1/rcu_topsecret"
     record = logging.LogRecord(
         "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
         ("1.2.3.4:5", "POST", path, "1.1", 200), None,

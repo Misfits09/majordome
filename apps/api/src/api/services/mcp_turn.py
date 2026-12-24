@@ -2,7 +2,7 @@
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +24,7 @@ from api.services.mcp_engine import (
 from api.services.mcp_member_env import apply_member_values, member_values, overridable_names
 from api.services.mcp_member_tokens import McpMemberTokenStore, is_member_mode
 from api.services.mcp_runner import connect_stdio, runner_config
-from api.services.mcp_runtime import McpToolProvider, auth_headers, namespaced_tool_name
+from api.services.mcp_runtime import McpToolProvider, Renew, auth_headers, namespaced_tool_name
 from api.services.mcp_runtime import build_targets as build_mcp_targets
 from api.services.mission_records import RUN_ID_KEY
 from api.services.ownership import owner_of, visible, visible_clause
@@ -176,6 +176,29 @@ def _with_caller_values(rows: list[Any], given: Sealed, run_id: str) -> list[Any
             }
         )
     return resolved
+
+
+# Asks the caller of a live run for a server's new credentials: (server id, its name, the sealed
+# values it refused) -> the new ones, or ``None`` when the caller gives none.
+AskCaller = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
+
+
+def _renewal(rows: list[Any], given: Sealed, ask: AskCaller) -> Renew:
+    """How a turn's provider gets new credentials for a server that refused the caller's."""
+    by_id = {str(_row_value(row, "id")): row for row in rows}
+
+    async def renew(server_id: str) -> tuple[dict[str, str], tuple[str, ...]] | None:
+        row, base_id = by_id[server_id], server_id.split(":", 1)[0]
+        fresh = await ask(base_id, str(_row_value(row, "name")), given[base_id])
+        merged = apply_caller_values(
+            _row_auth(row), str(_row_value(row, "endpoint_or_command")), fresh
+        )
+        if merged is None or fresh is None:
+            return None
+        given[base_id] = fresh
+        return auth_headers(merged, _cipher), plain_values(fresh)
+
+    return renew
 
 
 async def credentials_of_run(db_mgr: Any, session: SessionRecord) -> tuple[Sealed, str]:
@@ -381,7 +404,8 @@ async def _recover_rejected(
     supplied = {str(_row_value(r, "id")) for r in rows if caller_value_names(_row_auth(r))}
     for server_id in list(provider.unauthorized):
         if server_id in supplied:
-            refused.append(names[server_id])
+            if not await provider.renew_and_list(server_id):
+                refused.append(names[server_id])
             continue
         auth = await _refreshed_after_rejection(db_mgr, org_id, user_id, server_id, rows)
         if auth is not None and await provider.retry(server_id, auth_headers(auth, _cipher)):
@@ -409,6 +433,7 @@ async def _mcp_tools_for_turn(
     agent_tools: Sequence[str] | None = None,
     given: Sealed | None = None,
     run_id: str = "",
+    ask_caller: AskCaller | None = None,
 ) -> McpTurnTools:
     """The turn's MCP tools: the org's servers, the member's teams' and own, and the servers of
     the team that owns the turn's agent, per the org's policy.
@@ -416,7 +441,8 @@ async def _mcp_tools_for_turn(
     Command (stdio) servers run on the MCP runner, so they are offered when one is deployed.
     A server the member must sign in to is named instead of silently missing, so the agent can
     say so rather than work without it. ``given`` is what the caller of the mission run
-    ``run_id`` supplied: a server that needs such values exists in that run only. With ``agent_tools`` (the agent's tool list), a server
+    ``run_id`` supplied: a server that needs such values exists in that run only; ``ask_caller``
+    asks for new ones when a server refuses them. With ``agent_tools`` (the agent's tool list), a server
     none of whose tools it may call is neither listed nor started.
     """
     policy = await effective_settings(db_mgr, org_id, "mcp")
@@ -440,6 +466,7 @@ async def _mcp_tools_for_turn(
         targets,
         stdio_connector=connect_stdio(runner, org_id) if runner is not None else None,
         offered=_offered_by(agent_tools),
+        renew=_renewal(rows, given or {}, ask_caller) if ask_caller is not None else None,
     )
     await provider.load()
     refused = await _recover_rejected(provider, db_mgr, org_id, user_id, rows, needs_sign_in)

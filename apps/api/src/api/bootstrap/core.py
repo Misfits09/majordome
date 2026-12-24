@@ -30,6 +30,7 @@ from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.compaction import InMemoryCompactionStore, PostgresCompactionStore
 from api.services.git_gateway import GitGateway
 from api.services.goals import InMemoryGoalStore, PostgresGoalStore
+from api.services.live.wake import wake_of
 from api.services.memory import MemoryPolicy, bind_context_memory_callbacks
 from api.services.metrics import (
     GlobalConcurrencyGate,
@@ -208,6 +209,7 @@ async def _start_shared_bus(
     bus = PostgresEventBus(db_manager, asyncpg_dsn(database_url))
     await bus.start()
     orchestrator.cluster_relay = ClusterRelay(bus, orchestrator)
+    wake_of(bus)
     logger.info("Cluster event bus active (instance %s).", bus.instance_id)
     return bus
 

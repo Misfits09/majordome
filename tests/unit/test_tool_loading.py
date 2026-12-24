@@ -47,6 +47,12 @@ class _McpServers:
     def definitions(self) -> list[ToolDefinition]:
         return [_definition(name) for name in MCP]
 
+    def granted(self, name: str) -> bool:
+        return False
+
+    def read_only(self, name: str) -> bool:
+        return False
+
     def owns(self, name: str) -> bool:
         return name in MCP
 

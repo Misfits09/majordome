@@ -32,7 +32,6 @@ from api.services.harness.launch import (
     thread_callback,
 )
 from api.services.knowledge import search_knowledge
-from api.services.mcp_runtime import McpToolProvider
 from api.services.memory import MemoryService, configured_embedding_model
 from api.services.mission_checks import checks_refusal_of
 from api.services.plan_approval import plan_decision_reader
@@ -62,6 +61,7 @@ from api.turns.remembered_approvals import remembered_approval_callbacks
 from api.turns.subagent_callbacks import subagent_callbacks
 from api.turns.waits import build_wait_for
 from specifications.interfaces.agent import (
+    ExternalToolProvider,
     FolderSetupOutcome,
     GithubAccess,
     SkillInstructions,
@@ -239,7 +239,7 @@ def _proposals(ctx: TurnContext) -> BoundProposals | None:
 
 
 async def build_turn_callbacks(
-    ctx: TurnContext, git_bundle: GitCredentialBundle, mcp_tools: McpToolProvider | None
+    ctx: TurnContext, git_bundle: GitCredentialBundle, external_tools: ExternalToolProvider | None
 ) -> TurnCallbacks:
     """Bind this turn's tools to its session, organization and credentials."""
     req, session, binding = ctx.req, ctx.session, ctx.binding
@@ -380,7 +380,7 @@ async def build_turn_callbacks(
         rename=rename,
         kb_search=kb_search,
         execute_skill=execute_skill,
-        external_tools=mcp_tools,
+        external_tools=external_tools,
         github_access=_github_read_access(ctx, git_bundle),
         github_write_access=_github_write_access(ctx, git_bundle),
         forge_access=forge_access_of(git_bundle),

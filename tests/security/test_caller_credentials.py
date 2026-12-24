@@ -16,9 +16,11 @@ from typing import Any
 
 import pytest
 from api.auth.session_manager import create_session_token
+from api.routers.live_missions import router as live_router
 from api.routers.mcp_servers import router as mcp_router
 from api.services import mcp_runtime, mcp_turn, mission_delivery, teams, trigger_intake
 from api.services.agent_sessions import is_private
+from api.services.live.records import LiveCallStore, LiveRunStore
 from api.services.mission_alerts import RunFailure
 from api.services.mission_delayed import DelayedRunStore
 from api.services.mission_delays import start_due_runs
@@ -28,6 +30,7 @@ from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
 from specifications.interfaces.session import SessionRecord
+from tests.support.live_caller import LiveCaller
 from tests.support.missions import MissionDeployment
 
 ANNA, BORIS = "Bearer anna-secret-token", "Bearer boris-secret-token"
@@ -62,7 +65,16 @@ class _Crm:
         if header in (ANNA, BORIS):
             # What a caller may do there depends on who they are.
             server.add_tool(whoami, name="anna_only" if header == ANNA else "boris_only")
-        return Client(server)
+
+        refuses = self.refuses
+
+        class _Expiring(Client):
+            async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+                if header in refuses:
+                    raise _Refused
+                return await super().call_tool(*args, **kwargs)
+
+        return _Expiring(server)
 
 
 class _Refused(Exception):
@@ -368,3 +380,41 @@ async def test_only_a_mission_a_caller_starts_asks_for_credentials(
             body = {"name": "x", "caller_servers": [{"server_id": "crm"}], **fields}
             checked = (await admin.post("/v1/missions/validate", json=body)).json()
             assert [p["field"] for p in checked["problems"]] == ["caller_servers"], checked
+
+
+async def test_a_live_caller_replaces_credentials_a_server_refuses_mid_turn(
+    deployment: MissionDeployment, crm: _Crm
+) -> None:
+    deployment.app.include_router(live_router)
+    body = {
+        "name": "Live", "scope": "org", "caller_servers": [{"server_id": "crm"}],
+        "triggers": [{"source": "live", "access": {"mode": "url_secret"}}],
+    }  # fmt: skip
+    async with deployment.client() as admin:
+        mission = (await admin.post("/v1/missions", json=body)).json()
+        address = f"{mission['live_path']}/{mission['inbound_url_secret']}"
+        opened = await admin.post(address, json=_with(ANNA))
+    assert opened.status_code == 201, opened.text
+
+    async def expire() -> None:
+        crm.refuses.add(ANNA)
+
+    # The token expires after the first call; two calls are then refused at the same time.
+    crm.before_answer = expire
+    deployment.model.steps = [WHOAMI, ("calls", [WHOAMI[1:], WHOAMI[1:]])]
+    caller = LiveCaller(deployment.app)
+    run_id = (await caller.start(opened.json()["ticket"]))["run_id"]
+    refused = await caller.next("credentials.rejected")
+    assert refused == {"type": "credentials.rejected", "server_id": "crm", "server": "CRM"}
+    caller.send({"type": "credentials.update", "credentials": {"CRM": {"X-Other": "v"}}})
+    assert "takes no value" in (await caller.next("error"))["message"]
+    caller.send({"type": "credentials.update", "credentials": _with(BORIS)["credentials"]})
+    done = await caller.next("run.completed")
+    assert done["status"] not in ("failed", "cancelled"), done
+    assert crm.seen == [ANNA, BORIS, BORIS]
+    asked = [f for f in caller.received if f["type"] == "credentials.rejected"]
+    assert len(asked) == 1, "asked once for both calls"
+    told = "\n".join(str(m.content) for m in deployment.model.requests[-1].messages)
+    assert "secret-token" not in told and run_id not in RunCredentialStore._MEMORY
+    LiveRunStore._MEMORY.clear()
+    LiveCallStore._MEMORY.clear()

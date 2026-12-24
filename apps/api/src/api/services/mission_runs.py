@@ -53,6 +53,7 @@ from api.turns.tasks import start_turn
 from specifications.interfaces.automation import (
     BASE_CHANGED,
     CI_SOURCES,
+    LIVE_SOURCE,
     OWN_SOURCES,
     RERUN,
     REVIEW_SOURCES,
@@ -330,7 +331,8 @@ def _new_session(
         "shared_teams": [mission.team_id] if mission.team_id else [],
         OWNING_TEAM_KEY: mission.team_id,
     }
-    if mission.caller_servers:
+    if mission.caller_servers or event.source == LIVE_SOURCE:
+        # Whoever wrote in it would act with the caller's credentials, or on its machine.
         readers = [event.caller_user_id] if event.caller_user_id else []
         restricted = {"readers": readers, "running": True}
         metadata.update({"is_shared": False, "shared_teams": [], RESTRICTED_KEY: restricted})

@@ -19,6 +19,7 @@ from api.services.attachments import AttachmentService
 from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
+from api.services.mission_records import RUN_ID_KEY, RunStore
 from api.services.queued_messages import QueuedMessageStore
 from api.services.turn_resume import RESUME_NOTICE
 from api.turns.context import TurnRequest, TurnSelection, WorkspaceStep
@@ -383,8 +384,27 @@ async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableT
     return bool(claimed)
 
 
+async def _waits_for_its_caller(app: FastAPI, turn: ResumableTurn) -> bool:
+    """Whether the turn's session works for a live mission run that was paused: its caller
+    resumes it, or nobody does."""
+    token = current_tenant_org_id.set(turn.org_id)
+    try:
+        record = await app.state.session_store.get_session(turn.session_id, include_history=False)
+        run_id = str(record.metadata.get(RUN_ID_KEY) or "") if record is not None else ""
+        found = (
+            await RunStore(getattr(app.state, "db_manager", None)).get(turn.org_id, run_id)
+            if run_id
+            else None
+        )
+    finally:
+        current_tenant_org_id.reset(token)
+    return found is not None and found[0].status == "paused"
+
+
 async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
     """Start the follow-up turn for an interrupted turn this replica has claimed."""
+    if await _waits_for_its_caller(app, turn):
+        return
     instruction = await _resume_instruction(app, turn)
     # Before what others sent meanwhile joins the conversation.
     token = current_tenant_org_id.set(turn.org_id)

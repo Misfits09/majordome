@@ -6,6 +6,8 @@ from __future__ import annotations
 import time
 
 from api.db.models import (
+    LiveCallModel,
+    LiveRunModel,
     MissionDelayedRunModel,
     MissionDeliveryModel,
     MissionModel,
@@ -60,6 +62,21 @@ def _delayed_run(org: str, mission_id: str) -> MissionDelayedRunModel:
     )  # fmt: skip
 
 
+def _live_run(org: str, mission_id: str, run_id: str = "") -> LiveRunModel:
+    now = int(time.time())
+    return LiveRunModel(
+        run_id=run_id or new_id("run"), org_id=org, mission_id=mission_id, state="opening",
+        details={}, seen_at=now, changed_at=now,
+    )  # fmt: skip
+
+
+def _live_call(org: str, run_id: str) -> LiveCallModel:
+    return LiveCallModel(
+        id=new_id("call"), org_id=org, run_id=run_id, kind="tool", name="ask", arguments={},
+        state="open", created_at=1,
+    )  # fmt: skip
+
+
 def _credentials(org: str, mission_id: str) -> MissionRunCredentialModel:
     return MissionRunCredentialModel(
         run_id=new_id("run"), org_id=org, mission_id=mission_id, sealed={},
@@ -101,12 +118,15 @@ async def test_automation_tables_are_isolated_in_postgres() -> None:
         mission_id, run_id = new_id("mission"), new_id("run")
         await add_row(db, org_a, _mission(org_a, mission_id))
         await add_row(db, org_a, _run(org_a, mission_id, run_id))
+        await add_row(db, org_a, _live_run(org_a, mission_id, run_id))
         for make, model in (
             (_mission, MissionModel),
             (lambda org: _run(org, mission_id), MissionRunModel),
             (lambda org: _mission_delivery(org, run_id), MissionDeliveryModel),
             (lambda org: _delayed_run(org, mission_id), MissionDelayedRunModel),
             (lambda org: _credentials(org, mission_id), MissionRunCredentialModel),
+            (lambda org: _live_run(org, mission_id), LiveRunModel),
+            (lambda org: _live_call(org, run_id), LiveCallModel),
             (_delivery, WebhookDeliveryModel),
             (lambda org: _outbound(org, webhook_id), OutboundDeliveryModel),
         ):

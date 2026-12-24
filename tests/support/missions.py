@@ -11,13 +11,17 @@ from typing import Any
 import httpx
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
+from api.db.session import DatabaseSessionManager
+from api.db.store import PostgresSessionStore
 from api.events import AsyncIOEventBus
+from api.events_shared import PostgresEventBus
 from api.middleware.auth import AuthMiddleware
 from api.routers.mission_runs import router as mission_runs_router
 from api.routers.missions import router as missions_router
 from api.routers.session_crud import router as session_crud_router
 from api.routers.sessions_list import router as sessions_list_router
 from api.routers.sharing import router as sharing_router
+from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_delivery import register_deliver_tool
 from api.services.mission_records import RunStore
@@ -51,8 +55,17 @@ class MissionModel(ScriptedModel):
 
 
 class MissionDeployment:
-    def __init__(self) -> None:
-        self.org = f"org_run_{uuid.uuid4().hex[:8]}"
+    """One replica. Without ``db_manager`` it keeps everything in memory; with one, and the
+    ``bus`` it shares with the others, several serve the same organization (``org``)."""
+
+    def __init__(
+        self,
+        db_manager: DatabaseSessionManager | None = None,
+        bus: PostgresEventBus | None = None,
+        dsn: str = "",
+        org: str = "",
+    ) -> None:
+        self.org = org or f"org_run_{uuid.uuid4().hex[:8]}"
         self.model = MissionModel()
         driver = FakeSandboxDriver()
         registry = ToolRegistry(driver=driver, session_id="missions")
@@ -68,19 +81,23 @@ class MissionDeployment:
             self.app.include_router(router)
         self.state: Any = self.app.state
         for name, service in dict(
-            session_store=InMemorySessionStore(),
-            wait_store=get_wait_store(None),
-            event_bus=AsyncIOEventBus(),
+            session_store=PostgresSessionStore(db_manager)
+            if db_manager
+            else InMemorySessionStore(),
+            wait_store=get_wait_store(db_manager),
+            event_bus=bus or AsyncIOEventBus(),
             orchestrator=AsyncReActOrchestrator(gateway=self.model, registry=registry),
             sandbox_driver=driver,
             tool_registry=registry,
-            db_manager=None,
+            db_manager=db_manager,
             git_engine=GitEngine(settings=GitEngineSettings(github_webhook_secret=WEBHOOK_SECRET)),
-            mission_store=MissionStore(None),
+            mission_store=MissionStore(db_manager),
             global_concurrency_gate=GlobalConcurrencyGate(4),
-            session_write_locks=SessionWriteLocks(16),
+            session_write_locks=ClusterSessionLocks(dsn) if dsn else SessionWriteLocks(16),
         ).items():
             setattr(self.state, name, service)
+        if bus is not None:
+            self.state.orchestrator.cluster_relay = ClusterRelay(bus, self.state.orchestrator)
         register_deliver_tool(self.app, registry)
 
     async def mission(self, **fields: Any) -> Mission:

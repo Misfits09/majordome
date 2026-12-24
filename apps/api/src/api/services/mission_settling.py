@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from fastapi import FastAPI
 
 from api.db.session import current_tenant_org_id
+from api.services.live.records import LiveRunStore
 from api.services.mission_delivery import complete_run
 from api.services.mission_records import RunStore
 from api.services.queued_messages import QueuedMessageStore, turn_running
@@ -47,7 +49,9 @@ async def _complete_if_over(app: FastAPI, org_id: str, run_id: str) -> None:
     try:
         runs = RunStore(getattr(app.state, "db_manager", None))
         found = await runs.get(org_id, run_id)
-        if found is None or await _still_working(app, org_id, found[0].session_id):
+        if found is None or found[0].status != "running":
+            return
+        if await _still_working(app, org_id, found[0].session_id):
             return
         if await runs.claim_end(org_id, run_id):
             await complete_run(app, org_id, run_id)
@@ -67,5 +71,9 @@ def run_turn_ended(app: FastAPI, org_id: str, run_id: str) -> None:
 async def settle_ended_runs(app: FastAPI, admin_db: Any) -> None:
     """Complete the runs that went on after their first turn, or whose server stopped."""
     store = RunStore(getattr(app.state, "db_manager", None))
+    live = LiveRunStore(getattr(app.state, "db_manager", None))
     for org_id, run_id in await store.unfinished(admin_db, SETTLE_AFTER_SECONDS):
-        await _complete_if_over(app, org_id, run_id)
+        # A paused run that was just resumed runs again a moment before its turn does.
+        resumed = await live.get(org_id, run_id)
+        if resumed is None or time.time() - resumed.changed_at > SETTLE_AFTER_SECONDS:
+            await _complete_if_over(app, org_id, run_id)

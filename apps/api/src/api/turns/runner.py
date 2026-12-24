@@ -40,6 +40,7 @@ from api.services.github_watches import GithubWatchStore
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
+from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore
@@ -445,6 +446,8 @@ class TurnRunner:
             binding = _raw(binding)
         binding = await self._with_sandbox_type(binding, session, metadata)
         binding = _with_slack_access(binding, session, req.author_user_id)
+        policy = replace(binding.policy, asks_people=not is_live_run(session))
+        binding = replace(binding, policy=policy)
         model = binding.model or platform_default_model(req.orchestrator)
         router = binding.model_router
         state.effective_model, state.router = model, router
@@ -551,6 +554,8 @@ class TurnRunner:
         # Before the prompt, which names the servers the member still has to sign in to.
         agent_team = ctx.binding.policy.attribution.team_id
         given, run_id = await credentials_of_run(req.db_mgr, session)
+        live = await link_of_turn(req.db_mgr, req.event_bus, session, req.orchestrator.parked)
+        link, caller_tools = live if live is not None else (None, None)
         mcp = await _mcp_tools_for_turn(
             req.db_mgr,
             session.tenant_org_id,
@@ -559,6 +564,7 @@ class TurnRunner:
             ctx.binding.whitelisted_tools,
             given,
             run_id,
+            link.new_credentials if link is not None else None,
         )
         self.state.mcp_refused = mcp.refused
         self.state.mcp_tools = mcp.provider
@@ -579,7 +585,9 @@ class TurnRunner:
             agent_team,
         )
 
-        callbacks = await build_turn_callbacks(ctx, git_bundle, self.state.mcp_tools)
+        callbacks = await build_turn_callbacks(
+            ctx, git_bundle, with_caller_tools(self.state.mcp_tools, caller_tools)
+        )
         model_prompt = await self._run_workspace_step(callbacks, model_prompt)
         overlay = req.overlay
         handlers = TurnEventHandlers(ctx)

@@ -46,6 +46,7 @@ from api.routers.github_credentials import router as github_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
 from api.routers.knowledge import router as knowledge_router
+from api.routers.live_missions import router as live_missions_router
 from api.routers.mcp_oauth import router as mcp_oauth_router
 from api.routers.mcp_servers import router as mcp_servers_router
 from api.routers.memory import router as memory_router
@@ -325,6 +326,7 @@ app.include_router(sandboxes_router)
 app.include_router(sharing_router)
 app.include_router(missions_router)
 app.include_router(mission_runs_router)
+app.include_router(live_missions_router)
 app.include_router(templates_router)
 app.include_router(tools_router)
 # The former single sessions router, in its original route order (path matching depends on it).

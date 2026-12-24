@@ -33,6 +33,7 @@ from api.services.missions import MissionError
 from api.services.ownership import manageable, request_viewer, visible
 from api.services.run_credentials import Sealed
 from specifications.interfaces.automation import (
+    LIVE_SOURCE,
     Mission,
     MissionRun,
     TriggerAccess,
@@ -117,11 +118,11 @@ async def run_mission_now(mission_id: str, body: RunBody, request: Request) -> R
         caller_user_id=viewer.user_id,
         trusted=True,
     )
-    sealed = await _sealed(request, mission, body.credentials)
+    sealed = await sealed_credentials(request, mission, body.credentials)
     return _run_result(await start_with(request.app, mission, event, sealed, new_run_id()))
 
 
-async def _sealed(request: Request, mission: Mission, given: Credentials) -> Sealed:
+async def sealed_credentials(request: Request, mission: Mission, given: Credentials) -> Sealed:
     try:
         return await seal_given(getattr(request.app.state, "db_manager", None), mission, given)
     except MissionError as err:
@@ -138,7 +139,7 @@ def _run_result(outcome: RunOutcome) -> RunResult:
     )
 
 
-async def _called_mission(
+async def called_mission(
     request: Request, org_id: str, mission_id: str, source: str
 ) -> tuple[Mission, TriggerAccess, dict[str, str]]:
     """The mission an anonymous call names, its trigger's policy and its stored secrets."""
@@ -175,14 +176,14 @@ async def inbound_webhook(
     call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
     token = current_tenant_org_id.set(org_id)
     try:
-        mission, access, stored = await _called_mission(request, org_id, mission_id, "webhook")
+        mission, access, stored = await called_mission(request, org_id, mission_id, "webhook")
         caller = await authorise(request, mission, access, stored, call)
         if not mission.enabled:
             return RunResult(status="ignored", reason="The mission is switched off.")
         about, credentials = _read_call(mission, raw)
         text = json.dumps(about, indent=2)[:8000]
         # Before the call is taken: one refused for its credentials can be sent again.
-        sealed = await _sealed(request, mission, credentials)
+        sealed = await sealed_credentials(request, mission, credentials)
         db_mgr = getattr(request.app.state, "db_manager", None)
         taken = await claim(db_mgr, mission, access, call)
         if not taken.first:
@@ -314,9 +315,11 @@ async def rerun_mission_run(
     credentials a caller gave are not kept: a mission that needs some is given them again."""
     _, viewer, mission = await managed_mission(request, mission_id)
     _, detail, _ = await _run_of(request, mission_id, run_id)
-    if detail.status in ("running", "scheduled"):
+    if detail.status in ("running", "paused", "scheduled"):
         raise HTTPException(status_code=409, detail="The run is not over: cancel it first.")
-    sealed = await _sealed(request, mission, body.credentials if body else {})
+    if detail.source == LIVE_SOURCE:
+        raise HTTPException(status_code=409, detail="Only its caller can start a live run.")
+    sealed = await sealed_credentials(request, mission, body.credentials if body else {})
     outcome = await run_again(request.app, mission, run_id, viewer.user_id, sealed)
     if outcome is None:
         raise HTTPException(status_code=409, detail="The run's event was not kept.")

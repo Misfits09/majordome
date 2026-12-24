@@ -180,13 +180,16 @@ class RunStore:
             )
             return [(str(org), str(run)) for org, run in rows.all()]
 
-    async def claim_end(self, org_id: str, run_id: str) -> bool:
+    async def claim_end(
+        self, org_id: str, run_id: str, statuses: tuple[str, ...] = ("running",)
+    ) -> bool:
         """Take the run's completion, so its result is delivered once. A claim whose process
-        stopped before the run was settled lapses."""
+        stopped before the run was settled lapses. A ``paused`` run completes only when someone
+        ends it: its stopped turn says nothing about it."""
         now = int(time.time())
         if self._db is None:
             held = self._MEMORY.get(run_id)
-            if held is None or held[0].status != "running" or held[0].finished_at:
+            if held is None or held[0].status not in statuses or held[0].finished_at:
                 return False
             self._MEMORY[run_id] = (replace(held[0], finished_at=now), held[1])
             return True
@@ -195,7 +198,7 @@ class RunStore:
                 update(MissionRunModel)
                 .where(
                     MissionRunModel.id == run_id,
-                    MissionRunModel.status == "running",
+                    MissionRunModel.status.in_(statuses),
                     or_(
                         MissionRunModel.finished_at.is_(None),
                         MissionRunModel.finished_at < now - STALE_END_SECONDS,

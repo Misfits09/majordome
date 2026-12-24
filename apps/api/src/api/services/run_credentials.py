@@ -132,7 +132,9 @@ class RunCredentialStore:
             return
         moment = int(now if now is not None else time.time())
         row = MissionRunCredentialModel
-        running = select(MissionRunModel.id).where(MissionRunModel.status == "running")
+        running = select(MissionRunModel.id).where(
+            MissionRunModel.status.in_(("running", "paused"))
+        )
         async with admin_db.session() as session:
             await session.execute(
                 delete(row).where(

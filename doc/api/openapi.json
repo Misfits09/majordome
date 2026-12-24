@@ -2362,6 +2362,17 @@
             ],
             "title": "Last Status"
           },
+          "live_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Path"
+          },
           "mode": {
             "title": "Mode",
             "type": "string"
@@ -5024,6 +5035,46 @@
         "title": "KnowledgeQueryResultItem",
         "type": "object"
       },
+      "LiveOptionsBody": {
+        "properties": {
+          "allowed_misses": {
+            "default": 2,
+            "description": "Unanswered pings in a row before the caller is taken for gone",
+            "title": "Allowed Misses",
+            "type": "integer"
+          },
+          "events": {
+            "default": "status",
+            "description": "What the caller is told: what the agent does, or also what it writes",
+            "enum": [
+              "status",
+              "messages"
+            ],
+            "title": "Events",
+            "type": "string"
+          },
+          "grace_seconds": {
+            "default": 15,
+            "description": "How long the work goes on without its caller (0 to 600)",
+            "title": "Grace Seconds",
+            "type": "integer"
+          },
+          "ping_seconds": {
+            "default": 20,
+            "description": "Seconds between two pings (5 to 300)",
+            "title": "Ping Seconds",
+            "type": "integer"
+          },
+          "resume_minutes": {
+            "default": 60,
+            "description": "How long a paused run can be resumed; 0: it ends instead",
+            "title": "Resume Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "LiveOptionsBody",
+        "type": "object"
+      },
       "LocalLoginRequest": {
         "properties": {
           "email": {
@@ -5726,7 +5777,7 @@
             "type": "boolean"
           },
           "caller_servers": {
-            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called",
+            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called",
             "items": {
               "$ref": "#/components/schemas/CallerServerBody"
             },
@@ -5867,7 +5918,7 @@
             "type": "boolean"
           },
           "caller_servers": {
-            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called",
+            "description": "MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called",
             "items": {
               "$ref": "#/components/schemas/CallerServerBody"
             },
@@ -6149,6 +6200,17 @@
             ],
             "title": "Last Status"
           },
+          "live_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Path"
+          },
           "mode": {
             "title": "Mode",
             "type": "string"
@@ -6395,6 +6457,37 @@
           "capabilities"
         ],
         "title": "MyAccess",
+        "type": "object"
+      },
+      "OpenedRun": {
+        "properties": {
+          "connect_path": {
+            "description": "The WebSocket to connect to",
+            "title": "Connect Path",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Seconds the ticket is valid for",
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "ticket": {
+            "description": "Starts the run, once: the first message on the WebSocket",
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "ticket",
+          "connect_path",
+          "expires_in"
+        ],
+        "title": "OpenedRun",
         "type": "object"
       },
       "OrgCredentialList": {
@@ -12026,7 +12119,7 @@
         "properties": {
           "access": {
             "$ref": "#/components/schemas/TriggerAccessBody",
-            "description": "Who may call the trigger (webhook)"
+            "description": "Who may call the trigger (webhook, live)"
           },
           "delay_minutes": {
             "default": 0,
@@ -12038,6 +12131,10 @@
           },
           "filter": {
             "$ref": "#/components/schemas/TriggerFilterBody"
+          },
+          "live": {
+            "$ref": "#/components/schemas/LiveOptionsBody",
+            "description": "How the caller stays connected (live)"
           },
           "schedule": {
             "default": "",
@@ -17698,6 +17795,189 @@
         "summary": "Query Knowledge Collection",
         "tags": [
           "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/live/missions/{org_id}/{mission_id}": {
+      "post": {
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "operationId": "open_live_run_v1_live_missions__org_id___mission_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "url_secret",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Url Secret",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Timestamp",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Timestamp",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Signature",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Signature",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Open Live Run",
+        "tags": [
+          "Missions"
+        ]
+      }
+    },
+    "/v1/live/missions/{org_id}/{mission_id}/{url_secret}": {
+      "post": {
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "operationId": "open_live_run_v1_live_missions__org_id___mission_id___url_secret__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "url_secret",
+            "required": true,
+            "schema": {
+              "title": "Url Secret",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Timestamp",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Timestamp",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Majordome-Signature",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Majordome-Signature",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedRun"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Open Live Run",
+        "tags": [
+          "Missions"
         ]
       }
     },

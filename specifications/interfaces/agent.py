@@ -463,6 +463,16 @@ class ExternalToolProvider(Protocol):
         """Execute the tool and return its text result (errors are returned, not raised)."""
         ...
 
+    def granted(self, name: str) -> bool:
+        """Whether the turn has the tool whatever its agent's tool list and permission mode say,
+        with its definition always sent: whoever started the run declared it for this run, and
+        runs it themselves."""
+        ...
+
+    def read_only(self, name: str) -> bool:
+        """Whether the tool changes nothing, so plan mode allows it."""
+        ...
+
 
 @dataclass(frozen=True)
 class GithubAccess:
@@ -1047,6 +1057,9 @@ class TurnPolicy:
     reads_agent_sessions: bool = False
     # The agent may propose changes to its instructions and skills (``propose_change``).
     proposes_changes: bool = False
+    # Someone reads the session and can answer ``ask_question``. Not in a live mission run: its
+    # caller declares the ways it can be asked something.
+    asks_people: bool = True
     # The turn runs through an external harness (the Claude Code or Codex CLI) instead of the
     # platform's ReAct loop. ``None``: the native loop.
     harness: HarnessSpec | None = None

@@ -39,6 +39,7 @@ from specifications.interfaces.automation import (
     DELIVERY_KINDS,
     ITEM_DELIVERIES,
     ITEM_SOURCES,
+    LIVE_SOURCE,
     MAX_ACCESS_SUBJECTS,
     MAX_CALLER_SERVERS,
     MAX_CHECK_NAME_CHARS,
@@ -68,6 +69,7 @@ from specifications.interfaces.automation import (
     TriggerFilter,
     matches,
 )
+from specifications.interfaces.live import LIVE_BOUNDS, LIVE_EVENTS, LiveOptions
 from specifications.interfaces.ownership import Viewer, can_see
 
 MIN_INTERVAL_SECONDS = 300
@@ -143,6 +145,7 @@ def _check_trigger(trigger: MissionTrigger) -> None:
         )
     _check_topics(trigger)
     _check_trigger_access(trigger)
+    _check_live(trigger)
 
 
 def _check_trigger_set(mission: Mission) -> None:
@@ -167,7 +170,9 @@ def _check_trigger_access(trigger: MissionTrigger) -> None:
     access = trigger.access
     if trigger.source not in CALLED_SOURCES:
         if access != TriggerAccess():
-            raise MissionError("Only a trigger that is called (a webhook) restricts its callers.")
+            raise MissionError(
+                "Only a trigger that is called (a webhook, a live call) restricts its callers."
+            )
         return
     if access.mode not in ACCESS_MODES:
         raise MissionError(f"Unknown access '{access.mode}'.")
@@ -186,11 +191,26 @@ def _check_trigger_access(trigger: MissionTrigger) -> None:
         raise MissionError(f"A trigger names at most {MAX_ACCESS_SUBJECTS} members and teams.")
 
 
+def _check_live(trigger: MissionTrigger) -> None:
+    options = trigger.live
+    if trigger.source != LIVE_SOURCE:
+        if options != LiveOptions():
+            raise MissionError("Only a live trigger keeps its caller connected.")
+        return
+    if options.events not in LIVE_EVENTS:
+        raise MissionError(f"Unknown events '{options.events}'.")
+    for name, (least, most) in LIVE_BOUNDS.items():
+        if not least <= getattr(options, name) <= most:
+            raise MissionError(f"{name} is between {least} and {most}.")
+
+
 def _check_one_policy(mission: Mission) -> None:
     """Triggers of one source share an address, so they cannot disagree on who may call it."""
     for source in CALLED_SOURCES:
         if len({t.access for t in mission.triggers if t.source == source}) > 1:
             raise MissionError(f"The mission's {source} triggers must allow the same callers.")
+    if sum(t.source == LIVE_SOURCE for t in mission.triggers) > 1:
+        raise MissionError("A mission has one live trigger.")
 
 
 def _check_topics(trigger: MissionTrigger) -> None:
@@ -236,8 +256,8 @@ def _check_delivery(mission: Mission, delivery: Delivery) -> None:
         _check_output_schema(delivery.output_schema)
     if delivery.kind == "caller" and not any(t.source in REQUEST_SOURCES for t in mission.triggers):
         raise MissionError(
-            "A result goes back to the caller of a run: the mission needs a webhook or Run now "
-            "trigger."
+            "A result goes back to the caller of a run: the mission needs a webhook, live or Run "
+            "now trigger."
         )
     if delivery.kind in ITEM_DELIVERIES and not any(
         t.source in ITEM_SOURCES for t in mission.triggers
@@ -319,7 +339,7 @@ def _check_caller_servers(mission: Mission) -> None:
     if any(t.source not in REQUEST_SOURCES for t in mission.triggers):
         raise MissionError(
             "Nobody provides credentials when a schedule or an event starts the run: such a "
-            "mission is only started by a webhook or Run now."
+            "mission is only started by a webhook, a live call or Run now."
         )
 
 
@@ -420,7 +440,15 @@ def _trigger(raw: dict[str, Any]) -> MissionTrigger:
         timezone=str(raw.get("timezone") or "UTC"),
         delay_minutes=_minutes(raw.get("delay_minutes")),
         access=_access(raw.get("access")),
+        live=_live(raw.get("live")),
     )
+
+
+def _live(raw: Any) -> LiveOptions:
+    if not isinstance(raw, dict):
+        return LiveOptions()
+    known = {k: v for k, v in raw.items() if k in LiveOptions.__dataclass_fields__}
+    return LiveOptions(**known)
 
 
 def _access(raw: Any) -> TriggerAccess:

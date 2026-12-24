@@ -19,5 +19,7 @@ def switched_on_tools(policy: TurnPolicy) -> frozenset[str]:
 
 
 def switched_off_tools(policy: TurnPolicy) -> frozenset[str]:
-    """The opt-in tools the agent's switches leave out of the turn."""
-    return (AGENT_SESSION_TOOLS | PROPOSAL_TOOLS) - switched_on_tools(policy)
+    """The opt-in tools the agent's switches leave out of the turn, and the question nobody is
+    there to answer."""
+    unanswered = frozenset() if policy.asks_people else frozenset({"ask_question"})
+    return ((AGENT_SESSION_TOOLS | PROPOSAL_TOOLS) - switched_on_tools(policy)) | unanswered

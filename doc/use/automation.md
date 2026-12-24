@@ -98,7 +98,7 @@ In any mode, `ip_ranges` (addresses or CIDR ranges) refuses calls from anywhere 
 **Credentials from the caller.** A run can use MCP servers with credentials that whoever starts it supplies, so the platform keeps none:
 
 1. On the MCP server, mark the header (or the command server's variable) *Provided by the caller*; see [Extend the agent](/use/extend). No value is stored, and no ordinary session is offered the server.
-2. In the mission, list the server under `caller_servers`: `[{"server_id": "mcp-1a2b3c4d", "required": true}]`. Without `required`, a run whose caller gives nothing works without the server. Only a mission started by its webhook or *Run now* can list one: nobody supplies credentials when a schedule or an event starts a run. The mission's agent must be allowed the server's tools.
+2. In the mission, list the server under `caller_servers`: `[{"server_id": "mcp-1a2b3c4d", "required": true}]`. Without `required`, a run whose caller gives nothing works without the server. Only a mission started by its webhook, a live call or *Run now* can list one: nobody supplies credentials when a schedule or an event starts a run. The mission's agent must be allowed the server's tools.
 3. Each call then carries both what the run is about and the values, by server (id or name). For a header, give all of it, scheme included:
 
 ```json
@@ -113,6 +113,94 @@ Only `input` reaches the agent. A missing or unknown value is refused with `422`
 The values are encrypted as they arrive, used by that run alone, removed from anything the server answers and deleted when the run ends. A value is only sent to the address the server had when it was given. If the server refuses them, the agent is told which one did.
 
 The session of such a run is visible to those who manage the mission (a team's administrators for a team's mission), to administrators and to the member who started it; it cannot be shared. Until the run ends nobody can write in it, since they would act with the caller's credentials, but it can be cancelled.
+
+### Live runs
+
+With a **live** trigger, the program that starts a run stays connected to it over a WebSocket: it gives the agent tools of its own (ask its user something, show a message, run a command where it runs), follows the work, and gets the result. When it disconnects, the work stops, and it can come back to it.
+
+**1. Open the run.** `POST /v1/live/missions/<org>/<mission>` with a JSON body. The caller proves itself exactly as for the mission's webhook (same `access`, same secrets).
+
+```json
+{
+  "input": {"ticket": "OPS-12"},
+  "tools": [{
+    "name": "ask_operator",
+    "description": "Ask the operator on duty. Use it before any change to production.",
+    "input_schema": {
+      "type": "object",
+      "properties": {"question": {"type": "string"}},
+      "required": ["question"]
+    }
+  }],
+  "credentials": {"CRM": {"Authorization": "Bearer eyJ..."}}
+}
+```
+
+It answers `{"run_id", "ticket", "connect_path", "expires_in"}`. Nothing runs yet. Sending the call again answers `409`.
+
+**2. Connect** a WebSocket to `connect_path` within `expires_in` seconds and send `{"type": "start", "ticket": "..."}`. The run starts. A minimal caller:
+
+```python
+import asyncio, json, httpx, websockets
+
+async def main():
+    call = {"input": {"ticket": "OPS-12"}, "tools": [...]}
+    opened = httpx.post(f"https://{HOST}/v1/live/missions/{ORG}/{MISSION}", json=call,
+                        headers={"Authorization": f"Bearer {TOKEN}"}).raise_for_status().json()
+    async with websockets.connect(f"wss://{HOST}{opened['connect_path']}") as ws:
+        await ws.send(json.dumps({"type": "start", "ticket": opened["ticket"]}))
+        async for raw in ws:
+            message = json.loads(raw)
+            if message["type"] == "ping":
+                await ws.send(json.dumps({"type": "pong", "id": message["id"]}))
+            elif message["type"] == "tool.call":
+                answer = input(message["arguments"]["question"] + " ")
+                await ws.send(json.dumps({"type": "tool.result",
+                                          "call_id": message["call_id"], "output": answer}))
+            elif message["type"] == "run.completed":
+                print(message["status"], message["result"])
+
+asyncio.run(main())
+```
+
+(`input()` blocks the program, pings included: a real caller asks from another thread.)
+
+**What you receive**
+
+| `type` | Meaning |
+| :--- | :--- |
+| `started`, `resumed` | The connection is in charge of the run. Keep `resume_token`: it is the only way back. |
+| `ping` | Answer `{"type": "pong", "id": ...}` with the same `id`. |
+| `tool.call` | Run `name` with `arguments` and answer `tool.result`. `redelivered: true`: it was sent before on another connection, and you may already have run it. |
+| `tool.cancel` | The call's result is not waited for any more. |
+| `credentials.rejected` | The MCP server `server` refused your credentials. Send `credentials.update` within two minutes, or the agent works without it. |
+| `event` | What the agent is doing (`kind: "status"`, for example the tool it uses) and, when the trigger's `events` is `messages`, the text it writes (`kind: "text"`). |
+| `run.completed` | The run's `status` and, with a *caller* delivery, its `result`. The connection then closes. |
+| `error` | A message of yours was not taken. The connection stays. |
+
+**What you may send**
+
+| `type` | Fields |
+| :--- | :--- |
+| `tool.result` | `call_id`, `output` (text or any JSON), `is_error` |
+| `message` | `text`: something to tell the agent, which reads it at its next step |
+| `credentials.update` | `credentials`, as in the opening call, for the servers whose values change |
+| `cancel` | Ends the run |
+
+**The tools you declare.** The agent sees them as `mcp__caller__<name>` and may always use them, whatever its tool list and permission mode: you run them, so you decide what they may do. In plan mode only those marked `read_only` may run. `timeout_seconds` bounds the wait for an answer; without it the agent waits as long as you are connected. At most 20 tools and 16,000 characters together. Nobody watches a live run, so the agent's own `ask_question` is switched off: declare a tool if it should be able to ask you.
+
+**When the connection is lost.** The trigger's `live` options decide:
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `ping_seconds` | 20 | Time between two pings |
+| `allowed_misses` | 2 | Unanswered pings in a row before you are taken for gone |
+| `grace_seconds` | 15 | How long the work goes on without you |
+| `resume_minutes` | 60 | How long a paused run waits for you; 0 ends it instead |
+
+Reconnect and send `{"type": "resume", "resume_token": "..."}`. Within the grace period nothing was stopped, and calls you had not answered are sent again. After it, the run is *paused*: its work was stopped, a call that was running has no result, and the agent is told so before it continues. Each connection gives a new `resume_token`; the previous one stops working once you answer the first ping. A run you never come back to fails, and its credentials are deleted. Resuming a run that ended while you were away gives you its `run.completed`.
+
+The session of a live run is restricted like one with caller credentials: nobody can write in it while it runs, since they would be using your tools.
 
 **Runs through the API.** Every call that starts a run answers its `run_id`, even when the run waits for its delay. With an [API token](/api/index#personal-api-tokens):
 

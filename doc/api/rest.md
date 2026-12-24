@@ -1586,6 +1586,48 @@ Delete one memory the caller can see (the inspector's "forget" action).
 
 ## Missions
 
+### `POST /v1/live/missions/{org_id}/{mission_id}`
+
+Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the
+mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
+caller runs for the agent) and ``credentials``. The run starts when the caller connects the
+WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
+is refused with ``409``.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| org_id | path | yes | string |
+| mission_id | path | yes | string |
+| url_secret | query | no | string |
+| X-Majordome-Timestamp | header | no | string |
+| X-Majordome-Signature | header | no | string |
+| Idempotency-Key | header | no | string |
+
+**Responses:** `201`
+
+### `POST /v1/live/missions/{org_id}/{mission_id}/{url_secret}`
+
+Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the
+mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
+caller runs for the agent) and ``credentials``. The run starts when the caller connects the
+WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
+is refused with ``409``.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| org_id | path | yes | string |
+| mission_id | path | yes | string |
+| url_secret | path | yes | string |
+| X-Majordome-Timestamp | header | no | string |
+| X-Majordome-Signature | header | no | string |
+| Idempotency-Key | header | no | string |
+
+**Responses:** `201`
+
 ### `GET /v1/missions`
 
 The missions the caller may see: theirs, their teams' and the organization's.
@@ -1617,7 +1659,7 @@ Create a mission for the caller, one of their teams or the organization.
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
-| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1666,7 +1708,7 @@ Check a mission without saving it: everything that would make saving it fail, by
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
-| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1714,7 +1756,7 @@ Replace a mission; naming another owner moves it (managing both sides).
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
-| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`
@@ -1751,7 +1793,7 @@ Change some fields of a mission (`{"enabled": false}` switches it off). A list
 | github_write | boolean | no | Runs may change GitHub (push, open pull requests); needed by a pull_request delivery and auto_fix |
 | full_review | boolean | no | Review missions: every run reviews the whole pull request, not only the commits since the last review |
 | pre_checks | list of PreCheckBody | no | Commands the platform runs on the pull request's head before the agent starts; one that fails fails the github_check delivery |
-| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook or Run now has some, and its sessions are visible to those who manage it and to the member who called |
+| caller_servers | list of CallerServerBody | no | MCP servers whose credentials each run's caller provides; only a mission started by a webhook, a live call or Run now has some, and its sessions are visible to those who manage it and to the member who called |
 | enabled | boolean | no |  |
 
 **Responses:** `200`

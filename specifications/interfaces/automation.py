@@ -41,6 +41,8 @@ import fnmatch
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
+from specifications.interfaces.live import LiveOptions
+
 HOST_KINDS: tuple[str, ...] = ("github", "gitlab", "bitbucket")
 
 TRIGGER_SOURCES: tuple[str, ...] = (
@@ -58,12 +60,15 @@ TRIGGER_SOURCES: tuple[str, ...] = (
     "bitbucket_pipeline_failed",
     "schedule",
     "webhook",
+    "live",
     "api",
     "jira_issue",
     "linear_issue",
 )
 # Sources a mission's trigger names nothing else for: they fire for the mission itself.
-OWN_SOURCES = frozenset({"schedule", "webhook", "api"})
+OWN_SOURCES = frozenset({"schedule", "webhook", "live", "api"})
+# A run whose caller stays connected (``specifications.interfaces.live``).
+LIVE_SOURCE = "live"
 MAX_TRIGGERS = 3
 # ``work``: do the task the event describes. ``review``: review the pull request (only for pull
 # request sources); its result is a review, delivered by the platform.
@@ -110,7 +115,7 @@ class TriggerFilter:
 # (for senders that cannot sign). ``member``: a member of the organization, by API token.
 AccessMode = Literal["signature", "url_secret", "member"]
 ACCESS_MODES: tuple[AccessMode, ...] = ("signature", "url_secret", "member")
-CALLED_SOURCES = frozenset({"webhook"})
+CALLED_SOURCES = frozenset({"webhook", LIVE_SOURCE})
 MAX_IP_RANGES = 50
 MAX_CALLER_SERVERS = 5
 MAX_ACCESS_SUBJECTS = 100
@@ -143,10 +148,15 @@ class MissionTrigger:
     timezone: str = "UTC"
     # Events only (``DELAYABLE_SOURCES``): minutes between the event and the start of its run.
     delay_minutes: int = 0
+    # ``live`` only.
+    live: LiveOptions = field(default_factory=LiveOptions)
 
 
-# A schedule already says when it runs, and Run now means now: every other source may wait.
-DELAYABLE_SOURCES = frozenset(s for s in TRIGGER_SOURCES if s not in ("schedule", "api"))
+# A schedule already says when it runs, Run now means now and a live caller is there: every other
+# source may wait.
+DELAYABLE_SOURCES = frozenset(
+    s for s in TRIGGER_SOURCES if s not in ("schedule", "api", LIVE_SOURCE)
+)
 MAX_TRIGGER_DELAY_MINUTES = 24 * 60
 # Runs waiting for their delay, per mission: a burst of events must not pile up unbounded.
 MAX_DELAYED_RUNS_PER_MISSION = 50
@@ -195,7 +205,7 @@ ITEM_DELIVERIES = frozenset({"github_review", "github_comment", "github_check"})
 # Deliveries whose result follows the mission's own ``output_schema``.
 SHAPED_DELIVERIES = frozenset({"webhook", "caller"})
 # What starts a run on request: only then is there a caller to hand a result back to.
-REQUEST_SOURCES = frozenset({"webhook", "api"})
+REQUEST_SOURCES = frozenset({"webhook", LIVE_SOURCE, "api"})
 # A check run's name is what a ruleset requires: keep it stable once a ruleset names it.
 DEFAULT_CHECK_NAME = "majordome-review"
 MAX_CHECK_NAME_CHARS = 100
@@ -437,10 +447,12 @@ class TriggerEvent:
     attempt: int = 0
 
 
+# ``paused``: the caller of a live run left; it can come back (``LiveOptions.resume_minutes``).
 # ``postponed``: a harness limit kept the run from starting; its event waits to start again.
 MissionRunStatus = Literal[
     "scheduled",
     "running",
+    "paused",
     "completed",
     "failed",
     "cancelled",

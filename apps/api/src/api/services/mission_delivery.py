@@ -44,6 +44,8 @@ from api.services.forge_access import mission_forge_access
 from api.services.git_credentials import app_may_act_on
 from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
+from api.services.live.records import LiveCallStore, LiveRunStore
+from api.services.live.wake import wake_of
 from api.services.mission_alerts import RunFailure, alert_owner, failure_of
 from api.services.mission_checks import (
     CHECK_KEY,
@@ -73,6 +75,7 @@ from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.agent import GithubAccess
 from specifications.interfaces.automation import (
     DEFAULT_CHECK_NAME,
+    LIVE_SOURCE,
     Delivery,
     DeliveryKind,
     Mission,
@@ -272,7 +275,8 @@ async def _settle_failure(
     the limit allows (no alert: nothing is wrong), any other failure is told to the owner."""
     error = failure.error
     retry_at = None
-    if mission is not None and failure.kind == "harness_limit":
+    # A live run's caller is there now, not when the limit is over.
+    if mission is not None and failure.kind == "harness_limit" and run.source != LIVE_SOURCE:
         retry_id = new_run_id()
         retry_at = await postpone_run(_db(app), mission, item, failure.resets_at, retry_id)
         if retry_at is not None:
@@ -320,6 +324,8 @@ async def _forget_credentials(app: FastAPI, run: MissionRun) -> None:
     """The run is over: what its caller supplied goes, and its session takes messages again (its
     next turns have none of those servers)."""
     await RunCredentialStore(_db(app)).delete(run.org_id, run.id)
+    if run.source == LIVE_SOURCE:
+        await _tell_live_caller(app, run)
 
     def release(record: SessionRecord) -> None:
         known = dict(record.metadata) if isinstance(record.metadata, dict) else {}
@@ -331,6 +337,15 @@ async def _forget_credentials(app: FastAPI, run: MissionRun) -> None:
     record = await app.state.session_store.get_session(run.session_id, include_history=False)
     if record is not None and restriction_of(record.metadata) is not None:
         await app.state.session_store.mutate_session(run.session_id, run.org_id, release)
+
+
+async def _tell_live_caller(app: FastAPI, run: MissionRun) -> None:
+    """The run ended: its record says so, and its connection, wherever it is, reports it."""
+    await LiveRunStore(_db(app)).change(
+        run.org_id, run.id, lambda held, _status: (replace(held, state="over"), "")
+    )
+    await LiveCallStore(_db(app)).cancel_open(run.org_id, run.id)
+    await wake_of(app.state.event_bus).changed(run.id)
 
 
 async def replace_run(app: FastAPI, mission: Mission, run_id: str) -> None:
@@ -348,7 +363,7 @@ async def end_run(
     it is over already."""
     runs = RunStore(_db(app))
     found = await runs.get(mission.org_id, run_id) if run_id else None
-    if found is None or not await runs.claim_end(mission.org_id, run_id):
+    if found is None or not await runs.claim_end(mission.org_id, run_id, ("running", "paused")):
         return None
     run, item = found
     if status == "cancelled":

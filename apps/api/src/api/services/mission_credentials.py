@@ -80,9 +80,11 @@ async def needs_of(db_mgr: Any, mission: Mission) -> list[ServerNeeds]:
     return needs
 
 
-async def seal_given(db_mgr: Any, mission: Mission, given: Given) -> Sealed:
+async def seal_given(
+    db_mgr: Any, mission: Mission, given: Given, *, update: bool = False
+) -> Sealed:
     """The call's values, sealed, or ``MissionError`` saying what is missing or not expected. No
-    message carries a value."""
+    message carries a value. An ``update`` names only the servers whose values change."""
     needs = await needs_of(db_mgr, mission)
     if sum(len(v) for values in given.values() for v in values.values()) > MAX_VALUES_CHARS:
         raise MissionError(f"The credentials are limited to {MAX_VALUES_CHARS:,} characters.")
@@ -92,7 +94,7 @@ async def seal_given(db_mgr: Any, mission: Mission, given: Given) -> Sealed:
         key = need.server_id if need.server_id in left else need.name
         values = left.pop(key, None)
         if not values:
-            if need.required:
+            if need.required and not update:
                 raise MissionError(
                     f"Missing credentials for '{need.name}': {', '.join(need.names)}."
                 )
