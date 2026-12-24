@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+from agent_core.argument_redaction import redact_arguments
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.tools.git_tools import parse_pull_request_url
 
@@ -336,16 +337,17 @@ class TurnEventHandlers:
             self._step_prefaces[call_id] = raw
         return raw
 
+    def _safe_arguments(self, event: AgentEvent) -> Any:
+        redactor = self.ctx.redactor
+        return redact_arguments(
+            event.payload.get("arguments", "{}"), redactor.redact_text if redactor else None
+        )
+
     async def _tool_call(self, event: AgentEvent) -> None:
         self._intervening_tool_called = True
         call_id = str(event.payload.get("id") or "")
         preface = self._take_step_preface(call_id)
-        raw_args = event.payload.get("arguments", "{}")
-        ctx = self.ctx
-        if isinstance(raw_args, str) and ctx.redactor:
-            redaction = ctx.redactor.redact(raw_args)
-            if redaction is not None:
-                raw_args = redaction.text
+        raw_args = self._safe_arguments(event)
         arguments = _parse_arguments(raw_args)
         tool_name = event.payload.get("name", "")
         now_epoch = int(time.time())
@@ -372,7 +374,8 @@ class TurnEventHandlers:
 
     async def _tool_completed(self, event: AgentEvent) -> None:
         ctx = self.ctx
-        arguments = _parse_arguments(event.payload.get("arguments", "{}"))
+        # The dispatcher redacted them; a harness's events arrive as its process wrote them.
+        arguments = _parse_arguments(self._safe_arguments(event))
         tool_name = event.payload.get("name", "")
         result_output = event.payload.get("result", "")
         # Redaction: scrub tool output before it lands in the trace, the

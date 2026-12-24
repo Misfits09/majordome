@@ -160,11 +160,21 @@ sessions nobody watches, such as ones a script drives through the API, set
 its recommended option, or its best judgement, and states the assumption it made.
 
 ### C. Redaction pipeline
-Applied to tool output **before** it enters the trace, the persisted history and the
+Applied to tool output and arguments **before** they enter the trace, the persisted history and the
 terminal log, and to any value written through the memory service:
 
-* built-in secret patterns (API keys, JWTs, private keys, `password:`/`token:` assignments)
-  are active whenever redaction is enabled;
+* the exact values of the session's **secret variables** (sandbox types) are always removed,
+  from tool output, tool arguments, subagent reports, artifacts and the stored answer, even with
+  redaction switched off. Values under 6 characters are left alone. To let the agent read a
+  value, store it as a plain variable instead;
+* built-in secret patterns are active whenever redaction is enabled: known token formats
+  (GitHub, GitLab, AWS, Google, Stripe, OpenAI, Anthropic, OpenRouter, Slack, npm, Hugging
+  Face, JWT), whole private key blocks, `password:`/`secret:` assignments, and random-looking
+  literals in dotenv, JSON and URL shapes. Pattern matching is **best effort**: it misses
+  secrets with no recognisable shape, so it is no reason to put a credential where the agent
+  can read it;
+* tool arguments are redacted in every event, trace and stored message; the command itself runs
+  as the agent wrote it;
 * PII patterns and org-supplied regexes (`redaction_patterns`) are **off by default** and
   org-tunable, because a false positive silently destroys legitimate content;
 * the replacement marker and a count are always recorded (`redacted`/`redaction_count` on

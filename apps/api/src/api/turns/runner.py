@@ -46,7 +46,7 @@ from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.sandbox_catalogue import SandboxCatalogue
-from api.services.session_env import agent_env_of, apply_session_env
+from api.services.session_env import agent_env_of, apply_session_env, secret_values
 from api.services.session_support import (
     _new_message_id,
     _repo_slug,
@@ -312,7 +312,9 @@ class TurnRunner:
             }
         )
 
-        binding, model, reason = await self._plan(session, governance, trace)
+        # Made before the plan, which names the secret values the session's commands receive.
+        redactor = Redactor(RedactionPolicy.from_settings(settings))
+        binding, model, reason = await self._plan(session, governance, trace, redactor)
         state.synthesis_turns = (
             binding.max_turns if binding.max_turns is not None else DEFAULT_MAX_TURNS
         )
@@ -323,7 +325,7 @@ class TurnRunner:
             trace=trace,
             binding=binding,
             governance=governance,
-            redactor=Redactor(RedactionPolicy.from_settings(settings)),
+            redactor=redactor,
             audit=AuditService(req.db_mgr),
             effective_model=model,
             routing_reason=reason,
@@ -419,7 +421,11 @@ class TurnRunner:
         )
 
     async def _plan(
-        self, session: SessionRecord, governance: GovernancePolicy, trace: TurnTraceAccumulator
+        self,
+        session: SessionRecord,
+        governance: GovernancePolicy,
+        trace: TurnTraceAccumulator,
+        redactor: Redactor,
     ) -> tuple[AgentBinding, str, str]:
         """Persona, model, limits and tool scope, through the shared TurnService.
 
@@ -444,7 +450,7 @@ class TurnRunner:
         )
         if _selection(req.selection, metadata).raw:
             binding = _raw(binding)
-        binding = await self._with_sandbox_type(binding, session, metadata)
+        binding = await self._with_sandbox_type(binding, session, metadata, redactor)
         binding = _with_slack_access(binding, session, req.author_user_id)
         policy = replace(binding.policy, asks_people=not is_live_run(session))
         binding = replace(binding, policy=policy)
@@ -470,7 +476,11 @@ class TurnRunner:
         return binding, model, binding.routing_reason or "default"
 
     async def _with_sandbox_type(
-        self, binding: AgentBinding, session: SessionRecord, metadata: dict[str, Any]
+        self,
+        binding: AgentBinding,
+        session: SessionRecord,
+        metadata: dict[str, Any],
+        redactor: Redactor,
     ) -> AgentBinding:
         """Apply the session's sandbox type: its capabilities hide the tools it cannot support,
         and its variables (with the agent's own) reach every command of the turn."""
@@ -493,6 +503,7 @@ class TurnRunner:
         )
         capabilities = entry.capability_set if entry is not None else frozenset[str]()
         apply_session_env(self.req.driver, session.session_id, entry, metadata)
+        redactor.protect(secret_values(entry))
         policy = replace(
             binding.policy,
             sandbox_capabilities=capabilities,

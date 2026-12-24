@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any, TypedDict
 
 from agent_core.context import current_execution_ctx
@@ -88,11 +89,14 @@ def _make_artifact_callbacks(
     art_store: ArtifactStoreProtocol,
     event_bus: Any,
     session_id: str,
+    hide: Callable[[str], str] = str,
 ) -> tuple[
     Callable[[SessionArtifact], Awaitable[SessionArtifact]],
     Callable[[str, str, str, str], Awaitable[SessionArtifact | None]],
 ]:
     async def _create(artifact: SessionArtifact) -> SessionArtifact:
+        # An artifact may be filled from a sandbox file: no secret variable's value goes in.
+        artifact = replace(artifact, content=hide(artifact.content))
         saved = await art_store.create_artifact(artifact)
         if event_bus:
             await event_bus.publish(
@@ -117,7 +121,7 @@ def _make_artifact_callbacks(
         target_session_id: str, artifact_id: str, target_org: str, content: str
     ) -> SessionArtifact | None:
         updated = await art_store.update_artifact(
-            target_session_id, artifact_id, target_org, content
+            target_session_id, artifact_id, target_org, hide(content)
         )
         if updated and event_bus:
             await event_bus.publish(
@@ -367,7 +371,10 @@ async def build_turn_callbacks(
     )
     art_store = get_artifact_store(db_mgr)
     _create_artifact, _update_artifact = _make_artifact_callbacks(
-        art_store, event_bus, ctx.session_id
+        art_store,
+        event_bus,
+        ctx.session_id,
+        ctx.redactor.hide if getattr(ctx, "redactor", None) is not None else str,
     )
     session_files = await turn_session_files(db_mgr, ctx.session_id, session.tenant_org_id)
     agent_sessions = _agent_sessions(ctx)

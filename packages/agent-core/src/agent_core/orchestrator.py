@@ -19,6 +19,7 @@ from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import merge_reasoning_blocks
 from llm_gateway.tokens import estimated_usage, request_tokens
 
+from agent_core.argument_redaction import redacted_calls
 from agent_core.checklist import (
     merge_verified_answers,
     stale_notice,
@@ -587,8 +588,12 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         pending = conversation.take_pending()
         if not pending:
             return
+        ctx = current_execution_ctx.get()
+        redact = ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
         try:
-            await self.transcript_store.append(session_id, org_id, pending)
+            await self.transcript_store.append(
+                session_id, org_id, [redacted_calls(message, redact) for message in pending]
+            )
         except Exception:
             logger.exception("Transcript flush failed for session %s", session_id)
             conversation.restore_pending(pending)

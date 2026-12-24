@@ -46,6 +46,14 @@ def sandbox_type_env(entry: SandboxEntry | None) -> dict[str, str]:
         return {}
 
 
+def secret_values(entry: SandboxEntry | None) -> tuple[str, ...]:
+    """The values of the sandbox type's secret variables: what redaction removes exactly."""
+    if entry is None:
+        return ()
+    names = {str(v.get("name")) for v in entry.env if v.get("secret")}
+    return tuple(value for name, value in sandbox_type_env(entry).items() if name in names)
+
+
 def apply_session_env(
     driver: SandboxDriverProtocol | None,
     session_id: str,

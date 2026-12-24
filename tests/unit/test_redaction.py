@@ -7,6 +7,9 @@ the pipeline cannot quietly corrupt ordinary tool output.
 
 from __future__ import annotations
 
+import time
+
+import pytest
 from api.services.redaction import (
     REDACTION_MARKER,
     RedactionPolicy,
@@ -123,3 +126,78 @@ def test_policy_from_settings_defaults_are_safe() -> None:
     assert configured.enabled is False
     assert configured.pii_enabled is True
     assert configured.extra_patterns == ("TENANT-[0-9]+", "BUILD-[0-9]+")
+
+
+# Built from pieces so that no scanner takes this file for a leak.
+_ROUTER = "sk-or-" + "v1-9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+_PEM_BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj", "AgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4ofp"]
+_PEM = "\n".join(
+    [
+        "-----BEGIN RSA " + "PRIVATE KEY-----",
+        *_PEM_BODY,
+        "q1w2==",
+        "-----END RSA " + "PRIVATE KEY-----",
+    ]
+)
+_AWS = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+_RANDOM = "q7Lk2-Warehouse-93ab"
+
+SHAPES = {
+    "dotenv": (f"DB_PASSWORD={_RANDOM}", _RANDOM),
+    "quoted dotenv": (f'export OPENAI_API_KEY="{_RANDOM}"', _RANDOM),
+    "yaml manifest": (f"  REDIS_AUTH_TOKEN: {_RANDOM}", _RANDOM),
+    "aws environment": (f"AWS_SECRET_ACCESS_KEY={_AWS}", _AWS),
+    "aws profile": (f"aws_secret_access_key = {_AWS}", _AWS),
+    "json": (f'{{"password": "{_RANDOM}"}}', _RANDOM),
+    "escaped json": (f'{{\\"client_secret\\": \\"{_RANDOM}\\"}}', _RANDOM),
+    "pem": (_PEM, _PEM_BODY[1]),
+    "numbered pem": (
+        "\n".join(f"{n}\t{line}" for n, line in enumerate(_PEM.split("\n"), 1)),
+        _PEM_BODY[1],
+    ),
+    "cut pem": (_PEM.rsplit("\n", 2)[0], _PEM_BODY[1]),
+    "openrouter": (_ROUTER, _ROUTER),
+    "gitlab": ("glpat-" + "x1Y2z3A4b5C6d7E8f9G0", "x1Y2z3A4b5C6d7E8f9G0"),
+    "google": ("AIza" + "SyA-1234567890abcdefghijklmnopqrstu", "1234567890abcdefghij"),
+    "stripe": ("sk_" + "live_4eC39HqLyjWZpL7dK2mN", "4eC39HqLyjWZpL7dK2mN"),
+    "url": ("postgres://app:s3cr3tpass@db.internal:5432/x", "s3cr3tpass"),
+}
+
+
+@pytest.mark.parametrize("name", SHAPES)
+def test_the_usual_shapes_of_a_secret_are_removed(name: str) -> None:
+    text, secret = SHAPES[name]
+
+    result = Redactor().redact(f"output:\n{text}\ndone")
+
+    assert secret not in result.text and result.count >= 1
+    assert result.text.startswith("output:\n") and result.text.endswith("\ndone")
+
+
+ORDINARY_CODE = [
+    'DB_PASSWORD = os.environ["DB_PASSWORD"]',
+    "DB_PASSWORD=$PASSWORD_FROM_VAULT",
+    "API_TOKEN=settings.api_token_v2",
+    "MAX_OUTPUT_TOKENS=16000000",
+    "REFRESH_TOKEN: Final[str] = load()",
+    'const headers = { "access_token": response.accessToken };',
+    '{"password": "string", "token": "{{ token }}", "secret": "my-app-secret"}',
+    '{"api_key": "OPENAI_API_KEY", "token_type": "Bearer"}',
+    "postgresql+asyncpg://majordome_app:majordome_app@127.0.0.1:55432/majordome",
+    'url = f"https://{user}:{token}@github.com/{slug}"',
+    'if line.startswith("-----BEGIN PRIVATE KEY"):\n    return parse_block_of_the_key(line)',
+]
+
+
+@pytest.mark.parametrize("code", ORDINARY_CODE)
+def test_ordinary_source_code_comes_back_unchanged(code: str) -> None:
+    assert Redactor().redact(code).text == code
+
+
+def test_one_huge_output_is_redacted_in_reasonable_time() -> None:
+    hostile = ("A_" * 100_000) + ("a." * 100_000) + ('"token' * 20_000) + ("eyJ" * 20_000)
+    started = time.monotonic()
+
+    Redactor().redact(hostile + "-----BEGIN PRIVATE KEY-----" + "\n" * 50_000)
+
+    assert time.monotonic() - started < 5

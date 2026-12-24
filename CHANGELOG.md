@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Security
+- `redaction`: the values of a sandbox type's secret variables are now removed exactly from what the model reads and what the session records. The documentation said the model never received them, which was not true; it now says what is protected and what is not (commands can still use and send them).
+- `redaction`: secrets written into a command or another tool call are redacted in the finished step, the session history and traces, not only while it runs. More shapes are recognised: whole private keys, dotenv, JSON and URL credentials, and OpenRouter, GitLab, Google, Stripe and AWS keys.
 - `agent`: `github_api` judges a call on what GitHub receives. A GraphQL change can no longer pass for a read, a refused endpoint cannot be reached by spelling its address differently, and merging, forcing a branch or deleting asks for approval however it is done. Some repository settings the tool could change before (environments, runners, Actions permissions, Pages, topics, security alerts) are now refused.
 
 ## [0.18.0] - 2026-12-24
