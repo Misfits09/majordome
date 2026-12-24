@@ -11,6 +11,8 @@ export interface EnvRow {
   is_secret: boolean;
   /** Each member may set their own value; an empty value then means they must. */
   member_override: boolean;
+  /** Whoever starts a mission's run gives the value: none is stored. */
+  caller_provided?: boolean;
   /** Editing: a value is already stored (never shown); leaving the field empty keeps it. */
   stored?: boolean;
 }
@@ -34,9 +36,10 @@ export const EnvEditor: React.FC<EnvEditorProps> = ({ rows, onChange }) => {
       <p className="text-[12px] text-neutral-500">
         Tick <em>Members can set their own</em> for a credential each person should provide themselves (for example
         their own API key). Leave its value empty to require it; fill it in to give members a default.
+        With <em>Provided by the caller</em>, nothing is stored: whoever starts a mission&apos;s run gives the value.
       </p>
       {rows.map((row, index) => (
-        <div key={index} data-testid="env-row" className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_1.4fr_auto_auto_auto_auto]">
+        <div key={index} data-testid="env-row" className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_1.4fr_auto_auto_auto_auto_auto]">
           <input
             aria-label={`Variable ${index + 1} name`}
             className={FIELD}
@@ -49,13 +52,16 @@ export const EnvEditor: React.FC<EnvEditorProps> = ({ rows, onChange }) => {
             className={FIELD}
             type={row.is_secret ? "password" : "text"}
             placeholder={
-              row.stored
+              row.caller_provided
+                ? "Given by each run's caller"
+                : row.stored
                 ? "Unchanged (type to replace)"
                 : row.member_override
                   ? "Empty: each member provides it"
                   : "Value"
             }
             autoComplete="off"
+            disabled={row.caller_provided}
             value={row.value}
             onChange={(e) => update(index, { value: e.target.value })}
           />
@@ -72,10 +78,27 @@ export const EnvEditor: React.FC<EnvEditorProps> = ({ rows, onChange }) => {
             <input
               type="checkbox"
               checked={row.member_override}
-              onChange={(e) => update(index, { member_override: e.target.checked })}
+              onChange={(e) => update(index, { member_override: e.target.checked, caller_provided: false })}
               className={CHECKBOX_CLASS}
             />
             Members can set their own
+          </label>
+          <label className="flex cursor-pointer items-center gap-1 text-[12px] text-neutral-600 dark:text-neutral-300">
+            <input
+              type="checkbox"
+              data-testid={`env-caller-${index}`}
+              checked={row.caller_provided ?? false}
+              onChange={(e) =>
+                update(
+                  index,
+                  e.target.checked
+                    ? { caller_provided: true, member_override: false, is_secret: true, value: "", stored: false }
+                    : { caller_provided: false },
+                )
+              }
+              className={CHECKBOX_CLASS}
+            />
+            Provided by the caller
           </label>
           {row.stored && (
             <button

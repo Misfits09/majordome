@@ -13,13 +13,16 @@ import {
   DELIVERY_OPTIONS,
   MISSION_STEPS,
   OWN_SOURCES,
+  SHAPED_DELIVERIES,
   TRIGGER_DELAYS,
   blankMission,
+  blankTrigger,
   completeMission,
   missionProblem,
   needsGithubWrite,
   parseOutputSchema,
   triggerLabel,
+  stepOfField,
   stepProblems,
   type MissionBody,
   type MissionChoices,
@@ -68,7 +71,7 @@ function useChoices(): { agents: Named[]; sandboxes: Named[]; bots: Named[] } {
 
 const schemaTexts = (deliveries: MissionDelivery[]): Record<number, string> =>
   Object.fromEntries(
-    deliveries.map((d, i) => [i, d.kind === "webhook" && Object.keys(d.output_schema).length ? JSON.stringify(d.output_schema, null, 2) : ""]),
+    deliveries.map((d, i) => [i, SHAPED_DELIVERIES.has(d.kind) && Object.keys(d.output_schema).length ? JSON.stringify(d.output_schema, null, 2) : ""]),
   );
 
 /** Whether the mission uses a setting only Advanced shows: it then opens there, hiding nothing. */
@@ -77,6 +80,8 @@ function usesAdvanced(draft: MissionBody, schemas: Record<number, string>): bool
     (t) =>
       (t.source === "schedule" && readSchedule(t.schedule) === null) ||
       !TRIGGER_DELAYS.some((d) => d.minutes === (t.delay_minutes ?? 0)) ||
+      t.access.ip_ranges.length > 0 ||
+      (t.source === "live" && JSON.stringify(t.live) !== JSON.stringify(blankTrigger("live").live)) ||
       (!OWN_SOURCES.has(t.source) && t.filter.repositories.length + t.filter.labels.length + t.filter.branches.length > 0),
   );
   return (
@@ -113,6 +118,18 @@ function summaries(draft: MissionBody, agents: Named[], choices: MissionChoices)
 
 const STEP_TITLES = Object.fromEntries(STEPS.map((step) => [step.id, step.title])) as Record<MissionStep, string>;
 
+/** Everything the API finds wrong with a mission it refused, each with the step that holds it. */
+async function refusals(body: MissionBody): Promise<{ step: MissionStep | null; text: string }[]> {
+  const res = await fetch("/v1/missions/validate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) return [];
+  const { problems } = (await res.json()) as { problems: { field: string; message: string }[] };
+  return problems.map((p) => ({ step: stepOfField(p.field), text: p.message }));
+}
+
 /** Back and Next under the open step, so the form reads as one flow from When to Deliver. */
 const StepNavigation: React.FC<{ step: MissionStep; onChoose: (step: MissionStep) => void }> = ({ step, onChoose }) => {
   const index = MISSION_STEPS.indexOf(step);
@@ -137,9 +154,14 @@ const StepNavigation: React.FC<{ step: MissionStep; onChoose: (step: MissionStep
 };
 
 /** What is left before the mission can be saved, each item opening its step. */
-const Missing: React.FC<{ items: { step: MissionStep | null; text: string }[]; onChoose: (step: MissionStep) => void }> = ({ items, onChoose }) => (
-  <div id="mission-missing" data-testid="mission-missing" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
-    <p className="font-semibold text-foreground">Before saving:</p>
+const Missing: React.FC<{
+  items: { step: MissionStep | null; text: string }[];
+  onChoose: (step: MissionStep) => void;
+  title?: string;
+  testId?: string;
+}> = ({ items, onChoose, title = "Before saving:", testId = "mission-missing" }) => (
+  <div id={testId} data-testid={testId} role={testId === "mission-missing" ? undefined : "alert"} className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+    <p className="font-semibold text-foreground">{title}</p>
     <ul className="mt-1 space-y-1">
       {items.map(({ step, text }) => (
         <li key={`${step}-${text}`} className="text-neutral-700 dark:text-neutral-300">
@@ -161,12 +183,14 @@ interface MissionFormProps {
   initial: MissionBody;
   editingId?: string;
   presets: MissionPreset[];
+  /** `initial` is a copy of a mission: its choices are made, and no preset applies. */
+  copied?: boolean;
   onSaved: (saved: SavedMission) => void;
   onCancel: () => void;
 }
 
 /** One mission as a flow: when it runs, which agent, what it does, and where its result goes. */
-export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, presets, onSaved, onCancel }) => {
+export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, presets, copied = false, onSaved, onCancel }) => {
   const access = useAccess();
   const { teams } = useTeams();
   const lists = useChoices();
@@ -174,10 +198,11 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
   const owners = creatableOwners(access, teams, true);
   const storedOwner = editingId ? ownerKey(initial) : null;
   const [draft, setDraft] = useState<MissionBody>(initial);
+  const chosen = !!editingId || copied;
   // A stored mission chose its triggers and deliveries; a new one is asked for them.
   const [choices, setChoices] = useState<MissionChoices>({
-    runByHand: !!editingId && initial.triggers.length === 0,
-    sessionOnly: !!editingId && initial.deliveries.length === 0,
+    runByHand: chosen && initial.triggers.length === 0,
+    sessionOnly: chosen && initial.deliveries.length === 0,
   });
   const [owner, setOwner] = useState<OwnerKey>(ownerKey(initial));
   const [schemas, setSchemas] = useState<Record<number, string>>(() => schemaTexts(initial.deliveries));
@@ -185,6 +210,7 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
   const [step, setStep] = useState<MissionStep>("when");
   const [presetId, setPresetId] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ step: MissionStep | null; text: string }[]>([]);
   const [busy, setBusy] = useState(false);
   // Opening or following up a pull request needs GitHub writes: ticked with it, never left off.
   const patch = (changes: Partial<MissionBody>) =>
@@ -214,9 +240,10 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+    setRefused([]);
     const deliveries: MissionDelivery[] = [];
     for (const [index, delivery] of draft.deliveries.entries()) {
-      if (delivery.kind !== "webhook") {
+      if (!SHAPED_DELIVERIES.has(delivery.kind)) {
         deliveries.push(delivery);
         continue;
       }
@@ -237,6 +264,10 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
         body: JSON.stringify(body),
       });
       const saved = (await res.json().catch(() => ({}))) as SavedMission & { detail?: unknown };
+      if (res.status === 422) {
+        const wrong = await refusals(body);
+        if (wrong.length > 0) return setRefused(wrong);
+      }
       if (!res.ok) return setError(typeof saved.detail === "string" ? saved.detail : "The mission was not saved.");
       onSaved(saved);
     } finally {
@@ -274,7 +305,7 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
         </div>
       </div>
 
-      {!editingId && presets.length > 0 && (
+      {!chosen && presets.length > 0 && (
         <section aria-labelledby="mission-presets-title" className="space-y-2">
           <h3 id="mission-presets-title" className="text-xs font-semibold text-foreground">
             Start from
@@ -326,6 +357,7 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
         <StepNavigation step={step} onChoose={setStep} />
       </section>
 
+      {refused.length > 0 && <Missing items={refused} onChoose={setStep} title="The mission was not saved:" testId="mission-refused" />}
       {missing.length > 0 && <Missing items={missing} onChoose={setStep} />}
 
       {error && (

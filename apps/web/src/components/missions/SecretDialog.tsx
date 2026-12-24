@@ -3,17 +3,17 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, KeyRound } from "lucide-react";
 import { Button } from "../ui/Button";
-import { inboundCurl } from "../../lib/missions";
+import { callExample, type CallSecrets, type Mission } from "../../lib/missions";
 
 export interface ShownSecrets {
-  missionName: string;
-  /** The mission's inbound webhook: its URL and the secret its calls are signed with. */
-  inbound?: { url: string; secret: string };
+  mission: Mission;
+  /** What the mission's callers prove themselves with: a signing secret, or the address's own. */
+  caller: CallSecrets;
   /** The webhook delivery's signing secret. */
   webhook?: string;
 }
 
-const CopyBlock: React.FC<{ label: string; text: string; testId: string }> = ({ label, text, testId }) => {
+export const CopyBlock: React.FC<{ label: string; text: string; testId: string }> = ({ label, text, testId }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -46,6 +46,10 @@ const CopyBlock: React.FC<{ label: string; text: string; testId: string }> = ({ 
 export const SecretDialog: React.FC<{ secrets: ShownSecrets; onClose: () => void }> = ({ secrets, onClose }) => {
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const called = ([
+    ["webhook", "Calling its webhook"],
+    ["live", "Opening a live run"],
+  ] as const).filter(([source]) => Object.keys(secrets.caller).length > 0 && secrets.mission.triggers.some((t) => t.source === source));
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
@@ -54,18 +58,21 @@ export const SecretDialog: React.FC<{ secrets: ShownSecrets; onClose: () => void
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="mission-secret-dialog" className="w-full max-w-xl space-y-4 rounded-2xl border border-surface-border bg-surface-base p-5 shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="mission-secret-dialog" className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-surface-border bg-surface-base p-5 shadow-2xl">
         <h2 id={titleId} className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <KeyRound className="h-4 w-4 text-brand" aria-hidden="true" /> Secrets of &quot;{secrets.missionName}&quot;
+          <KeyRound className="h-4 w-4 text-brand" aria-hidden="true" /> Secrets of &quot;{secrets.mission.name}&quot;
         </h2>
         <p className="text-xs text-neutral-700 dark:text-neutral-300">Copy them now: they are shown this once. Rotating one makes a new one.</p>
-        {secrets.inbound && (
-          <>
-            <CopyBlock label="Webhook URL" text={secrets.inbound.url} testId="mission-inbound-url" />
-            <CopyBlock label="Webhook secret" text={secrets.inbound.secret} testId="mission-inbound-secret" />
-            <CopyBlock label="Calling it" text={inboundCurl(secrets.inbound.url, secrets.inbound.secret)} testId="mission-inbound-curl" />
-          </>
-        )}
+        {secrets.caller.inbound && <CopyBlock label="Signing secret" text={secrets.caller.inbound} testId="mission-inbound-secret" />}
+        {secrets.caller.inbound_url && <CopyBlock label="Address secret" text={secrets.caller.inbound_url} testId="mission-inbound-url-secret" />}
+        {called.map(([source, label]) => (
+          <CopyBlock
+            key={source}
+            label={label}
+            text={callExample(secrets.mission, source, window.location.origin, secrets.caller)}
+            testId={source === "live" ? "mission-live-curl" : "mission-inbound-curl"}
+          />
+        ))}
         {secrets.webhook && <CopyBlock label="Delivery signing secret" text={secrets.webhook} testId="mission-webhook-secret" />}
         <div className="flex justify-end">
           <Button ref={closeRef} variant="primary" size="sm" data-testid="mission-secret-close" onClick={onClose}>

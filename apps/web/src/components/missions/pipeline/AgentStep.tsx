@@ -6,6 +6,7 @@ import { Field, Select } from "../../ui/Field";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
 import { SUPERVISION_OPTIONS } from "../../../lib/supervision";
 import { MODEL_TIERS, gatesMerge, reviewsWholeChange, type MissionBody } from "../../../lib/missions";
+import { useCallerServers } from "../callerServers";
 import { Tile, TileGroup } from "./Tile";
 
 export interface Named {
@@ -14,6 +15,58 @@ export interface Named {
   scope?: string;
   team_id?: string | null;
 }
+
+/** The MCP servers each run gets its caller's credentials for. */
+const CallerServers: React.FC<{ draft: MissionBody; patch: (changes: Partial<MissionBody>) => void }> = ({ draft, patch }) => {
+  const servers = useCallerServers();
+  const chosen = draft.caller_servers;
+  // A server deleted, or no longer the caller's to sign in to, stays listed so it can be removed.
+  const gone = chosen.filter((c) => !servers.some((s) => s.id === c.server_id)).map((c) => ({ id: c.server_id, name: c.server_id, caller_values: [] }));
+  if (servers.length + gone.length === 0) return null;
+  return (
+    <fieldset className="space-y-2" data-testid="mission-caller-servers">
+      <legend className="text-xs font-medium text-neutral-600 dark:text-neutral-300">MCP servers used with the caller&apos;s credentials</legend>
+      {[...servers, ...gone].map((server) => {
+        const entry = chosen.find((c) => c.server_id === server.id);
+        return (
+          <div key={server.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-foreground">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                data-testid={`mission-caller-server-${server.id}`}
+                checked={!!entry}
+                onChange={(e) =>
+                  patch({
+                    caller_servers: e.target.checked
+                      ? [...chosen, { server_id: server.id, required: true }]
+                      : chosen.filter((c) => c.server_id !== server.id),
+                  })
+                }
+                className={CHECKBOX_CLASS}
+              />
+              {server.name}
+              <span className="text-xs text-neutral-600 dark:text-neutral-400">{server.caller_values?.join(", ")}</span>
+            </label>
+            {entry && (
+              <label className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  data-testid={`mission-caller-server-required-${server.id}`}
+                  checked={entry.required}
+                  onChange={(e) =>
+                    patch({ caller_servers: chosen.map((c) => (c.server_id === server.id ? { ...c, required: e.target.checked } : c)) })
+                  }
+                  className={CHECKBOX_CLASS}
+                />
+                Refuse a run without them
+              </label>
+            )}
+          </div>
+        );
+      })}
+    </fieldset>
+  );
+};
 
 /** Who runs the mission and how: the agent, work or review, and (Advanced) its limits. */
 export const AgentStep: React.FC<{
@@ -76,6 +129,7 @@ export const AgentStep: React.FC<{
         Review the whole pull request at every push (not only the new commits){gatesMerge(draft) && ": always, for a required check"}
       </label>
     )}
+    <CallerServers draft={draft} patch={patch} />
     {advanced && (
       <div className="grid gap-4 sm:grid-cols-3" data-testid="mission-agent-advanced">
         <Field label="Supervision">

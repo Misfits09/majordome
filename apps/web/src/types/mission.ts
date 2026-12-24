@@ -521,7 +521,7 @@ export interface McpServerConfig {
   guidance?: string;
   auth_type?: string;
   auth_config?: Record<string, unknown>;
-  status: "connected" | "probing" | "error" | "offline" | "needs_sign_in";
+  status: "connected" | "probing" | "error" | "offline" | "needs_sign_in" | "awaits_caller";
   tools_count: number;
   last_probed?: string;
   is_builtin?: boolean;
@@ -532,7 +532,9 @@ export interface McpServerConfig {
   /** 'member': each member connects their own account to this organization server. */
   oauth_mode?: "org" | "member";
   oauth_status?: string | null;
-  headers_preview?: Array<{ name: string; value: string; is_secret: boolean; member_override?: boolean }>;
+  headers_preview?: Array<{ name: string; value: string; is_secret: boolean; member_override?: boolean; caller_provided?: boolean }>;
+  /** The headers or variables whose value the caller of a mission's run provides. */
+  caller_values?: string[];
   /** Command servers: a script that installs the program the command runs. */
   install_command?: string | null;
   /** Command servers: variables each member may set for themselves. */

@@ -39,6 +39,7 @@ export function TransportIcon({ transport: t }: { transport: string }) {
 export const STATUS_TONE: Record<McpServerConfig["status"], BadgeTone> = {
   connected: "success",
   needs_sign_in: "warning",
+  awaits_caller: "neutral",
   error: "danger",
   probing: "neutral",
   offline: "neutral",
@@ -46,6 +47,7 @@ export const STATUS_TONE: Record<McpServerConfig["status"], BadgeTone> = {
 
 /** The words a server's status is shown with. */
 export function statusLabel(status: McpServerConfig["status"]): string {
+  if (status === "awaits_caller") return "waits for its caller";
   return status === "needs_sign_in" ? "sign-in required" : status;
 }
 

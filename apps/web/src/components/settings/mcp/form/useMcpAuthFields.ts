@@ -11,6 +11,8 @@ export interface HeaderRow {
   name: string;
   value: string;
   is_secret: boolean;
+  /** Whoever starts a mission's run gives the value: none is stored. */
+  caller_provided?: boolean;
   /** Editing: a secret is stored (never sent to the page); left empty, it is kept. */
   stored?: boolean;
 }
@@ -49,7 +51,8 @@ function initialHeaders(editing?: McpServerConfig): HeaderRow[] {
     name: h.name,
     value: h.is_secret ? "" : h.value,
     is_secret: h.is_secret,
-    stored: h.is_secret,
+    caller_provided: h.caller_provided ?? false,
+    stored: h.is_secret && !h.caller_provided,
   }));
 }
 
@@ -59,6 +62,7 @@ function initialEnv(editing?: McpServerConfig): EnvRow[] {
     value: h.is_secret ? "" : h.value,
     is_secret: h.is_secret,
     member_override: h.member_override ?? false,
+    caller_provided: h.caller_provided ?? false,
     stored: h.is_secret && !!h.value,
   }));
 }
@@ -86,6 +90,7 @@ export function useMcpAuthFields(editing: McpServerConfig | undefined, shared: b
         value: row.stored && row.value === "" ? null : row.value,
         is_secret: row.is_secret,
         member_override: row.member_override,
+        caller_provided: row.caller_provided ?? false,
       })),
       install_command: installCommand.trim() || undefined,
     };
@@ -101,6 +106,7 @@ export function useMcpAuthFields(editing: McpServerConfig | undefined, shared: b
       // null = keep what is stored; an empty string never means "keep".
       value: h.stored && h.value === "" ? null : h.value,
       is_secret: h.is_secret,
+      caller_provided: h.caller_provided ?? false,
     })),
     ...(authType === "oauth2"
       ? {

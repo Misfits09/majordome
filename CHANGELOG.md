@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `missions`: **MCP credentials supplied by the caller.** A header or variable of an MCP server can be *provided by the caller*: a mission that lists the server takes its value with each webhook call, *Run now* or rerun. Values are encrypted, used by that run alone, never shown to the agent and deleted as the run ends; the run's session is kept to those who manage the mission and the member who called.
 - `missions`: **live runs.** With a `live` trigger, the program that starts a run stays connected over a WebSocket: it declares tools the agent can call, follows the work, sends messages and fresh credentials, and gets the result. A lost connection stops the work after a grace period, and a one-time token resumes it, on any replica.
 - `api`: `POST /v1/missions/validate` checks a mission without saving it and names every wrong field.
-- `web`:
+- `web`: the mission editor sets who may call a mission (with the address you are seen at), live runs and the MCP servers used with the caller's credentials, and names each problem the API finds with the step that holds it. A mission's card shows how to call it, duplicates it, and cancels, repeats and reads the result of its runs.
 - `settings`:
 - `git`:
 - `helm`:

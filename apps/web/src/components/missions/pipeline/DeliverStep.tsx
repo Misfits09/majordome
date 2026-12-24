@@ -1,9 +1,9 @@
 "use client";
 
 import React from "react";
-import { BadgeCheck, Eye, GitPullRequest, MessageSquare, MonitorPlay, Slack, Webhook, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Eye, GitPullRequest, MessageSquare, MonitorPlay, Reply, Slack, Webhook, type LucideIcon } from "lucide-react";
 import { Field, Input, Select, Textarea } from "../../ui/Field";
-import { DEFAULT_CHECK_NAME, DELIVERY_OPTIONS, blankDelivery, parseOutputSchema, type DeliveryKind, type MissionDelivery } from "../../../lib/missions";
+import { DEFAULT_CHECK_NAME, DELIVERY_OPTIONS, SHAPED_DELIVERIES, blankDelivery, parseOutputSchema, type DeliveryKind, type MissionDelivery } from "../../../lib/missions";
 import { Tile, TileGroup } from "./Tile";
 import type { Named } from "./AgentStep";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
@@ -12,6 +12,7 @@ const DELIVERY_ICONS: Record<string, LucideIcon> = {
   pull_request: GitPullRequest,
   chat: Slack,
   webhook: Webhook,
+  caller: Reply,
   github_review: Eye,
   github_comment: MessageSquare,
   github_check: BadgeCheck,
@@ -21,6 +22,7 @@ const OPTIONAL_HINTS: Record<string, string> = {
   pull_request: "No pull request when there is nothing to change.",
   chat: "No message when there is nothing to report.",
   webhook: "No call when there is nothing to report.",
+  caller: "No result when there is nothing to report.",
   github_review: "No review when there is nothing to say.",
   github_comment: "No comment when there is nothing to say.",
 };
@@ -34,7 +36,7 @@ const DeliveryFields: React.FC<{
   onSchemaText: (text: string) => void;
 }> = ({ delivery, schemaText, bots, advanced, onChange, onSchemaText }) => {
   const label = DELIVERY_OPTIONS.find((d) => d.kind === delivery.kind)?.label ?? delivery.kind;
-  const schema = delivery.kind === "webhook" ? parseOutputSchema(schemaText) : null;
+  const schema = SHAPED_DELIVERIES.has(delivery.kind) ? parseOutputSchema(schemaText) : null;
   return (
     <li className="space-y-3 rounded-lg border border-surface-border p-3" data-testid={`mission-delivery-${delivery.kind}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -82,13 +84,19 @@ const DeliveryFields: React.FC<{
           </Field>
         </div>
       )}
-      {delivery.kind === "webhook" && (
+      {SHAPED_DELIVERIES.has(delivery.kind) && (
         <div className="space-y-3">
+          {delivery.kind === "caller" ? (
+            <p className="text-xs text-neutral-600 dark:text-neutral-400">
+              A live caller gets it on its connection; a webhook&apos;s caller reads it from the run, whose id the call answered.
+            </p>
+          ) : (
           <Field label="URL" hint="An https URL; each call is signed with a secret shown once">
             {(control) => (
               <Input {...control} data-testid="mission-webhook-url" placeholder="https://" value={delivery.url} onChange={(e) => onChange({ ...delivery, url: e.target.value })} />
             )}
           </Field>
+          )}
           {advanced ? (
             <Field
               label="Result schema (JSON Schema, optional)"
@@ -98,7 +106,7 @@ const DeliveryFields: React.FC<{
               {(control) => (
                 <Textarea
                   {...control}
-                  data-testid="mission-webhook-schema"
+                  data-testid={`mission-${delivery.kind}-schema`}
                   rows={5}
                   className="font-mono text-xs"
                   placeholder='{"type": "object", "properties": {"severity": {"enum": ["low", "high"]}}, "required": ["severity"]}'
