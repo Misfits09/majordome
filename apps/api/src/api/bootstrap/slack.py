@@ -223,7 +223,7 @@ def start_slack(
     so it reads on the schema-owner connection like the other cross-tenant jobs."""
     bot_store = SlackBotStore(core.db_manager)
     owner_db = (
-        DatabaseSessionManager(os.getenv("ADMIN_DATABASE_URL") or core.database_url or "")
+        DatabaseSessionManager.for_maintenance(core.database_url)
         if core.db_manager is not None
         else None
     )

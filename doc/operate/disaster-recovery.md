@@ -18,7 +18,7 @@ drill that proves those procedures work on this release. The drill is executable
 | Tenant data (sessions, traces, memories, audit) | PostgreSQL 16 | Logical `pg_dump` + managed-DB PITR | Conversation history and governance trail lost for the window |
 | Attachment blobs | `MAJORDOME_ATTACHMENTS_DIR` volume / workspace PVC | Volume snapshot (cloud CSI) | Uploaded files unreadable; rows remain and point at missing bytes |
 | Session workspaces (cloned repositories, work in progress) | One PVC (Kubernetes) or named volume (Docker) per session | `VolumeSnapshot`s: the chart's scheduled backup (`sandbox.snapshots.backup`), and per-session snapshots (before an idle pause with `sandboxes.snapshot_before_hibernate`, or on demand); Docker: archives in `DOCKER_SNAPSHOT_VOLUME` | The session restarts blank; the agent clones again, unpushed work is lost |
-| Model credentials / user credentials | PostgreSQL, AES-256-GCM / Fernet encrypted | Follows the database | **Unrecoverable without the master key** — see §6 |
+| Model credentials / user credentials | PostgreSQL, AES-256-GCM encrypted | Follows the database | **Unrecoverable without the master key** — see §6 |
 | Container images & Helm chart | GHCR (`ghcr.io/misfits09/majordome-...`) | Immutable tagged artifacts + SBOM | Redeploy the last known-good tag |
 | Kubernetes secrets | Cluster secret store / external vault | Vault replication / external-secrets | Reread from the vault; never only in-cluster |
 
@@ -33,7 +33,7 @@ pod readiness).
 
 A PostgreSQL dump alone is **not** a complete recovery. Restore these in order:
 
-1. **`ENCRYPTION_MASTER_KEY` and `CREDENTIALS_ENCRYPTION_KEY`** (and `MAJORDOME_ATTACHMENT_SIGNING_KEY`)
+1. **`ENCRYPTION_MASTER_KEY`** (and `ENCRYPTION_PREVIOUS_KEYS`, `MAJORDOME_ATTACHMENT_SIGNING_KEY`)
    from the secret vault — a restored database whose ciphertext cannot be decrypted is worthless.
 2. **The PostgreSQL database**.
 3. **The attachment volume** captured at or before the database snapshot, so rows and blobs stay
@@ -51,6 +51,20 @@ Custom-format logical backup (compressible, parallel-restorable):
 pg_dump --dbname="$ADMIN_DATABASE_URL" --format=custom \
   --file="/backups/majordome_$(date +%F_%H%M).dump"
 ```
+
+A schema owner that is neither a superuser nor `BYPASSRLS` (common on managed databases) gets
+`query would be affected by row-level security` from that command. Turn maintenance access on for the
+dump:
+
+```bash
+PGOPTIONS="-c app.maintenance=on" pg_dump --enable-row-security \
+  --dbname="$ADMIN_DATABASE_URL" --format=custom \
+  --file="/backups/majordome_$(date +%F_%H%M).dump"
+```
+
+> [!WARNING]
+> `--enable-row-security` without `app.maintenance=on` writes a dump with no tenant rows and reports
+> success. Check a restored copy before you rely on it.
 
 > [!TIP]
 > Match the `pg_dump`/`pg_restore` **client major version** to the server. A newer client can
@@ -161,14 +175,13 @@ uv run python scripts/dr_drill.py
 Secrets are the part of recovery that backups cannot fix. The full rotation procedure lives in
 [Security & Compliance](/administer/security); in the context of disaster recovery:
 
-* **`ENCRYPTION_MASTER_KEY`** decrypts the stored model credentials (organization and member keys). Losing it permanently loses every
+* **`ENCRYPTION_MASTER_KEY`** opens every secret stored in the database. Losing it permanently loses every
   encrypted credential — there is no recovery path. Restore it from the vault *before* restoring
   the database.
-* Rotating it is a **re-encryption migration**, not a config change: use
-  `scripts/rotate_master_key.py` to decrypt with the old key and re-encrypt with the new one
-  (`--apply` to persist; dry-run by default).
-* **`CREDENTIALS_ENCRYPTION_KEY`** protects user OAuth/PAT tokens (Fernet). Rotating it has the
-  same all-or-nothing effect.
+* A backup needs the master key that was current when it was taken. After a rotation, keep the old key
+  as long as you keep the backups it sealed, and list it in `ENCRYPTION_PREVIOUS_KEYS` when you restore one.
+* A backup taken up to 0.18 also needs `CREDENTIALS_ENCRYPTION_KEY`, if you had set it.
+* To change the key, follow [Rotating the master key](/administer/security#a-rotating-the-master-key).
 * **`MAJORDOME_ATTACHMENT_SIGNING_KEY`** only signs short-lived retrieval tokens; rotating it
   invalidates outstanding preview links and nothing else.
 

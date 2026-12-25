@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
-"""Re-encrypt ``provider_credentials`` after an ``ENCRYPTION_MASTER_KEY`` rotation.
+"""Seal every stored secret again after a change of ``ENCRYPTION_MASTER_KEY``.
 
-``CredentialCipher`` derives one AES-256-GCM key from the configured master key
-string and has no key versioning: changing the environment variable makes every
-previously stored ciphertext undecryptable. A rotation is therefore a
-**re-encryption migration**, not a config change — this helper performs it:
+Run it where the API runs (``kubectl exec`` or ``docker compose exec`` on the backend), once the
+API has been restarted with the new key in ``ENCRYPTION_MASTER_KEY`` and the old one in
+``ENCRYPTION_PREVIOUS_KEYS``: it reads the same environment, so no key appears on a command line.
 
-    old master key ──decrypt──► plaintext ──encrypt──► new master key
+    python scripts/rotate_master_key.py           # count, write nothing
+    python scripts/rotate_master_key.py --apply   # seal again
 
-It is a dry run by default (counts what it would change and never writes); pass
-``--apply`` to persist. It runs on the admin connection (RLS is bypassed by the
-superuser), never logs a secret, and is idempotent-ish: a row that fails to
-decrypt with the old key is reported and left untouched rather than corrupted.
-
-Usage::
-
-    uv run python scripts/rotate_master_key.py \
-        --database-url postgresql://postgres:postgres@localhost:5432/majordome \
-        --old-key "$OLD_ENCRYPTION_MASTER_KEY" \
-        --new-key "$NEW_ENCRYPTION_MASTER_KEY" [--apply]
+It works in small committed batches: after an interruption, run it again. Exit codes: 0 when every
+value opens (with ``--apply``: with the new key alone), 1 when some values open with no configured
+key (they are listed and left untouched), 2 when it cannot run.
 """
 
 from __future__ import annotations
@@ -27,70 +19,59 @@ import argparse
 import asyncio
 import os
 import sys
+from pathlib import Path
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `config_engine` imports the `specifications` contracts at the repository root, so both
-# path roots must be importable when the script runs outside the workspace's editable venv.
-sys.path.insert(0, REPO_ROOT)
-sys.path.insert(0, os.path.join(REPO_ROOT, "packages", "config-engine", "src"))
+# `specifications` is a folder of the repository (and of the image), not an installed package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config_engine.crypto import CredentialCipher  # noqa: E402
-
-SELECT_SQL = "SELECT id, encrypted_secret FROM provider_credentials ORDER BY id;"
-UPDATE_SQL = "UPDATE provider_credentials SET encrypted_secret = $2 WHERE id = $1;"
+from api.db.maintenance import maintenance_problem
+from api.db.session import DatabaseSessionManager
+from api.services.resealing import reseal
+from config_engine.crypto import CredentialCipher
 
 
-async def rotate(database_url: str, old_key: str, new_key: str, apply: bool) -> int:
-    import asyncpg
-
-    old_cipher = CredentialCipher(master_key=old_key)
-    new_cipher = CredentialCipher(master_key=new_key)
-
-    connection = await asyncpg.connect(dsn=database_url)
+async def rotate(database_url: str, *, apply: bool) -> int:
+    cipher = CredentialCipher()
+    if apply and cipher.seals_with_published_key:
+        print(
+            "Nothing was written: ENCRYPTION_MASTER_KEY is a key published in the source, and "
+            "sealing with it would expose what another key protects. Set a key of your own.",
+            file=sys.stderr,
+        )
+        return 2
+    owner_db = DatabaseSessionManager(database_url, maintenance=True)
     try:
-        rows = await connection.fetch(SELECT_SQL)
-        rotated = 0
-        failures: list[str] = []
-        for row in rows:
-            try:
-                plaintext = old_cipher.decrypt(row["encrypted_api_key"])
-            except Exception:
-                # Do not echo the ciphertext or the exception body: it may contain key
-                # material on a partial-decrypt error.
-                failures.append(row["id"])
-                continue
-            re_encrypted = new_cipher.encrypt(plaintext)
-            if apply:
-                await connection.execute(UPDATE_SQL, row["id"], re_encrypted)
-            rotated += 1
-
-        print(f"rows scanned: {len(rows)}")
-        print(f"rows re-encrypted{'' if apply else ' (dry run, not written)'}: {rotated}")
-        if failures:
-            print(f"rows that did NOT decrypt with the old key: {len(failures)}")
-            for row_id in failures:
-                print(f"  - {row_id}")
-        return 0 if not failures else 1
+        async with owner_db.session() as session:
+            problem = await maintenance_problem(session)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
+        report = await reseal(owner_db, cipher, apply=apply)
     finally:
-        await connection.close()
+        await owner_db.close()
+    print(f"values read: {report.scanned}")
+    print(f"values {'sealed again' if apply else 'to seal again (dry run)'}: {report.resealed}")
+    if report.unreadable:
+        print(f"values that no configured key opens, left as they are: {len(report.unreadable)}")
+        for where in report.unreadable:
+            print(f"  - {where}")
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--database-url",
-        default=os.getenv("ADMIN_DATABASE_URL")
-        or "postgresql://postgres:postgres@localhost:5432/majordome",
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--old-key", required=True, help="The master key currently in use.")
-    parser.add_argument("--new-key", required=True, help="The master key to rotate to.")
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Persist the re-encrypted values (default is a dry run).",
-    )
+    parser.add_argument("--apply", action="store_true", help="write (the default only counts)")
     args = parser.parse_args(argv)
-    return asyncio.run(rotate(args.database_url, args.old_key, args.new_key, args.apply))
+    database_url = os.getenv("ADMIN_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not database_url or not os.getenv("ENCRYPTION_MASTER_KEY"):
+        print("Set ADMIN_DATABASE_URL and ENCRYPTION_MASTER_KEY.", file=sys.stderr)
+        return 2
+    if database_url.startswith("postgresql://"):
+        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return asyncio.run(rotate(database_url, apply=args.apply))
 
 
 if __name__ == "__main__":

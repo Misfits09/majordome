@@ -64,6 +64,19 @@ kubectl logs -f deployment/majordome-backend -n majordome
 
 ---
 
+### Scenario: missions vanished after an upgrade, or schedules never fire
+* **Cause:** up to 0.18, a schema owner (`ADMIN_DATABASE_URL`) that is neither a superuser nor
+  `BYPASSRLS` saw no tenant rows. Upgrades across 0.10 dropped the old schedules and triggers without
+  copying them, other data changes of an upgrade were skipped, and scheduled missions, turn recovery,
+  retention and Slack bots did nothing.
+* **Check:** `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;` as that role.
+  If both are false, the install was affected.
+* **Resolution:** upgrade; the migrations now give that role what it needs. Rows lost by an earlier
+  upgrade can only come from a backup taken before it: restore it into a new database and upgrade that
+  copy, or recreate the missions.
+
+---
+
 ### Scenario C: PostgreSQL Permission Denied for Table (`majordome_app`)
 * **Symptom:** Queries fail with:
   ```text

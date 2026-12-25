@@ -107,6 +107,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.backend.encryption.existingSecret }}
                   key: {{ .Values.backend.encryption.existingSecretKey | default "ENCRYPTION_MASTER_KEY" }}
+            {{- if .Values.backend.encryption.existingSecretPreviousKeysKey }}
+            - name: ENCRYPTION_PREVIOUS_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.backend.encryption.existingSecret }}
+                  key: {{ .Values.backend.encryption.existingSecretPreviousKeysKey }}
+            {{- end }}
             {{- end }}
             {{- if .Values.auth.existingSecret }}
             - name: SESSION_SECRET

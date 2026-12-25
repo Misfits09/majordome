@@ -1,0 +1,42 @@
+name: Dependency audit
+
+# Apart from CI: an advisory published today must not block a pull request that changes no
+# dependency. It fails here instead, every day until someone acts.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+    paths:
+      - "uv.lock"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - "**/pyproject.toml"
+      - "**/package.json"
+      - "scripts/ci/audit_dependencies.sh"
+      - ".github/workflows/dependency-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: scripts/ci/audit_dependencies.sh

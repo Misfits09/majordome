@@ -235,41 +235,72 @@ config edit or a data migration.
 
 | Secret | Protects | Rotation effect |
 | :--- | :--- | :--- |
-| `ENCRYPTION_MASTER_KEY` | Organization and member model credentials (`provider_credentials`), AES-256-GCM (`CredentialCipher`) | **Re-encryption migration required.** Changing it without re-encrypting makes every stored model credential undecryptable. |
-| `CREDENTIALS_ENCRYPTION_KEY` | User OAuth / PAT tokens, Fernet (`services/credentials.py`) | **Re-encryption migration required.** All stored user tokens become unreadable if rotated without re-encrypting. |
+| `ENCRYPTION_MASTER_KEY` | Every secret stored in the database: provider keys, members' Git tokens, signing keys and Slack connections, MCP server and member credentials, Slack bot tokens, sandbox variables, mission and webhook secrets (AES-256-GCM) | **Follow §A.** Changing it alone makes every stored secret unreadable. |
 | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Socket Mode connectivity | Safe to rotate: regenerate in the Slack app, update the secret, rolling-restart the backend; Socket Mode reconnects automatically. |
 | Provider keys (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`) | Platform-provided model access | Safe to rotate: issue a new key at the provider, update `values.yaml` (or the `existingSecret`), rolling-restart. Organization and member credentials are database rows, see §A below. |
 | `MAJORDOME_ATTACHMENT_SIGNING_KEY` | Signed attachment retrieval URLs | Safe to rotate: it only invalidates outstanding preview tokens. When unset, an ephemeral per-process key is used and tokens never leave the pod. |
 | Auth secrets (`NEXTAUTH_SECRET`, OIDC/Google/GitHub client secrets, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`) | SSO sessions, webhook signature verification, Git automation | Rotate at the identity provider / GitHub App, then update the secret and rolling-restart. Session cookies signed with the old `NEXTAUTH_SECRET` are invalidated. |
 
-### A. Master-key rotation for model credentials (the one that needs a migration)
+### A. Rotating the master key
 
-Because `CredentialCipher` derives a single AES-256-GCM key and has no key versioning, rotation
-is performed by decrypting with the old key and re-encrypting with the new key. Use
-`scripts/rotate_master_key.py`:
+Values are always sealed with `ENCRYPTION_MASTER_KEY`. The keys listed in
+`ENCRYPTION_PREVIOUS_KEYS` only open what they sealed, so nothing becomes unreadable while you rotate.
 
-```bash
-# 1. Back up the database first (see the Disaster Recovery runbook).
-# 2. Dry run: count what would change, write nothing.
-uv run python scripts/rotate_master_key.py \
-  --database-url "$ADMIN_DATABASE_URL" \
-  --old-key "$OLD_ENCRYPTION_MASTER_KEY" --new-key "$NEW_ENCRYPTION_MASTER_KEY"
+1. Take a database backup and prove that it restores.
+2. With several backend replicas, first add the **new** key to `ENCRYPTION_PREVIOUS_KEYS` and restart, so
+   that no replica meets a value it cannot open during step 3.
+3. Set `ENCRYPTION_MASTER_KEY` to the new key and `ENCRYPTION_PREVIOUS_KEYS` to the old one
+   (`backend.encryption.masterKey` and `previousKeys` in the Helm chart), then restart the backend.
+   With `backend.encryption.existingSecret`, the chart reads both keys from that Secret: add the old
+   key to it, set `backend.encryption.existingSecretPreviousKeysKey` to the name of that entry, and
+   leave `previousKeys` empty (the chart refuses to render otherwise). For step 2, the entry holds
+   the new key.
+4. Seal the stored values again, from a backend container. The command reads the same environment as the
+   API, so no key is typed:
 
-# 3. Apply, then update the ENCRYPTION_MASTER_KEY secret and rolling-restart the backend.
-uv run python scripts/rotate_master_key.py \
-  --database-url "$ADMIN_DATABASE_URL" \
-  --old-key "$OLD_ENCRYPTION_MASTER_KEY" --new-key "$NEW_ENCRYPTION_MASTER_KEY" --apply
-```
+   ```bash
+   # Kubernetes; with Docker Compose: docker compose exec backend python scripts/...
+   kubectl exec deploy/majordome-backend -- python scripts/rotate_master_key.py           # counts only
+   kubectl exec deploy/majordome-backend -- python scripts/rotate_master_key.py --apply
+   ```
 
-The helper runs on the schema-owner connection (RLS is bypassed), never logs a secret, and
-leaves any row that fails to decrypt with the old key untouched rather than corrupting it. The
-same approach applies to `CREDENTIALS_ENCRYPTION_KEY` for the Fernet-encrypted user tokens.
+5. Run it once more without `--apply`. When it reports `0` values to seal again and exits with `0`, remove
+   the old key from `ENCRYPTION_PREVIOUS_KEYS`, restart, and delete it from your vault.
+
+The command covers every column that holds a secret. It refuses `--apply` while `ENCRYPTION_MASTER_KEY`
+is a key published in the source. It commits in small batches: if it is interrupted,
+run it again. A value that no configured key opens is listed and left untouched, and the exit code is `1`:
+find the key it needs, or have its owner enter the secret again, before you remove a key.
+
+The API does not start in production with a key published in the source: the development key, or
+the default of the trial Compose file (`deploy/docker-compose.yml`). If yours is one of them, rotate
+it as above, with that key as the old one. Outside production it starts, and warns: anyone who reads
+a copy of such a database can open its secrets.
+
+If the old key **leaked**, rotating it is not enough: whoever has a copy of the database can still open the
+secrets it held. Revoke and replace those secrets too.
+
+#### Installs up to 0.18: members' tokens
+
+Up to 0.18, members' Git tokens, signing keys and Slack connections were sealed with
+`CREDENTIALS_ENCRYPTION_KEY`, and with a **key published in the source code** when it was not set. No
+provided file set it. The API now seals them again with the master key when it starts, and logs how many.
+It moves nothing when the master key is itself published: the trial Compose file has such a default, so
+set `ENCRYPTION_MASTER_KEY` there to protect them. Secrets already sealed with the default stay readable
+when you also set `ENCRYPTION_PREVIOUS_KEYS` to it.
+Old backups keep the old form. If you had not set that variable and someone else may have read the database
+or a backup, ask members to reconnect GitHub, GitLab, Bitbucket and Slack, to revoke the old tokens, and to
+replace their signing keys.
+
+During the upgrade, replicas of the older release cannot read the tokens already sealed again: a member may
+look disconnected until the last one is replaced. To be able to go back to 0.18, start the first time with
+`MAJORDOME_RESEAL_AT_START=false`; tokens saved in the meantime will need to be entered again.
 
 ### B. Rotation order that never bricks a deployment
 
 1. Take a verified database backup (prove it restores — see the
    [Disaster Recovery runbook](/operate/disaster-recovery)).
-2. Re-encrypt encrypted column data (if the secret is a data key).
+2. For the master key, follow §A instead: the key changes first, then the stored values.
 3. Update the secret in the vault / `existingSecret`; **do not** edit plaintext into
    `values.yaml` in production.
 4. Rolling-restart; confirm `/v1/ready` is `200`.
@@ -278,12 +309,13 @@ same approach applies to `CREDENTIALS_ENCRYPTION_KEY` for the Fernet-encrypted u
 
 ### C. Supply chain: dependency audit & SBOM
 
-* **Dependency audit.** `uvx pip-audit -r <(uv export --no-dev --no-emit-workspace --no-emit-project
-  --format requirements-txt)` reports **no known vulnerabilities** in the third-party Python
-  dependencies, and `pnpm audit --prod` reports **no known vulnerabilities** in shipped Node
-  dependencies. The full `pnpm audit` does surface advisories in the `mintlify` documentation
-  toolchain (a build-time-only dependency that never ships in the runtime image); it is not part
-  of the production attack surface.
+* **Dependency audit.** `scripts/ci/audit_dependencies.sh` checks every locked Python and Node
+  dependency, the documentation toolchain included, against the published advisories and fails on
+  any. The *Dependency audit* workflow runs it every day, on `master` and on every pull request that
+  changes a dependency.
+* **Updates.** Dependabot proposes updates every week. A Node package is installed three days after its
+  release at the earliest (`minimumReleaseAge`), and proposed updates are at least seven days old, so that
+  a hijacked release has time to be withdrawn.
 * **SBOM.** `scripts/generate_sbom.py` emits a deterministic CycloneDX 1.5 document from
   `uv.lock`, `pnpm-lock.yaml` and the Dockerfile base images; `release.yml` runs it on every tag
   and attaches the artifact (and best-effort Syft image SBOMs) to the GitHub Release, so every

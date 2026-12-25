@@ -1,15 +1,13 @@
 """Encrypted credential management service storing and resolving user-level OAuth/PAT tokens."""
 
-import base64
-import hashlib
 import logging
-import os
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from cryptography.fernet import Fernet, InvalidToken
+from config_engine.crypto import CredentialCipher
+from config_engine.exceptions import CredentialDecryptionError
 from sqlalchemy import select
 
 from api.auth.roles import MEMBER
@@ -19,46 +17,23 @@ from api.services.memberships import ensure_membership
 
 logger = logging.getLogger(__name__)
 
-# Fallback development key ensuring zero-config local operation. Its text predates the rename on
-# purpose: a new one would strand the credentials development deployments sealed.
-_DEV_KEY_SOURCE = "rocket-chat-development-symmetric-encryption-seed-2026"
 # Without a database (development and tests): (org, user, provider) -> the sealed credential.
 # Per organization, as the table is: a person who belongs to several keeps them apart.
 _in_memory_credentials: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 
-def _get_fernet() -> Fernet:
-    """Instantiate a Fernet cipher from environment configuration or stable dev seed."""
-    raw_key = os.getenv("CREDENTIALS_ENCRYPTION_KEY")
-    if raw_key:
-        try:
-            return Fernet(raw_key.encode("utf-8"))
-        except Exception:
-            # If raw string is not base64 32-bytes, derive via sha256
-            derived = base64.urlsafe_b64encode(hashlib.sha256(raw_key.encode("utf-8")).digest())
-            return Fernet(derived)
-
-    # Deterministic fallback for dev/test environments
-    derived_dev = base64.urlsafe_b64encode(hashlib.sha256(_DEV_KEY_SOURCE.encode("utf-8")).digest())
-    return Fernet(derived_dev)
-
-
 def encrypt_secret(plaintext: str) -> str:
-    """Encrypt a secret string at rest using authenticated symmetric encryption."""
-    if not plaintext:
-        return ""
-    cipher = _get_fernet()
-    return cipher.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+    """Seal a member's secret for storage."""
+    return CredentialCipher().encrypt(plaintext) if plaintext else ""
 
 
 def decrypt_secret(ciphertext: str) -> str:
-    """Decrypt a ciphertext token, raising ValueError on corruption or key mismatch."""
+    """Open a sealed secret, raising ValueError on corruption or key mismatch."""
     if not ciphertext:
         return ""
-    cipher = _get_fernet()
     try:
-        return cipher.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
-    except InvalidToken as err:
+        return CredentialCipher().decrypt(ciphertext)
+    except CredentialDecryptionError as err:
         raise ValueError(
             "Failed to decrypt secret: invalid token or encryption key mismatch"
         ) from err

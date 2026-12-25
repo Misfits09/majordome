@@ -38,6 +38,24 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO majordome_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO majordome_app;
 ```
 
+Run the `ALTER DEFAULT PRIVILEGES` lines as the role you put in `ADMIN_DATABASE_URL`: they apply to
+the tables that role creates.
+
+### The schema owner role
+`ADMIN_DATABASE_URL` names the role that owns the tables. It runs the migrations and the jobs that
+cross organizations: scheduled missions, recovery of interrupted turns, retention, Slack bots.
+Row-level security is forced on every tenant table, so it applies to the owner too.
+
+- **A superuser, or a role with `BYPASSRLS`,** sees every row and needs nothing more.
+- **Any other owner,** which is what many managed databases give you, works too. The migrations add
+  a policy named `schema_owner_maintenance` to each table. It lets that role, and only that role,
+  see every organization while it migrates or runs maintenance.
+
+The migrations need the role that **owns** the tables; with another one they stop before changing
+anything. In production, the API does not start when its maintenance connection cannot see every
+row, because schedules would silently never fire. `MAJORDOME_ALLOW_LIMITED_MAINTENANCE=true` starts
+it anyway.
+
 ---
 
 ## 2. Running Alembic Migrations in Kubernetes
@@ -107,15 +125,18 @@ Automate daily logical backups:
 pg_dump -h <db-host> -U postgres -d majordome -Fc -f /backups/majordome_$(date +%F).dump
 ```
 
+If the schema owner is neither a superuser nor `BYPASSRLS`, use the command in
+[Backup commands](/operate/disaster-recovery#3-backup-commands).
+
 To restore:
 ```bash
 pg_restore -h <db-host> -U postgres -d majordome --clean /backups/majordome_2026-10-03.dump
 ```
 
 ### B. Master Encryption Key Custody
-The `ENCRYPTION_MASTER_KEY` encrypts every stored model credential (organization and member keys) at rest.
+The `ENCRYPTION_MASTER_KEY` encrypts every secret stored in the database.
 > [!CAUTION]
-> If `ENCRYPTION_MASTER_KEY` is lost, all encrypted model credentials stored in the database are permanently unrecoverable. Store this secret in an enterprise secret vault (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault).
+> If `ENCRYPTION_MASTER_KEY` is lost, all of them are permanently unrecoverable. Store this secret in an enterprise secret vault (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault).
 
 ---
 

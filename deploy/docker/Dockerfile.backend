@@ -37,6 +37,7 @@ COPY packages/ packages/
 COPY apps/api/ apps/api/
 COPY specifications/ specifications/
 COPY migrations/ migrations/
+COPY scripts/rotate_master_key.py scripts/
 COPY alembic.ini ./
 COPY deploy/docker/entrypoint.backend.sh deploy/docker/migrate.sh deploy/docker/
 

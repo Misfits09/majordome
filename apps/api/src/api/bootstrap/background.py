@@ -128,9 +128,7 @@ class BackgroundServices:
         if self._core.db_manager is not None:
             # Governance retention, turn leases, missions, MCP refresh, and sandbox reaper
             # sweep every tenant, so they run on the schema-owner connection like migrations do.
-            admin_manager = DatabaseSessionManager(
-                os.getenv("ADMIN_DATABASE_URL") or self._core.database_url or ""
-            )
+            admin_manager = DatabaseSessionManager.for_maintenance(self._core.database_url)
             self._admin_manager = admin_manager
             self._start_retention(admin_manager)
             self._start_turn_recovery(admin_manager)

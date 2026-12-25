@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from .alembic_config import upgrade_to_head
+from .maintenance import TURN_MAINTENANCE_ON
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +35,20 @@ current_tenant_org_id: ContextVar[str | None] = ContextVar("current_tenant_org_i
 class DatabaseSessionManager:
     """Manages the lifecycle of async database engines, schema provisioning, and RLS policies."""
 
-    def __init__(self, db_url: str | None = None) -> None:
+    def __init__(self, db_url: str | None = None, *, maintenance: bool = False) -> None:
         self.db_url = db_url
+        self._maintenance = maintenance
         self.engine: AsyncEngine | None = None
         self.session_factory: async_sessionmaker[AsyncSession] | None = None
 
         if self.db_url:
             self.init_engine(self.db_url)
+
+    @classmethod
+    def for_maintenance(cls, database_url: str | None) -> "DatabaseSessionManager":
+        """The schema-owner connection (``ADMIN_DATABASE_URL``, else ``database_url``), whose
+        sessions see every organization. Only for work that must cross tenants."""
+        return cls(os.getenv("ADMIN_DATABASE_URL") or database_url or "", maintenance=True)
 
     def init_engine(self, db_url: str) -> None:
         """Initialize SQLAlchemy async engine and sessionmaker."""
@@ -90,6 +99,8 @@ class DatabaseSessionManager:
         effective_org_id = tenant_org_id or current_tenant_org_id.get()
         async with self.session_factory() as session:
             try:
+                if self._maintenance:
+                    await session.execute(TURN_MAINTENANCE_ON)
                 if effective_org_id:
                     await set_tenant_context(session, effective_org_id)
                 if tenant_user_id:

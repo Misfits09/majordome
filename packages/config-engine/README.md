@@ -7,7 +7,7 @@ Settings registry, policy resolver and credential cipher for the Majordome platf
 - **One resolver (`policy.py`):** `resolve(spec, ResolveContext)` decides a value from the platform default, the operator's value, the organization's, the member's and the session-level presets (agents, Slack bots, channel profiles: `Preset`), honouring the policy, the lock and the ceiling, and returns it with its provenance (`Resolved`: `source`, `locked_by`, `refused`). `CascadingSettingsResolver` (`cascading.py`) resolves a whole domain with it (`ResolvedSettings.provenance`).
 - **Retired keys (`LEGACY_KEYS`):** keys a release merged into others (`routing.*`, `governance.provider_allowlist`/`zero_retention`/`region`, `budgets.byok_policy`, `github.pr_creation_policy`, `github.commit_signing_mode`) with the translation of their values, read from rows a migration did not reach for one release.
 - **Constraint enforcement:** forbids restricted models or images (with wildcard pattern support) and raises `PolicyViolationError`.
-- **Credential cipher (`crypto.py`):** `CredentialCipher` encrypts the organization's and members' model credentials at rest using AES-256-GCM.
+- **Credential cipher (`crypto.py`):** `CredentialCipher` seals every stored secret with AES-256-GCM under `ENCRYPTION_MASTER_KEY`, and opens those sealed with a retired key (`ENCRYPTION_PREVIOUS_KEYS`) or by an earlier release.
 - **Environment variables with retired aliases:** `environment.env_value(canonical, *aliases)` reads the documented name, still honours the aliases and logs each alias once.
 
 ## Installation
