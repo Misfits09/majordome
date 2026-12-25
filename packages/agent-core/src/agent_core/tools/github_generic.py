@@ -61,7 +61,8 @@ _ALSO_WRITABLE = (
 _ALWAYS_DENIED = [
     rf"^{_REPO}/(actions|dependabot|codespaces|agents)/(secrets|variables|organization-secrets|"
     r"organization-variables)(/|$)",
-    rf"^{_REPO}/environments/[^/]+/(secrets|variables)(/|$)",
+    # An environment's name may hold a slash.
+    rf"^{_REPO}/environments/.+/(secrets|variables)(/|$)",
     r"^/orgs/[^/]+/(actions|dependabot|codespaces|agents)/(secrets|variables)(/|$)",
     rf"^{_REPO}/(keys|hooks)(/|$)",
     r"^/orgs/[^/]+/hooks(/|$)",
@@ -88,22 +89,22 @@ def refusal(call: GithubCall) -> str | None:
     """Why the platform refuses this call whoever approves it, or None."""
     if isinstance(call, GraphqlCall):
         return _graphql_refusal(call)
-    path = call.decoded
-    family = path.split("/")[1]
-    if call.is_read and _ALSO_READABLE.match(path):
+    if call.is_read and all(_ALSO_READABLE.match(path) for path in call.forms):
         return None
-    if (family and family.lower() not in _API_FAMILIES) or any(
-        re.search(p, path, re.IGNORECASE) for p in _ALWAYS_DENIED
-    ):
+    families = {path.split("/")[1].lower() for path in call.forms}
+    if not families <= _API_FAMILIES | {""} or _matches_any(_ALWAYS_DENIED, call):
         return _NOT_AVAILABLE
     if call.is_read:
         return None
-    if family.lower() != "repos":
+    if families != {"repos"}:
         return "github_api changes only repository resources (/repos/owner/name/...)."
-    # Read on the decoded and on the sent spelling: an encoded slash must not move a resource.
-    if not (_writable(call.method, path) and _writable(call.method, call.path)):
+    if not all(_writable(call.method, path) for path in call.forms):
         return _NO_CHANGE
     return None
+
+
+def _matches_any(patterns: list[str], call: RestCall) -> bool:
+    return any(re.search(p, path, re.IGNORECASE) for p in patterns for path in call.forms)
 
 
 def _writable(method: str, path: str) -> bool:
@@ -190,7 +191,7 @@ async def call(
             result = await request(read, method, path, params=arguments.get("query"))
         return _render(result)
     access = await _write_access(write_for, request_call.repository)
-    if access.checks_refusal and _CHECK_WRITES.match(request_call.decoded):
+    if access.checks_refusal and any(map(_CHECK_WRITES.match, request_call.forms)):
         raise GithubError(access.checks_refusal)
     result = await request(
         access, method, path, params=arguments.get("query"), body=arguments.get("body")

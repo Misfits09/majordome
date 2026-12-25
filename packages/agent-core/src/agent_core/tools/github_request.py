@@ -72,6 +72,12 @@ class RestCall:
         return self.method in READ_METHODS
 
     @property
+    def forms(self) -> tuple[str, str]:
+        """Both readings of the path: GitHub may take an encoded slash as part of a name or as a
+        separator. A rule that restricts applies if either matches, one that permits needs both."""
+        return self.path, self.decoded
+
+    @property
     def repository(self) -> str:
         match = re.match(r"^/repos/([^/]+)/([^/]+)", self.path)
         return f"{match.group(1)}/{match.group(2)}" if match else ""
@@ -101,7 +107,8 @@ def read_call(arguments: Mapping[str, Any]) -> GithubCall:
     if method not in READ_METHODS | WRITE_METHODS:
         raise GithubError("method is one of GET, POST, PATCH, PUT, DELETE.")
     path, decoded = canonical_path(str(arguments.get("path") or ""))
-    return RestCall(method, path, decoded, _rest_critical(method, decoded))
+    critical = any(_rest_critical(method, form) for form in (path, decoded))
+    return RestCall(method, path, decoded, critical)
 
 
 def canonical_path(raw: str) -> tuple[str, str]:

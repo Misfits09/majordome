@@ -174,6 +174,14 @@ FORBIDDEN = [
     ("GET", "/apps/x/installations"),
     ("POST", "/repos/o/r/hooks\n"),
     ("POST", "/repos/o/r/ho\toks"),
+    ("GET", "/repos/o/r/environments/prod%2Feu/variables"),
+    ("GET", "/repos/o/r/environments/prod%2feu/secrets"),
+    ("GET", "/repos/o/r/environments/prod/eu/secrets"),
+    ("GET", "/repos/o/r/environments/a%2Fsecrets"),
+    ("GET", "/repos/o/r%2Fx/environments/prod%2Feu/variables"),
+    ("GET", "/repos/o%2Fx/r/hooks"),
+    ("GET", "/repos/o/r%2Factions%2Fsecrets"),
+    ("GET", "/orgs/o%2Fx/actions/secrets"),
 ]
 
 
@@ -229,6 +237,7 @@ async def test_an_ordinary_escape_is_sent_in_the_spelling_that_was_judged(sessio
 
 SAME_EFFECT = [
     {"method": "PUT", "path": "/repos/acme/app/pulls/1/merge"},
+    {"method": "PUT", "path": "/repos/acme/app/pulls/1%2Fx/merge"},
     {"method": "put", "path": "/repos/acme/app/pulls/1/%6Derge/"},
     {"method": "POST", "path": "/repos/acme/app/merges", "body": {"base": "main", "head": "x"}},
     {"method": "POST", "path": "/repos/acme/app/merge-upstream", "body": {"branch": "main"}},
