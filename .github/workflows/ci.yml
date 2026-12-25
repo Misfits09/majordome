@@ -37,8 +37,8 @@ jobs:
       mcp_runner: ${{ github.event_name != 'pull_request' || steps.filter.outputs.mcp_runner == 'true' }}
       quickstart: ${{ github.event_name != 'pull_request' || steps.filter.outputs.quickstart == 'true' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
         id: filter
         if: github.event_name == 'pull_request'
         with:
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -113,7 +113,7 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/majordome
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - run: scripts/ci/provision_postgres.sh
       # `-rs` prints skip reasons, so an unexpectedly skipped suite is visible in the log.
@@ -159,7 +159,7 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/majordome
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - run: scripts/ci/provision_postgres.sh
       - run: uv run pytest tests/integration tests/security --shard=${{ matrix.shard }}/2 -rs -q
@@ -183,12 +183,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-frontend
       - run: pnpm --filter web lint
       - run: pnpm --filter web type-check
       - name: Cache the Next.js build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: apps/web/.next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/src/**', 'apps/web/*.ts', 'apps/web/*.mjs') }}
@@ -216,7 +216,7 @@ jobs:
       NEXTAUTH_URL: http://localhost:3000
       NEXTAUTH_SECRET: test-secret-at-least-thirty-two-chars-long
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - uses: ./.github/actions/setup-frontend
       - uses: ./.github/actions/setup-playwright
@@ -231,7 +231,7 @@ jobs:
           ADMIN_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/majordome \
             uv run alembic upgrade head
       - name: Restore the Next.js build cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: apps/web/.next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/src/**', 'apps/web/*.ts', 'apps/web/*.mjs') }}
@@ -245,7 +245,7 @@ jobs:
         run: pnpm --filter web test:e2e --shard=${{ matrix.shard }}/4
       - name: Keep the failure evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-${{ matrix.store }}-${{ matrix.shard }}
           path: apps/web/test-results/
@@ -270,7 +270,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-frontend
       - run: pnpm run docs:check
 
@@ -281,8 +281,8 @@ jobs:
     env:
       VALUES: deploy/helm/platform/ci/values.yaml
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
         with:
           version: "v3.15.0"
       - run: helm lint deploy/helm/platform -f "$VALUES"
@@ -336,7 +336,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: shellcheck deploy/install.sh scripts/ci/smoke_quickstart.sh
       - name: Build this checkout's images
         run: docker compose -f deploy/docker-compose.yml build backend frontend mcp-runner
@@ -353,10 +353,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build the devbox
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/docker/Dockerfile.sandbox
@@ -380,10 +380,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build the runner
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/docker/Dockerfile.mcp-runner
@@ -393,7 +393,7 @@ jobs:
           cache-to: type=gha,scope=mcp-runner,mode=max
       - uses: ./.github/actions/setup-backend
       - run: sh scripts/smoke_mcp_runner_image.sh majordome-mcp-runner:dev
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
         with:
           version: "v3.15.0"
       - name: Install k3d
@@ -412,10 +412,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build the devbox
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/docker/Dockerfile.sandbox
