@@ -68,6 +68,14 @@ _REFERENCE = re.compile(
     r"|[a-z]{1,20}+(?:_[a-z0-9]{1,20}+)++"
     r"|[a-z][a-z0-9+.-]*+://\S*"
 )
+# ``/api/v1/reset-password``, ``#/components/schemas/Password``, ``projects/123/secrets/db``:
+# where something is, not the thing. Every segment is made of words or numbers, which the slashes
+# of a base64 secret do not give.
+_PATH_WORD = r"(?>(?:[a-z]+|[A-Z][a-z]+)(?:[A-Z][a-z]+)*+\d{0,2}|[A-Z]+\d{0,2}|\d+)"
+_SEGMENT = rf"(?:{_PATH_WORD}(?:[-_.:]{_PATH_WORD})*+|\{{\w+\}})"
+_PATH = re.compile(
+    rf"(?:(?:#|\.{{1,2}})?/{_SEGMENT}(?:/{_SEGMENT})*+|{_SEGMENT}(?:/{_SEGMENT}){{2,}}+)/?"
+)
 # ``X-CSRF-Token-v2``: a header, key or sample name, made of words and short numbers.
 _WORD = r"(?>[A-Z]?[a-z]+\d{0,2}|[A-Z]+\d{0,2}|\d{1,4})"
 _WORD_NAME = re.compile(rf"{_WORD}(?:[-_.]{_WORD})++")
@@ -96,7 +104,7 @@ def _looks_random(value: str) -> bool:
     """Whether a literal reads as a generated secret rather than a name, a type or a sample."""
     if len(value) < 8 or " " in value:
         return False
-    if _REFERENCE.fullmatch(value) or _WORD_NAME.fullmatch(value):
+    if _REFERENCE.fullmatch(value) or _WORD_NAME.fullmatch(value) or _PATH.fullmatch(value):
         return False
     classes = sum(bool(re.search(c, value)) for c in (r"[a-z]", r"[A-Z]", r"\d", r"[^\w.\-/]"))
     return classes >= 3 or (classes >= 2 and len(value) >= 16 and any(c.isdigit() for c in value))
@@ -139,7 +147,7 @@ def _assigns_a_literal(match: re.Match[str]) -> bool:
     value = match["value"].split(" ", 1)[0]
     setting = _is_setting(match)
     prefixed = bool(match["prefix"].strip("-"))
-    if len(value) < 6 or _is_code(match, setting=setting):
+    if len(value) < 6 or _is_code(match, setting=setting) or _PATH.fullmatch(value):
         return False
     if not _NUMBERED.fullmatch(value):
         # ``NEXTAUTH_SECRET=generate-32-chars``: longer names also hold samples and names.
@@ -160,7 +168,7 @@ def _is_secret_value(match: re.Match[str]) -> bool:
     """A value named by a dotenv, manifest or JSON key: a password by its key alone, anything
     else (tokens and keys also count and point at things) only when it looks generated."""
     value = match["value"]
-    if _is_code(match):
+    if _is_code(match) or _PATH.fullmatch(value):
         return False
     if _looks_random(value):
         return True
@@ -266,8 +274,9 @@ _SECRET_RULES: tuple[_Rule, ...] = (
     _Rule(
         "env_secret",
         re.compile(
-            r"(?<![A-Z0-9_])(?P<name>[A-Z0-9_]*"
-            r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY))"
+            r"(?<![A-Za-z0-9_])(?P<name>[A-Z0-9_]*"
+            r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY"
+            r"|MASTER_KEY|JWT_KEY)|[a-z0-9_]*(?:secret_key|master_key|jwt_key))"
             rf"(?:=|:[ \t]+){_VALUE}"
         ),
         "value",

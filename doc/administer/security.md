@@ -172,8 +172,10 @@ terminal log, and to any value written through the memory service:
   (GitHub, GitLab, AWS, Google, Stripe, OpenAI, Anthropic, OpenRouter, Slack, npm, Hugging
   Face, JWT), whole private key blocks, literals given to a `password`, `secret`, `api_key`,
   `access_token` or `client_secret` (also as `db_password=` or `--password=`), and passwords and
-  random-looking literals in dotenv, JSON and URL shapes. Names, calls and templates are left as they
-  are so that source code stays readable; for the same reason a password that is only a word
+  random-looking literals in dotenv, JSON and URL shapes (also lines naming a `JWT_KEY`, a
+  `MASTER_KEY` or a `secret_key`). Names, calls, templates, paths and references
+  (`/api/v1/reset-password`, `#/components/schemas/Password`) are left as they are so that source
+  code stays readable; for the same reason a password that is only a word
   (`password: "correcthorse"`) is removed where it stands as a setting (`password=correcthorse`
   alone on its line or as an option), not inside code, YAML or JSON. Pattern matching is **best effort**: it misses
   secrets with no recognisable shape, so it is no reason to put a credential where the agent

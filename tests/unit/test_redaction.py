@@ -142,6 +142,8 @@ _PEM = "\n".join(
 )
 _AWS = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 _RANDOM = "q7Lk2-Warehouse-93ab"
+_BASE64 = "q7Lk2Zp9/Xv4+Tn8RbW1cYd6HsJ0mKfAe3GuQiVoBg="
+_HEX = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
 
 SHAPES = {
     "dotenv": (f"DB_PASSWORD={_RANDOM}", _RANDOM),
@@ -162,6 +164,10 @@ SHAPES = {
     "google": ("AIza" + "SyA-1234567890abcdefghijklmnopqrstu", "1234567890abcdefghij"),
     "stripe": ("sk_" + "live_4eC39HqLyjWZpL7dK2mN", "4eC39HqLyjWZpL7dK2mN"),
     "url": ("postgres://app:s3cr3tpass@db.internal:5432/x", "s3cr3tpass"),
+    "jwt key": (f"JWT_KEY={_BASE64}", _BASE64),
+    "master key": (f"ENCRYPTION_MASTER_KEY={_BASE64}", _BASE64),
+    "yaml secret key": (f"  secret_key: {_HEX}", _HEX),
+    "secret starting with a slash": (f"DB_PASSWORD=/{_BASE64}", _BASE64),
 }
 
 
@@ -244,6 +250,12 @@ ORDINARY_CODE = [
     'CSRF_TOKEN: "X-CSRF-Token-v2"',
     '{"api_key": "OPENAI_API_KEY_V2", "token": "https://a.b/Oauth2/token"}',
     "api_key: OPENAI_API_KEY_V2",
+    '{"resetPassword": "/api/v1/reset-password"}',
+    '{"password": "#/components/schemas/Password"}',
+    '{"secret": "projects/123/secrets/foo"}',
+    'TOKEN: "/oauth2/v2.0/token"',
+    "password=/run/secrets/db_password_v2",
+    "JWT_KEY=settings.jwt_key\nsecret_key: openrouter-api-key\nmaster_key=load_key()",
 ]
 
 
