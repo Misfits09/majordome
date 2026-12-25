@@ -321,7 +321,7 @@ look disconnected until the last one is replaced. To be able to go back to 0.18,
   dependency, the documentation toolchain included, against the published advisories and fails on
   any. The *Dependency audit* workflow runs it every day, on `master` and on every pull request that
   changes a dependency.
-* **Updates.** Dependabot proposes updates every week. A Node package is installed three days after its
+* **Updates.** Dependabot proposes updates every week, in one pull request; major versions are left to you. A Node package is installed three days after its
   release at the earliest (`minimumReleaseAge`), and proposed updates are at least seven days old, so that
   a hijacked release has time to be withdrawn.
 * **SBOM.** `scripts/generate_sbom.py` emits a deterministic CycloneDX 1.5 document from
