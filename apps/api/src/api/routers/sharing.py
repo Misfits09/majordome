@@ -22,6 +22,7 @@ from api.db.session import current_tenant_org_id
 from api.services.artifacts import get_artifact_store
 from api.services.audit import AuditService
 from api.services.redaction import RedactionPolicy, Redactor
+from api.services.session_updates import publish_sharing_change
 from api.services.settings import effective_settings
 from api.services.sharing import (
     PUBLIC_LINK_KEY,
@@ -215,6 +216,7 @@ async def update_sharing(
         }
 
     updated = await store.mutate_session(session_id, org_id, apply) or record
+    await publish_sharing_change(request.app.state.event_bus, updated)
     await _audit(request, org_id, user_id, session_id, "members updated")
     return await _view(request, updated, org_id, [e for e in emails if e not in known])
 

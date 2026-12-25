@@ -3,7 +3,7 @@ title: Single sign-on
 description: "Sign in with your OpenID Connect provider, GitHub or Google."
 ---
 
-This guide details how to configure **Single Sign-On (SSO)** across the **Frontend Web Cockpit** (via NextAuth) and the **Backend Control Plane** (via FastAPI RS256 JWT middleware).
+This guide details how to configure **Single Sign-On (SSO)** for the web cockpit and the API.
 
 Majordome supports industry-standard **OpenID Connect (OIDC)** and OAuth2 providers, including:
 - **Okta**
@@ -96,8 +96,10 @@ NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
 GOOGLE_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
 GOOGLE_CLIENT_SECRET="<your-client-secret>"
 
-# Optional: Host Domain hint to pre-filter Google account chooser
+# Only accounts of this domain may sign in (also pre-filters Google's account chooser)
 GOOGLE_ALLOWED_DOMAIN="company.com"
+# The first administrator
+INITIAL_ADMIN_EMAIL="you@company.com"
 
 # Backend (apps/api)
 OIDC_ISSUER="https://accounts.google.com"
@@ -115,15 +117,32 @@ Administrators can enforce and adjust domain restrictions at runtime without red
 
 ---
 
+### Who may sign in with Google or GitHub
+
+Anyone can have a Google or GitHub account, so Majordome lets in only the people it has a reason to know:
+
+* an address in an allowed domain (`SSO_ALLOWED_DOMAINS`, `GOOGLE_ALLOWED_DOMAIN`, or the organization's `sso_allowed_domains`);
+* a member of an organization of this installation, including one an administrator created with a password: their first Google or GitHub sign-in with that address opens the same account, and its password stops working, because the administrator may know it;
+* a person with an open invitation (**Settings > Members & teams**), who enters the organization that invited them with the role it gives;
+* the administrators named in `INITIAL_ADMIN_EMAIL` and `ADMIN_EMAILS`.
+
+Everyone else is refused. `SSO_OPEN_SIGN_IN=true` admits anyone with an account, as versions up to 0.18 did when no domain was set; the **Setup health** card warns while it is on and no domain is enforced. When you configure domains, an address outside them is refused, even with an invitation or in the administrators' list. Sign-in through your own OIDC provider is not concerned: that provider decides who your people are.
+
+---
+
+The address is the one the provider has verified: for GitHub, the account's **primary** address, which may be private and need not be the one shown on the profile. An account belongs to one provider: someone who signs in with Google and later with GitHub is a new person there, even with the same address, and needs a reason of their own to enter.
+
 ## 4. Setting Up GitHub OAuth
 
-If your organization standardizes on GitHub Organization memberships:
+GitHub sign-in is off until you set `GITHUB_SIGN_IN_ENABLED=true`. The same client also links members' GitHub accounts, and configuring it for that opens no sign-in.
 
 ### Step 1: Create GitHub OAuth App
 1. Navigate to **GitHub Organization Settings** > **Developer settings** > **OAuth Apps** > **New OAuth App**.
 2. **Application name:** `Majordome Cockpit`
 3. **Homepage URL:** `https://majordome.company.com`
 4. **Authorization callback URL:** `https://majordome.company.com/api/auth/callback/github`
+
+Majordome asks for the `user:email` scope to read the verified address. A **GitHub App** used as the client ignores scopes: give it the account permission *Email addresses: Read-only*, or people are refused with "has not verified this e-mail address".
 
 ### Step 2: Configure Variables
 ```bash
@@ -132,6 +151,9 @@ NEXTAUTH_URL="https://majordome.company.com"
 NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
 GITHUB_CLIENT_ID="gh-client-id"
 GITHUB_CLIENT_SECRET="gh-client-secret"
+GITHUB_SIGN_IN_ENABLED="true"
+SSO_ALLOWED_DOMAINS="company.com"
+INITIAL_ADMIN_EMAIL="you@company.com"
 
 # Backend
 DEV_AUTH_BYPASS="false"
@@ -201,7 +223,7 @@ Administrators (`admin` or `owner`) may:
 When launching Majordome for the first time, administrators can be bootstrapped seamlessly through two mechanisms:
 
 1. **Zero-Configuration First User Rule:**
-   If an organization has no members yet, the first person who signs in to it (via Google, GitHub, or OIDC) is automatically provisioned as its **Administrator** (a membership with role `admin`, acting as `admin` and `member`). Members of other organizations do not count.
+   If an organization has no members yet, the first person who signs in to it (via Google, GitHub, or OIDC) is automatically provisioned as its **Administrator** (a membership with role `admin`, acting as `admin` and `member`). With Google or GitHub, that person must be one of those [who may sign in](#who-may-sign-in-with-google-or-github): set an allowed domain or `INITIAL_ADMIN_EMAIL`. Members of other organizations do not count.
 2. **Explicit Administrator Emails (`INITIAL_ADMIN_EMAIL` & `ADMIN_EMAILS`):**
    You can specify administrator emails via environment variables or Helm values:
    ```bash
@@ -235,7 +257,9 @@ A self-hosted install without Okta, Entra ID, Google or GitHub can use built-in 
    in place cannot reset a password that was later changed.
 2. **Members.** Administrators create members (`POST /v1/admin/users`) and receive a random one-time password to
    hand over; the member must choose their own at first sign-in. `POST /v1/admin/users/{id}/reset-password`
-   issues a new one and unlocks the account.
+   issues a new one and unlocks the account. Only an owner may do this for an owner. It is refused for a person
+   who also belongs to another organization, because their one password opens both; set
+   `LOCAL_AUTH_RESET_ACROSS_ORGS=true` if the same people administer all your organizations.
 3. **Storage and policy.** Only an argon2id hash is stored. Passwords are 12-128 characters and must not contain
    the e-mail address.
 4. **Guessing is bounded.** Five failed attempts lock the account for 15 minutes (the counter is in the database,

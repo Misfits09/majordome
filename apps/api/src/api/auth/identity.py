@@ -6,7 +6,7 @@ default identity.
 
 Precedence: identity already attached by the middleware, then tenant headers (only when
 a trusted proxy or the explicit development bypass is enabled), then credentials
-(signed session token or cookie, OIDC bearer JWT, legacy NextAuth cookie), then the
+(signed session token or cookie, OIDC bearer JWT), then the
 development fallback identity (development bypass only). Anything else is anonymous.
 
 A personal API token needs a database lookup, so this synchronous resolver ignores it:
@@ -25,7 +25,6 @@ from starlette.requests import HTTPConnection
 from api.auth.api_tokens import ApiTokens, is_api_token
 from api.auth.context import RequestContext
 from api.auth.jwt_validator import JWTValidationError, JWTValidator
-from api.auth.nextauth_cookie import extract_nextauth_context
 from api.auth.roles import expand_roles
 from api.auth.session_manager import extract_session_context, verify_session_token
 
@@ -98,7 +97,7 @@ def _credential_context(
     auth_header = conn.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         return _bearer_context(auth_header[7:].strip(), validator)
-    return extract_session_context(conn) or extract_nextauth_context(conn)
+    return extract_session_context(conn)
 
 
 def _dev_context(conn: HTTPConnection) -> RequestContext | None:
@@ -134,10 +133,15 @@ async def attach_api_token_identity(
     the member it acts as to the connection. Tenant headers keep their precedence."""
     if isinstance(getattr(conn.state, "context", None), RequestContext) or _header_context(conn):
         return
-    auth_header = conn.headers.get("Authorization", "")
-    raw = auth_header[7:].strip() if auth_header.startswith("Bearer ") else token
-    if not is_api_token(raw):
-        return
-    context = await ApiTokens(db_mgr).authenticate(raw)
+    context = await verify_api_token(conn, db_mgr, token)
     if context is not None:
         conn.state.context = context
+
+
+async def verify_api_token(
+    conn: HTTPConnection, db_mgr: DatabaseSessionManager | None, token: str = ""
+) -> RequestContext | None:
+    """The member the connection's personal API token acts as now; ``None`` without a valid one."""
+    auth_header = conn.headers.get("Authorization", "")
+    raw = auth_header[7:].strip() if auth_header.startswith("Bearer ") else token
+    return await ApiTokens(db_mgr).authenticate(raw) if is_api_token(raw) else None

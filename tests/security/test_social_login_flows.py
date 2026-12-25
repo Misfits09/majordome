@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 import pytest
@@ -28,10 +28,14 @@ def _providers(request: httpx.Request) -> httpx.Response:
         )
     if host == "github.com" and path == "/login/oauth/access_token":
         return httpx.Response(200, json={"access_token": "gh-token", "token_type": "bearer"})
+    if host == "api.github.com" and path == "/user/emails":
+        return httpx.Response(
+            200, json=[{"email": "Octo@Acme.Test", "primary": True, "verified": True}]
+        )
     if host == "api.github.com":
         return httpx.Response(
             200,
-            json={"id": 7, "login": "octo", "email": "Octo@Acme.Test", "name": "Octo Cat"},
+            json={"id": 7, "login": "octo", "email": None, "name": "Octo Cat"},
             headers={"x-oauth-scopes": "read:user, repo"},
         )
     return httpx.Response(404)
@@ -63,6 +67,11 @@ def provider_handler(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Handler]]
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "google-secret")
     monkeypatch.setenv("GITHUB_CLIENT_ID", "github-id")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "github-secret")
+    monkeypatch.setenv("GITHUB_SIGN_IN_ENABLED", "true")
+    monkeypatch.setenv("SSO_ALLOWED_DOMAINS", "acme.test")
+    for name in ("SSO_OPEN_SIGN_IN", "GOOGLE_ALLOWED_DOMAIN", "ADMIN_EMAILS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("INITIAL_ADMIN_EMAIL", raising=False)
     yield handlers
 
 
@@ -120,12 +129,17 @@ def test_github_sign_in_provisions_the_member_and_keeps_the_linked_token(
     assert credential["metadata"]["scopes"] == ["read:user", "repo"]
 
 
-def test_github_without_a_public_email_gets_a_stable_internal_identity(
-    client: TestClient, provider_handler: list[Handler]
+def test_github_without_a_verified_email_gets_a_stable_internal_identity(
+    client: TestClient, provider_handler: list[Handler], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("SSO_ALLOWED_DOMAINS")
+    monkeypatch.setenv("SSO_OPEN_SIGN_IN", "true")
+
     def _no_email(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/user/emails":
+            return httpx.Response(403)
         if request.url.host == "api.github.com":
-            return httpx.Response(200, json={"id": 7, "login": "octo", "email": None})
+            return httpx.Response(200, json={"id": 7, "login": "octo", "email": "x@acme.test"})
         return _providers(request)
 
     provider_handler[0] = _no_email
@@ -176,3 +190,73 @@ def test_an_unknown_provider_is_rejected_before_any_call(client: TestClient) -> 
     done = client.get("/api/auth/gitlab/callback", params={"code": "c", "state": "s"})
 
     assert "error=InvalidOAuthState" in done.headers["location"]
+
+
+@pytest.mark.parametrize("provider", ["google", "github"])
+def test_a_stranger_enters_only_when_the_operator_opened_sign_in(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    monkeypatch.delenv("SSO_ALLOWED_DOMAINS")
+
+    def sign_in() -> str:
+        client.cookies.clear()
+        state = _begin(client, provider)
+        done = client.get(f"/api/auth/{provider}/callback", params={"code": "c", "state": state})
+        return done.headers["location"]
+
+    assert sign_in() == f"{ORIGIN}/login?error=AccessDenied"
+    assert SESSION_COOKIE_NAME not in client.cookies
+
+    monkeypatch.setenv("ADMIN_EMAILS", "alice@acme.test, octo@acme.test")
+    assert sign_in() == f"{ORIGIN}/", "the administrators named by the operator are known"
+
+    monkeypatch.delenv("ADMIN_EMAILS")
+    monkeypatch.setenv("SSO_OPEN_SIGN_IN", "true")
+    assert sign_in() == f"{ORIGIN}/"
+
+
+def test_the_github_client_alone_links_accounts_and_signs_nobody_in(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, stored_credentials: list[dict[str, Any]]
+) -> None:
+    started_before = _begin(client, "github")
+    monkeypatch.delenv("GITHUB_SIGN_IN_ENABLED")
+
+    assert client.get("/api/auth/configured-providers").json()["github"] is False
+    refused = client.get("/api/auth/github/login")
+    assert refused.headers["location"] == f"{ORIGIN}/login?error=GithubSignInDisabled"
+    params = {"code": "c", "state": started_before}
+    late = client.get("/api/auth/github/callback", params=params)
+    assert late.headers["location"] == f"{ORIGIN}/login?error=GithubSignInDisabled"
+    assert SESSION_COOKIE_NAME not in client.cookies and stored_credentials == []
+
+    _signed_in(client)
+    state = _begin(client, "github", "?link_only=true&redirect_uri=/settings/user/git")
+    done = client.get("/api/auth/github/callback", params={"code": "c", "state": state})
+    assert done.headers["location"] == f"{ORIGIN}/settings/user/git?status=linked"
+    assert [c["user_id"] for c in stored_credentials] == ["usr_me"]
+
+
+HOSTILE_RETURNS = [
+    "@evil.example/x",
+    ".evil.example",
+    "//evil.example",
+    "/\\evil.example",
+    "/\t/evil.example",
+    "https://evil.example",
+]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_RETURNS)
+def test_a_sign_in_never_ends_on_another_site(
+    client: TestClient, stored_credentials: list[dict[str, Any]], hostile: str
+) -> None:
+    state = _begin(client, "google", "?" + urlencode({"redirect_uri": hostile}))
+    done = client.get("/api/auth/google/callback", params={"code": "c", "state": state})
+    assert done.headers["location"] == f"{ORIGIN}/"
+
+    client.cookies.clear()
+    _signed_in(client)
+    linking = urlencode({"redirect_uri": hostile, "link_only": "true"})
+    state = _begin(client, "github", "?" + linking)
+    done = client.get("/api/auth/github/callback", params={"code": "c", "state": state})
+    assert done.headers["location"] == f"{ORIGIN}/?status=linked"

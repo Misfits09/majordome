@@ -285,6 +285,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "(anyone with the link can read it; turning this off disables links already issued).",
         ),
         _spec(
+            "image_hosts",
+            "list",
+            [],
+            "org",
+            "apps/api/src/api/routers/remote_images.py",
+            "Sites whose images show at once in answers (such as images.example.com, or "
+            "*.example.com). An image from any other site shows after a click, because loading it "
+            "can send away what its address holds.",
+            label="Trusted image hosts",
+        ),
+        _spec(
             "max_turns",
             "int",
             100,
@@ -339,7 +350,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             [],
             "org",
             "apps/api/src/api/auth/sso_policy.py",
-            "E-mail domains allowed to sign in (enforced when sso_enforce_domain_match is on).",
+            "E-mail domains whose addresses may sign in with Google or GitHub. With "
+            "sso_enforce_domain_match on, every other address is refused, whatever the provider.",
         ),
         _spec(
             "sso_enforce_domain_match",

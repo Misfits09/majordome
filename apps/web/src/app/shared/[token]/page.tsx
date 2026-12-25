@@ -2,6 +2,7 @@
 
 import React, { use, useEffect, useState } from "react";
 import { MajordomeLogo } from "../../../components/MajordomeLogo";
+import { CanLoadRemoteImages } from "../../../components/MarkdownImage";
 import { MarkdownRenderer } from "../../../components/MarkdownRenderer";
 
 interface SharedStep {
@@ -45,8 +46,7 @@ function Steps({ steps, cut }: { steps: SharedStep[]; cut: number }) {
   );
 }
 
-/** A read-only view of a conversation, opened from a public link without signing in. */
-export default function SharedConversationPage({ params }: { params: Promise<{ token: string }> }) {
+function SharedConversationView({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params);
   const [conversation, setConversation] = useState<SharedConversation | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -126,5 +126,14 @@ export default function SharedConversationPage({ params }: { params: Promise<{ t
         </section>
       )}
     </main>
+  );
+}
+
+/** A read-only view of a conversation, opened from a public link without signing in. */
+export default function SharedConversationPage(props: { params: Promise<{ token: string }> }) {
+  return (
+    <CanLoadRemoteImages.Provider value={false}>
+      <SharedConversationView {...props} />
+    </CanLoadRemoteImages.Provider>
   );
 }

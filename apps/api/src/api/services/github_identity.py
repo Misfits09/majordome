@@ -80,7 +80,7 @@ async def fetch_github_identity(token: str, api_url: str = GITHUB_API) -> dict[s
             github_id = profile.get("id")
             if not login or github_id is None:
                 return {}
-            email = await _primary_email(client, api_url, headers) or str(
+            email = await primary_verified_email(client, api_url, headers) or str(
                 profile.get("email") or ""
             )
     except (httpx.HTTPError, ValueError) as err:
@@ -95,11 +95,15 @@ async def fetch_github_identity(token: str, api_url: str = GITHUB_API) -> dict[s
     }
 
 
-async def _primary_email(client: httpx.AsyncClient, api_url: str, headers: dict[str, str]) -> str:
-    """The primary verified address; needs the ``user:email`` scope, so absent is normal."""
+async def primary_verified_email(
+    client: httpx.AsyncClient, api_url: str, headers: dict[str, str]
+) -> str:
+    """The primary verified address, or "" when the token may not read it (it needs the
+    ``user:email`` scope). Raises ``httpx.HTTPStatusError`` when GitHub fails to answer."""
     response = await client.get(f"{api_url}/user/emails", headers=headers)
-    if response.status_code != 200:
+    if response.status_code in (401, 403, 404):
         return ""
+    response.raise_for_status()
     for entry in response.json():
         if entry.get("primary") and entry.get("verified") and entry.get("email"):
             return str(entry["email"])

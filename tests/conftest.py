@@ -99,6 +99,7 @@ MUTABLE_APP_STATE_ATTRS = (
     "draining",
     "attachment_service",
     "transcript_store",
+    "mcp_member_tokens",
     "global_concurrency_gate",
     "session_write_locks",
     # External sources read through it; tests install an in-memory repository.

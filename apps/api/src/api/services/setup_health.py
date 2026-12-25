@@ -1,7 +1,8 @@
 """Setup health: what a new deployment or organization is missing, each with where to fix it.
 
 Read-only checks an administrator sees as one card: a provider key and a default model it can
-call, embeddings for semantic recall, a web search provider other than scraping, the GitHub App,
+call, embeddings for semantic recall, a web search provider other than scraping, who may sign in,
+the GitHub App,
 and whether the sandbox images are already on the host.
 """
 
@@ -15,6 +16,12 @@ from typing import Any, Literal
 from agent_core.tools.search_providers import configured_provider_name
 from config_engine.model_defaults import provider_of
 
+from api.auth.sso_policy import (
+    domain_permitted,
+    github_sign_in_enabled,
+    google_sign_in_enabled,
+    open_sign_in,
+)
 from api.services.github_installations import installations_for_org
 from api.services.memory import configured_embedding_model
 from api.services.model_defaults import organization_default_model, organization_providers
@@ -96,6 +103,29 @@ def _search_check() -> HealthCheck:
     )
 
 
+async def _sign_in_check(db_mgr: Any, org_id: str) -> HealthCheck:
+    """Who may become a member by signing in with a public Google or GitHub account."""
+    if not (google_sign_in_enabled() or github_sign_in_enabled()):
+        return HealthCheck("sign_in", "Sign-in", "ok", "No public Google or GitHub sign-in.")
+    general, _ = await load_org_config(db_mgr, org_id, "general")
+    if open_sign_in() and domain_permitted("anyone@stranger.invalid", general):
+        return HealthCheck(
+            "sign_in",
+            "Sign-in",
+            "warning",
+            "Anyone with a Google or GitHub account can become a member (SSO_OPEN_SIGN_IN is on "
+            "and no e-mail domain is enforced).",
+            "Restrict sign-in",
+            f"{DOCS}/administer/sso",
+        )
+    return HealthCheck(
+        "sign_in",
+        "Sign-in",
+        "ok",
+        "Google and GitHub sign-in admit members, invited people and the allowed domains.",
+    )
+
+
 async def _github_check(db_mgr: Any, org_id: str) -> HealthCheck:
     installations = await installations_for_org(db_mgr, org_id)
     if installations:
@@ -156,6 +186,7 @@ async def setup_health(
         await _guarded("models", _model_check(db_mgr, org_id, deployment_default)),
         await _guarded("embeddings", _embedding_check(db_mgr, org_id)),
         _search_check(),
+        await _guarded("sign_in", _sign_in_check(db_mgr, org_id)),
         await _guarded("github", _github_check(db_mgr, org_id)),
         await _guarded("sandbox_images", _images_check(db_mgr, org_id, driver)),
     ]

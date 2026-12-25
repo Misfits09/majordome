@@ -12,6 +12,7 @@ import asyncio
 import ipaddress
 import os
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
@@ -92,9 +93,11 @@ async def safe_get(
     headers: dict[str, str] | None = None,
     timeout_seconds: float = 15.0,
     max_bytes: int = MAX_RESPONSE_BYTES,
+    allow_host: Callable[[str], bool] | None = None,
 ) -> tuple[httpx.Response, bytes]:
     """GET ``url`` following redirects manually, vetting every hop.
 
+    ``allow_host`` narrows the fetch further: it must accept the host of every hop.
     Returns the final response (headers/status) and its body, truncated to ``max_bytes``.
     Raises ``UnsafeURLError`` for blocked targets and ``httpx.HTTPError`` for transport errors.
     """
@@ -106,6 +109,8 @@ async def safe_get(
         timeout=timeout_seconds, follow_redirects=False, proxy=proxy
     ) as client:
         for _ in range(MAX_REDIRECTS + 1):
+            if allow_host is not None and not allow_host(urlparse(current).hostname or ""):
+                raise UnsafeURLError("The URL leads to a host that is not allowed here.")
             target = await resolve_public_target(current)
             parsed = urlparse(current)
             if proxy:

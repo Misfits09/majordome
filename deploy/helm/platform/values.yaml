@@ -18,11 +18,22 @@ auth:
   existingSecretNextAuthKey: "NEXTAUTH_SECRET"
   initialAdminEmail: "" # Initial system administrator email (automatically granted admin role upon login)
   adminEmails: "" # Comma-separated list of additional administrator emails (e.g. admin1@corp.com, admin2@corp.com)
+  # Comma-separated e-mail domains (e.g. corp.com). Their people enter without an invitation, and
+  # every other address is refused with any provider, even an invited person or an administrator
+  # listed above.
+  allowedDomains: ""
+  # Without allowedDomains, Google and GitHub admit members, invited people and the administrators
+  # listed above. true lets anyone who has an account there become a member: only for an
+  # installation that is not public.
+  openSignIn: false
   # Password sign-in for installs without an identity provider. Members are created by an
   # administrator (temporary password, changed at first login); the first administrator comes
   # from initialAdminEmail plus the password below. Passwords are stored as argon2id hashes.
   local:
     enabled: false
+    # true: an administrator may reset the password of someone who also belongs to another
+    # organization, and could so enter it. Only when all organizations have the same administrators.
+    resetAcrossOrganizations: false
     initialAdminPassword: "" # or put it in a Secret: existingSecret / existingSecretKey
     existingSecret: ""
     existingSecretKey: "INITIAL_ADMIN_PASSWORD"
@@ -41,6 +52,7 @@ auth:
     existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"
   # Personal GitHub OAuth App (for one-click user authorization)
   github:
+    signIn: false # The client below links members' accounts; true also offers "Sign in with GitHub"
     clientId: ""
     clientSecret: ""
     existingSecret: ""
@@ -371,6 +383,9 @@ frontend:
   service:
     type: ClusterIP
     port: 3000
+  # The browser refuses scripts and requests the cockpit does not make, and other sites cannot
+  # frame it: enforce, report-only (only reported in the browser's console) or off.
+  contentSecurityPolicy: "enforce"
   # Next.js uses `/` for both liveness and readiness; the startup probe absorbs the
   # first-render latency without the liveness probe killing a slow start.
   probes:

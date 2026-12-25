@@ -190,8 +190,8 @@ github:
 
 Slack tokens are not deployment values: each Slack bot's tokens are pasted in **Settings → Slack** and stored encrypted with the master key. The chart's former `backend.slack.botToken`, `appToken` and `existingSecret*` values were removed in 0.3.1.
 
-### Authentication & Single Sign-On (NextAuth, Google & OIDC)
-Majordome supports NextAuth, Google Workspace, GitHub OAuth, and OIDC JWT validation out of the box. You can configure identity providers via Helm values:
+### Authentication & Single Sign-On (Google, GitHub & OIDC)
+Majordome supports Google Workspace, GitHub OAuth, and OIDC JWT validation out of the box. You can configure identity providers via Helm values:
 ```yaml
 auth:
   enabled: true
@@ -211,14 +211,19 @@ auth:
     clientId: "my-oidc-client-id"
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"
+  # The only e-mail domains that may sign in, even for invited people and listed administrators.
+  # Leave it out to admit members, invited people and those administrators from any domain:
+  allowedDomains: "company.com"
+  # openSignIn: true # anyone with a Google or GitHub account becomes a member
   # Optional: Google Workspace SSO with Domain Restriction
   google:
     clientId: "12345-xxx.apps.googleusercontent.com"
-    allowedDomain: "company.com" # Pre-filters account chooser to your workspace domain
+    allowedDomain: "company.com" # Same, and pre-filters the account chooser
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "GOOGLE_CLIENT_SECRET"
-  # Optional: GitHub OAuth
+  # Optional: GitHub OAuth (links members' accounts; signIn also offers GitHub sign-in)
   github:
+    signIn: true
     clientId: "gh-client-id"
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "GITHUB_CLIENT_SECRET"

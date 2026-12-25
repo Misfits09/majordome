@@ -24,7 +24,7 @@ from api.db.models import ApiTokenModel, MembershipModel, OrganizationModel, Use
 from api.db.session import DatabaseSessionManager
 from api.main import app
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from starlette.websockets import WebSocketDisconnect
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
@@ -414,3 +414,62 @@ def test_tokens_are_isolated_by_row_level_security() -> None:
     own, other = asyncio.run(scenario())
 
     assert own == [alice] and other == []
+
+
+@needs_postgres
+@pytest.mark.parametrize("kind", ["member", "guest", "demoted"])
+def test_an_open_socket_obeys_what_its_token_may_do_now(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(
+        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+    )
+    org, alice, admin = _ids()
+    created = _create_guest(client, org, admin) if kind == "guest" else _create(client, org, alice)
+    token = str(created["token"])
+    session = client.post("/v1/sessions", json={"title": "t"}, headers=_bearer(token)).json()
+    path = f"/v1/sessions/{session['session_id']}"
+
+    with client.websocket_connect(f"{path}/ws?token={token}") as ws:
+        assert ws.receive_json()["type"] == "sync"
+        ws.send_json({"type": "cancel_message", "message_id": "none"})
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong", "a valid token writes"
+
+        if kind == "demoted":
+            _set_role(alice, "viewer")
+        else:
+            row = delete(ApiTokenModel).where(ApiTokenModel.id == created["id"])
+            asyncio.run(_write(row, org))
+        turn = client.post(f"{path}/turns", json={"prompt": "x"}, headers=_bearer(token))
+        assert turn.status_code == (403 if kind == "demoted" else 401)
+
+        ws.send_json({"type": "turn", "content": "one more thing"})
+        ws.send_json({"type": "ping"})
+        answer = ws.receive_json()
+
+    assert answer["type"] == "error"
+    assert started == []
+
+
+@needs_postgres
+def test_a_revoked_token_loses_the_socket_it_opened(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("api.sockets.live_access.ACCESS_CHECK_SECONDS", 0.05)
+    org, alice, _ = _ids()
+    created = _create(client, org, alice)
+    token = str(created["token"])
+    session = client.post("/v1/sessions", json={"title": "t"}, headers=_bearer(token)).json()
+
+    with client.websocket_connect(f"/v1/sessions/{session['session_id']}/ws?token={token}") as ws:
+        assert ws.receive_json()["type"] == "sync"
+        revoked = client.delete(f"/v1/user/api-tokens/{created['id']}", headers=_member(org, alice))
+        assert revoked.status_code == 200, revoked.text
+        with pytest.raises(WebSocketDisconnect) as closed:
+            for _ in range(250):  # each ping is answered while the socket is open
+                ws.send_json({"type": "ping"})
+                ws.receive_json()
+                time.sleep(0.02)
+    assert closed.value.code == 1008

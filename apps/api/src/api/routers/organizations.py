@@ -33,6 +33,7 @@ from api.services.memberships import (
     accept_invite,
     create_invite,
     list_invites,
+    may_act_on,
     memberships_of,
     revoke_invite,
     role_in,
@@ -248,12 +249,13 @@ async def post_invite(body: CreateInviteRequest, request: Request) -> CreatedInv
     role = assignable_role(body.role) or ""
     if role not in ROLES:
         raise HTTPException(status_code=422, detail=f"Invalid role. Allowed: {', '.join(ROLES)}.")
-    if role == "owner" and "owner" not in roles:
-        raise HTTPException(status_code=403, detail="Only an owner can invite an owner")
     email = body.email.strip().lower()
     if "@" not in email or email.startswith("@") or email.endswith("@"):
         raise HTTPException(status_code=422, detail="Enter a valid e-mail address.")
     db_mgr = _database(request)
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        if not await may_act_on(session, org_id, roles, role):
+            raise HTTPException(status_code=403, detail="Only an owner can invite an owner")
     invite, token = await create_invite(db_mgr, org_id, email, role, admin_id, body.lifetime_days)
     await AuditService(db_mgr).record(
         "settings_change",

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from api.auth.access import _get_request_identity
 from api.auth.identity import is_production
-from api.auth.origin import public_origin
+from api.auth.origin import public_origin, safe_return_path
 from api.auth.roles import can_write
 from api.services.slack_bots import SlackBotStore
 from api.services.slack_connection import (
@@ -65,13 +65,6 @@ def _redirect_uri(request: Request) -> str:
     return f"{public_origin(request)}/v1/slack/connect/callback"
 
 
-def _safe_return(path: str | None) -> str:
-    """A page of this site to come back to; anything else is the Slack settings page."""
-    if not path or not path.startswith("/") or path.startswith("//") or "\\" in path:
-        return _DEFAULT_RETURN
-    return path[:512]
-
-
 def _with_outcome(path: str, **outcome: str) -> str:
     return f"{path}{'&' if '?' in path else '?'}{urlencode(outcome)}"
 
@@ -117,7 +110,7 @@ async def start_slack_connection(
         bot=bot,
         client_id=client.client_id,
         redirect_uri=_redirect_uri(request),
-        return_to=_safe_return(return_to),
+        return_to=safe_return_path(return_to, _DEFAULT_RETURN),
     )
     response.set_cookie(
         key=SLACK_CONNECT_COOKIE,
@@ -145,7 +138,7 @@ async def finish_slack_connection(
     back = _DEFAULT_RETURN
     try:
         flow = take_connect(state, request.cookies.get(SLACK_CONNECT_COOKIE))
-        back = _safe_return(str(flow.get("return_to") or ""))
+        back = safe_return_path(str(flow.get("return_to") or ""), _DEFAULT_RETURN)
         if (flow.get("org_id"), flow.get("user_id")) != (org_id, user_id):
             raise SlackConnectError("This connection belongs to someone else.")
         if error or not code:

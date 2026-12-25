@@ -260,6 +260,6 @@ def test_operational_routes_are_attached_to_the_real_app() -> None:
     try:
         assert client.get("/metrics").status_code == 200
         assert client.get("/v1/ready").status_code in (200, 503)
-        assert client.post("/v1/drain").status_code == 200
+        assert client.post("/v1/drain").status_code == 403
     finally:
         app.state.draining = False

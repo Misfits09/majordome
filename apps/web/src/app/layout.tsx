@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { Fraunces, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import "../components/brand/majordome-motion.css";
@@ -28,11 +29,13 @@ const sans = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swa
 const display = Fraunces({ subsets: ["latin"], variable: "--font-fraunces", display: "swap" });
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", display: "swap" });
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  // Also makes every page render per request, which the one-time nonce needs.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html
       lang="en"
@@ -44,6 +47,9 @@ export default function RootLayout({
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <script
+          nonce={nonce}
+          // The browser hides a nonce from scripts, so hydration would see an empty one.
+          suppressHydrationWarning
           dangerouslySetInnerHTML={{
             __html: `
               (function() {

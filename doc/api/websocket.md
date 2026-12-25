@@ -41,7 +41,11 @@ A turn is over when a `status_changed` event with `"final": true` arrives (compl
 
 The cockpit consumes this frame to repopulate its store after a reconnect, and stores
 `last_seq` so it can ask for exactly the events it missed (see §3 F). The server closes
-with code `1008` when the session does not exist or the caller fails the session ACL.
+with code `1008` when the session does not exist or the caller fails the session ACL, and also
+later, when the caller may no longer read the session: it stopped being shared with them, their
+role changed, they left the team it is shared with, or the API token they connected with was revoked. Every frame that changes something is
+checked again when it arrives, by the same rule as the matching REST route: a refused one is
+answered with `{"type": "error", "detail": "Forbidden: ..."}` and does nothing.
 
 ---
 
@@ -327,7 +331,7 @@ reply, which it uses to detect half-open connections:
   "type": "ping"
 }
 ```
-`turn`/`action`, `cancel`/`interrupt`/`abort`, `cancel_message`, `share` and `terminal_input`
+`turn`/`action` (the value of `type`), `cancel`/`interrupt`/`abort`, `cancel_message`, `share` and `terminal_input`
 are the other accepted client messages.
 
 A `turn` frame sent while a turn of the session runs (on any replica) is kept until a turn takes

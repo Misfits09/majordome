@@ -138,6 +138,7 @@ NOT_DEPLOYMENT_CONFIGURATION = frozenset(
         "MAJORDOME_STRICT_SETTINGS",
         "MAJORDOME_VALIDATE_EVENTS",
         "TEST_DATABASE_URL",
+        "KUBERNETES_SERVICE_HOST",
     }
 )
 _ENV_READERS = {"getenv", "env_value"}

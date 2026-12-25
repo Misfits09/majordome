@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from api.services import metrics as metrics_module
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -169,10 +170,54 @@ def test_health_stays_a_static_liveness_signal() -> None:
         assert client.get("/v1/ready").status_code == 503
 
 
-def test_drain_endpoint_flips_readiness() -> None:
+def _drainable_app() -> FastAPI:
     app = _build_ready_app(_OkDatabase())
     app.add_api_route("/v1/drain", metrics_module.drain_endpoint, methods=["POST"])
-    with TestClient(app) as client:
+    return app
+
+
+@pytest.mark.parametrize(
+    ("peer", "headers"),
+    [
+        ("203.0.113.7", {}),
+        ("10.0.0.4", {"X-Forwarded-For": "127.0.0.1"}),
+        # The web app on the same host passes everybody's requests on over loopback.
+        ("127.0.0.1", {"X-Forwarded-Host": "majordome.example"}),
+        ("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}),
+        ("203.0.113.7", {"Authorization": "Bearer "}),
+        ("203.0.113.7", {"Authorization": "Bearer wrong"}),
+    ],
+)
+def test_nobody_else_takes_a_replica_out_of_service(
+    monkeypatch: pytest.MonkeyPatch, peer: str, headers: dict[str, str]
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    if headers.get("Authorization") == "Bearer wrong":
+        monkeypatch.setenv("MAJORDOME_DRAIN_TOKEN", "operator-token")
+    with TestClient(_drainable_app(), client=(peer, 40000)) as client:
+        assert client.post("/v1/drain", headers=headers).status_code == 403
+        assert client.get("/v1/ready").status_code == 200
+
+
+def test_loopback_proves_nothing_outside_a_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nginx on the same host passes anybody's request on, by default without a header of its own."""
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    with TestClient(_drainable_app(), client=("127.0.0.1", 40000)) as client:
+        assert client.post("/v1/drain").status_code == 403
+        assert client.get("/v1/ready").status_code == 200
+
+
+def test_the_operators_token_drains_from_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAJORDOME_DRAIN_TOKEN", "operator-token")
+    with TestClient(_drainable_app(), client=("203.0.113.7", 40000)) as client:
+        headers = {"Authorization": "Bearer operator-token"}
+        assert client.post("/v1/drain", headers=headers).status_code == 200
+        assert client.get("/v1/ready").status_code == 503
+
+
+def test_the_pods_own_hook_flips_readiness(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    with TestClient(_drainable_app(), client=("127.0.0.1", 40000)) as client:
         assert client.get("/v1/ready").status_code == 200
         assert client.post("/v1/drain").json() == {"status": "draining"}
         assert client.get("/v1/ready").status_code == 503

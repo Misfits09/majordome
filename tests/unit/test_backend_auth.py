@@ -110,6 +110,8 @@ def test_oauth_login_redirect_google(test_app, monkeypatch):
 
 def test_oauth_login_redirect_github(test_app, monkeypatch):
     monkeypatch.setenv("GITHUB_CLIENT_ID", "mock_github_client_id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "mock_github_client_secret")
+    monkeypatch.setenv("GITHUB_SIGN_IN_ENABLED", "true")
     client = TestClient(test_app)
     res = client.get("/api/auth/github/login", follow_redirects=False)
     assert res.status_code == 302

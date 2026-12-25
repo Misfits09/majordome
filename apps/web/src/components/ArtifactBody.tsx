@@ -45,6 +45,14 @@ const MermaidDiagram: React.FC<{ source: string }> = ({ source }) => {
   return <div data-testid="artifact-diagram" className="overflow-auto bg-white p-3" dangerouslySetInnerHTML={{ __html: svg }} />;
 };
 
+/**
+ * The frame's own policy, so that it fetches nothing even where the page's is off or only reports.
+ * Written before the page's own markup: a policy holds from where it is read.
+ */
+const FRAME_POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:";
+const framed = (html: string) => `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">${html}`;
+
 function prettyJson(content: string): string {
   try {
     return JSON.stringify(JSON.parse(content), null, 2);
@@ -67,7 +75,7 @@ export const ArtifactBody: React.FC<ArtifactBodyProps> = ({ type, content }) => 
           title="HTML artifact"
           data-testid="artifact-html"
           sandbox=""
-          srcDoc={content}
+          srcDoc={framed(content)}
           className="h-[70vh] w-full rounded-lg border border-border bg-white"
         />
       );

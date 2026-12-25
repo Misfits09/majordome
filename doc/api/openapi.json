@@ -5075,6 +5075,27 @@
         "title": "LiveOptionsBody",
         "type": "object"
       },
+      "LoadImageRequest": {
+        "properties": {
+          "automatic": {
+            "default": false,
+            "description": "Nobody clicked: every host on the way, redirects included, must be trusted",
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "The image's http or https address",
+            "maxLength": 4096,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "LoadImageRequest",
+        "type": "object"
+      },
       "LocalLoginRequest": {
         "properties": {
           "email": {
@@ -12226,6 +12247,23 @@
         "title": "TriggerFilterBody",
         "type": "object"
       },
+      "TrustedImageHosts": {
+        "properties": {
+          "hosts": {
+            "description": "Host names, or *.example.com for every host under a domain",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hosts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hosts"
+        ],
+        "title": "TrustedImageHosts",
+        "type": "object"
+      },
       "TurnMetricsModel": {
         "properties": {
           "compactions": {
@@ -15872,7 +15910,7 @@
     },
     "/v1/admin/users/{user_id}/reset-password": {
       "post": {
-        "description": "Issue a new one-time password for a member and unlock their account (admin/owner only).",
+        "description": "Issue a new one-time password for a member and unlock their account (admin/owner only).\n\nRefused (409) for a person who also belongs to another organization: one password opens them all.",
         "operationId": "reset_local_password_v1_admin_users__user_id__reset_password_post",
         "parameters": [
           {
@@ -16759,7 +16797,7 @@
     },
     "/v1/drain": {
       "post": {
-        "description": "Marks this replica as draining: new work is refused with 503 while running turns finish. Called by the pod's preStop hook; administrators only.",
+        "description": "Marks this replica as draining: new work is refused with 503 while running turns finish. Called by the pod's preStop hook: accepted from the pod itself only, or with the operator's `MAJORDOME_DRAIN_TOKEN` as a bearer token.",
         "operationId": "drain_endpoint_v1_drain_post",
         "responses": {
           "200": {
@@ -19823,6 +19861,69 @@
         ]
       }
     },
+    "/v1/remote-images": {
+      "post": {
+        "description": "Fetch an image from another site for the reader who asked for it.\n\nPNG, JPEG, GIF, WebP, BMP and ICO only: an SVG is a document that can run script.",
+        "operationId": "load_remote_image_v1_remote_images_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoadImageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "image/*": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Load Remote Image",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/remote-images/hosts": {
+      "get": {
+        "description": "The hosts whose images show without a click (the organization's `general.image_hosts`).",
+        "operationId": "trusted_image_hosts_v1_remote_images_hosts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedImageHosts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Trusted Image Hosts",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
     "/v1/repository-setups": {
       "get": {
         "description": "The organization's repository setups, by repository and folder.",
@@ -20665,7 +20766,7 @@
     },
     "/v1/sessions/{session_id}/artifacts/{artifact_id}/raw": {
       "get": {
-        "description": "Stream raw content with appropriate Content-Type header.",
+        "description": "Download the raw content with its Content-Type; a browser never opens it as a page.",
         "operationId": "get_session_artifact_raw_v1_sessions__session_id__artifacts__artifact_id__raw_get",
         "parameters": [
           {

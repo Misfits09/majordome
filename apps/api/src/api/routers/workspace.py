@@ -15,6 +15,7 @@ from sandbox_driver.blobs import BlobTooLargeError, read_bytes
 from sandbox_driver.exceptions import SandboxError
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.services.untrusted_content import untrusted_response
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import SessionStoreProtocol
 
@@ -169,11 +170,7 @@ async def read_workspace_image(
         raise HTTPException(status_code=413, detail="Image is larger than 5 MiB") from err
     except SandboxError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
-    return Response(
-        content=data,
-        media_type=media_type,
-        headers={"content-security-policy": "sandbox", "x-content-type-options": "nosniff"},
-    )
+    return untrusted_response(data, media_type)
 
 
 @router.put("/sessions/{session_id}/workspace/file")

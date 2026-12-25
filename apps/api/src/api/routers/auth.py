@@ -11,10 +11,10 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from api.auth import oauth_state
+from api.auth.api_tokens import GUEST_ID_PREFIX
 from api.auth.context import RequestContext
 from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import (
@@ -26,7 +26,7 @@ from api.auth.local import (
     WeakPassword,
 )
 from api.auth.oidc import OidcConfig, OidcError, begin_login, complete_login
-from api.auth.origin import public_origin
+from api.auth.origin import public_origin, safe_return_path
 from api.auth.roles import (
     ADMIN,
     MEMBER,
@@ -43,7 +43,22 @@ from api.auth.session_manager import (
     extract_session_context,
     set_session_cookie,
 )
-from api.auth.sso_policy import default_org_id, domain_permitted, map_org
+from api.auth.sign_in_admission import (
+    Admission,
+    IdpIdentity,
+    admit,
+    claim_account,
+    find_person,
+    is_admin_email,
+)
+from api.auth.sso_policy import (
+    default_org_id,
+    domain_permitted,
+    github_sign_in_enabled,
+    google_sign_in_enabled,
+    map_org,
+)
+from api.auth.user_ids import ID_PREFIX, free_user_id, id_from_address
 from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.routers.github_app import is_install_state, map_installation
@@ -51,7 +66,9 @@ from api.services.audit import AuditService
 from api.services.client_address import client_address
 from api.services.credentials import store_user_credential
 from api.services.git_credentials import expiring_token_metadata
+from api.services.github_identity import GITHUB_API, primary_verified_email
 from api.services.memberships import ensure_membership, member_count, membership_row
+from api.services.missions import SERVICE_MEMBER_PREFIX
 from api.services.settings import load_org_config
 
 logger = logging.getLogger(__name__)
@@ -107,6 +124,46 @@ async def _sso_allowed(db_mgr: DatabaseSessionManager | None, org_id: str, email
     return domain_permitted(email, org_general)
 
 
+async def _admit_public_account(
+    flow: "_CallbackFlow", *, user_id: str, email: str, idp: IdpIdentity
+) -> Admission | None:
+    """The organization a Google or GitHub account enters, when somebody here knows it."""
+    org_id = map_org(email)
+    if not await _sso_allowed(flow.db_mgr, org_id, email):
+        return None
+    org_general, _ = await load_org_config(flow.db_mgr, org_id, "general")
+    admission = await admit(
+        flow.db_mgr,
+        org_id=org_id,
+        org_general=org_general,
+        user_id=user_id,
+        email=email,
+        idp=idp,
+        return_to=flow.target_redirect,
+    )
+    if admission is not None and admission.org_id != org_id:
+        # An invitation leads elsewhere: that organization's own domain rule applies too.
+        if not await _sso_allowed(flow.db_mgr, admission.org_id, email):
+            return None
+    return admission
+
+
+async def _enter(
+    flow: "_CallbackFlow",
+    admission: Admission,
+    user_id: str,
+    email: str,
+    name: str,
+    idp: IdpIdentity,
+) -> tuple[str, list[str]]:
+    """Open the organization to an admitted Google or GitHub account; ``(user_id, roles)``."""
+    if admission.claims is not None:
+        await claim_account(flow.db_mgr, admission, idp)
+    return await _ensure_db_user_and_org(
+        flow.db_mgr, user_id, admission.org_id, email, name, admission.role, idp
+    )
+
+
 def dev_login_enabled() -> bool:
     """Developer login: explicit local opt-in only, never in production."""
     if is_production():
@@ -129,28 +186,6 @@ def _with_query(path: str, key: str, value: str) -> str:
     return f"{path}{separator}{urllib.parse.urlencode({key: value})}"
 
 
-def is_admin_email(email: str) -> bool:
-    """Check if an email is designated as an administrator via environment variables."""
-    if not email:
-        return False
-    norm_email = email.strip().lower()
-    initial_admin = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower()
-    if initial_admin and norm_email == initial_admin:
-        return True
-    admin_emails = [
-        e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
-    ]
-    return norm_email in admin_emails
-
-
-@dataclass(frozen=True)
-class IdpIdentity:
-    """The identity provider's stable key for a person: issuer and subject."""
-
-    issuer: str
-    subject: str
-
-
 async def _ensure_db_user_and_org(
     db_mgr: DatabaseSessionManager | None,
     user_id: str,
@@ -171,7 +206,8 @@ async def _ensure_db_user_and_org(
     A person who belongs to another organization and signs in to this one (SSO maps them
     here) becomes a member here too; their role elsewhere never applies here. When the
     identity provider names the person (``idp``), that key finds them even after their
-    e-mail address, from which ``user_id`` is derived, changed.
+    e-mail address, from which ``user_id`` is derived, changed; and when that id is somebody
+    else's, the new person gets another.
     """
     matches_admin_email = is_admin_email(email)
 
@@ -181,12 +217,16 @@ async def _ensure_db_user_and_org(
         return user_id, roles_for(role or MEMBER)
 
     try:
-        return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
-    except IntegrityError:
-        # A concurrent first sign-in inserted the row between our read and our insert.
-        return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
+        try:
+            return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
+        except IntegrityError:
+            # A concurrent first sign-in inserted the row between our read and our insert.
+            return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
     except Exception as err:
         logger.warning("Failed ensuring user/org in database: %s", err)
+        if idp is not None:
+            # Whose account ``user_id`` is was not established: a session for it could be another's.
+            raise ValueError("Your account could not be opened. Try again.") from err
         if matches_admin_email:
             return user_id, roles_for(ADMIN)
         return user_id, roles_for(role or MEMBER)
@@ -195,22 +235,13 @@ async def _ensure_db_user_and_org(
 async def _person(
     session: Any, user_id: str, org_id: str, email: str, name: str, idp: IdpIdentity | None
 ) -> tuple[UserModel, bool]:
-    """The person signing in, found by identity-provider key, else by id, else created; and
+    """The person signing in, found (``find_person``), else created; and
     whether they were created now."""
-    if idp is not None:
-        found: UserModel | None = (
-            await session.execute(
-                select(UserModel).where(
-                    UserModel.idp_issuer == idp.issuer, UserModel.idp_subject == idp.subject
-                )
-            )
-        ).scalar_one_or_none()
-        if found is not None:
-            return found, False
-    user: UserModel | None = await session.get(UserModel, user_id)
+    user = await find_person(session, user_id, email, idp)
     created = user is None
     if user is None:
         # A new person's home organization is the first one they sign in to.
+        user_id = await free_user_id(session, user_id)
         user = UserModel(id=user_id, org_id=org_id, email=email, name=name, role=MEMBER)
         session.add(user)
     if idp is not None and user.idp_subject is None:
@@ -253,7 +284,9 @@ async def _provision_member(
             return user.id, roles_for(membership.role)
 
         is_first_member = await member_count(session, org_id, exclude=("dev_user",)) == 0
-        if matches_admin_email or is_first_member or canonical_role(role or "") in (ADMIN, OWNER):
+        if canonical_role(role or "") in (ADMIN, OWNER):
+            assigned_role = canonical_role(role or "")
+        elif matches_admin_email or is_first_member:
             assigned_role = ADMIN
         else:
             assigned_role = canonical_role(role or MEMBER)
@@ -265,8 +298,6 @@ async def _provision_member(
 @router.get("/configured-providers", response_model=AuthProvidersResponse)
 async def get_configured_providers(request: Request) -> AuthProvidersResponse:
     """Return available SSO providers configured in environment."""
-    has_google = bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
-    has_github = bool(os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET"))
     has_oidc = bool(
         os.getenv("OIDC_ISSUER") and os.getenv("OIDC_CLIENT_ID") and os.getenv("OIDC_CLIENT_SECRET")
     )
@@ -274,8 +305,8 @@ async def get_configured_providers(request: Request) -> AuthProvidersResponse:
     allow_dev = dev_login_enabled()
 
     return AuthProvidersResponse(
-        google=has_google,
-        github=has_github,
+        google=google_sign_in_enabled(),
+        github=github_sign_in_enabled(),
         oidc=has_oidc,
         devLogin=allow_dev,
         local=LocalAccounts(getattr(request.app.state, "db_manager", None)).available,
@@ -474,11 +505,13 @@ async def oauth_login(
 ) -> Response:
     """Initiate OAuth 2.0 / OIDC authorization code flow."""
     origin = _get_origin(request)
+    if provider == "github" and not link_only and not github_sign_in_enabled():
+        return RedirectResponse(url=f"{origin}/login?error=GithubSignInDisabled")
     state_payload = {
         "provider": provider,
         "nonce": secrets.token_urlsafe(16),
         "link_only": link_only,
-        "return_to": redirect_uri or "/",
+        "return_to": safe_return_path(redirect_uri),
     }
 
     # If linking account, preserve current user identity in state
@@ -581,7 +614,7 @@ class _CallbackFlow:
 
     @property
     def target_redirect(self) -> str:
-        return str(self.state_data.get("return_to") or "/")
+        return safe_return_path(str(self.state_data.get("return_to") or ""))
 
     def login_error(self, code: str) -> Response:
         return RedirectResponse(f"{self.origin}/login?error={code}")
@@ -647,7 +680,7 @@ async def oauth_callback(
     except Exception as err:
         logger.error("OAuth callback processing error: %s", err, exc_info=True)
         if flow.is_link_only:
-            target_path = state_data.get("return_to") or "/settings/user/git"
+            target_path = safe_return_path(state_data.get("return_to"), "/settings/user/git")
             return RedirectResponse(f"{origin}{_with_query(target_path, 'error', str(err))}")
         return RedirectResponse(f"{origin}/login?error={urllib.parse.quote(str(err))}")
 
@@ -674,6 +707,14 @@ async def _complete_provider_login(flow: _CallbackFlow) -> Response:
     return flow.login_error("UnsupportedProvider")
 
 
+def _subject_in(profile: dict[str, Any]) -> str:
+    """The provider's own id for the account, without which nobody can be told from another."""
+    subject = str(profile.get("id") or "")
+    if not subject:
+        raise ValueError("The provider did not say whose account this is")
+    return subject
+
+
 async def _complete_google(flow: _CallbackFlow, client: httpx.AsyncClient) -> Response:
     token_res = await client.post(
         "https://oauth2.googleapis.com/token",
@@ -697,16 +738,19 @@ async def _complete_google(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
         raise ValueError("Failed fetching Google user profile")
     user_info = user_res.json()
 
-    email = user_info.get("email", "").lower()
+    email = (user_info.get("email") or "").lower()
+    if not email or user_info.get("verified_email") is False:
+        # The address decides which account and organization the person enters.
+        return flow.login_error("EmailNotVerified")
     name = user_info.get("name") or email.split("@")[0]
-    user_id = f"usr_{email.replace('@', '_').replace('.', '_')}" if email else user_info.get("id")
-    subject = str(user_info.get("id") or "")
-    return await _sign_in_sso_user(
-        flow,
-        user_id=user_id,
-        email=email,
-        name=name,
-        idp=IdpIdentity("https://accounts.google.com", subject) if subject else None,
+    user_id = id_from_address(email)
+    idp = IdpIdentity("https://accounts.google.com", _subject_in(user_info))
+    admission = await _admit_public_account(flow, user_id=user_id, email=email, idp=idp)
+    if admission is None:
+        return flow.login_error("AccessDenied")
+    user_id, roles = await _enter(flow, admission, user_id, email, name, idp)
+    return flow.signed_in(
+        user_id=user_id, org_id=admission.org_id, email=email, name=name, roles=roles
     )
 
 
@@ -719,7 +763,7 @@ async def _sign_in_sso_user(
     org_claim: str | None = None,
     idp: IdpIdentity | None = None,
 ) -> Response:
-    """Apply the sign-in domain policy, provision the member and start their session."""
+    """Sign in a person the company's own identity provider vouches for."""
     org_id = map_org(email, org_claim)
     if not await _sso_allowed(flow.db_mgr, org_id, email):
         return flow.login_error("AccessDenied")
@@ -733,9 +777,8 @@ async def _sign_in_sso_user(
 class _GithubProfile:
     access_token: str
     token_data: dict[str, Any]
-    user_id: int | None
+    subject: str
     username: str
-    email: str
     name: str
     avatar_url: str | None
     scopes: list[str]
@@ -750,6 +793,14 @@ class _GithubProfile:
             "auth_type": "oauth",
             **expiring_token_metadata(self.token_data),
         }
+
+
+def _github_headers(access_token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Majordome",
+    }
 
 
 async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) -> _GithubProfile:
@@ -770,14 +821,7 @@ async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) 
     if not access_token:
         raise ValueError(token_data.get("error_description", "No access token"))
 
-    user_res = await client.get(
-        "https://api.github.com/user",
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "Majordome",
-        },
-    )
+    user_res = await client.get(f"{GITHUB_API}/user", headers=_github_headers(access_token))
     if user_res.status_code != 200:
         raise ValueError("Failed fetching GitHub user profile")
     gh_user = user_res.json()
@@ -786,9 +830,8 @@ async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) 
     return _GithubProfile(
         access_token=access_token,
         token_data=token_data,
-        user_id=gh_user.get("id"),
+        subject=_subject_in(gh_user),
         username=username,
-        email=(gh_user.get("email") or "").lower(),
         name=gh_user.get("name") or username,
         avatar_url=gh_user.get("avatar_url"),
         scopes=[scope.strip() for scope in raw_scopes.split(",") if scope.strip()],
@@ -799,21 +842,23 @@ async def _complete_github(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
     profile = await _fetch_github_profile(flow, client)
     if flow.is_link_only:
         return await _link_github_account(flow, profile)
+    if not github_sign_in_enabled():
+        return flow.login_error("GithubSignInDisabled")
 
-    user_id = (
-        f"usr_{profile.email.replace('@', '_').replace('.', '_')}"
-        if profile.email
-        else f"usr_gh_{profile.user_id}"
-    )
-    org_id = map_org(profile.email or "")
-    if not await _sso_allowed(flow.db_mgr, org_id, profile.email or ""):
-        return flow.login_error("AccessDenied")
+    # Never the profile's address: it is often empty, and nothing there says it was verified.
+    verified = (
+        await primary_verified_email(client, GITHUB_API, _github_headers(profile.access_token))
+    ).lower()
+    subject_id = f"{ID_PREFIX}gh_{profile.subject}"
+    user_id = id_from_address(verified) if verified else subject_id
+    idp = IdpIdentity("https://github.com", profile.subject, subject_id)
+    admission = await _admit_public_account(flow, user_id=user_id, email=verified, idp=idp)
+    if admission is None:
+        return flow.login_error("AccessDenied" if verified else "EmailNotVerified")
 
-    email = profile.email or f"{user_id}@majordome.internal"
-    idp = IdpIdentity("https://github.com", str(profile.user_id)) if profile.user_id else None
-    user_id, roles = await _ensure_db_user_and_org(
-        flow.db_mgr, user_id, org_id, email, profile.name, idp=idp
-    )
+    org_id = admission.org_id
+    email = verified or f"{user_id}@majordome.internal"
+    user_id, roles = await _enter(flow, admission, user_id, email, profile.name, idp)
     await store_user_credential(
         db_mgr=flow.db_mgr,
         user_id=user_id,
@@ -850,6 +895,13 @@ async def _link_github_account(flow: _CallbackFlow, profile: _GithubProfile) -> 
     return response
 
 
+def _named_after(subject: str) -> str:
+    """The id of an OpenID Connect account: its subject, unless that reads like an id the
+    platform makes for somebody else (some providers let people choose their subject)."""
+    platform_made = (ID_PREFIX, GUEST_ID_PREFIX, SERVICE_MEMBER_PREFIX)
+    return "" if subject.startswith(platform_made) else subject
+
+
 async def _complete_oidc(flow: _CallbackFlow) -> Response:
     oidc_config = OidcConfig.from_env()
     if oidc_config is None:
@@ -875,5 +927,5 @@ async def _complete_oidc(flow: _CallbackFlow) -> Response:
         email=identity.email,
         name=identity.name,
         org_claim=identity.claims.get("org_id"),
-        idp=IdpIdentity(oidc_config.issuer, identity.subject),
+        idp=IdpIdentity(oidc_config.issuer, identity.subject, _named_after(identity.subject)),
     )

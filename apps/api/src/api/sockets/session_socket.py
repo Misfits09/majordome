@@ -12,15 +12,17 @@ from typing import Any, ClassVar
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from api.auth.access import _check_session_access, administers_session, require_shareable
 from api.auth.api_tokens import GUEST_TOKEN_SOURCE
+from api.auth.context import RequestContext
 from api.auth.identity import (
     attach_api_token_identity,
     resolve_identity,
     resolve_token_identity,
 )
-from api.auth.roles import can_write, with_live_roles
+from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.services.metrics import (
@@ -36,9 +38,10 @@ from api.services.session_support import (
     slice_history_tail,
     user_turns_in,
 )
-from api.services.session_updates import publish_session_update
+from api.services.session_updates import publish_sharing_change
 from api.services.teams import bind_caller_teams
 from api.services.turn_trace import session_running_turn
+from api.sockets.live_access import current_access, until_withdrawn
 from api.turns.context import TurnSelection
 from api.turns.gates import (
     _forget_pending_decisions,
@@ -50,11 +53,11 @@ from api.turns.running import running_turn_snapshot
 from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-from specifications.interfaces.session import SessionStoreProtocol, restriction_of
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
 
-# Client frames that mutate the session; the read-only role may only observe.
+# Client frames that change the session or its turn: each is checked like a REST write.
 WRITE_FRAMES = frozenset(
     {
         "turn",
@@ -109,9 +112,7 @@ class SessionSocket:
         self._db = getattr(state, "db_manager", None)
         self._user_id = ""
         self._org_id = ""
-        self._can_write = False
-        self._can_share = False
-        self._roles: list[str] = []
+        self._caller: RequestContext | None = None
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
         self._session: Any = None
@@ -134,25 +135,29 @@ class SessionSocket:
             return
         await self._event_bus.attach(self._session_id)
         queue, close_queue = self._event_bus.open_queue(self._session_id)
-        send_task: asyncio.Task[None] | None = None
+        tasks: list[asyncio.Task[None]] = []
         try:
             seq_before_read = self._event_bus.latest_seq(self._session_id)
             await self._load_baseline()
             snapshot, floor_seq = self._snapshot(seq_before_read)
+            # After the snapshot, so nothing slow sits inside that read, and a withdrawal it
+            # already counts, whose event the stream skips, is seen here.
+            if await self._closed_to_reader():
+                return
             await self._ws.send_json(snapshot)
-            send_task = asyncio.create_task(self._stream_events(queue, floor_seq))
+            tasks = [
+                asyncio.create_task(self._stream_events(queue, floor_seq)),
+                asyncio.create_task(self._close_when_withdrawn()),
+            ]
             await self._receive_frames()
         except WebSocketDisconnect:
             logger.debug("WebSocket client disconnected for session %s", self._session_id)
         finally:
             close_queue()
             websocket_connection_closed()
-            if send_task is not None:
-                send_task.cancel()
-                try:
-                    await send_task
-                except asyncio.CancelledError:
-                    pass
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _authorise(self) -> bool:
         # Identity comes only from the shared resolver (cookie, bearer header, or the `token`
@@ -169,27 +174,60 @@ class SessionSocket:
         # security hides every session from the socket.
         current_tenant_org_id.set(caller.org_id)
         await bind_caller_teams(self._db, caller.org_id, caller.user_id)
+        self._caller = caller
         self._user_id = caller.user_id
         self._org_id = caller.org_id
-        roles = list(caller.roles)
-        self._can_write = can_write(roles)
-        self._roles = roles
 
         session = await self._store.get_session(self._session_id)
         if not session or session.tenant_org_id != caller.org_id:
             await self._ws.close(code=1008, reason="Session not found")
             return False
         try:
-            _check_session_access(session, self._user_id, roles, require_write=False)
+            _check_session_access(session, self._user_id, list(caller.roles))
         except HTTPException:
-            await self._ws.close(code=1008, reason="Forbidden: Access to session denied")
+            await self._ws.close(code=1008, reason=_ACCESS_DENIED)
             return False
         self._session = session
-        # A guest token holds its conversations but does not share them.
-        self._can_share = administers_session(session, self._user_id, roles) or (
-            session.tenant_user_id == self._user_id and caller.source != GUEST_TOKEN_SOURCE
-        )
         return True
+
+    async def _current_access(self) -> tuple[list[str], SessionRecord]:
+        if self._caller is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return await current_access(self._ws, self._caller, self._token, self._session_id)
+
+    async def _require_reader(self) -> None:
+        roles, record = await self._current_access()
+        _check_session_access(record, self._user_id, roles)
+
+    async def _closed_to_reader(self) -> bool:
+        """Close the socket when the person may no longer read the session; whether it is."""
+        try:
+            await self._require_reader()
+        except HTTPException:
+            await self._close(1008, _ACCESS_DENIED)
+        except Exception as err:
+            # Not a refusal: the client reconnects on this code, and is checked and caught up then.
+            logger.warning("Could not check access to %s again: %s", self._session_id, err)
+            await self._close(1011, "Access could not be checked")
+        return self._is_closed
+
+    async def _close_when_withdrawn(self) -> None:
+        await until_withdrawn(self._require_reader)
+        await self._close(1008, _ACCESS_DENIED)
+
+    @property
+    def _is_closed(self) -> bool:
+        return self._ws.application_state is WebSocketState.DISCONNECTED
+
+    async def _close(self, code: int, reason: str) -> None:
+        """Close once: the stream, the periodic check and a frame may all find access withdrawn."""
+        if not self._is_closed:
+            await self._ws.close(code=code, reason=reason)
+
+    async def _answer(self, frame: dict[str, Any]) -> None:
+        """Answer a frame, unless access was withdrawn and the socket closed meanwhile."""
+        if not self._is_closed:
+            await self._ws.send_json(frame)
 
     async def _read_stored_decision(self) -> dict[str, Any] | None:
         """The question a turn was waiting on; the event history does not survive a restart."""
@@ -303,6 +341,8 @@ class SessionSocket:
             event = await queue.get()
             if event.seq <= floor_seq:
                 continue
+            if event.event_type is EventType.SESSION_UPDATED and await self._closed_to_reader():
+                break
             try:
                 await self._ws.send_json(_event_frame(event))
             except Exception:
@@ -315,51 +355,48 @@ class SessionSocket:
             except WebSocketDisconnect:
                 raise
             except Exception:
+                if self._is_closed:
+                    return  # closed on this side when the person lost access
                 continue
             if isinstance(data, dict):
                 await self._dispatch(data)
 
     async def _dispatch(self, data: dict[str, Any]) -> None:
         frame = data.get("type")
-        if frame in WRITE_FRAMES and not self._can_write:
-            await self._error("Forbidden: read-only role cannot steer a session")
+        if not isinstance(frame, str) or frame not in self._handlers:
             return
-        if frame in WRITE_FRAMES and (refusal := await self._restricted_refusal(str(frame))):
+        if frame in WRITE_FRAMES and (refusal := await self._write_refusal(frame)):
             await self._error(refusal)
             return
-        if frame == "share" and not self._can_share:
-            await self._error("Forbidden: only the owner or an admin can share")
-            return
-        if frame not in self._handlers:
-            if data.get("action") == "turn":
-                frame = "turn"
-            elif data.get("action") == "cancel":
-                frame = "cancel"
-            else:
-                return
         await self._handlers[frame](data)
 
-    async def _restricted_refusal(self, frame: str) -> str | None:
-        """Why a run with its caller's credentials takes no such frame from this person. Read again
-        at each frame: the restriction loosens as the run ends."""
-        if restriction_of(self._session.metadata) is None:
-            return None
-        record = await self._store.get_session(self._session_id, include_history=False)
-        if record is None:
-            return "Session not found"
+    async def _write_refusal(self, frame: str) -> str | None:
+        """Why the person may not send this frame, by the rule of the matching REST route."""
         steers = frame not in _CANCEL_FRAMES and frame != "approval"
         try:
+            roles, record = await self._current_access()
+            _check_session_access(record, self._user_id, roles, require_write=True, steers=steers)
             if frame == "share":
-                require_shareable(record)
-            _check_session_access(
-                record, self._user_id, self._roles, require_write=True, steers=steers
-            )
+                self._require_may_share(record, roles)
         except HTTPException as err:
             return str(err.detail)
+        except Exception as err:
+            logger.warning("Could not check a write to %s: %s", self._session_id, err)
+            return "Your access could not be checked, so nothing was done. Try again."
         return None
 
+    def _require_may_share(self, record: SessionRecord, roles: list[str]) -> None:
+        # A guest token holds its conversations but does not share them.
+        is_guest = self._caller is not None and self._caller.source == GUEST_TOKEN_SOURCE
+        owns = record.tenant_user_id == self._user_id and not is_guest
+        if not owns and not administers_session(record, self._user_id, roles):
+            raise HTTPException(
+                status_code=403, detail="Forbidden: only the owner or an admin can share"
+            )
+        require_shareable(record)
+
     async def _error(self, detail: str) -> None:
-        await self._ws.send_json({"type": "error", "detail": detail})
+        await self._answer({"type": "error", "detail": detail})
 
     async def _forget_decisions(self) -> None:
         await _forget_pending_decisions(self._db, self._session_id, self._session.tenant_org_id)
@@ -442,8 +479,10 @@ class SessionSocket:
         # client refetches the snapshot instead of trusting an incomplete transcript.
         last_seq = int(data.get("last_seq") or 0)
         await self._event_bus.attach(self._session_id)
+        if await self._closed_to_reader():
+            return
         replayed, continuous = self._event_bus.replay_since(self._session_id, last_seq)
-        await self._ws.send_json(
+        await self._answer(
             {
                 "type": "replay",
                 "session_id": self._session_id,
@@ -504,25 +543,19 @@ class SessionSocket:
     async def _on_share(self, data: dict[str, Any]) -> None:
         is_shared = bool(data.get("is_shared", False))
         collaborators = data.get("collaborators", [])
-        record = await self._store.get_session(self._session_id)
-        if not record:
-            return
-        await self._store.mutate_session(
+        updated = await self._store.mutate_session(
             self._session_id,
-            record.tenant_org_id,
+            self._org_id,
             lambda current: apply_sharing(current, is_shared, collaborators),
         )
-        await publish_session_update(
-            self._event_bus,
-            self._session_id,
-            record.tenant_org_id,
-            {"is_shared": is_shared, "collaborators": collaborators},
-        )
+        if updated is not None:
+            await publish_sharing_change(self._event_bus, updated)
 
     async def _on_ping(self, data: dict[str, Any]) -> None:
-        await self._ws.send_json({"type": "pong"})
+        await self._answer({"type": "pong"})
 
 
+_ACCESS_DENIED = "Forbidden: Access to session denied"
 _TURN_OVER_STATUSES = frozenset({"completed", "error", "cancelled"})
 # How long a step another replica reported as done may take to reach the store.
 _STEP_STORE_GRACE_SECONDS = 0.25

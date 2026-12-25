@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from api.auth import share_token
+from api.events import AsyncIOEventBus
 from api.main import app
 from api.store import InMemorySessionStore
 from fastapi.testclient import TestClient
@@ -23,6 +24,7 @@ OTHER = {"X-Tenant-Org-Id": ORG, "X-Tenant-User-Id": "other_user", "X-User-Role"
 @pytest.fixture
 def client() -> TestClient:
     app.state.session_store = InMemorySessionStore()
+    app.state.event_bus = AsyncIOEventBus()
     return TestClient(app)
 
 

@@ -20,14 +20,13 @@ from dataclasses import dataclass
 
 import jwt
 
-from .session_manager import get_session_secret
+from .signed_token import TokenPurpose, read, sign
 
 GIT_GATEWAY_TTL_SECONDS = 3600
 # A token with less than this left is replaced before the next command.
 RENEW_BEFORE_SECONDS = 20 * 60
 # How long after its expiry a token still works for a session with a running turn.
 EXPIRED_GRACE_SECONDS = 24 * 3600
-_TYPE = "git_gateway"
 
 
 @dataclass(frozen=True)
@@ -40,17 +39,15 @@ class GitGatewayGrant:
 
 def mint(session_id: str, org_id: str, user_id: str, *, now: float | None = None) -> str:
     issued = int(now if now is not None else time.time())
-    return jwt.encode(
+    return sign(
+        TokenPurpose.GIT_GATEWAY,
         {
-            "typ": _TYPE,
             "sid": session_id,
             "org": org_id,
             "uid": user_id,
             "iat": issued,
             "exp": issued + GIT_GATEWAY_TTL_SECONDS,
         },
-        get_session_secret(),
-        algorithm="HS256",
     )
 
 
@@ -63,8 +60,6 @@ class GatewayCredentialExpired(ValueError):
 
 
 def _grant_of(claims: dict[str, object]) -> GitGatewayGrant:
-    if claims.get("typ") != _TYPE:
-        raise ValueError("Not a git gateway credential")
     return GitGatewayGrant(
         session_id=str(claims["sid"]),
         org_id=str(claims["org"]),
@@ -79,9 +74,8 @@ def verify(token: str, *, now: float | None = None) -> GitGatewayGrant:
     A genuine token that expired less than ``EXPIRED_GRACE_SECONDS`` ago raises
     ``GatewayCredentialExpired``, so the gateway can still serve it to a session that is working.
     """
-    secret = get_session_secret()
     try:
-        claims = jwt.decode(token, secret, algorithms=["HS256"], options={"verify_exp": False})
+        claims = read(TokenPurpose.GIT_GATEWAY, token, verify_exp=False)
     except jwt.InvalidTokenError as err:
         raise ValueError("Invalid or expired git gateway credential") from err
     grant = _grant_of(claims)

@@ -58,7 +58,7 @@ Under **Sandbox runtime** on the same page:
 | CPU and memory limit | Per sandbox. |
 | Maximum running sandboxes | Per organization; at the cap, an idle sandbox is put to sleep to make room. `0` means no limit. |
 | Require non-root | Refuse images that run as root. |
-| Allow terminal | Let members open an interactive shell in their sandbox. |
+| Allow terminal | Let members open an interactive shell in their sandbox. It closes within seconds when the person loses access to the session. |
 | Run repository setup | Run `.majordome/setup.sh` / dev container hooks after the agent clones a repository. |
 | Maximum background processes | Servers and watchers one session may run at once (default 5). |
 | Process keep-awake (minutes) | How long a sandbox with a running process is kept out of idle sleep. |

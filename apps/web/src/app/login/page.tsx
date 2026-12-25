@@ -15,7 +15,7 @@ interface AvailableProviders {
 
 const ERROR_DESCRIPTIONS: Record<string, string> = {
   AccessDenied:
-    "Access denied: Your email address or organization domain is not permitted by sign-in policies.",
+    "Access denied: this account is not known here, or its e-mail domain is not allowed. Ask an administrator for an invitation.",
   Configuration:
     "Authentication provider configuration error. Please contact your system administrator.",
   OAuthSignin: "Could not start sign-in process with identity provider.",
@@ -25,12 +25,20 @@ const ERROR_DESCRIPTIONS: Record<string, string> = {
   Callback: "Authentication callback failed.",
   OAuthAccountNotLinked:
     "This email is already associated with an account using a different sign-in method.",
+  EmailNotVerified: "Your identity provider has not verified this e-mail address. Verify it there, then try again.",
+  GithubSignInDisabled: "Signing in with GitHub is not enabled here.",
   SessionRequired: "Please sign in to access this page.",
 };
+
+function ssoLoginUrl(provider: string, returnTo: string): string {
+  return `/api/auth/${provider}/login?redirect_uri=${encodeURIComponent(returnTo)}`;
+}
 
 function LoginForm() {
   const searchParams = useSearchParams();
   const urlError = searchParams.get("error");
+  // The page (an invitation, for instance) that sent the person here; the API checks it.
+  const returnTo = searchParams.get("return_to") || "/";
 
   const [username, setUsername] = useState("developer");
   const [orgId, setOrgId] = useState("default_org");
@@ -152,7 +160,7 @@ function LoginForm() {
                 <button
                   type="button"
                   onClick={() => {
-                    window.location.href = "/api/auth/google/login";
+                    window.location.href = ssoLoginUrl("google", returnTo);
                   }}
                   className="w-full py-2.5 px-4 rounded-xl bg-surface-elevated hover:bg-surface-border text-foreground border border-surface-border font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
@@ -183,7 +191,7 @@ function LoginForm() {
                 <button
                   type="button"
                   onClick={() => {
-                    window.location.href = "/api/auth/oidc/login";
+                    window.location.href = ssoLoginUrl("oidc", returnTo);
                   }}
                   className="w-full py-2.5 px-4 rounded-xl bg-surface-elevated hover:bg-surface-border text-foreground border border-surface-border font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
@@ -197,7 +205,7 @@ function LoginForm() {
                 <button
                   type="button"
                   onClick={() => {
-                    window.location.href = "/api/auth/github/login";
+                    window.location.href = ssoLoginUrl("github", returnTo);
                   }}
                   className="w-full py-2.5 px-4 rounded-xl bg-surface-elevated hover:bg-surface-border text-foreground border border-surface-border font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >

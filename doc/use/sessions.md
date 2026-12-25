@@ -125,9 +125,13 @@ The **Changes** tab lists every file the session changed in each repository, rea
 
 The **Git** tab shows the active repository's branch against its base (commits ahead and behind, files not committed yet), its commits, and its pull request: the checks on its latest commit and the review threads. **Commit**, **Push** and **Open pull request** publish exactly as the agent would for you (your organization's *Publish as* and signing settings apply); they wait while a turn runs. Changes need the sandbox to be running; while it sleeps, the tab shows what the agent reported during this visit.
 
+## Images in answers
+
+An image from another site shows as a placeholder naming the site: **Load image** fetches it. It does not load by itself because an image's address can carry text away to that site. When the image is also a link, the placeholder names the site it leads to. Administrators can list [sites whose images show at once](/administer/security).
+
 ## Artifacts
 
-When the agent produces something meant to be read (a design, a migration plan, an investigation report, a diagram), it saves it as an **artifact**. Artifacts live with the session, not in the sandbox, so they survive a sandbox that is stopped or released. Each one appears in the conversation as a card where it was saved (live and after a reload); click it to open that artifact in the inspector. You can also open them from the **Artifacts** tab or the drawer in the header: Markdown is formatted, diagrams are drawn, HTML is shown in a locked-down frame that cannot run scripts, JSON is indented and diffs are coloured. Every time the agent updates an artifact a new version is saved; choose an earlier one from the version menu. **Copy** and **Download** give you the text. Anyone who can open the session can read its artifacts, and they are copied when you fork it.
+When the agent produces something meant to be read (a design, a migration plan, an investigation report, a diagram), it saves it as an **artifact**. Artifacts live with the session, not in the sandbox, so they survive a sandbox that is stopped or released. Each one appears in the conversation as a card where it was saved (live and after a reload); click it to open that artifact in the inspector. You can also open them from the **Artifacts** tab or the drawer in the header: Markdown is formatted, diagrams are drawn, HTML is shown in a locked-down frame that cannot run scripts, JSON is indented and diffs are coloured. Every time the agent updates an artifact a new version is saved; choose an earlier one from the version menu. Nothing in one is loaded from other sites. **Copy** and **Download** give you the text. Anyone who can open the session can read its artifacts, and they are copied when you fork it.
 
 ## Background processes
 

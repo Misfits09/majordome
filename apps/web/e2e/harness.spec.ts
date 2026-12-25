@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
+import { API_URL as API } from "./support/env";
 
-const API = "http://localhost:8000";
 
 async function harnessSettings(request: APIRequestContext, config: Record<string, unknown>): Promise<void> {
   const saved = await request.put(`${API}/v1/admin/settings/harness`, { data: { config } });

@@ -20,9 +20,10 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from sqlalchemy import select
 
+from api.auth.user_ids import free_user_id, id_from_address
 from api.db.models import UserModel
 from api.db.session import DatabaseSessionManager
-from api.services.memberships import ensure_membership
+from api.services.memberships import ensure_membership, memberships_of
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,15 @@ _TRUTHY = ("true", "1", "yes")
 
 def local_auth_enabled() -> bool:
     return os.getenv("LOCAL_AUTH_ENABLED", "").strip().lower() in _TRUTHY
+
+
+def reset_across_organizations() -> bool:
+    """For an installation whose organizations all have the same administrators."""
+    return os.getenv("LOCAL_AUTH_RESET_ACROSS_ORGS", "").strip().lower() in _TRUTHY
+
+
+class SeveralOrganizations(Exception):
+    """The person's password also opens organizations this administrator has no say in."""
 
 
 class LoginFailed(Exception):
@@ -217,6 +227,7 @@ class LocalAccounts:
             ).first()
             if taken is not None:
                 raise ValueError("That e-mail address is already registered.")
+            user_id = await free_user_id(session, user_id)
             session.add(
                 UserModel(
                     id=user_id,
@@ -233,9 +244,19 @@ class LocalAccounts:
             await ensure_membership(session, user_id, org_id, role)
 
     async def reset_password(self, org_id: str, user_id: str, password: str) -> bool:
-        """Set a temporary password the member must change at next login (administrators)."""
+        """Set a temporary password the member must change at next login (administrators).
+
+        A password belongs to the person, not to one membership: whoever sets it can enter every
+        organization they are in, so an administrator of one may not.
+        """
         if self._db is None:
             return False
+        elsewhere = any(m.org_id != org_id for m in await memberships_of(self._db, user_id))
+        if elsewhere and not reset_across_organizations():
+            raise SeveralOrganizations(
+                "This person also belongs to another organization, so an administrator cannot "
+                "reset their password. They can change it themselves while signed in."
+            )
         async with self._db.session(tenant_org_id=org_id) as session:
             user = await session.get(UserModel, user_id)
             if user is None or user.org_id != org_id:
@@ -266,7 +287,7 @@ async def bootstrap_initial_admin(db_mgr: DatabaseSessionManager | None) -> bool
     org_id = map_org(email)
     try:
         await accounts.create_user(
-            user_id=f"usr_{email.replace('@', '_').replace('.', '_')}",
+            user_id=id_from_address(email),
             org_id=org_id,
             email=email,
             name=email.split("@", 1)[0].title(),

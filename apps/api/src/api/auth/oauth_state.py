@@ -13,18 +13,16 @@ from typing import Any
 
 import jwt
 
-from .session_manager import get_session_secret
+from . import signed_token
+from .signed_token import TokenPurpose
 
 STATE_TTL_SECONDS = 600
-_TYPE = "oauth_state"
 
 
 def sign(payload: dict[str, Any]) -> str:
     now = int(time.time())
-    return jwt.encode(
-        {**payload, "typ": _TYPE, "iat": now, "exp": now + STATE_TTL_SECONDS},
-        get_session_secret(),
-        algorithm="HS256",
+    return signed_token.sign(
+        TokenPurpose.OAUTH_STATE, {**payload, "iat": now, "exp": now + STATE_TTL_SECONDS}
     )
 
 
@@ -35,20 +33,15 @@ def signed_purpose(token: str) -> str | None:
     expired by its own flow instead of being mistaken for another one.
     """
     try:
-        claims = jwt.decode(
-            token, get_session_secret(), algorithms=["HS256"], options={"verify_exp": False}
-        )
+        claims = signed_token.read(TokenPurpose.OAUTH_STATE, token, verify_exp=False)
     except jwt.InvalidTokenError:
         return None
-    return str(claims.get("purpose")) if claims.get("typ") == _TYPE else None
+    return str(claims.get("purpose"))
 
 
 def verify(token: str) -> dict[str, Any]:
     """The payload of a genuine, unexpired state token, or ``ValueError``."""
     try:
-        claims = jwt.decode(token, get_session_secret(), algorithms=["HS256"])
+        return signed_token.read(TokenPurpose.OAUTH_STATE, token)
     except jwt.InvalidTokenError as err:
         raise ValueError("Invalid or expired OAuth state") from err
-    if claims.get("typ") != _TYPE:
-        raise ValueError("Not an OAuth state token")
-    return dict(claims)

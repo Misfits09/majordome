@@ -228,6 +228,43 @@ def test_idle_terminals_are_closed(
     assert driver.ptys[-1].closed
 
 
+def test_a_withdrawn_collaborator_loses_the_open_shell(
+    stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, driver, session_id = stack
+    monkeypatch.setattr("api.sockets.live_access.ACCESS_CHECK_SECONDS", 0.05)
+    monkeypatch.setenv("MAJORDOME_TERMINAL_IDLE_SECONDS", "5")
+    path = f"/v1/sessions/{session_id}"
+
+    def share_with(*people: str) -> None:
+        body = {"is_shared": False, "collaborators": list(people)}
+        assert client.post(f"{path}/share", json=body, headers=OWNER).status_code == 200
+
+    share_with("user_1")
+    with client.websocket_connect(f"{path}/terminal", headers=STRANGER) as ws:
+        assert ws.receive_bytes() == b"$ "
+        time.sleep(0.2)
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert json.loads(ws.receive_text()) == {"type": "pong"}, "a collaborator keeps the shell"
+
+        store = app.state.session_store
+        read = store.get_session
+
+        async def failing(*args: object, **kwargs: object) -> None:
+            raise ConnectionError("the database is restarting")
+
+        monkeypatch.setattr(store, "get_session", failing)
+        time.sleep(0.2)
+        monkeypatch.setattr(store, "get_session", read)
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert json.loads(ws.receive_text()) == {"type": "pong"}, "a failed check is no refusal"
+
+        share_with()
+        frames = _drain(ws)
+    assert any("access withdrawn" in (f.get("text") or "") for f in frames)
+    assert driver.ptys[-1].closed
+
+
 @pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="the audit log needs PostgreSQL")
 def test_opening_and_closing_a_terminal_is_audited(
     stack: tuple[TestClient, FakeSandboxDriver, str],

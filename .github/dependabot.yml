@@ -1,26 +1,40 @@
-# Weekly updates, one grouped pull request per ecosystem. The cooldown leaves a hijacked release
-# time to be found; security updates ignore it.
+# One pull request a week for every ecosystem: each pull request runs the whole pipeline, and one
+# per dependency kept the others waiting for hours. Major versions are left out: they need their
+# own change. The cooldown leaves a hijacked release time to be found. Security updates follow
+# none of this and come at once.
 version: 2
+multi-ecosystem-groups:
+  dependencies:
+    schedule: { interval: weekly }
 updates:
   - package-ecosystem: uv
     directory: /
-    schedule: { interval: weekly }
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
+    versioning-strategy: increase-if-necessary
     cooldown: { default-days: 7 }
-    groups:
-      python: { update-types: [minor, patch] }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /
-    schedule: { interval: weekly }
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown: { default-days: 7 }
-    groups:
-      node: { update-types: [minor, patch] }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /deploy/docker
-    schedule: { interval: weekly }
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown: { default-days: 7 }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  # Actions are followed by major version (`@v4`), so theirs are not left out.
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
-    schedule: { interval: weekly }
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown: { default-days: 7 }
-    groups:
-      actions: { patterns: ["*"] }
