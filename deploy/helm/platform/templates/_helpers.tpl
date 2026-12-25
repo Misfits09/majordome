@@ -113,3 +113,103 @@ rotate it and restart both pods), else a new random one.
 {{- randAlphaNum 48 -}}
 {{- end -}}
 {{- end }}
+
+{{/* Ranges no sandbox or MCP server reaches: the list of sandbox_driver/network_rules.py. */}}
+{{- define "majordome.blockedCidrs" -}}
+- 0.0.0.0/8
+- 10.0.0.0/8
+- 100.64.0.0/10
+- 127.0.0.0/8
+- 169.254.0.0/16
+- 172.16.0.0/12
+- 192.0.0.0/24
+- 192.0.2.0/24
+- 192.168.0.0/16
+- 198.18.0.0/15
+- 198.51.100.0/24
+- 203.0.113.0/24
+- 224.0.0.0/4
+- 240.0.0.0/4
+- 168.63.129.16/32
+{{- end }}
+
+{{/* Cloud metadata addresses, blocked even where private networks are not. */}}
+{{- define "majordome.metadataCidrs" -}}
+- 169.254.0.0/16
+- 100.100.100.200/32
+- 192.0.0.192/32
+- 168.63.129.16/32
+{{- end }}
+
+{{/* What the operator opened to sandboxes, for the policies the API builds per sandbox. */}}
+{{- define "majordome.allowedInternalCidrs" -}}
+{{- $policy := .Values.sandbox.networkPolicy -}}
+{{- $opened := $policy.allowedInternalCidrs | default list -}}
+{{- if not $policy.blockInternalSubnets -}}
+{{- $opened = concat $opened (list "10.0.0.0/8" "100.64.0.0/10" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7") -}}
+{{- if not $policy.blockCloudMetadata -}}
+{{- $opened = append $opened "169.254.169.254/32" -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $opened -}}
+{{- end }}
+
+{{/* Where port 53 is open: the list of sandbox_driver/egress.py unless the operator names one.
+Kept here, not in values.yaml: `helm upgrade --reuse-values` from a release that predates
+clusterDns has no such value, and a rule with an empty `to` allows every address. */}}
+{{- define "majordome.dnsPeers" -}}
+{{- if .Values.clusterDns -}}
+{{- toYaml .Values.clusterDns -}}
+{{- else -}}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: kube-system
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+- ipBlock:
+    cidr: 169.254.20.10/32
+- ipBlock:
+    cidr: 169.254.169.254/32
+{{- end -}}
+{{- end }}
+
+{{/*
+The MCP runners to render: the default one, then one per organization in mcpRunner.organizations
+(an id, or a map with the id and its token or Secret). A runner of its own has its own name label,
+so the default Service and policy never select it. `token` is set when the chart writes the Secret.
+Kept in .Values once computed: a generated token must be the same in every template of a render.
+*/}}
+{{- define "majordome.mcpRunnerInstances" -}}
+{{- if not (hasKey .Values.mcpRunner "renderedInstances") -}}
+{{- $default := dict "suffix" "" "org" (.Values.mcpRunner.organizationId | default "") -}}
+{{- $_ := set $default "secretName" (include "majordome.mcpRunnerSecretName" .) -}}
+{{- $_ := set $default "secretKey" (.Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN") -}}
+{{- $instances := list $default -}}
+{{- range .Values.mcpRunner.organizations -}}
+{{- $entry := ternary (dict "id" .) . (kindIs "string" .) -}}
+{{- $org := required "mcpRunner.organizations: every entry needs an id" $entry.id -}}
+{{- $suffix := printf "-%s" ($org | sha256sum | trunc 8) -}}
+{{- $name := printf "%s-mcp-runner%s" (include "majordome.fullname" $) $suffix -}}
+{{- $instance := dict "suffix" $suffix "org" $org "secretName" $name "secretKey" "MCP_RUNNER_TOKEN" -}}
+{{- if $entry.existingSecret -}}
+{{- $_ := set $instance "secretName" $entry.existingSecret -}}
+{{- $_ := set $instance "secretKey" ($entry.existingSecretKey | default "MCP_RUNNER_TOKEN") -}}
+{{- else -}}
+{{- $existing := lookup "v1" "Secret" $.Release.Namespace $name | default dict -}}
+{{- $kept := get ($existing.data | default dict) "MCP_RUNNER_TOKEN" | b64dec -}}
+{{- $_ := set $instance "token" ($entry.token | default $kept | default (randAlphaNum 48)) -}}
+{{- end -}}
+{{- $instances = append $instances $instance -}}
+{{- end -}}
+{{- $_ := set .Values.mcpRunner "renderedInstances" (toJson $instances) -}}
+{{- end -}}
+{{- .Values.mcpRunner.renderedInstances -}}
+{{- end }}
+
+{{/*
+Name of the backend's variable that holds the token of an organization's runner.
+*/}}
+{{- define "majordome.mcpRunnerTokenVariable" -}}
+MCP_RUNNER_TOKEN{{ .suffix | replace "-" "_" | upper }}
+{{- end }}

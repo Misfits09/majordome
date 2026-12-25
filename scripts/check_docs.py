@@ -125,16 +125,18 @@ def check_defaults() -> list[str]:
     return problems
 
 
-# Variables the code reads that are not deployment configuration: the egress proxy's own
-# container environment, the shell's, a platform convention, or switches of the test suite.
+# Variables the code reads that are not deployment configuration: the egress proxy's and the
+# network gate's own container environment, the shell's, a platform convention, or switches of the test suite.
 NOT_DEPLOYMENT_CONFIGURATION = frozenset(
     {
         "PATH",
         "PORT",
         "NODE_ENV",
         "EGRESS_ALLOW",
-        "EGRESS_BLOCK_INTERNAL",
+        "EGRESS_BLOCKED",
+        "EGRESS_OPENED",
         "EGRESS_PINNED",
+        "GATE_CONFIG",
         "MAJORDOME_STRICT_SETTINGS",
         "MAJORDOME_VALIDATE_EVENTS",
         "TEST_DATABASE_URL",

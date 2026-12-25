@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -234,3 +235,77 @@ async def test_bubblewrap_that_is_missing_or_denied_is_not_usable(
     assert await supervisor._probe_bwrap() is False
     denied.write_text("#!/bin/sh\nexit 0\n")
     assert await supervisor._probe_bwrap() is True
+
+
+_CONNECT = """
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(3)
+try:
+    s.sendall(b'{"by": "%s"}\\n' % sys.argv[2].encode())
+    s.recv(1)
+except OSError:
+    pass
+"""
+# A CLI that starts its MCP client, has one of its commands try too, then connects again itself.
+_CLI = """
+import subprocess, sys, time
+connect, path = sys.argv[1], sys.argv[2]
+client = subprocess.Popen([sys.executable, '-c', connect, path, 'client'])
+time.sleep(1)
+subprocess.run(['/bin/sh', '-c', '"$0" -c "$1" "$2" command; true', sys.executable, connect, path])
+again = subprocess.Popen([sys.executable, '-c', connect, path, 'again'])
+again.wait(); client.wait()
+"""
+
+
+# npm's ``codex``: a Node script that runs the real program as its child.
+_LAUNCHER = """#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const [program, ...args] = process.argv.slice(2);
+spawn(program, args, { stdio: "inherit" }).on("exit", (code) => process.exit(code ?? 1));
+"""
+
+
+@pytest.mark.parametrize("cli", ["any_peer", "itself", "launched", "wrapped"])
+async def test_only_the_clis_own_client_reaches_the_platform_tools(
+    tmp_path: Path, cli: str
+) -> None:
+    """``launched``: an npm-installed Codex on an older Node. ``wrapped``: any other script that
+    runs a program is not the CLI's launcher, and what it runs gets no tool."""
+    argv = [sys.executable, "-c", _CLI, _CONNECT, "p.sock"]
+    if cli in ("launched", "wrapped"):
+        if shutil.which("node") is None:
+            pytest.skip("needs Node")
+        launcher = tmp_path / ("codex" if cli == "launched" else "claude")
+        launcher.write_text(_LAUNCHER)
+        launcher.chmod(0o755)
+        argv = [str(launcher), *argv]
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, str(SUPERVISOR), "serve", stdin=-1, stdout=-1, cwd=tmp_path
+    )
+    assert process.stdin is not None and process.stdout is not None
+    await_line = process.stdout.readline
+
+    async def send(frame: dict[str, Any]) -> None:
+        assert process.stdin is not None
+        process.stdin.write((json.dumps(frame) + "\n").encode())
+        await process.stdin.drain()
+
+    seen: list[dict[str, Any]] = []
+    start = {"t": "start", "argv": argv, "env": {}, "mcp_socket": "p.sock"}
+    await send({**start, **({"mcp_any_peer": True} if cli == "any_peer" else {})})
+    while not any(frame["t"] == "exit" for frame in seen):
+        seen.append(json.loads(await asyncio.wait_for(await_line(), 20)))
+    await send({"t": "close"})
+    await asyncio.wait_for(process.wait(), 20)
+
+    heard = [json.loads(frame["data"])["by"] for frame in seen if frame["t"] == "mcp"]
+    if cli == "any_peer":
+        assert sorted(heard) == ["again", "client", "command"]
+        return
+    reasons = [frame["reason"] for frame in seen if frame["t"] == "mcp_refused"]
+    if cli == "wrapped":
+        assert not heard and len(reasons) == 3
+        return
+    assert heard == ["client"]
+    assert "not started by the CLI" in reasons[0] and "second connection" in reasons[1]

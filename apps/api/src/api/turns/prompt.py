@@ -95,7 +95,7 @@ def prompt_tools(ctx: TurnContext) -> PromptTools:
     overlay = ctx.req.overlay
     listed = ctx.binding.whitelisted_tools
     scope = None if listed is None or "*" in listed else list(listed)
-    if overlay is not None and overlay.tool_scope is not None:
+    if overlay is not None:
         scoped = overlay.tool_scope(scope)
         scope = None if scoped is None else list(scoped)
     denied = frozenset(overlay.denied_tools or ()) if overlay is not None else frozenset()
@@ -553,6 +553,7 @@ async def build_system_prompt(
         + (f"\n{sign_in_note}" if sign_in_note else "")
         + (f"\n{unavailable_note}" if unavailable_note else "")
         + (f"\n{env_note}" if env_note else "")
+        + (f"\n{overlay.others_wrote}" if overlay and overlay.others_wrote else "")
         + (f"\n{overlay.dynamic}" if overlay and overlay.dynamic else ""),
     )
     ctx.state.system_prompt = built
@@ -565,6 +566,8 @@ async def _harness_prompt(
     """An external harness's instructions: the agent's persona and a short preamble on the
     platform (the CLI brings its own working guidance), and the same per-turn context."""
     overlay = ctx.req.overlay
+    spec = ctx.binding.policy.harness
+    on_runner = spec is not None and spec.host == "runner"
     stable = [base.strip(), HARNESS_PREAMBLE, *await _organization_guidance(ctx, member_prefs)]
     if overlay and overlay.stable_suffix:
         stable.append(overlay.stable_suffix)
@@ -576,6 +579,7 @@ async def _harness_prompt(
         _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
         _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused),
         _session_env_note(ctx.binding.policy),
+        overlay.others_wrote if overlay and not on_runner else "",
         overlay.dynamic if overlay else "",
     ]
     return SystemPrompt(

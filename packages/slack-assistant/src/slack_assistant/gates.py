@@ -18,6 +18,12 @@ from slack_assistant.block_kit import (
 from slack_assistant.shortcuts import is_stop_request
 from slack_assistant.state import SlackAssistantState
 from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.session import (
+    SessionRecord,
+    earlier_requester,
+    turn_author,
+    who_may_stop,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,34 +57,86 @@ class SlackGatesMixin(SlackAssistantState):
         )
         return session_id, value, thread_ts, clicker
 
-    async def _durable_requester(self, session_id: str) -> str | None:
-        """Who started the session's latest turn, from the stored session (any replica, any time)."""
-        if self.session_store is None:
-            return None
+    async def _asker_of(self, record: SessionRecord) -> str | None:
+        """The Slack user whose request the session's latest turn is, wherever they asked it;
+        None when the platform does not know them in Slack."""
+        author = turn_author(record)
+        if author is None or self._slack_user_fn is None:
+            return author
+        if known := await self._slack_user_fn(record.tenant_org_id, author):
+            return known
+        # A member matched by their e-mail address has no Slack account on record: whoever wrote
+        # in the thread may be them.
+        metadata = record.metadata if isinstance(record.metadata, dict) else {}
+        for key in ("slack_turn_requester", "slack_user_id"):
+            writer = str(metadata.get(key) or "")
+            if writer and await self._is_one_of(record, writer, (author,)):
+                return writer
+        return None
+
+    async def _is_one_of(
+        self, record: SessionRecord, slack_user: str, people: tuple[str, ...]
+    ) -> bool:
+        """Whether ``slack_user`` is one of these members or guests, by the rule that decides who
+        they are when they write."""
+        if self._slack_user_fn is None:
+            return slack_user in people
+        for person in people:
+            if await self._slack_user_fn(record.tenant_org_id, person) == slack_user:
+                return True
+        policy = await self._load_org_policy(record.tenant_org_id)
+        member = await self._linked_member(slack_user, record.tenant_org_id, policy)
+        return member is not None and member[0] in people
+
+    async def _is_theirs(self, session_id: str, slack_user: str, *, to_stop: bool = False) -> bool:
+        """Whether the session's latest turn is ``slack_user``'s to answer (or to stop), from the
+        stored session (any replica, any time)."""
+        if self.session_store is None or not slack_user:
+            return False
         try:
-            record = await self.session_store.get_session(session_id)
+            record = await self.session_store.get_session(session_id, include_history=False)
+            if record is None:
+                return False
+            author = turn_author(record)
+            if author is None:
+                return await self._asked_before_upgrade(session_id, slack_user)
+            people = who_may_stop(record) if to_stop else (author,)
+            return await self._is_one_of(record, slack_user, people)
         except Exception as err:
             logger.warning("Could not look up the requester of %s: %s", session_id, err)
-            return None
-        metadata = (
-            record.metadata if record is not None and isinstance(record.metadata, dict) else {}
-        )
-        requester = metadata.get("slack_turn_requester")
-        return str(requester) if requester else None
+            return False
+
+    async def _asked_before_upgrade(self, session_id: str, slack_user: str) -> bool:
+        """The same, for a session whose latest turn ran before turns kept whose they are."""
+        assert self.session_store is not None
+        record = await self.session_store.get_session(session_id)
+        earlier = earlier_requester(record) if record is not None else None
+        if record is None or earlier is None or earlier.chat_user_id != slack_user:
+            return False
+        member = earlier.then_member
+        return member is None or await self._is_one_of(record, slack_user, (member,))
+
+    async def _may_stop(self, session_id: str, user: str) -> bool:
+        """Whether the turn that runs, or the request about to start one, is ``user``'s."""
+        if await self._is_theirs(session_id, user, to_stop=True):
+            return True
+        record = await self._session_record(session_id)
+        if record is not None and record.is_processing:
+            return False
+        return self._awaiting_requesters(session_id) == {user}
 
     async def _may_answer(self, gate_id: str, session_id: str, clicker: str) -> bool:
         """Only the person who started the turn may answer its questions and approvals.
 
         In a shared channel anyone can click a button, so the click is checked against the
-        requester. The in-memory record is the fast path; after a restart, or on another
-        replica, the requester stored on the session decides. The orchestrator still refuses
-        a gate that is not actually pending.
+        person the turn is for, who may have asked it from the web app. The in-memory record is
+        the fast path; after a restart, or on another replica, what the session keeps of its
+        latest turn decides. The orchestrator still refuses a gate that is not actually pending.
         """
         owner = self._gate_owners.get(gate_id)
         if owner is not None:
             return owner[0] == session_id and owner[1] == clicker
-        requester = await self._durable_requester(session_id)
-        return requester is not None and requester == clicker
+        return await self._is_theirs(session_id, clicker)
 
     async def _bind_click_tenant(self, body: dict[str, Any]) -> None:
         """Scope database access to the clicking workspace's organization (no event did it)."""
@@ -99,8 +157,13 @@ class SlackGatesMixin(SlackAssistantState):
             return
         try:
             if self._answer_approval_fn is not None:
+                team = _team_of(body) or self.team_id or ""
+                org_id = await self._workspace_org(team)
+                member = await self._linked_member(
+                    clicker, org_id, await self._load_org_policy(org_id)
+                )
                 await self._answer_approval_fn(
-                    session_id, action_id, approved, clicker, _team_of(body) or self.team_id or ""
+                    session_id, action_id, approved, clicker, team, member[0] if member else None
                 )
             else:
                 await self.orchestrator.submit_human_approval(
@@ -108,6 +171,9 @@ class SlackGatesMixin(SlackAssistantState):
                 )
         except KeyError:
             await _decided(respond, "This approval has already been answered or expired.")
+            return
+        except PermissionError as err:
+            await _tell(respond, str(err))
             return
         self._gate_owners.pop(action_id, None)
         verdict = "✅ *Approved*" if approved else "❌ *Rejected*"
@@ -333,7 +399,7 @@ class SlackGatesMixin(SlackAssistantState):
             if session_id not in self._active_turns:
                 continue
             running = True
-            if await self._durable_requester(session_id) == clicker:
+            if await self._may_stop(session_id, clicker):
                 await self._stop_session(session_id, clicker)
                 return
         await self._set_session_status(channel, thread_ts, "processing" if running else "active")
@@ -353,10 +419,7 @@ class SlackGatesMixin(SlackAssistantState):
             return False
         self._bind_tenant(await self._workspace_org(str(event.get("team") or self.team_id or "")))
         for session_id in self._stoppable_sessions(event, channel, thread_ts, user):
-            if (
-                session_id in self._active_turns
-                and await self._durable_requester(session_id) == user
-            ):
+            if session_id in self._active_turns and await self._may_stop(session_id, user):
                 await self._stop_session(session_id, user)
                 return True
             if await self._stop_waiting(session_id, user):
@@ -371,14 +434,21 @@ class SlackGatesMixin(SlackAssistantState):
         return addressed
 
     async def _stop_waiting(self, session_id: str, user: str) -> bool:
-        """Cancel what would resume a session that is paused (a wait for CI, a timer), for the
-        person who asked; whether there was anything."""
+        """Stop work no Slack request waits on, for the person who asked: a turn the platform
+        started (a pull request's event), and what would resume the session (a wait for CI, a
+        timer). Whether there was anything."""
         if self._stop_session_fn is None or session_id in self._active_turns:
             return False
-        if await self._durable_requester(session_id) != user:
+        if not await self._is_theirs(session_id, user, to_stop=True):
             return False
+        record = await self._session_record(session_id)
         try:
-            return bool(await self._stop_session_fn(session_id))
+            # First, as the ending turn starts whatever is still queued.
+            withdrawn = await self._stop_session_fn(session_id)
+            if record is not None and record.is_processing:
+                await self.orchestrator.cancel_turn(session_id)
+                return True
+            return bool(withdrawn)
         except Exception as err:
             logger.warning("Could not cancel the waits of %s: %s", session_id, err)
             return False

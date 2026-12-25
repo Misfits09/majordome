@@ -72,7 +72,7 @@ To stay on one release, set `MAJORDOME_VERSION` in `.env`.
 
 `sandbox-image` also appears in the list: it downloads the image sandboxes start from, then exits.
 
-Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates) and `mcp_runner_cache`.
+Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates) and `mcp_runner_data`.
 
 ## Next
 

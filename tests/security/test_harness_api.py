@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from api.main import app
@@ -15,6 +16,8 @@ from api.services.personas import PersonaError, save_persona
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import reset_memory_settings, save_org_config
 from fastapi.testclient import TestClient
+from majordome_runner.agent import Runner
+from majordome_runner.hosts import NativeHost
 from starlette.websockets import WebSocketDisconnect
 
 from specifications.interfaces.llm import ModelScope
@@ -118,6 +121,29 @@ def test_a_runner_token_is_shown_once_and_revoking_it_ends_it(client: TestClient
     assert asyncio.run(authenticate(None, token[:-3] + "xyz")) is None
     assert client.delete(f"/v1/harness/runners/{runner_id}", headers=ALICE).status_code == 204
     assert asyncio.run(authenticate(None, token)) is None
+
+
+def test_only_a_runner_from_before_the_write_fix_is_asked_to_update(client: TestClient) -> None:
+    """Upgrading the platform updates no installed runner: its owner has to be told."""
+
+    def update_asked(token: str, capabilities: dict[str, object]) -> str | None:
+        hello = {"op": "hello", "token": token, "version": "0.18.0", "capabilities": capabilities}
+        with client.websocket_connect("/v1/runners/connect") as socket:
+            socket.send_json(hello)
+            assert socket.receive_json()["op"] == "welcome"
+            (runner,) = client.get("/v1/harness/runners", headers=ALICE).json()
+        command = runner["update_command"]
+        return None if command is None else str(command)
+
+    created = client.post("/v1/harness/runners", json={"name": "laptop"}, headers=ALICE).json()
+    assert created["runner"]["update_command"] is None
+    now = Runner("http://majordome.test", created["token"], NativeHost(Path("/nowhere")))
+
+    asked = update_asked(created["token"], {"claude": True, "codex": False})
+    assert asked is not None and asked.startswith("uv tool install --force ")
+    assert update_asked(created["token"], now.capabilities()) is None
+    runner_id = created["runner"]["id"]
+    assert client.delete(f"/v1/harness/runners/{runner_id}", headers=ALICE).status_code == 204
 
 
 def test_the_runner_socket_refuses_a_bad_token(client: TestClient) -> None:

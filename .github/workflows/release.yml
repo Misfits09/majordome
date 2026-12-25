@@ -22,8 +22,8 @@ jobs:
       primary: ${{ steps.plan.outputs.primary }}
       owner: ${{ steps.plan.outputs.owner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Manifests, tag and changelog agree
@@ -121,11 +121,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
         with:
           version: "v3.15.0"
-      - uses: oras-project/setup-oras@v1
+      - uses: oras-project/setup-oras@v2
       - name: Package and push the chart
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -152,8 +152,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # The lockfile SBOM is the authoritative, deterministic artifact: it needs no external
@@ -174,7 +174,7 @@ jobs:
             "$RUNNER_TEMP/bin/syft" "ghcr.io/$OWNER/$image:$TAG" -o spdx-json="sbom/$image-image.spdx.json" &
           done
           wait
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom/
@@ -187,15 +187,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: sbom
           path: sbom
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: The runner package (members may also install it from their deployment)
         run: uv build --wheel --package majordome-runner --out-dir dist
       - name: Release notes from the changelog

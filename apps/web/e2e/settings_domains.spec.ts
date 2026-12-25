@@ -84,6 +84,22 @@ test.describe("Schema-driven settings forms", () => {
     await expect(memory).toHaveValue("6Gi");
   });
 
+  test("an organization can keep its sandboxes to package registries and forges", async ({ page }) => {
+    await page.goto("/settings/org/governance");
+    const access = page.getByTestId("settings-field-governance-network_access");
+    await expect(access).toBeEnabled();
+    await expect(access).toHaveValue("open");
+    await access.selectOption("trusted");
+    await page.getByTestId("settings-save-all").click();
+    await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+
+    await page.reload();
+    await expect(access).toHaveValue("trusted");
+    await access.selectOption("open");
+    await page.getByTestId("settings-save-all").click();
+    await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+  });
+
   test("a locked member default is shown as locked on the member's page", async ({ page }) => {
     await page.goto("/settings/org");
     const memberDefault = page.getByTestId("settings-field-user_preferences-suggest_next_questions");

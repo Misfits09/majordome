@@ -18,8 +18,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from api.auth.capabilities import Capability, member_has
+from api.services.approval_rules import published_approval
 from api.services.audit import AuditService
 from api.services.turn_service import permission_mode_for
+from api.turns.gates import NotTheirsError, require_their_turn, require_their_yes
 from specifications.interfaces.agent import (
     MAX_PLAN_FEEDBACK_CHARS,
     MAX_PLAN_TASK_CHARS,
@@ -167,6 +169,14 @@ async def decide_plan(
 ) -> PlanDecision:
     """Store the decision, release the plan's gate, and tell every participant."""
     org_id, session_id = record.tenant_org_id, record.session_id
+    try:
+        # Its text reaches the turn, and its yes releases the approval it names, whichever it is.
+        await require_their_turn(decider.store, org_id, session_id, decider.user_id)
+        if choice.approved:
+            asked = published_approval(decider.event_bus, session_id, choice.action_id)
+            await require_their_yes(decider.store, org_id, session_id, asked, decider.user_id)
+    except NotTheirsError as err:
+        raise PlanDecisionError(403, str(err)) from err
     if choice.approved:
         if not decider.may_change_mode:
             raise PlanDecisionError(

@@ -62,6 +62,11 @@ class ChatPlatformProtocol(Protocol):
         of the organization's own; not a public server anyone can join)."""
         ...
 
+    async def is_public(self, conversation_id: str) -> bool:
+        """Whether anyone of the organization can read the conversation in the platform.
+        ``False`` whenever that cannot be confirmed."""
+        ...
+
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         """Post markdown ``text`` in the thread; the new message's id."""
         ...

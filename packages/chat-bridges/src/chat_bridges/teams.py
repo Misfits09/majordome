@@ -159,6 +159,10 @@ class TeamsPlatform:
         # Only people of the Azure tenants the bot was installed in reach the bot.
         return True
 
+    async def is_public(self, conversation_id: str) -> bool:
+        # A team's channel is read by its members, not by the whole organization.
+        return False
+
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         url = f"{self._service(conversation_id)}/v3/conversations/{conversation_id}/activities/{thread_id}"
         body = {"type": "message", "text": text, "textFormat": "markdown", "replyToId": thread_id}

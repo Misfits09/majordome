@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from specifications.interfaces.events import EventType, SessionEvent
-from specifications.interfaces.session import SessionRecord, SessionSource
+from specifications.interfaces.session import PUBLIC_THREAD_KEY, SessionRecord, SessionSource
 
 ORG = "org_socket"
 FRAME_FIELDS: dict[str, Any] = {
@@ -78,7 +78,7 @@ def _chat_session(server: TestClient, session_id: str) -> str:
         source=SessionSource.SLACK,
         title="thread",
         collaborators=["collaborator", "viewer_collaborator"],
-        metadata={"link_access": True},
+        metadata={PUBLIC_THREAD_KEY: True},
     )
     server.portal.call(server.app.state.session_store.create_session, record)  # type: ignore
     return session_id

@@ -6,7 +6,9 @@ frames (``SupervisorFrame`` in ``specifications/interfaces/harness.py``):
 
 * the CLI's protocol (stream-json for Claude Code, JSON-RPC for Codex), one line per frame;
 * the MCP tunnel: the CLI starts ``majordome-harness mcp --socket <path>`` as its MCP server, which
-  connects back here, and each connection's JSON-RPC lines travel as ``mcp`` frames;
+  connects back here, and that connection's JSON-RPC lines travel as ``mcp`` frames. The socket
+  carries the turn's tools and the member's identity, so only one connection is taken, and only
+  from a process the CLI itself started: nothing else in the session may call a tool;
 * control: the credential, start, signals, close.
 
 The credential arrives in a ``secret`` frame and reaches the CLI through a pipe whose read end
@@ -24,6 +26,9 @@ import json
 import os
 import shutil
 import signal
+import socket
+import struct
+import subprocess
 import sys
 from typing import Any
 
@@ -36,6 +41,11 @@ STOP_GRACE_SECONDS = 5.0
 SCRUB_ENV = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
 BWRAP_PROBE_SECONDS = 5.0
 _bwrap_usable: bool | None = None
+# macOS names the peer of a Unix socket through these (no constant in the socket module).
+_SOL_LOCAL, _LOCAL_PEERPID = 0, 0x002
+# How many bubblewrap processes may stand between the CLI and the MCP client it starts (the
+# scrub above runs what the CLI starts inside one).
+_WRAPPERS = 4
 
 
 async def bwrap_usable() -> bool:
@@ -85,6 +95,78 @@ async def with_usable_scrub(env: dict[str, str]) -> dict[str, str]:
     return {**env, SCRUB_ENV: "0"}
 
 
+def peer_pid(connection: Any) -> int | None:
+    """The process at the other end of a Unix socket, as the kernel knows it."""
+    try:
+        if sys.platform.startswith("linux"):
+            size = struct.calcsize("3i")
+            raw = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size)
+            return int(struct.unpack("3i", raw)[0])
+        if sys.platform == "darwin":
+            return int(connection.getsockopt(_SOL_LOCAL, _LOCAL_PEERPID))
+    except OSError:
+        return None
+    return None
+
+
+def parent_of(pid: int) -> tuple[int, str] | None:
+    """The parent of ``pid`` and that parent's program name."""
+    try:
+        if sys.platform.startswith("linux"):
+            parent = int(_stat_fields(pid)[1])
+            with open(f"/proc/{parent}/comm") as handle:
+                return parent, handle.read().strip()
+        found = subprocess.run(
+            ["/bin/ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+        )
+        return int(found.stdout.strip()), ""
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def _stat_fields(pid: int) -> list[str]:
+    """``/proc/<pid>/stat`` after the program name, which may itself hold spaces."""
+    with open(f"/proc/{pid}/stat") as handle:
+        return handle.read().rsplit(")", 1)[1].split()
+
+
+def program_of(pid: int) -> str:
+    """The name of the executable ``pid`` runs, ``""`` when it cannot be read."""
+    try:
+        if sys.platform.startswith("linux"):
+            return os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+        found = subprocess.run(
+            ["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+        )
+        return os.path.basename(found.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def is_launcher(command: str, pid: int) -> bool:
+    """Whether the process started as ``command`` only launched the CLI: npm's ``codex`` is a
+    Node script that runs the real program as its one child, except on a Node recent enough to
+    become it (``process.execve``)."""
+    return os.path.basename(command) == "codex" and program_of(pid) in ("node", "nodejs")
+
+
+def started_by(pid: int, cli_pid: int, launched: bool = False) -> bool:
+    """Whether the CLI started ``pid`` itself (through bubblewrap, at most). A command the
+    agent runs has a shell between it and the CLI; anything else is no child of it at all.
+    ``launched``: ``cli_pid`` is a launcher, and the CLI is its child."""
+    for _ in range(_WRAPPERS + 1):
+        found = parent_of(pid)
+        if found is None:
+            return False
+        pid, name = found
+        if pid == cli_pid:
+            return True
+        if name != "bwrap":
+            launcher = parent_of(pid) if launched else None
+            return launcher is not None and launcher[0] == cli_pid
+    return False
+
+
 class FrameWriter:
     """Writes frames to stdout, one whole line at a time, from any task."""
 
@@ -130,6 +212,9 @@ class Supervisor:
         self.server: asyncio.AbstractServer | None = None
         self.conns: dict[int, asyncio.StreamWriter] = {}
         self.next_conn = 1
+        self.any_peer = False
+        self.cli_running = asyncio.Event()
+        self.command = ""
         self.tasks: set[asyncio.Task[None]] = set()
         self.stderr_tail = ""
 
@@ -142,6 +227,7 @@ class Supervisor:
         if self.cli is not None:
             await self.out.send({"t": "error", "message": "the CLI is already running"})
             return
+        self.any_peer = bool(frame.get("mcp_any_peer"))
         if frame.get("mcp_socket"):
             try:
                 await self._serve_mcp(str(frame["mcp_socket"]))
@@ -164,9 +250,11 @@ class Supervisor:
             pass_fds = (read_end,)
         # The secret is in the pipe now: nothing here keeps it.
         self.secret = None
+        argv = [str(a) for a in frame.get("argv") or []]
+        self.command = argv[0] if argv else ""
         try:
             self.cli = await asyncio.create_subprocess_exec(
-                *[str(a) for a in frame.get("argv") or []],
+                *argv,
                 cwd=str(frame.get("cwd") or os.getcwd()),
                 env=env,
                 stdin=asyncio.subprocess.PIPE,
@@ -183,6 +271,7 @@ class Supervisor:
         finally:
             if read_end >= 0:
                 os.close(read_end)
+        self.cli_running.set()
         self._spawn(self._pump_stdout())
         self._spawn(self._pump_stderr())
         self._spawn(self._wait_exit())
@@ -222,7 +311,28 @@ class Supervisor:
         self.server = await asyncio.start_unix_server(self._on_mcp, path=path, limit=MAX_LINE)
         os.chmod(path, 0o600)
 
+    async def _refusal(self, writer: asyncio.StreamWriter) -> str:
+        """Why this connection gets no tools, or ``""``."""
+        if self.any_peer:
+            return ""
+        # The CLI may connect before this process has noted that it started.
+        await self.cli_running.wait()
+        connection = writer.get_extra_info("socket")
+        pid = None if connection is None else peer_pid(connection)
+        if pid is None or self.cli is None:
+            return "its process could not be identified"
+        launched = await asyncio.to_thread(is_launcher, self.command, self.cli.pid)
+        if not await asyncio.to_thread(started_by, pid, self.cli.pid, launched):
+            return f"process {pid} was not started by the CLI"
+        if self.next_conn > 1:
+            return f"process {pid} asked for a second connection"
+        return ""
+
     async def _on_mcp(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if refused := await self._refusal(writer):
+            await self.out.send({"t": "mcp_refused", "reason": refused})
+            writer.close()
+            return
         conn = self.next_conn
         self.next_conn += 1
         self.conns[conn] = writer

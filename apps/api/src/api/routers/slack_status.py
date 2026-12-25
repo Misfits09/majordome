@@ -73,7 +73,6 @@ async def get_slack_status(request: Request) -> dict[str, Any]:
         "team_id": getattr(assistant, "team_id", None),
         "channels_linked_count": channels_count,
         "channels_linked": channels_count,
-        "channels": list(assistant._last_activity.keys()),
         "quota_counters": quota_counters,
         "status_message": (
             "Socket Mode Active"

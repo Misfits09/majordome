@@ -26,17 +26,23 @@ from specifications.interfaces.harness import (
     HarnessSpec,
     HarnessUnavailableError,
 )
-from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.llm import ChatMessage, author_of
 
 if TYPE_CHECKING:
     from api.turns.context import TurnContext
 
 # Session metadata: each harness's thread, per host (a runner and a sandbox keep separate CLI
-# state), and how much of the conversation the thread had seen when it was last used.
+# state, and so does each member's runner), and how much of the conversation the thread had seen
+# when it was last used.
 THREADS_KEY = "harness_threads"
 TOOLS_DIR_ENV = "MAJORDOME_HARNESS_TOOLS_DIR"
+MCP_PEER_CHECK_ENV = "MAJORDOME_HARNESS_MCP_PEER_CHECK"
 # Platform tools whose CLI counterparts follow them: off for the agent, off for the CLI.
 _CLI_COUNTERPARTS: dict[str, tuple[str, ...]] = {
+    "file_read": ("Read", "NotebookRead"),
+    "grep_search": ("Grep",),
+    "glob_files": ("Glob",),
+    "list_dir": ("LS",),
     "bash_exec": ("Bash", "BashOutput", "KillShell"),
     "file_write": ("Write",),
     "file_edit": ("Edit", "MultiEdit", "NotebookEdit"),
@@ -46,16 +52,38 @@ _CLI_COUNTERPARTS: dict[str, tuple[str, ...]] = {
 }
 
 
-def thread_key(spec: HarnessSpec) -> str:
-    return f"{spec.kind}:{spec.host}"
+def thread_key(kind: str, host: str, requester: str) -> str:
+    return f"{kind}:{host}:{requester}" if host == "runner" else f"{kind}:{host}"
 
 
-def thread_of(metadata: dict[str, Any], spec: HarnessSpec) -> tuple[str | None, int]:
+def thread_of(
+    metadata: dict[str, Any], spec: HarnessSpec, requester: str = ""
+) -> tuple[str | None, int]:
     """The session's thread for this harness and host, and the history length it had seen."""
-    entry = (metadata.get(THREADS_KEY) or {}).get(thread_key(spec))
+    key = thread_key(spec.kind, spec.host, requester)
+    entry = (metadata.get(THREADS_KEY) or {}).get(key)
     if not isinstance(entry, dict) or not entry.get("id"):
         return None, 0
     return str(entry["id"]), int(entry.get("seen") or 0)
+
+
+NOT_SHOWN = "(Another participant's messages and the answers to them are not shown.)"
+
+
+def messages_of(history: Sequence[ChatMessage], author: str, owner: str) -> list[ChatMessage]:
+    """``history`` as ``author``'s own runner may see it: another person's messages, and what
+    was answered to them, are replaced by a note. A message stored without an author is the
+    owner's, unless a chat platform named its speaker."""
+    kept: list[ChatMessage] = []
+    theirs = True
+    for message in history:
+        if message.role == "user":
+            theirs = author_of(message, owner) == author
+        if theirs:
+            kept.append(message)
+        elif not kept or kept[-1].content != NOT_SHOWN:
+            kept.append(ChatMessage(role="assistant", content=NOT_SHOWN))
+    return kept
 
 
 def seed_transcript(history: Sequence[ChatMessage], seen: int) -> str:
@@ -161,11 +189,19 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
     system = ctx.state.system_prompt or SystemPrompt()
     registry = ctx.req.registry
     memories = await registry.build_memory_context(prompt) if registry is not None else ""
-    thread_id, seen = thread_of(session.metadata or {}, spec)
+    thread_id, seen = thread_of(session.metadata or {}, spec, requester)
+    # A runner is one member's machine: it reads and obeys nobody else.
+    unseen = session.conversation_history[seen:]
+    if spec.host == "runner":
+        unseen = messages_of(unseen, requester, session.tenant_user_id)
     files = await skill_files(ctx)
     overlay = ctx.req.overlay
-    denied = overlay.denied_tools if overlay is not None else frozenset()
-    blocked = disallowed_cli_tools(ctx.binding.whitelisted_tools, denied)
+    listed = ctx.binding.whitelisted_tools
+    blocked = (
+        disallowed_cli_tools(listed, frozenset())
+        if overlay is None
+        else disallowed_cli_tools(overlay.tool_scope(listed), overlay.denied_tools)
+    )
     max_budget = (
         ctx.binding.policy.max_turn_cost_usd
         if credential and credential.kind == "api_key"
@@ -184,13 +220,16 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
         context_note="\n\n".join(
             part.strip() for part in (system.dynamic, memories) if part and part.strip()
         ),
-        seed_transcript=seed_transcript(session.conversation_history, seen),
+        seed_transcript=seed_transcript(unseen, 0),
         thread_id=thread_id,
         files=files,
         home=HARNESS_HOME_DIR,
         tools_dir=os.getenv(TOOLS_DIR_ENV) or HARNESS_TOOLS_DIR,
+        mcp_peer_check=os.getenv(MCP_PEER_CHECK_ENV, "").strip().lower()
+        not in ("0", "false", "no", "off"),
         host=host,
         max_budget_usd=max_budget,
+        sole_author=requester if spec.serves_one_member else "",
         disallowed_cli_tools=blocked,
         digest=digest_of(
             spec.to_mapping(),
@@ -202,6 +241,9 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
             credential.credential_id if credential else "",
             ctx.binding.policy.permission_mode,
             blocked,
+            # A warm CLI is never another person's, nor on another runner.
+            requester,
+            host.connection.runner_id if host is not None else "",
         ),
     )
 
@@ -230,10 +272,13 @@ def thread_callback(ctx: TurnContext) -> Callable[[str, str], Awaitable[None]]:
     (``note_thread_seen``), since steering adds messages during the turn."""
     spec = ctx.binding.policy.harness
 
+    attribution = ctx.binding.policy.attribution
+    requester = attribution.requester_user_id or ctx.session.tenant_user_id
+
     async def remember(kind: str, thread_id: str) -> None:
         if spec is None:
             return
-        key = thread_key(spec)
+        key = thread_key(spec.kind, spec.host, requester)
 
         def keep(record: Any) -> None:
             metadata = record.metadata if isinstance(record.metadata, dict) else {}
@@ -254,7 +299,7 @@ def note_thread_seen(record: Any, marker: dict[str, Any]) -> None:
     """The harness turn that ``marker`` describes ended: its thread has seen the whole
     conversation so far (the person's messages, steering, and its own answers)."""
     metadata = record.metadata if isinstance(record.metadata, dict) else {}
-    key = f"{marker.get('kind')}:{marker.get('host')}"
+    key = thread_key(str(marker.get("kind")), str(marker.get("host")), str(marker.get("requester")))
     threads = dict(metadata.get(THREADS_KEY) or {})
     entry = threads.get(key)
     if isinstance(entry, dict) and entry.get("id"):

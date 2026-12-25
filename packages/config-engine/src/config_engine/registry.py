@@ -1229,15 +1229,30 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             maximum=64000,
         ),
         _spec(
+            "network_access",
+            "enum",
+            "open",
+            "org",
+            "apps/api/src/api/services/sandbox_network.py",
+            "What agent sandboxes reach. open = the public Internet; trusted = package registries, "
+            "your forges, the vendor of an agent's coding CLI and the egress allowlist below. A "
+            "mission can also choose trusted for its own runs. Private and cloud metadata "
+            "addresses stay blocked either way.",
+            choices=("open", "trusted"),
+            label="Sandbox network access",
+        ),
+        _spec(
             "egress_allowlist",
             "list",
             [],
             "org",
             "apps/api/src/api/services/audit.py",
-            "Sandbox egress destinations: CIDR blocks, IPs, host names or *.suffix patterns; empty "
-            "means unrestricted. Docker sandboxes reach only these through an allow-listing proxy "
-            "(checked after DNS resolution); Kubernetes resolves host names when the sandbox starts "
-            "and enforces the addresses with a NetworkPolicy.",
+            "Sandbox egress destinations: CIDR blocks, IPs, host names or *.suffix patterns. With "
+            "trusted network access they are added to the preset; with open access, a list here "
+            "is all a sandbox may reach (empty means unrestricted). No entry opens a private "
+            "address. Docker sandboxes reach these through an allow-listing proxy (checked after "
+            "DNS resolution); Kubernetes resolves host names when the sandbox starts and enforces "
+            "the addresses with a NetworkPolicy.",
         ),
         _spec(
             "block_internal_subnets",
@@ -1245,7 +1260,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "org",
             "apps/api/src/api/services/audit.py",
-            "Block sandbox access to private and link-local ranges.",
+            "Private and link-local ranges are always blocked; this also keeps closed, to your "
+            "sandboxes, the internal ranges the operator opened.",
         ),
         _spec(
             "redaction_enabled",

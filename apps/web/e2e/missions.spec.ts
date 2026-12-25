@@ -308,6 +308,31 @@ test.describe("Missions", () => {
     await expect(page.getByTestId("mission-trigger-custom-0")).toContainText("15 */6 * * *");
   });
 
+  test("a mission can keep its sandboxes to package registries and forges", async ({ page, request }) => {
+    const name = `Narrow ${Date.now().toString(36)}`;
+    const res = await request.post(`${API_URL}/v1/missions`, {
+      data: { name, instructions: "Update the dependencies", triggers: [{ source: "schedule", schedule: "0 6 * * *" }] },
+    });
+    const { id } = await res.json();
+    const open = async () => {
+      await page.goto("/missions");
+      await page.getByTestId("mission-item").filter({ hasText: name }).getByRole("button", { name: `Edit ${name}` }).click();
+      await page.getByTestId("mission-step-agent").click();
+    };
+    await open();
+    await page.getByTestId("mission-advanced").click();
+    await expect(page.getByTestId("mission-network")).toHaveValue("");
+    await page.getByTestId("mission-network").selectOption("trusted");
+    await page.getByTestId("mission-save").click();
+    await expect(page.getByTestId("mission-save")).toBeHidden();
+
+    // Reopened, the editor shows the choice (and opens in Advanced, so it is not hidden).
+    await open();
+    await expect(page.getByTestId("mission-network")).toHaveValue("trusted");
+    const saved = await (await request.get(`${API_URL}/v1/missions`)).json();
+    expect(saved.find((m: { id: string }) => m.id === id).network_access).toBe("trusted");
+  });
+
   test("a webhook that waits an hour says so, and its run waits as scheduled", async ({ page, request }) => {
     const name = `After deploy ${Date.now().toString(36)}`;
     const res = await request.post(`${API_URL}/v1/missions`, {

@@ -85,7 +85,7 @@ Under **Subscribe to events**, select:
 - [x] **Workflow runs** (optional: for triggers on a failed workflow run, and CI results of sessions that follow a pull request).
 - [x] **Push** (optional: lets [skill sources](/use/skill-sources) follow their repository at once; without it they are read every 15 minutes). A push only schedules a read: the source is read with its own credential, never from the webhook's payload.
 
-What each event starts is the missions' choice: see [Missions](/use/automation#missions). [GitLab and Bitbucket](/administer/forges), Jira and Linear send their webhooks to `/v1/webhooks/gitlab`, `/v1/webhooks/bitbucket`, `/v1/webhooks/jira` and `/v1/webhooks/linear` (with `?org=<organization id>`), signed with the secrets in the [configuration reference](/install/configuration).
+What each event starts is the missions' choice: see [Missions](/use/automation#missions). [GitLab and Bitbucket](/administer/forges), Jira and Linear send their webhooks to `/v1/webhooks/<kind>/<organization id>`, signed with the organization's [webhook secret](/administer/forges#webhook-secrets); with one organization, `/v1/webhooks/<kind>` and the deployment's secrets work too.
 
 ---
 

@@ -65,6 +65,8 @@ export interface Runner {
   capabilities: Record<string, unknown>;
   last_seen_at: number;
   created_at: number;
+  /** Set for a runner that lacks a security fix: what its owner runs on its machine. */
+  update_command: string | null;
   /** The latest plan usage its CLI reported, per harness kind. */
   quota: Partial<Record<HarnessKind, HarnessQuota>>;
 }

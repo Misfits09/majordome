@@ -10,15 +10,18 @@ other member-influenced URL, once per hop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
 import httpx2
-from agent_core.tools.safe_http import resolve_public_target
+from agent_core.tools.safe_http import pin_public, resolve_public_target
 from mcp.client.auth import utils as sdk
 from mcp.shared.auth import OAuthClientMetadata, OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from pydantic import AnyUrl
+
+from api.services.bounded_http import OAUTH_DEADLINE_SECONDS, read_bounded
 
 logger = logging.getLogger(__name__)
 
@@ -63,60 +66,74 @@ def _resource_for(server_url: str, resource: ProtectedResourceMetadata | None) -
 
 async def _send(client: httpx2.AsyncClient, request: httpx2.Request) -> httpx2.Response:
     await resolve_public_target(str(request.url))
-    return await client.send(request)
+    return await read_bounded(client, request)
+
+
+async def _challenge(client: httpx2.AsyncClient, server_url: str) -> httpx2.Response:
+    """The server's answer to an unauthenticated request. Only its headers matter, so its body
+    (which may be an event stream that never ends) is not read."""
+    await resolve_public_target(server_url)
+    response = await client.send(client.build_request("GET", server_url), stream=True)
+    await response.aclose()
+    return response
+
+
+async def _discover(http: httpx2.AsyncClient, server_url: str) -> Discovered:
+    challenge = await _challenge(http, server_url)
+    www_authenticate_url = sdk.extract_resource_metadata_from_www_auth(challenge)
+    advertised_scope = sdk.extract_scope_from_www_auth(challenge)
+
+    resource: ProtectedResourceMetadata | None = None
+    for url in sdk.build_protected_resource_metadata_discovery_urls(
+        www_authenticate_url, server_url
+    ):
+        response = await _send(http, sdk.create_oauth_metadata_request(url))
+        resource = await sdk.handle_protected_resource_response(response)
+        if resource is not None:
+            break
+
+    auth_server = (
+        str(resource.authorization_servers[0])
+        if resource and resource.authorization_servers
+        else None
+    )
+    metadata: OAuthMetadata | None = None
+    for url in sdk.build_oauth_authorization_server_metadata_discovery_urls(
+        auth_server, server_url
+    ):
+        response = await _send(http, sdk.create_oauth_metadata_request(url))
+        ok, metadata = await sdk.handle_auth_metadata_response(response)
+        if metadata is not None:
+            break
+        if not ok:
+            break
+    if metadata is None or not metadata.authorization_endpoint or not metadata.token_endpoint:
+        raise DiscoveryError("The server does not advertise an OAuth authorization server.")
+    if metadata.code_challenge_methods_supported is not None and (
+        "S256" not in metadata.code_challenge_methods_supported
+    ):
+        raise DiscoveryError("The authorization server does not support PKCE (S256).")
+    return Discovered(
+        authorization_url=str(metadata.authorization_endpoint),
+        token_url=str(metadata.token_endpoint),
+        registration_url=(
+            str(metadata.registration_endpoint) if metadata.registration_endpoint else None
+        ),
+        scopes=sdk.get_client_metadata_scopes(advertised_scope, resource, metadata),
+        issuer=str(metadata.issuer) if metadata.issuer else None,
+        pkce_s256=True,
+        resource=_resource_for(server_url, resource),
+        client_metadata_supported=metadata.client_id_metadata_document_supported is True,
+    )
 
 
 async def discover(server_url: str, *, client: httpx2.AsyncClient | None = None) -> Discovered:
     """Find the authorization server for ``server_url`` and its endpoints."""
     owned = client is None
-    http = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
+    http = client or pin_public(httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False))
     try:
-        challenge = await _send(http, http.build_request("GET", server_url))
-        www_authenticate_url = sdk.extract_resource_metadata_from_www_auth(challenge)
-        advertised_scope = sdk.extract_scope_from_www_auth(challenge)
-
-        resource: ProtectedResourceMetadata | None = None
-        for url in sdk.build_protected_resource_metadata_discovery_urls(
-            www_authenticate_url, server_url
-        ):
-            response = await _send(http, sdk.create_oauth_metadata_request(url))
-            resource = await sdk.handle_protected_resource_response(response)
-            if resource is not None:
-                break
-
-        auth_server = (
-            str(resource.authorization_servers[0])
-            if resource and resource.authorization_servers
-            else None
-        )
-        metadata: OAuthMetadata | None = None
-        for url in sdk.build_oauth_authorization_server_metadata_discovery_urls(
-            auth_server, server_url
-        ):
-            response = await _send(http, sdk.create_oauth_metadata_request(url))
-            ok, metadata = await sdk.handle_auth_metadata_response(response)
-            if metadata is not None:
-                break
-            if not ok:
-                break
-        if metadata is None or not metadata.authorization_endpoint or not metadata.token_endpoint:
-            raise DiscoveryError("The server does not advertise an OAuth authorization server.")
-        if metadata.code_challenge_methods_supported is not None and (
-            "S256" not in metadata.code_challenge_methods_supported
-        ):
-            raise DiscoveryError("The authorization server does not support PKCE (S256).")
-        return Discovered(
-            authorization_url=str(metadata.authorization_endpoint),
-            token_url=str(metadata.token_endpoint),
-            registration_url=(
-                str(metadata.registration_endpoint) if metadata.registration_endpoint else None
-            ),
-            scopes=sdk.get_client_metadata_scopes(advertised_scope, resource, metadata),
-            issuer=str(metadata.issuer) if metadata.issuer else None,
-            pkce_s256=True,
-            resource=_resource_for(server_url, resource),
-            client_metadata_supported=metadata.client_id_metadata_document_supported is True,
-        )
+        async with asyncio.timeout(OAUTH_DEADLINE_SECONDS):
+            return await _discover(http, server_url)
     except DiscoveryError:
         raise
     except Exception as err:
@@ -139,7 +156,7 @@ async def register_client(
             "This server needs a pre-registered client: enter a client ID (and secret) for it."
         )
     owned = client is None
-    http = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
+    http = client or pin_public(httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False))
     try:
         metadata = OAuthClientMetadata(
             redirect_uris=[AnyUrl(redirect_uri)],

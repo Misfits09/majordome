@@ -5,7 +5,9 @@ import base64
 import dataclasses
 import logging
 import os
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+import re
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from fnmatch import fnmatch
 from typing import Any
 
@@ -159,6 +161,73 @@ _REGION_PROVIDERS = (
 )
 
 
+# Refuses, for the calls made inside it, any connection that would not reach a public address;
+# gives what holds the same refusal around each later read of the answer.
+HoldGuard = Callable[[], AbstractContextManager[None]]
+EndpointGuard = Callable[[str], AbstractAsyncContextManager[HoldGuard]]
+
+
+def _member_endpoint(model: str, credentials: BYOKCredentials | None) -> str | None:
+    """An address this call goes to that someone without access to the platform's network could
+    have named: a member's ``api_base``, or a URL in the model's own name (LiteLLM calls
+    ``oobabooga/http://...`` there, whatever the key says)."""
+    if named := re.search(r"https?://\S+", model or "", re.IGNORECASE):
+        return named.group()
+    if credentials is not None and credentials.public_endpoint_only:
+        return credentials.api_base
+    return None
+
+
+# Said of a request too large, for the providers whose wording LiteLLM does not map.
+_TOO_LONG = re.compile(
+    r"context_length_exceeded|maximum context length|context window|prompt is too long"
+    r"|exceed context limit|exceeds the maximum number of tokens|input is too long",
+    re.IGNORECASE,
+)
+
+
+def _window_exceeded(error: Exception, request: ModelRequest) -> bool:
+    """Whether the model found the request too large. A member's endpoint's own words are not
+    shown (``_shown_error``), so they are read here."""
+    if isinstance(error, litellm.exceptions.ContextWindowExceededError):
+        return True
+    return (
+        isinstance(error, litellm.exceptions.BadRequestError)
+        and _member_endpoint(request.model, request.credentials) is not None
+        and _TOO_LONG.search(str(error)) is not None
+    )
+
+
+def _shown_error(error: Exception, request: ModelRequest) -> str:
+    """What a failed call tells the person: not what a member's own endpoint answered, which an
+    egress proxy could have fetched from another service."""
+    if isinstance(error, DataGovernanceError) or not _member_endpoint(
+        request.model, request.credentials
+    ):
+        return str(error)
+    # The kind and the status stay: whether to try again is decided on them.
+    status = getattr(error, "status_code", None)
+    kind = type(error).__name__ + (f", HTTP {status}" if status else "")
+    return (
+        f"The custom endpoint could not be used ({kind}): it refused the request, or it cannot be "
+        "reached at a public address."
+    )
+
+
+async def _read_guarded(stream: Any, hold: HoldGuard) -> AsyncIterator[Any]:
+    """``stream`` read under the guard: LiteLLM connects to some providers (Gemini, the text
+    completions) only at the first read. Never held across a ``yield``, where it would apply to
+    whoever consumes the stream."""
+    chunks = aiter(stream)
+    while True:
+        with hold():
+            try:
+                chunk = await anext(chunks)
+            except StopAsyncIteration:
+                return
+        yield chunk
+
+
 class LiteLLMGateway(LLMGatewayProtocol):
     """Universal LLM router managing provider dispatch, credential injection, and token streaming."""
 
@@ -167,7 +236,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
     # must not also call `record_usage`.
     records_usage = True
 
-    def __init__(self) -> None:
+    def __init__(self, endpoint_guard: EndpointGuard | None = None) -> None:
+        # Entered around a call to an ``api_base`` that must be public (the platform's SSRF
+        # guard, which this package does not import).
+        self.endpoint_guard = endpoint_guard
         self.usage_sink: UsageSinkProtocol | None = None
         self.budget_guard: BudgetGuardProtocol | None = None
         self.credential_resolver: CredentialResolverProtocol | None = None
@@ -486,14 +558,13 @@ class LiteLLMGateway(LLMGatewayProtocol):
         if request.reasoning_effort is not None:
             options["reasoning_effort"] = request.reasoning_effort
 
-        # Provider resilience is delegated to LiteLLM (num_retries + fallbacks)
-        # rather than reimplemented here.
+        # Retries stay with LiteLLM; a change of model never does. Its ``fallbacks`` reuse the
+        # first provider's key, address and parameters, and pass no data rule: each model is a
+        # call of its own (``agent_core.retry_policy``).
         if request.max_retries is not None:
             options["num_retries"] = request.max_retries
         elif self._max_retries is not None:
             options["num_retries"] = self._max_retries
-        if request.fallback_models:
-            options["fallbacks"] = list(request.fallback_models)
 
         if request.response_schema is not None:
             # Constrained decoding: LiteLLM translates this into the provider-native
@@ -510,7 +581,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
         return options
 
     @staticmethod
-    def _provider_error_chunks(model: str, error: Exception) -> list[StreamChunk]:
+    def _provider_error_chunks(model: str, error: Exception, detail: str = "") -> list[StreamChunk]:
         """A failure the person can act on, as an error: never as the model's answer.
 
         Reported as model output it was stored as the reply, titled the session and taught the
@@ -529,7 +600,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 f"{provider} refused the credentials: add or fix the provider key in Settings > "
                 f"Models{deployment_key}."
             )
-        return [StreamChunk(is_finished=True, finish_reason="error", error=f"{hint} ({error})")]
+        return [
+            StreamChunk(
+                is_finished=True, finish_reason="error", error=f"{hint} ({detail or error})"
+            )
+        ]
 
     @staticmethod
     def _get_val(obj: Any, key: str, default: Any = None) -> Any:
@@ -634,12 +709,24 @@ class LiteLLMGateway(LLMGatewayProtocol):
         """Start the completion, once more without signed reasoning when the provider says it no
         longer matches the conversation (a transient note, or pruned tool results, before it)."""
         try:
-            return await litellm.acompletion(**self._completion_kwargs(model, request))
+            return await self._complete(model, request)
         except litellm.exceptions.BadRequestError as err:
             if not (is_stale_reasoning(err) and forget_reasoning_blocks(request.messages)):
                 raise
             logger.info("%s refused replayed reasoning; sending the request without it", model)
-        return await litellm.acompletion(**self._completion_kwargs(model, request))
+        return await self._complete(model, request)
+
+    async def _complete(self, model: str, request: ModelRequest) -> Any:
+        kwargs = self._completion_kwargs(model, request)
+        endpoint = _member_endpoint(model, request.credentials)
+        if not endpoint:
+            return await litellm.acompletion(**kwargs)
+        if self.endpoint_guard is None:
+            raise DataGovernanceError(
+                "This call names its own endpoint, which cannot be checked here; it is not made."
+            )
+        async with self.endpoint_guard(endpoint) as hold:
+            return _read_guarded(await litellm.acompletion(**kwargs), hold)
 
     async def _stream_model(
         self,
@@ -653,7 +740,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
             litellm.exceptions.AuthenticationError,
             litellm.exceptions.NotFoundError,
         ) as auth_err:
-            for error_chunk in self._provider_error_chunks(model, auth_err):
+            for error_chunk in self._provider_error_chunks(
+                model, auth_err, _shown_error(auth_err, request)
+            ):
                 yield error_chunk
             return
 
@@ -714,11 +803,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
     ) -> AsyncIterator[StreamChunk]:
         """Stream a completion.
 
-        Retries and provider fail-over are delegated to LiteLLM (``num_retries``,
-        ``fallbacks``), which implements backoff and retryable-error
-        classification. This wrapper only converts an exhausted/fatal failure into
-        a user-visible error chunk. LiteLLM does not retry after tokens have been
-        streamed, so partial output can never be duplicated.
+        Retries are delegated to LiteLLM (``num_retries``), which implements backoff and
+        retryable-error classification, and never retries after tokens have been
+        streamed, so partial output is not duplicated. Fail-over to
+        ``request.fallback_models`` is the caller's, one call per model. This wrapper only
+        converts an exhausted or fatal failure into a user-visible error chunk.
 
         It is also the single choke point for tenant policy: the spending caps are checked
         before any provider call is made, the member's or organization's own key is
@@ -772,12 +861,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
             failed = True
             # A failure is a failure, never model output: consumers raise on `error`. A request
             # too large for the window is named, so the caller can compact and retry.
-            reason = (
-                CONTEXT_WINDOW_EXCEEDED
-                if isinstance(err, litellm.exceptions.ContextWindowExceededError)
-                else "error"
+            reason = CONTEXT_WINDOW_EXCEEDED if _window_exceeded(err, request) else "error"
+            yield StreamChunk(
+                is_finished=True, finish_reason=reason, error=_shown_error(err, request)
             )
-            yield StreamChunk(is_finished=True, finish_reason=reason, error=str(err))
         finally:
             billed = 0.0
             if not failed or produced or usage:

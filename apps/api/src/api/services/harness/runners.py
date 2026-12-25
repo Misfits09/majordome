@@ -260,6 +260,16 @@ async def record_presence(
     await _update_runner(db_mgr, org_id, runner_id, apply)
 
 
+async def is_removed(db_mgr: Any, org_id: str, runner_id: str) -> bool:
+    """Whether the runner was revoked, or its row is gone."""
+    if not _has_db(db_mgr):
+        row = await _row(db_mgr, None, org_id, runner_id)
+        return row is None or row.revoked_at is not None
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        row = await _row(db_mgr, session, org_id, runner_id)
+        return row is None or row.revoked_at is not None
+
+
 async def record_runner_quota(
     db_mgr: Any, org_id: str, runner_id: str, kind: str, quota: Mapping[str, Any]
 ) -> None:

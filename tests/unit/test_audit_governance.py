@@ -119,16 +119,6 @@ def test_retention_from_settings_ignores_zero_and_malformed() -> None:
 # -- egress policy (G5) --------------------------------------------------------
 
 
-def test_egress_policy_translates_allowlist_to_network_policy_rules() -> None:
-    policy = EgressPolicy(allowed_cidrs=("10.96.0.10/32",), block_internal_subnets=True)
-
-    rules = policy.network_policy_egress_rules()
-
-    assert {"to": [{"ipBlock": {"cidr": "10.96.0.10/32"}}]} in rules
-    blocked = next(rule for rule in rules if rule["to"][0]["ipBlock"]["cidr"] == "0.0.0.0/0")
-    assert "169.254.169.254/32" in blocked["to"][0]["ipBlock"]["except"]
-
-
 def test_egress_policy_from_settings() -> None:
     policy = EgressPolicy.from_settings(
         {"egress_allowlist": "10.0.0.0/8, 192.168.1.0/24", "block_internal_subnets": True}

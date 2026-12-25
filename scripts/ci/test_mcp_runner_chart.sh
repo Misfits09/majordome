@@ -87,9 +87,14 @@ cp -R deploy/helm/platform "$WORK/mini"
 find "$WORK/mini/templates" -mindepth 1 -maxdepth 1 ! -name _helpers.tpl ! -name mcp-runner -exec rm -rf {} +
 find "$WORK/mini/templates/mcp-runner" -type f ! -name secret.yaml -delete
 kubectl create namespace tokens >/dev/null
-helm install m "$WORK/mini" -n tokens -f "$VALUES" >/dev/null
-first="$(kubectl -n tokens get secret m-majordome-mcp-runner -o jsonpath='{.data.MCP_RUNNER_TOKEN}')"
-helm upgrade m "$WORK/mini" -n tokens -f "$VALUES" --set mcpRunner.maxProcesses=40 >/dev/null
-second="$(kubectl -n tokens get secret m-majordome-mcp-runner -o jsonpath='{.data.MCP_RUNNER_TOKEN}')"
-[ -n "$first" ] && [ "$first" = "$second" ] || { echo "the runner token changed on upgrade" >&2; exit 1; }
+tokens() {
+    kubectl -n tokens get secret -l app.kubernetes.io/component=mcp-runner \
+        -o jsonpath='{range .items[*]}{.data.MCP_RUNNER_TOKEN}{"\n"}{end}'
+}
+helm install m "$WORK/mini" -n tokens -f "$VALUES" --set 'mcpRunner.organizations={globex_com}' >/dev/null
+first="$(tokens)"
+[ "$(echo "$first" | grep . | sort -u | wc -l)" -eq 2 ] || { echo "each runner needs a token of its own" >&2; exit 1; }
+helm upgrade m "$WORK/mini" -n tokens -f "$VALUES" --set 'mcpRunner.organizations={globex_com}' \
+    --set mcpRunner.maxProcesses=40 >/dev/null
+[ "$first" = "$(tokens)" ] || { echo "a runner token changed on upgrade" >&2; exit 1; }
 echo "mcp-runner chart OK"

@@ -227,6 +227,19 @@ class SessionModel(Base):
     user: Mapped["UserModel"] = relationship(back_populates="sessions")
 
 
+class WebhookSecretModel(Base):
+    """An organization's own webhook secret, sealed (``services/webhook_secrets.py``)."""
+
+    __tablename__ = "webhook_secrets"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False, info=sealed(whole))
+    fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class ProviderCredentialModel(Base):
     """A model provider credential with an identity: who owns it, which agents may use it.
 
@@ -254,6 +267,8 @@ class ProviderCredentialModel(Base):
     key_fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
     # Self-hosted or proxied endpoints (Ollama, vLLM, an OpenAI-compatible gateway).
     api_base: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # "admin" or "member": who named ``api_base`` (only an administrator's may be internal).
+    api_base_set_by: Mapped[str | None] = mapped_column(String(8), nullable=True)
     default_for_provider: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Skipped by the default chain: used only by the agents bound to it.
     restricted_to_agents: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -391,6 +406,8 @@ class SessionQueuedMessageModel(Base):
     author_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     delivery: Mapped[str] = mapped_column(String(16), nullable=False)
+    # What the sender may do; NULL (older rows) is read as the strictest.
+    limits: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     # Epoch milliseconds: messages sent within one second must keep their order when merged.
     created_at: Mapped[int] = mapped_column(
@@ -1646,6 +1663,10 @@ class MissionModel(Base):
     permission_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     model_tier: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     sandbox_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # Empty: the organization's network access; ``trusted``: the trusted preset for its runs.
+    network_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="", server_default=""
+    )
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="work")
     auto_fix: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # ["owner/name", ...]: the repositories the runs work in.

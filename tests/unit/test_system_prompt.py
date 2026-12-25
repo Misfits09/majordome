@@ -18,7 +18,7 @@ from api.store import InMemorySessionStore
 from api.turns import prompt
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
-from specifications.interfaces.agent import GitPolicy, ToolLoading, TurnPolicy
+from specifications.interfaces.agent import GitPolicy, ToolLoading, TurnOverlay, TurnPolicy
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
 from tests.turn_harness import run_turn
@@ -187,12 +187,7 @@ def test_verification_checkpoint_and_delegation_are_each_said_once() -> None:
 async def test_a_denied_publishing_tool_is_explained_not_recommended() -> None:
     ctx = SimpleNamespace(
         req=SimpleNamespace(
-            overlay=SimpleNamespace(
-                tool_scope=None,
-                denied_tools=("git_push", "git_open_pr"),
-                stable_suffix="",
-                dynamic="",
-            )
+            overlay=TurnOverlay(denied_tools=frozenset({"git_push", "git_open_pr"}))
         ),
         binding=SimpleNamespace(
             whitelisted_tools=["*"], policy=TurnPolicy(tool_loading=ToolLoading())

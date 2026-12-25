@@ -1,6 +1,6 @@
 """Unit tests for Slack abuse guardrails."""
 
-from slack_assistant.admission import SlackAdmissionMixin
+from slack_assistant.admission import SlackAdmissionMixin, tool_selection
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.guardrails import (
     DEFAULT_BLOCKED_TOOLS,
@@ -29,7 +29,7 @@ def test_a_wildcard_stays_unrestricted_so_turn_time_tools_are_kept() -> None:
 
     assert admission._slack_whitelisted_tools(base=None) is None
     assert admission._slack_whitelisted_tools(base=["*"]) is None
-    assert admission._slack_tool_selection()[1] == frozenset({"git_revert", "git_open_pr"})
+    assert tool_selection(admission.settings, None)[1] == frozenset({"git_revert", "git_open_pr"})
 
 
 def test_explicit_allowlists_are_intersected_and_blocked_wins() -> None:
@@ -44,7 +44,7 @@ def test_an_agent_list_under_a_slack_wildcard_is_kept_minus_the_blocklist() -> N
     admission = _Admission("*", "")
 
     assert admission._slack_whitelisted_tools(base=["file_read", "git_revert"]) == ["file_read"]
-    assert admission._slack_tool_selection()[1] == frozenset(DEFAULT_BLOCKED_TOOLS)
+    assert tool_selection(admission.settings, None)[1] == frozenset(DEFAULT_BLOCKED_TOOLS)
 
 
 def test_the_organizations_list_replaces_the_deployment_one() -> None:

@@ -33,8 +33,10 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # Always allow DNS resolution for package lookups and external hosts
-    - ports:
+    # DNS to the cluster's resolver only: an open port 53 would carry anything anywhere.
+    - to:
+        {{- include "majordome.dnsPeers" . | nindent 8 }}
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -54,25 +56,26 @@ spec:
     # Explicitly whitelisted internal cluster services, namespaces, or CIDR blocks
     {{- toYaml .Values.sandbox.networkPolicy.allowedEgressRules | nindent 4 }}
     {{- end }}
+    {{- range .Values.sandbox.networkPolicy.allowedInternalCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+    {{- end }}
     {{- if .Values.sandbox.networkPolicy.blockInternalSubnets }}
-    # Allow public internet egress while strictly blocking RFC1918 private subnets and cloud metadata
+    # The public Internet, never private, shared, link-local or metadata addresses
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              - 169.254.169.254/32
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
+              {{- include "majordome.blockedCidrs" . | nindent 14 }}
     {{- else if .Values.sandbox.networkPolicy.blockCloudMetadata }}
-    # Allow all egress except the cloud metadata IP 169.254.169.254/32 (mitigates SSRF credential exfiltration)
+    # Allow all egress except the cloud metadata addresses (mitigates credential exfiltration)
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              - 169.254.169.254/32
+              {{- include "majordome.metadataCidrs" . | nindent 14 }}
     {{- else }}
     - {}
     {{- end }}
 {{- end }}
-

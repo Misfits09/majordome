@@ -4,14 +4,16 @@ Docker has no per-container network policy the API can set without host privileg
 restricted sandbox is instead attached to an *internal* network (no route out) together with
 one of these proxies, which also sits on a network that does reach out. Everything that leaves
 the sandbox therefore passes through here, where the organization's rules are applied to the
-destination **after DNS resolution** and the vetted address is the one connected to, so a
+destination **after DNS resolution**: only the addresses that passed are connected to, so a
 host that rebinds to an internal address, or a name that is not on the list, is refused.
 
 Standard library only and a single file: it is shipped into a stock Python container as
 ``python -c <this source>`` and configured through ``EGRESS_ALLOW`` (comma-separated CIDRs,
 IPs, host names or ``*.suffix`` patterns; empty allows any public destination),
-``EGRESS_BLOCK_INTERNAL`` (``1`` refuses private, loopback, link-local and metadata ranges)
-and ``PORT``.
+``EGRESS_PINNED`` (the platform's own ``host:port``), ``EGRESS_OPENED`` (internal ranges the
+operator opened), ``EGRESS_BLOCKED`` (ranges closed on top of the non-public ones, such as the
+host's own addresses) and ``PORT``. Private, loopback, link-local and metadata addresses are
+refused unless opened.
 """
 
 from __future__ import annotations
@@ -31,27 +33,40 @@ MAX_HEAD_BYTES = 64 * 1024
 MAX_CONNECTIONS = 256
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
 
-def _is_internal(address: IPAddress) -> bool:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    return not address.is_global or address.is_multicast
+def _spellings(address: IPAddress) -> list[IPAddress]:
+    """The address, or the IPv4 one an IPv6 address only wraps (mapped, NAT64, 6to4)."""
+    if isinstance(address, ipaddress.IPv4Address):
+        return [address]
+    if address.ipv4_mapped is not None:
+        return [address.ipv4_mapped]
+    if address in NAT64:
+        return [address, ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)]
+    if address.sixtofour is not None:
+        return [address, address.sixtofour]
+    return [address]
+
+
+def _networks(entries: str) -> tuple[IPNetwork, ...]:
+    parts = (part.strip() for part in entries.split(","))
+    return tuple(ipaddress.ip_network(part, strict=False) for part in parts if part)
 
 
 @dataclass(frozen=True)
 class Policy:
     allow: tuple[str, ...] = ()
-    block_internal: bool = False
     # Exact (host, port) pairs always allowed, internal or not: the platform's own services.
     pinned: tuple[tuple[str, int], ...] = ()
-    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = field(
-        default=(), compare=False
-    )
+    networks: tuple[IPNetwork, ...] = field(default=(), compare=False)
     hosts: tuple[str, ...] = field(default=(), compare=False)
+    opened: tuple[IPNetwork, ...] = ()
+    blocked: tuple[IPNetwork, ...] = ()
 
     @classmethod
-    def build(cls, allow: str, block_internal: bool, pinned: str = "") -> Policy:
+    def build(cls, allow: str, pinned: str = "", opened: str = "", blocked: str = "") -> Policy:
         entries = tuple(part.strip().lower() for part in allow.split(",") if part.strip())
         networks, hosts = [], []
         for entry in entries:
@@ -64,26 +79,44 @@ class Policy:
             host, _, port = raw.strip().lower().rpartition(":")
             if host and port.isdigit():
                 endpoints.append((host, int(port)))
-        return cls(entries, block_internal, tuple(endpoints), tuple(networks), tuple(hosts))
+        return cls(
+            entries,
+            tuple(endpoints),
+            tuple(networks),
+            tuple(hosts),
+            _networks(opened),
+            _networks(blocked),
+        )
+
+    def _is_internal(self, address: IPAddress) -> bool:
+        for spelled in _spellings(address):
+            if any(spelled in network for network in self.blocked):
+                return True
+            public = spelled.is_global and not spelled.is_multicast
+            if not public and not any(spelled in network for network in self.opened):
+                return True
+        return False
 
     def decide(
         self, host: str, addresses: list[IPAddress], port: int | None = None
-    ) -> tuple[bool, str]:
-        """Whether a destination may be reached, and why not."""
+    ) -> tuple[list[IPAddress], str]:
+        """The addresses of a destination that may be dialled; none, and why, to refuse it."""
         if not addresses:
-            return False, "the name does not resolve"
-        if port is not None and (host.lower().rstrip("."), port) in self.pinned:
-            return True, ""
-        if self.block_internal and any(_is_internal(a) for a in addresses):
-            return False, "it resolves to an internal address"
-        if not self.allow:
-            return True, ""
+            return [], "the name does not resolve"
         name = host.lower().rstrip(".")
-        if any(fnmatch.fnmatchcase(name, pattern) or name == pattern for pattern in self.hosts):
-            return True, ""
-        if any(a in network for a in addresses for network in self.networks):
-            return True, ""
-        return False, "it is not on the organization's egress allowlist"
+        if port is not None and (name, port) in self.pinned:
+            return addresses, ""
+        # One internal answer refuses the name: such a name is how a rebinding is attempted.
+        if any(self._is_internal(a) for a in addresses):
+            return [], "it resolves to an internal address"
+        if not self.allow or any(
+            fnmatch.fnmatchcase(name, pattern) or name == pattern for pattern in self.hosts
+        ):
+            return addresses, ""
+        listed = [a for a in addresses if any(a in network for network in self.networks)]
+        if listed:
+            return listed, ""
+        return [], "it is not on the organization's egress allowlist"
 
 
 async def resolve(host: str, port: int) -> list[IPAddress]:
@@ -188,7 +221,8 @@ class EgressProxy:
         self, host: str, port: int, client: asyncio.StreamWriter
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
         addresses = await resolve(host, port)
-        allowed, reason = self.policy.decide(host, addresses, port)
+        vetted, reason = self.policy.decide(host, addresses, port)
+        allowed = bool(vetted)
         self.decisions.append((f"{host}:{port}", allowed))
         print(
             f"egress {'ALLOW' if allowed else 'DENY '} {host}:{port} {reason}".strip(), flush=True
@@ -197,8 +231,8 @@ class EgressProxy:
             client.write(_refuse(host, reason))
             await client.drain()
             return None
-        # Connect to the address that was vetted, not to whatever the name resolves to next.
-        for address in addresses:
+        # Connect only to addresses that were vetted, never to whatever the name resolves to next.
+        for address in vetted:
             try:
                 return await asyncio.wait_for(
                     asyncio.open_connection(str(address), port), CONNECT_TIMEOUT_SECONDS
@@ -220,16 +254,16 @@ async def serve(policy: Policy, host: str = "0.0.0.0", port: int = 3128) -> asyn
 def main() -> None:  # pragma: no cover - the container entrypoint
     policy = Policy.build(
         os.environ.get("EGRESS_ALLOW", ""),
-        os.environ.get("EGRESS_BLOCK_INTERNAL") == "1",
         os.environ.get("EGRESS_PINNED", ""),
+        os.environ.get("EGRESS_OPENED", ""),
+        os.environ.get("EGRESS_BLOCKED", ""),
     )
     port = int(os.environ.get("PORT", "3128"))
 
     async def run() -> None:
         server = await serve(policy, port=port)
         print(
-            f"egress proxy listening on :{port} policy={policy.allow} "
-            f"block_internal={policy.block_internal}",
+            f"egress proxy listening on :{port} policy={policy.allow}",
             flush=True,
         )
         async with server:

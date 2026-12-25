@@ -1,5 +1,9 @@
 """Incoming forge webhooks: verified here, handed to the services that act on them.
 
+Each organization posts to ``/webhooks/<kind>/<org>`` with its own secret. The addresses
+without an organization take the deployment's secrets (``services/webhook_secrets.py`` says
+which organization those may open).
+
 A delivery may report on a pull request a session follows (``deliver_repo_event``), may
 start or wake the runs of the missions that take them (``services/trigger_intake.py``), and a
 push brings the external sources following that branch forward (``source_management.py``).
@@ -7,17 +11,24 @@ push brings the external sources following that branch forward (``source_managem
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, FastAPI, Header, HTTPException, Request, status
+from fastapi import APIRouter, FastAPI, HTTPException, Path, Request, status
 from git_engine.engine import GitEngine
+from git_engine.github_triggers import delivery_installation
 
 from api.services.github_events import Delivered, deliver_repo_event
+from api.services.github_installations import installation_org
 from api.services.mission_runs import RunOutcome
 from api.services.source_management import bring_forward
 from api.services.ticket_trackers import TrackerSignatureError, jira_event, linear_event
-from api.services.trigger_intake import receive_trigger_event, webhook_identity
+from api.services.trigger_intake import (
+    default_webhook_org,
+    receive_trigger_event,
+)
+from api.services.webhook_secrets import check_shared_secret, webhook_secret_store
 from specifications.interfaces.automation import COMMENT_SOURCES, TriggerEvent
+from specifications.interfaces.git_host import GitHostProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -31,18 +42,21 @@ def _git_engine(request: Request) -> GitEngine:
 
 
 async def _deliver_to_followers(
-    request: Request, git_engine: GitEngine, raw_body: bytes, headers: dict[str, Any]
+    request: Request,
+    git_engine: GitEngine,
+    raw_body: bytes,
+    headers: dict[str, Any],
+    org_id: str,
 ) -> Delivered:
     """Pass a repository event on to the sessions that follow that pull request or branch."""
     event = git_engine.parse_repo_event(raw_body, headers)
     if event is None:
         return Delivered()
-    org_id, _ = await webhook_identity(request.app, event.actor, event.installation_id)
     return await deliver_repo_event(request.app, org_id, event)
 
 
 async def _start_missions(
-    app: FastAPI, event: TriggerEvent | None, delivered: Delivered, org_id: str | None = None
+    app: FastAPI, event: TriggerEvent | None, delivered: Delivered, org_id: str
 ) -> RunOutcome | None:
     """The missions that take ``event``. A comment on a pull request whose session takes it up is
     that session's: a mission would put a second agent on the same branch."""
@@ -54,32 +68,41 @@ async def _start_missions(
 
 
 async def _bring_sources_forward(
-    request: Request, git_engine: GitEngine, raw_body: bytes, headers: dict[str, Any]
+    request: Request,
+    git_engine: GitEngine,
+    raw_body: bytes,
+    headers: dict[str, Any],
+    org_id: str,
 ) -> list[str]:
     """A push: the sources following that branch are read at the next sweep. The webhook only
     schedules a read; the source is read with its own credential, never trusting the payload."""
     push = git_engine.parse_push_event(raw_body, headers)
     if push is None:
         return []
-    org_id, _ = await webhook_identity(request.app, "", push.installation_id)
     db_mgr = getattr(request.app.state, "db_manager", None)
     return await bring_forward(db_mgr, org_id, push.repo_full_name, push.branch)
 
 
-@router.post("/github", status_code=status.HTTP_200_OK)
-async def github_webhook_endpoint(
-    request: Request,
-    x_hub_signature_256: str | None = Header(None, alias="X-Hub-Signature-256"),
-    x_github_event: str | None = Header(None, alias="X-GitHub-Event"),
-    x_github_delivery: str | None = Header(None, alias="X-GitHub-Delivery"),
-) -> dict[str, Any]:
-    """Signed GitHub webhooks: reports for the sessions that follow a pull request, and events
-    for the organization's missions (issues, comments, pull requests, review comments, failed
-    workflow runs). Each delivery starts each mission's run once, whatever the number of
-    replicas."""
+async def _shared_github_org(app: FastAPI, raw_body: bytes) -> str:
+    """The organization a delivery signed with the deployment's secret acts in, or 403.
+
+    The deployment's GitHub App names it by the installation, which the App signs; any other
+    delivery is for the default organization. Everything the delivery does takes this answer, so
+    what was checked is what is opened.
+    """
+    installation = delivery_installation(raw_body)
+    if installation is not None:
+        mapped = await installation_org(getattr(app.state, "db_manager", None), installation)
+        if mapped is not None:
+            return mapped
+    await check_shared_secret(app, default_webhook_org(), default_webhook_org())
+    return default_webhook_org()
+
+
+async def _github(request: Request, git_engine: GitEngine, org_id: str | None) -> dict[str, Any]:
+    """A GitHub delivery, signed for ``org_id`` (``None``: with the deployment's secret)."""
     raw_body = await request.body()
     headers = dict(request.headers)
-    git_engine = _git_engine(request)
     try:
         event = git_engine.trigger_event(raw_body, headers)
     except ValueError as err:
@@ -88,10 +111,12 @@ async def github_webhook_endpoint(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Webhook authentication failed: {err}",
         ) from err
+    if org_id is None:
+        org_id = await _shared_github_org(request.app, raw_body)
 
-    delivered = await _deliver_to_followers(request, git_engine, raw_body, headers)
-    sources = await _bring_sources_forward(request, git_engine, raw_body, headers)
-    outcome = await _start_missions(request.app, event, delivered)
+    delivered = await _deliver_to_followers(request, git_engine, raw_body, headers, org_id)
+    sources = await _bring_sources_forward(request, git_engine, raw_body, headers, org_id)
+    outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is None or outcome.status == "ignored":
         if delivered.sessions:
             return {"status": "delivered", "sessions": list(delivered.sessions)}
@@ -102,7 +127,9 @@ async def github_webhook_endpoint(
             "reason": outcome.reason if outcome else "No mission takes this webhook event",
         }
     if outcome.status == "duplicate":
-        logger.info("Dropping duplicate GitHub webhook delivery: %s", x_github_delivery)
+        logger.info(
+            "Dropping duplicate GitHub webhook delivery: %s", headers.get("x-github-delivery")
+        )
         return {"status": "ignored", "reason": "Duplicate webhook delivery"}
     return {
         "status": outcome.status,
@@ -113,34 +140,18 @@ async def github_webhook_endpoint(
     }
 
 
-@router.post("/gitlab", status_code=status.HTTP_200_OK)
-async def gitlab_webhook_endpoint(request: Request) -> dict[str, Any]:
-    """GitLab webhooks (``X-Gitlab-Token`` = ``GITLAB_WEBHOOK_SECRET``): merge requests,
-    pipelines and notes for the sessions that follow a merge request, and issues, merge
-    requests, notes and failed pipelines for the missions on ``gitlab_*`` events. The
-    organization is ``?org=`` (as the operator connected the project), else the default."""
-    return await _forge_webhook(request, "gitlab")
-
-
-@router.post("/bitbucket", status_code=status.HTTP_200_OK)
-async def bitbucket_webhook_endpoint(request: Request) -> dict[str, Any]:
-    """Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
-    comments, reviews and build results, for the sessions that follow a pull request and for the
-    missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default."""
-    return await _forge_webhook(request, "bitbucket")
-
-
-async def _forge_webhook(request: Request, kind: str) -> dict[str, Any]:
-    """A verified event of a forge besides GitHub, for followers and missions."""
+async def _forge(request: Request, host: GitHostProtocol, org_id: str | None) -> dict[str, Any]:
+    """A delivery of a forge besides GitHub, for followers and missions."""
     raw_body = await request.body()
     headers = dict(request.headers)
-    host = _git_engine(request).forges[kind]
     try:
         event = host.trigger_event(raw_body, headers)
         repo_event = host.repo_event(raw_body, headers)
     except ValueError as err:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(err)) from err
-    org_id = request.query_params.get("org") or (await webhook_identity(request.app, "", None))[0]
+    if org_id is None:
+        org_id = request.query_params.get("org") or default_webhook_org()
+        await check_shared_secret(request.app, org_id, default_webhook_org())
     delivered = (
         await deliver_repo_event(request.app, org_id, repo_event) if repo_event else Delivered()
     )
@@ -152,29 +163,85 @@ async def _forge_webhook(request: Request, kind: str) -> dict[str, Any]:
     return {"status": "ignored", "reason": outcome.reason if outcome else "No actionable event"}
 
 
-async def _tracker_webhook(
-    request: Request, parse: Callable[[bytes, dict[str, str]], TriggerEvent | None]
+TrackerParser = Callable[[bytes, dict[str, str], str | None], TriggerEvent | None]
+
+
+async def _tracker(
+    request: Request, parse: TrackerParser, org_id: str | None, secret: str | None
 ) -> dict[str, Any]:
     raw_body = await request.body()
     try:
-        event = parse(raw_body, dict(request.headers))
+        event = parse(raw_body, dict(request.headers), secret)
     except TrackerSignatureError as err:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(err)) from err
+    if org_id is None:
+        org_id = request.query_params.get("org") or default_webhook_org()
+        await check_shared_secret(request.app, org_id, default_webhook_org())
     if event is None:
         return {"status": "ignored", "reason": "Not an issue event"}
-    # The organization the operator connected the tracker for (``?org=``), else the default.
-    org_id = request.query_params.get("org") or None
     outcome = await receive_trigger_event(request.app, event, org_id=org_id)
     return {"status": outcome.status, "session_id": outcome.session_id, "reason": outcome.reason}
 
 
+@router.post("/github", status_code=status.HTTP_200_OK)
+async def github_webhook_endpoint(request: Request) -> dict[str, Any]:
+    """GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for
+    the sessions that follow a pull request, and events for the organization's missions
+    (issues, comments, pull requests, review comments, failed workflow runs). The organization
+    is the one the installation is mapped to, else the default. Each delivery starts each
+    mission's run once, whatever the number of replicas."""
+    return await _github(request, _git_engine(request), None)
+
+
+@router.post("/gitlab", status_code=status.HTTP_200_OK)
+async def gitlab_webhook_endpoint(request: Request) -> dict[str, Any]:
+    """GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
+    ``GITLAB_WEBHOOK_SECRET``). With several organizations, use
+    ``/webhooks/gitlab/{org_id}``."""
+    return await _forge(request, _git_engine(request).forges["gitlab"], None)
+
+
+@router.post("/bitbucket", status_code=status.HTTP_200_OK)
+async def bitbucket_webhook_endpoint(request: Request) -> dict[str, Any]:
+    """Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several
+    organizations, use ``/webhooks/bitbucket/{org_id}``."""
+    return await _forge(request, _git_engine(request).forges["bitbucket"], None)
+
+
 @router.post("/jira", status_code=status.HTTP_200_OK)
 async def jira_webhook_endpoint(request: Request) -> dict[str, Any]:
-    """Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issue`` events."""
-    return await _tracker_webhook(request, jira_event)
+    """Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,
+    use ``/webhooks/jira/{org_id}``."""
+    return await _tracker(request, jira_event, None, None)
 
 
 @router.post("/linear", status_code=status.HTTP_200_OK)
 async def linear_webhook_endpoint(request: Request) -> dict[str, Any]:
-    """Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events."""
-    return await _tracker_webhook(request, linear_event)
+    """Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several
+    organizations, use ``/webhooks/linear/{org_id}``."""
+    return await _tracker(request, linear_event, None, None)
+
+
+@router.post("/{kind}/{org_id}", status_code=status.HTTP_200_OK)
+async def organization_webhook_endpoint(
+    request: Request,
+    kind: Literal["github", "gitlab", "bitbucket", "jira", "linear"],
+    org_id: Annotated[str, Path(max_length=64)],
+) -> dict[str, Any]:
+    """An organization's own webhook address: signed with its webhook secret
+    (``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira
+    sign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into
+    ``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as
+    ``X-Gitlab-Token``."""
+    secret = await webhook_secret_store(request.app).secret(org_id)
+    if secret is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Webhook authentication failed"
+        )
+    if kind == "github":
+        return await _github(request, _git_engine(request).with_webhook_secret(secret), org_id)
+    if kind in ("jira", "linear"):
+        parse = jira_event if kind == "jira" else linear_event
+        return await _tracker(request, parse, org_id, secret)
+    host = _git_engine(request).forges[kind].with_webhook_secret(secret)
+    return await _forge(request, host, org_id)

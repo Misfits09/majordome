@@ -13,26 +13,33 @@ from pathlib import Path
 import anyio
 
 from mcp_runner.protocol import MAX_LINE_BYTES
-from mcp_runner.settings import RunnerSettings
 
 STDERR_TAIL_BYTES = 4096
 KILL_GRACE_SECONDS = 2.0
 
 
 def build_environment(
-    settings: RunnerSettings,
+    cache: Path,
     workdir: Path,
     configured: Mapping[str, str],
     tool_paths: Sequence[Path] = (),
+    data_dir: Path | None = None,
 ) -> dict[str, str]:
     """What the server sees: the runner's own variables (above all its token) never leak in.
 
-    Package caches live on the runner's volume so a restart does not download everything again.
+    Package caches live in the organization's directory on the runner's volume (``cache``) so a
+    restart does not download everything again. ``data_dir`` is where a server keeps what must
+    last; the Memory server is pointed there, since its own default is inside the package cache.
     """
-    cache = settings.cache_dir
     path = "/usr/local/bin:/usr/bin:/bin"
     if tool_paths:
         path = f"{':'.join(map(str, tool_paths))}:{path}"
+    lasting = {}
+    if data_dir is not None:
+        lasting = {
+            "MCP_DATA_DIR": str(data_dir),
+            "MEMORY_FILE_PATH": str(data_dir / "memory.jsonl"),
+        }
     return {
         "PATH": path,
         "HOME": str(workdir),
@@ -41,6 +48,7 @@ def build_environment(
         "XDG_CACHE_HOME": str(cache / "xdg"),
         "npm_config_cache": str(cache / "npm"),
         "UV_CACHE_DIR": str(cache / "uv"),
+        **lasting,
         **configured,
     }
 
@@ -58,10 +66,8 @@ class ServerProcess:
     async def start(
         cls,
         command: str,
-        settings: RunnerSettings,
         workdir: Path,
-        env: Mapping[str, str],
-        tool_paths: Sequence[Path] = (),
+        environment: Mapping[str, str],
     ) -> ServerProcess:
         await anyio.Path(workdir).mkdir(parents=True, exist_ok=True)
         process = await asyncio.create_subprocess_exec(
@@ -72,7 +78,7 @@ class ServerProcess:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=workdir,
-            env=build_environment(settings, workdir, env, tool_paths),
+            env=dict(environment),
             limit=MAX_LINE_BYTES,
             # Its own group, so the shell and everything it spawned (npx -> node) end together.
             start_new_session=True,

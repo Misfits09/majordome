@@ -167,6 +167,8 @@ class _Generation:
     usage: dict[str, int] | None = None
     cost_usd: float | None = None
     finish_reason: str | None = None
+    # The model that answered, when a fail-over took over.
+    model: str = ""
 
     def produced_text(self) -> str:
         return (
@@ -997,7 +999,7 @@ class _SubagentExecution:
             zero_retention=turn_ctx.zero_retention if turn_ctx else False,
             region=turn_ctx.region if turn_ctx else "",
         )
-        generation, _ = await execute_stream_with_retry(
+        generation, model_used = await execute_stream_with_retry(
             gateway=self._runner.gateway,
             request=model_request,
             collector_factory=_Generation,
@@ -1005,6 +1007,7 @@ class _SubagentExecution:
             session_id=self._session_id,
             event_queue=None,
         )
+        generation.model = model_used
         await self._events.flush()
         await self._record_usage(generation)
         return generation
@@ -1046,12 +1049,13 @@ class _SubagentExecution:
 
     async def _record_usage(self, generation: _Generation) -> None:
         """Count the child's call against its own budget, the turn's, and the ledger."""
+        model = generation.model or self._model
         prompt, completion, cache_read, cache_creation = self._usage_of(generation)
         cost = (
             generation.cost_usd
             if generation.cost_usd is not None
             else estimate_cost_usd(
-                self._model,
+                model,
                 prompt,
                 completion,
                 cache_read_tokens=cache_read,
@@ -1065,7 +1069,7 @@ class _SubagentExecution:
             ctx.turn_spend.add_subagent(self._subagent_id, cost)
         await self._events.model_usage(
             {
-                "model": self._model,
+                "model": model,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
                 "cache_read_tokens": cache_read,
@@ -1080,7 +1084,7 @@ class _SubagentExecution:
             await gateway.record_usage(
                 tenant_org_id=ctx.tenant_org_id if ctx else "default_org",
                 tenant_user_id=ctx.tenant_user_id if ctx else "dev_user",
-                model=self._model,
+                model=model,
                 prompt_tokens=prompt,
                 completion_tokens=completion,
                 cache_read_tokens=cache_read,

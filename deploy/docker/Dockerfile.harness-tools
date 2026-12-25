@@ -41,7 +41,7 @@ RUN printf '#!/bin/sh\nexec /opt/majordome-harness/bin/python3 /opt/majordome-ha
     && /opt/majordome-harness/bin/claude --version && /opt/majordome-harness/bin/codex --version
 
 # Only what a sandbox mounts, plus the shell and cp the copy steps use.
-FROM busybox:1.37-glibc
+FROM busybox:1.38-glibc
 COPY --from=build /opt/majordome-harness /opt/majordome-harness
 LABEL org.opencontainers.image.title="majordome-harness-tools" \
       org.opencontainers.image.description="Claude Code, Codex and the majordome-harness supervisor, mounted into harness sandboxes"

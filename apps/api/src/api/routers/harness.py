@@ -44,6 +44,7 @@ from api.services.harness.runners import (
     RunnerInfo,
     authenticate,
     create_runner,
+    is_removed,
     isolation_problem,
     member_runners,
     record_presence,
@@ -59,7 +60,10 @@ router = APIRouter(prefix="/v1", tags=["External harnesses"])
 
 HELLO_TIMEOUT_SECONDS = 15.0
 PRESENCE_EVERY_SECONDS = 30.0
+REMOVAL_CHECK_SECONDS = 15.0
 RUNNER_PACKAGE_DIR_ENV = "MAJORDOME_RUNNER_PACKAGE_DIR"
+# What a runner says of itself once its file writes cannot leave the session's folder.
+CONFINED_WRITES = "confined_writes"
 
 
 class HarnessModelView(BaseModel):
@@ -128,6 +132,11 @@ class RunnerView(BaseModel):
     capabilities: dict[str, Any]
     last_seen_at: int
     created_at: int
+    update_command: str | None = Field(
+        default=None,
+        description="Set for a runner installed before its file writes were confined to the "
+        "session's folder: the command that updates it, to run on its machine",
+    )
     quota: dict[str, Any] = Field(
         default_factory=dict,
         description="The latest plan usage its CLI reported, per harness kind (with as_of)",
@@ -158,7 +167,17 @@ class RunnerCreated(BaseModel):
     connect_command: str
 
 
-def _runner_view(runner: RunnerInfo) -> RunnerView:
+async def _runner_package(request: Request) -> str:
+    """What a member installs to get the runner matching this deployment."""
+    wheel = await anyio.to_thread.run_sync(_bundled_wheel)
+    if wheel is None:
+        return "majordome-runner"
+    return f"{public_origin(request).rstrip('/')}/v1/runners/package/{wheel.name}"
+
+
+def _runner_view(runner: RunnerInfo, package: str) -> RunnerView:
+    # A runner says who it is when it connects; one that never did has nothing to update.
+    outdated = bool(runner.version) and not runner.capabilities.get(CONFINED_WRITES)
     return RunnerView(
         id=runner.id,
         name=runner.name,
@@ -168,6 +187,7 @@ def _runner_view(runner: RunnerInfo) -> RunnerView:
         capabilities=runner.capabilities,
         last_seen_at=runner.last_seen_at,
         created_at=runner.created_at,
+        update_command=f"uv tool install --force {package}" if outdated else None,
         quota=runner.quota,
     )
 
@@ -350,7 +370,8 @@ async def disconnect_subscription(item_id: str, request: Request) -> None:
 async def list_runners(request: Request) -> list[RunnerView]:
     """The signed-in member's runners."""
     org_id, user_id, _ = _get_request_identity(request)
-    return [_runner_view(r) for r in await member_runners(_db(request), org_id, user_id)]
+    package = await _runner_package(request)
+    return [_runner_view(r, package) for r in await member_runners(_db(request), org_id, user_id)]
 
 
 @router.post("/harness/runners", response_model=RunnerCreated)
@@ -360,11 +381,10 @@ async def add_runner(body: CreateRunnerRequest, request: Request) -> RunnerCreat
     require_writer(roles, "add a runner")
     runner, token = await create_runner(_db(request), org_id, user_id, body.name)
     base = public_origin(request).rstrip("/")
-    wheel = await anyio.to_thread.run_sync(_bundled_wheel)
-    package = f"{base}/v1/runners/package/{wheel.name}" if wheel else "majordome-runner"
+    package = await _runner_package(request)
     await _audit(request, org_id, user_id, f"added the runner {runner.name}")
     return RunnerCreated(
-        runner=_runner_view(runner),
+        runner=_runner_view(runner, package),
         token=token,
         install_command=f"uv tool install {package}",
         connect_command=f"majordome-runner connect --url {base} --token {token}",
@@ -378,9 +398,7 @@ async def remove_runner(runner_id: str, request: Request) -> None:
     require_writer(roles, "remove a runner")
     if not await revoke_runner(_db(request), org_id, user_id, runner_id):
         raise HTTPException(404, "Runner not found")
-    host = RUNNER_HUB.host_for(runner_id)
-    if host is not None:
-        RUNNER_HUB.detach(host.connection)
+    await RUNNER_HUB.remove_everywhere(runner_id, getattr(request.app.state, "event_bus", None))
     await _audit(request, org_id, user_id, f"removed the runner {runner_id}")
 
 
@@ -439,11 +457,43 @@ async def runner_socket(websocket: WebSocket) -> None:
     )
     await websocket.send_json({"op": "welcome", "runner": runner.id})
     try:
-        await _serve_runner(websocket, connection, db_mgr, replica)
+        await _serve_until_removed(websocket, connection, db_mgr, replica)
     finally:
         RUNNER_HUB.detach(connection)
         with contextlib.suppress(Exception):
             await record_presence(db_mgr, runner.org_id, runner.id, replica="")
+
+
+async def _serve_until_removed(
+    websocket: WebSocket, connection: RunnerConnection, db_mgr: Any, replica: str
+) -> None:
+    """Serve the runner until it leaves or is removed; a removed one is hung up on at once,
+    whether or not it cooperates."""
+    serving = asyncio.ensure_future(_serve_runner(websocket, connection, db_mgr, replica))
+    removed = asyncio.ensure_future(connection.removed.wait())
+    watching = asyncio.ensure_future(_watch_removal(connection, db_mgr))
+    try:
+        done, _ = await asyncio.wait({serving, removed}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (serving, removed, watching):
+            task.cancel()
+    if serving in done:
+        serving.result()
+    if connection.removed.is_set():
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4401)
+
+
+async def _watch_removal(connection: RunnerConnection, db_mgr: Any) -> None:
+    """A removal this replica was not told of (the announcement was lost) still ends it."""
+    while True:
+        await asyncio.sleep(REMOVAL_CHECK_SECONDS)
+        try:
+            if await is_removed(db_mgr, connection.org_id, connection.runner_id):
+                connection.remove()
+                return
+        except Exception:
+            logger.warning("Could not check the runner %s", connection.runner_id, exc_info=True)
 
 
 async def _serve_runner(

@@ -111,6 +111,64 @@ MISSION_RUN_KEY = "mission_id"
 # The Slack channels the run's mission is bound to (``SlackBinding`` dicts), written by the
 # platform at each run; clients cannot set it (it is not client-patchable metadata).
 SLACK_BINDINGS_KEY = "slack_bindings"
+# What the person behind each turn may do (session metadata, written as every turn starts; see
+# ``api.turns.limits``): ``{"last": author, "recent": [{"author", "overlay", "sole"}, ...]}``, one
+# entry per author, the newest last (a list: JSONB does not keep the order of an object's keys).
+TURN_LIMITS_KEY = "turn_limits"
+
+
+def turn_author(record: SessionRecord) -> str | None:
+    """The member or guest whose request the session's latest turn is: who may answer what it
+    asks. One nobody asked for is its owner's; None when the session does not say."""
+    limits = record.metadata.get(TURN_LIMITS_KEY) if isinstance(record.metadata, dict) else None
+    if not isinstance(limits, dict) or "last" not in limits:
+        return None
+    return str(limits["last"]) or record.tenant_user_id
+
+
+# Who releases before ``turn_limits`` noted as asking the latest turn from a chat: their id on that
+# platform (Slack; Teams, Mattermost and Discord).
+_EARLIER_REQUESTER_KEYS = ("slack_turn_requester", "chat_requester")
+# How every chat platform's message starts, and nothing sent from the web app does.
+SPEAKER_PREFIX = "[Speaker: "
+
+
+@dataclass(frozen=True)
+class EarlierRequester:
+    chat_user_id: str
+    # Who wrote from the web app since: the requester answers only when that is them.
+    then_member: str | None = None
+
+
+def earlier_requester(record: SessionRecord) -> EarlierRequester | None:
+    """Who asked the latest turn of a session that has run none since the upgrade to
+    ``turn_limits``; ``record`` needs its history. It says whose answer or stop counts, and never
+    what a turn may do: that stays unknown, so the strictest."""
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    # A fork made then still names its original's requester.
+    if turn_author(record) is not None or FORKED_FROM_KEY in metadata:
+        return None
+    noted = [str(metadata[key]) for key in _EARLIER_REQUESTER_KEYS if metadata.get(key)]
+    if not noted:
+        return None
+    last = next((m for m in reversed(record.conversation_history) if m.role == "user"), None)
+    if last is None or str(last.content or "").startswith(SPEAKER_PREFIX):
+        return EarlierRequester(noted[0])
+    return EarlierRequester(noted[0], last.author_user_id or record.tenant_user_id)
+
+
+def who_may_stop(record: SessionRecord) -> tuple[str, ...]:
+    """Whose word stops the session's latest turn from a chat platform: its author's. Work nobody
+    asked for (a pull request's events) goes on from what someone asked: it is also theirs to
+    stop, since the owner may be a shared thread's guest, who is nobody."""
+    author = turn_author(record)
+    if author is None:
+        return ()
+    limits = record.metadata[TURN_LIMITS_KEY]
+    if limits["last"]:
+        return (author,)
+    asked = [str(e.get("author") or "") for e in limits.get("recent") or [] if isinstance(e, dict)]
+    return (author, *[a for a in asked if a][-1:])
 
 
 def is_shared_mission_run(metadata: object) -> bool:
@@ -498,3 +556,19 @@ class SessionFilesProtocol(ABC):
     @abstractmethod
     async def delete(self, path: str) -> bool:
         """Remove one file of the turn's session."""
+
+
+# A session of a thread the chat platform confirmed anyone of the organization can read: members
+# may open it from its link. ``link_access`` alone marks a shared thread, of any visibility.
+PUBLIC_THREAD_KEY = "public_thread"
+# Where a fork comes from (session metadata, ``{"session_id", "turn"}``).
+FORKED_FROM_KEY = "forked_from"
+
+
+def add_collaborators(record: SessionRecord, members: list[str]) -> None:
+    """Add the people who took part to the session's collaborators."""
+    known = record.metadata if isinstance(record.metadata, dict) else {}
+    current = list(record.collaborators or known.get("collaborators") or [])
+    merged = list(dict.fromkeys([*current, *members]))
+    record.collaborators = merged
+    record.metadata = {**known, "collaborators": merged}

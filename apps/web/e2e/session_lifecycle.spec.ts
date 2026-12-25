@@ -38,7 +38,8 @@ test.describe("Session Lifecycle, Multi-User Sync & Navigation Integrity", () =>
     await expect(page).toHaveURL("/chat/draft");
     const input = page.getByTestId("instruction-input");
     await input.fill("Do not lose this");
-    expect(late, "the page being left asked for its conversation again").toBeGreaterThan(0);
+    // Counted once the answer is in hand, which on a loaded machine is after the typing.
+    await expect.poll(() => late, { message: "the page being left asked for its conversation again" }).toBeGreaterThan(0);
     release();
     // Long enough for the answer to reach the page.
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));

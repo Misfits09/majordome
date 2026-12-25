@@ -167,6 +167,14 @@ export const AgentStep: React.FC<{
             </Select>
           )}
         </Field>
+        <Field label="Sandbox network">
+          {(control) => (
+            <Select {...control} data-testid="mission-network" value={draft.network_access} onChange={(e) => patch({ network_access: e.target.value === "trusted" ? "trusted" : "" })}>
+              <option value="">The organization&apos;s choice</option>
+              <option value="trusted">Package registries and forges only</option>
+            </Select>
+          )}
+        </Field>
       </div>
     )}
   </div>

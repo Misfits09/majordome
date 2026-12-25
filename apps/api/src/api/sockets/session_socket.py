@@ -44,10 +44,10 @@ from api.services.turn_trace import session_running_turn
 from api.sockets.live_access import current_access, until_withdrawn
 from api.turns.context import TurnSelection
 from api.turns.gates import (
+    NotTheirsError,
     _forget_pending_decisions,
     answer_approval,
-    continue_from_stored_question,
-    publish_question_answer,
+    answer_question,
 )
 from api.turns.running import running_turn_snapshot
 from api.turns.tasks import start_turn
@@ -434,7 +434,7 @@ class SessionSocket:
 
     async def _keep_for_running_turn(self, prompt: str, data: dict[str, Any]) -> bool:
         """Store a message sent while a turn runs; whether one did (else a turn starts now)."""
-        return await hold_for_running_turn(
+        held = await hold_for_running_turn(
             session_store=self._store,
             orchestrator=self._orchestrator,
             event_bus=self._event_bus,
@@ -445,7 +445,9 @@ class SessionSocket:
             delivery="queue" if data.get("delivery") == "queue" else "steer",
             message_id=data.get("message_id"),
             author_user_id=self._user_id,
+            overlay=None,
         )
+        return held is not None
 
     async def _on_cancel_message(self, data: dict[str, Any]) -> None:
         """Withdraw a message no turn has taken yet."""
@@ -497,29 +499,21 @@ class SessionSocket:
         if not question_id:
             return
         options, text = data.get("selected_options", []), data.get("custom_text")
+        options, text = data.get("selected_options", []), data.get("custom_text")
         try:
-            await self._orchestrator.submit_question_answer(
-                session_id=self._session_id,
-                question_id=question_id,
-                selected_options=options,
-                custom_text=text,
-            )
-        except KeyError as err:
-            # No turn is waiting any more (the API restarted): the stored question is
-            # answered by starting a continuation that carries the answer.
-            logger.info("No live turn waits on question %s: %s", question_id, err)
-            await continue_from_stored_question(
+            await answer_question(
                 self._ws.app.state,
-                self._session.tenant_org_id,
+                self._org_id,
                 self._session_id,
                 question_id,
                 options,
                 text,
                 self._user_id,
             )
-            return
-        await publish_question_answer(self._event_bus, self._session_id, question_id, options, text)
-        await self._forget_decisions()
+        except NotTheirsError as err:
+            await self._error(str(err))
+        except KeyError as err:
+            logger.info("Nothing waits on question %s: %s", question_id, err)
 
     async def _on_approval(self, data: dict[str, Any]) -> None:
         action_id = data.get("action_id", "")
@@ -528,6 +522,7 @@ class SessionSocket:
         try:
             await answer_approval(
                 orchestrator=self._orchestrator,
+                session_store=self._store,
                 event_bus=self._event_bus,
                 db_mgr=self._db,
                 org_id=self._org_id,
@@ -537,6 +532,8 @@ class SessionSocket:
                 decided_by=self._user_id,
                 remember=data.get("remember"),
             )
+        except NotTheirsError as err:
+            await self._error(str(err))
         except KeyError as err:
             logger.warning("Pending approval %s not found: %s", action_id, err)
 

@@ -19,6 +19,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from agent_core.tools.safe_http import safe_download
+
 from specifications.interfaces.llm import AttachmentRef
 
 __all__ = [
@@ -26,12 +28,17 @@ __all__ = [
     "IngestionResult",
     "SlackHttpFileDownloader",
     "SlackUploadedFile",
+    "download_problem",
     "extract_uploaded_files",
     "ingest_slack_files",
 ]
 
 # Text-like MIME types are inlined by the attachment service; images become vision blocks.
 _IMAGE_MIME_PREFIX = "image/"
+# Where Slack serves the files it hosts: the only hosts a token is ever sent to.
+SLACK_FILE_HOSTS = frozenset({"files.slack.com", "files.slack-gov.com"})
+# What one message attachment may download (the attachment service's own default cap).
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,8 @@ class SlackUploadedFile:
     size: int
     url_private: str
     url_private_download: str | None = None
+    # Hosted elsewhere (Google Drive, a remote file an app added): Slack only links to it.
+    external: bool = False
 
     @property
     def is_image(self) -> bool:
@@ -54,8 +63,8 @@ def extract_uploaded_files(event: Mapping[str, Any]) -> list[SlackUploadedFile]:
     """Extract uploadable Slack files from a Bolt event, ignoring malformed entries.
 
     Slack file IDs are prefixed ``F``. Entries without a private URL or a name are
-    unusable (a deleted file, or an external upload) and are skipped rather than
-    surfacing a half-built attachment.
+    unusable (a deleted file) and are skipped rather than surfacing a half-built
+    attachment.
     """
     raw_files = event.get("files")
     if not isinstance(raw_files, list):
@@ -69,19 +78,37 @@ def extract_uploaded_files(event: Mapping[str, Any]) -> list[SlackUploadedFile]:
         name = str(raw.get("name") or "")
         if not url or not file_id or not name:
             continue
-        extracted.append(
-            SlackUploadedFile(
-                file_id=file_id,
-                name=name,
-                mime=str(raw.get("mimetype") or "application/octet-stream"),
-                size=int(raw.get("size") or 0),
-                url_private=str(url),
-                url_private_download=(
-                    str(raw["url_private_download"]) if raw.get("url_private_download") else None
-                ),
-            )
-        )
+        extracted.append(uploaded_file(raw, file_id, name, str(url)))
     return extracted
+
+
+def uploaded_file(
+    raw: Mapping[str, Any], file_id: str, name: str, url_private: str
+) -> SlackUploadedFile:
+    """A Slack ``file`` object as the downloader takes it."""
+    download = raw.get("url_private_download")
+    return SlackUploadedFile(
+        file_id=file_id,
+        name=name,
+        mime=str(raw.get("mimetype") or "application/octet-stream"),
+        size=int(raw.get("size") or 0),
+        url_private=url_private,
+        url_private_download=str(download) if download else None,
+        external=is_external(raw),
+    )
+
+
+def is_external(raw: Mapping[str, Any]) -> bool:
+    return bool(raw.get("is_external")) or raw.get("mode") == "external"
+
+
+def download_problem(file: SlackUploadedFile, max_bytes: int) -> str | None:
+    """Why ``file`` is not downloaded, decided before any request."""
+    if file.external:
+        return "it is hosted outside Slack; upload the file itself"
+    if file.size > max_bytes:
+        return f"it is over {max_bytes // (1024 * 1024)} MB"
+    return None
 
 
 class FileDownloader(Protocol):
@@ -100,27 +127,27 @@ class IngestionResult:
 
 
 class SlackHttpFileDownloader:
-    """Fetches Slack-hosted files over authenticated HTTPS with an explicit timeout.
+    """Fetches Slack-hosted files with the token, over the SSRF-safe client: from Slack's file
+    hosts only, with a deadline and a size cap."""
 
-    ``aiohttp`` is already a declared dependency of this package, and the timeout is
-    mandatory: an unbounded download in the request path would violate the async
-    discipline invariant (no external call without a deadline).
-    """
-
-    def __init__(self, bot_token: str, timeout_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        bot_token: str,
+        timeout_seconds: float = 30.0,
+        max_bytes: int = MAX_ATTACHMENT_BYTES,
+    ) -> None:
         self._bot_token = bot_token
         self._timeout_seconds = timeout_seconds
+        self._max_bytes = max_bytes
 
     async def download(self, file: SlackUploadedFile) -> bytes:
-        import aiohttp
-
-        url = file.url_private_download or file.url_private
-        headers = {"Authorization": f"Bearer {self._bot_token}"}
-        timeout = aiohttp.ClientTimeout(total=self._timeout_seconds)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=headers) as response:
-                response.raise_for_status()
-                return await response.read()
+        return await safe_download(
+            file.url_private_download or file.url_private,
+            allowed_hosts=SLACK_FILE_HOSTS,
+            headers={"Authorization": f"Bearer {self._bot_token}"},
+            max_bytes=self._max_bytes,
+            timeout_seconds=self._timeout_seconds,
+        )
 
 
 IngestAttachmentFn = Callable[..., Awaitable[AttachmentRef] | AttachmentRef]
@@ -146,6 +173,9 @@ async def ingest_slack_files(
     selected = list(files[:bounded])
     result = IngestionResult(ignored=max(0, len(files) - len(selected)))
     for file in selected:
+        if problem := download_problem(file, MAX_ATTACHMENT_BYTES):
+            result.failures.append(f"{file.name}: {problem}")
+            continue
         try:
             content = await downloader.download(file)
             outcome = ingest_attachment_fn(

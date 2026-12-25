@@ -308,7 +308,7 @@ async def _send_follow_up(
     tenant: _Tenant, app_db: DatabaseSessionManager, text_: str = "you can continue"
 ) -> bool:
     """A follow-up as Slack and the web app send it: held when a turn runs or will resume."""
-    return await hold_for_running_turn(
+    held = await hold_for_running_turn(
         session_store=tenant.store,
         orchestrator=_IdleOrchestrator(),
         event_bus=AsyncIOEventBus(),
@@ -319,7 +319,9 @@ async def _send_follow_up(
         delivery="steer",
         message_id=f"m-{uuid.uuid4().hex[:8]}",
         author_user_id=tenant.user_id,
+        overlay=None,
     )
+    return held is not None
 
 
 async def test_a_follow_up_to_a_turn_awaiting_resume_is_held_for_the_resumed_turn(

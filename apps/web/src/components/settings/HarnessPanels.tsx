@@ -32,6 +32,18 @@ function ErrorLine({ message }: { message: string | null }) {
   );
 }
 
+/** A command to run on the member's machine, with a button that copies it. */
+function CommandLine({ line }: { line: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono">{line}</code>
+      <button type="button" aria-label="Copy the command" onClick={() => void navigator.clipboard?.writeText(line)} className="rounded border border-border p-1">
+        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 /** The member's own Claude subscription: connected with the notice accepted, shown by its
  * fingerprint and what the plan has left. */
 export const SubscriptionsPanel: React.FC = () => {
@@ -199,6 +211,15 @@ export const RunnersPanel: React.FC = () => {
               {runner.version && <span className="text-muted-foreground">v{runner.version}</span>}
               {runner.isolation === "native" && <span className="text-amber-600">no container</span>}
             </span>
+            {runner.update_command && (
+              <div data-testid="runner-outdated" className="basis-full space-y-1">
+                <p className="text-foreground">
+                  <strong>Update this runner:</strong> it lacks security fixes that keep a session&apos;s files inside its
+                  folder. Stop it, run this on its machine, then start it again:
+                </p>
+                <CommandLine line={runner.update_command} />
+              </div>
+            )}
             {Object.entries(runner.quota ?? {}).map(([kind, quota]) => (
               <div key={kind} className="basis-full">
                 <span className="text-foreground">{HARNESS_TITLES[kind as HarnessKind] ?? kind}</span>
@@ -229,12 +250,7 @@ export const RunnersPanel: React.FC = () => {
         <div data-testid="runner-created" className="space-y-2 rounded-lg border border-border/70 bg-surface-elevated p-3 text-xs">
           <p className="text-foreground">On your machine (the token is shown only now):</p>
           {[created.install_command, "majordome-runner login claude", created.connect_command].map((line) => (
-            <div key={line} className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono">{line}</code>
-              <button type="button" aria-label="Copy the command" onClick={() => void navigator.clipboard?.writeText(line)} className="rounded border border-border p-1">
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
+            <CommandLine key={line} line={line} />
           ))}
         </div>
       )}

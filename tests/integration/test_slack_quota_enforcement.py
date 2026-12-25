@@ -23,6 +23,7 @@ from slack_assistant.guardrails import QuotaDecision, tool_enforcement_message
 from slack_harness import make_slack
 
 from specifications.interfaces.agent import (
+    PUBLISHING_TOOLS,
     AgentEvent,
     AgentOrchestratorProtocol,
     SystemPrompt,
@@ -306,9 +307,7 @@ async def test_denial_without_a_message_names_the_reason() -> None:
 async def test_blocked_tool_is_excluded_from_the_whitelist_and_message_matches() -> None:
     registry = FakeRegistry(["file_read", "bash_exec", "git_revert", "git_open_pr"])
     orchestrator = RecordingOrchestrator()
-    settings = SlackAssistantSettings(
-        slack_allowed_tools="*", slack_blocked_tools="git_revert,git_open_pr"
-    )
+    settings = SlackAssistantSettings(slack_allowed_tools="*", slack_blocked_tools="bash_exec")
     assistant = make_slack(orchestrator=orchestrator, settings=settings, tool_registry=registry)
 
     await assistant.process_incoming_request(
@@ -321,9 +320,10 @@ async def test_blocked_tool_is_excluded_from_the_whitelist_and_message_matches()
     )
 
     # A wildcard stays unrestricted (MCP tools only exist once the turn starts); the blocked
-    # tools are denied apart, and the registry refuses them whatever the allowlist.
+    # tools are denied apart, and the registry refuses them whatever the allowlist. The operator's
+    # list adds to what an unlinked person may not do: it never lets them publish.
     assert orchestrator.last_whitelisted_tools is None
-    assert orchestrator.last_denied_tools == frozenset({"git_revert", "git_open_pr"})
+    assert orchestrator.last_denied_tools == PUBLISHING_TOOLS | {"bash_exec"}
     # The enforcement hook in ToolRegistry.call_tool returns this exact text.
     assert "git_revert" in tool_enforcement_message("git_revert")
 

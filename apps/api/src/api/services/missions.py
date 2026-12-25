@@ -511,7 +511,8 @@ def deliveries_json(mission: Mission) -> list[dict[str, Any]]:
 
 _SCALARS = (
     "id", "org_id", "scope", "user_id", "team_id", "name", "instructions", "agent_id",
-    "permission_mode", "model_tier", "sandbox_type", "mode", "auto_fix", "git_branch",
+    "permission_mode", "model_tier", "sandbox_type", "network_access", "mode", "auto_fix",
+    "git_branch",
     "full_review", "github_write", "enabled", "run_as", "webhook_fingerprint", "next_run_at",
     "last_run_at", "last_session_id", "last_status", "created_by", "created_at", "updated_at",
 )  # fmt: skip

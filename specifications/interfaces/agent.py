@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Protocol, TypedDict
 
@@ -722,6 +722,15 @@ class SystemPrompt:
         return self.stable
 
 
+# The tools that publish under someone's identity: never for a person on a chat platform who is not
+# a member, and only after their own approval for a member in a thread others read.
+PUBLISHING_TOOLS: frozenset[str] = frozenset({"git_push", "git_open_pr", "git_revert"})
+_PUBLISHES_NOTHING = (
+    "Publishing (push, pull requests) and changes on the Git forge are not available to this "
+    "person here; say what to publish instead."
+)
+
+
 @dataclass(frozen=True)
 class TurnOverlay:
     """Transport-specific additions to a shared turn (e.g. Slack formatting rules).
@@ -733,15 +742,17 @@ class TurnOverlay:
 
     stable_suffix: str = ""
     dynamic: str = ""
+    # What other people wrote around the request (a Slack thread), quoted for the model. A turn on
+    # a member's own runner, which reads nobody else, goes without it.
+    others_wrote: str = ""
     enabled_toolsets: frozenset[str] = frozenset()
     # Files the transport already ingested for this turn (e.g. Slack uploads); they reach the
     # model as vision/text blocks through the same path as web attachments.
     attachments: tuple[AttachmentRef, ...] = ()
     # Agent persona used when the session is not explicitly bound to one.
     default_agent_id: str | None = None
-    # Receives the bound agent's tool whitelist (None = unrestricted) and returns the
-    # whitelist to enforce for this caller.
-    tool_scope: Callable[[list[str] | None], list[str] | None] | None = None
+    # The only tools this caller may use (None: whatever the agent has). See ``tool_scope``.
+    allowed_tools: frozenset[str] | None = None
     # Tools this caller may never use, whatever the whitelist. Kept apart from it so an
     # unrestricted caller still gets the tools only known once the turn starts (MCP servers).
     denied_tools: frozenset[str] = frozenset()
@@ -754,6 +765,79 @@ class TurnOverlay:
     # ``False``: the turn may only read the forges, whatever tool or credential it would use (a
     # person on a chat platform who is not linked to a member).
     forge_writes: bool = True
+
+    def for_guest(self) -> TurnOverlay:
+        """These limits for a person no member vouches for, on any chat platform and however the
+        turn starts: they read the forges and publish nothing."""
+        return replace(
+            self,
+            stable_suffix=f"{self.stable_suffix} {_PUBLISHES_NOTHING}".strip(),
+            denied_tools=self.denied_tools | PUBLISHING_TOOLS,
+            gated_tools=frozenset(),
+            publish_as_user_id=None,
+            forge_writes=False,
+        )
+
+    def publishing_as(self, member_id: str) -> TurnOverlay:
+        """These limits for a member in a thread others read: they publish under their own
+        identity, each time after approving it."""
+        return replace(
+            self,
+            denied_tools=self.denied_tools - PUBLISHING_TOOLS,
+            gated_tools=PUBLISHING_TOOLS,
+            publish_as_user_id=member_id,
+        )
+
+    def tool_scope(self, agent_tools: list[str] | None) -> list[str] | None:
+        """The whitelist to enforce for this caller, from the bound agent's (None or ``*``:
+        unrestricted). Unrestricted on both sides stays ``None``: tools only known once the
+        turn starts (MCP servers) must not be hidden by a list of those known now."""
+        agent = None if agent_tools is None or "*" in agent_tools else frozenset(agent_tools)
+        if agent is None and self.allowed_tools is None:
+            return None
+        sides = [tools for tools in (agent, self.allowed_tools) if tools is not None]
+        return sorted(frozenset.intersection(*sides) - self.denied_tools)
+
+    def stored(self) -> dict[str, Any]:
+        """What a later turn must keep, as stored with a message or a session: everything but
+        the files and the context gathered for one request."""
+        allowed = None if self.allowed_tools is None else sorted(self.allowed_tools)
+        return {
+            "stable_suffix": self.stable_suffix,
+            "enabled_toolsets": sorted(self.enabled_toolsets),
+            "default_agent_id": self.default_agent_id,
+            "allowed_tools": allowed,
+            "denied_tools": sorted(self.denied_tools),
+            "gated_tools": sorted(self.gated_tools),
+            "publish_as_user_id": self.publish_as_user_id,
+            "forge_writes": self.forge_writes,
+        }
+
+    @classmethod
+    def from_stored(cls, data: Mapping[str, Any]) -> TurnOverlay:
+        allowed = data.get("allowed_tools")
+        return cls(
+            stable_suffix=str(data.get("stable_suffix") or ""),
+            enabled_toolsets=frozenset(data.get("enabled_toolsets") or ()),
+            default_agent_id=data.get("default_agent_id"),
+            allowed_tools=None if allowed is None else frozenset(allowed),
+            denied_tools=frozenset(data.get("denied_tools") or ()),
+            gated_tools=frozenset(data.get("gated_tools") or ()),
+            publish_as_user_id=data.get("publish_as_user_id"),
+            forge_writes=bool(data.get("forge_writes", False)),
+        )
+
+    def allows_all_of(self, other: TurnOverlay) -> bool:
+        """Whether a caller under these limits may do everything a turn under ``other`` does."""
+        if self.denied_tools - other.denied_tools:
+            return False
+        if self.gated_tools - other.denied_tools - other.gated_tools:
+            return False
+        if self.allowed_tools is not None and (
+            other.allowed_tools is None or other.allowed_tools - self.allowed_tools
+        ):
+            return False
+        return self.forge_writes or not other.forge_writes
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import re
 from typing import Any
 from urllib.parse import quote
@@ -22,7 +23,11 @@ from specifications.interfaces.git_host import (
     ThreadNote,
 )
 
+logger = logging.getLogger(__name__)
+
 PER_PAGE = 100
+# GitLab's access level of a Developer, the lowest that may push.
+DEVELOPER_ACCESS = 30
 LIST_SIZE = 20
 JOB_STATES = {
     "success": "success",
@@ -164,6 +169,19 @@ class GitLabApi:
 
     async def whoami(self, token: str) -> str:
         return str((await self._request("GET", "/user", token)).get("username") or "")
+
+    async def may_develop(self, repository: str, author_id: str, token: str) -> bool:
+        if not (token and author_id.isdigit()):
+            return False
+        project = quote(repository, safe="")
+        try:
+            member = await self._request(
+                "GET", f"/projects/{project}/members/all/{author_id}", token
+            )
+            return int(member["access_level"]) >= DEVELOPER_ACCESS
+        except (ForgeError, KeyError, TypeError, ValueError) as err:
+            logger.info("GitLab did not confirm user %s on %s: %s", author_id, repository, err)
+            return False
 
     async def read_file(self, repository: str, path: str, ref: str, token: str) -> str:
         raw = await self._request(

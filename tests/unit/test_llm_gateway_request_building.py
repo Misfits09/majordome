@@ -54,7 +54,7 @@ def test_request_options_are_forwarded_and_override_the_default_retries(
     assert options["max_tokens"] == 500
     assert options["thinking"] == {"type": "enabled", "budget_tokens": 2048}
     assert options["reasoning_effort"] == "high" and options["num_retries"] == 0
-    assert options["fallbacks"] == ["openrouter/other/model"]
+    assert "fallbacks" not in options, "a fail-over is a call of its own"
     assert options["response_format"]["json_schema"]["name"] == "answer"
     assert options["response_format"]["json_schema"]["strict"] is True
 

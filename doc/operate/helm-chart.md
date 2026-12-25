@@ -21,7 +21,7 @@ deploy/helm/platform/
 │   │   ├── serviceaccount.yaml # ServiceAccount for sandbox management
 │   │   └── rbac.yaml           # Role & RoleBinding in agent-sandboxes
 │   ├── frontend/
-│   │   ├── deployment.yaml     # Next.js 15 standalone server (2+ replicas)
+│   │   ├── deployment.yaml     # Next.js 16 standalone server (2+ replicas)
 │   │   └── service.yaml        # ClusterIP service on port 3000
 │   ├── ingress.yaml            # Ingress rules for Web UI and REST/WebSocket API
 │   ├── mcp-runner/             # Dedicated pod for command MCP servers (optional, on by default)
@@ -325,13 +325,14 @@ Operational environment variables (rendered into the ConfigMap and consumed by t
 1. **Direct Ingress Routing:** Ingress routes `/api` and `/v1` directly to backend service port 8000, and WebSocket `/ws` with upgraded connection headers, while all frontend UI routes target Next.js.
 2. **Slack Socket Mode:** The Helm chart creates zero Ingress rules or public ports for Slack. Slack Bolt connects outbound via WebSockets.
 3. **Dedicated Sandbox Namespace:** Sandboxes live in `agent-sandboxes`, completely isolated from the control plane namespace (`majordome`).
-4. **Fine-Grained RBAC:** The backend `ServiceAccount` possesses RBAC permissions to create, delete, and exec pods strictly within `agent-sandboxes`. It has zero permissions in any other namespace. The role was audited against the verbs the driver actually calls: pods (`get`, `list`, `create`, `delete`, `patch`), persistent volume claims (`get`, `list`, `create`, `delete`), per-sandbox NetworkPolicies (`get`, `create`, `update`, `delete`) and `pods/exec`; there is no `watch` and no access to secrets or other kinds. The chart was installed on a throwaway k3d cluster to check the contract: migrations reach head, the backend becomes Ready with the database connected, unauthenticated calls return 401, and a sandbox lifecycle (create, exec, file I/O, PTY, restricted egress, destroy) runs under exactly this role. Sandbox isolation relies on non-root, dropped capabilities, seccomp and the NetworkPolicy; a read-only root filesystem is not applied because agents install toolchains, and the per-container process limit is the kubelet's `podPidsLimit`, which your cluster should set (Docker sandboxes set it per container). Allowlisted host names are resolved to addresses when the sandbox starts. Beyond the namespace-wide `ResourceQuota`, `sandboxes.max_running_sandboxes` caps one organization so it cannot use up the shared capacity.
+4. **Fine-Grained RBAC:** The backend `ServiceAccount` possesses RBAC permissions to create, delete, and exec pods strictly within `agent-sandboxes`. It has zero permissions in any other namespace. The role was audited against the verbs the driver actually calls: pods (`get`, `list`, `create`, `delete`, `patch`), persistent volume claims (`get`, `list`, `create`, `delete`), per-sandbox NetworkPolicies (`get`, `create`, `update`, `delete`) and `pods/exec`; there is no `watch` and no access to secrets or other kinds. The chart was installed on a throwaway k3d cluster to check the contract: migrations reach head, the backend becomes Ready with the database connected, unauthenticated calls return 401, and a sandbox lifecycle (create, exec, file I/O, PTY, restricted egress, destroy) runs under exactly this role. Sandbox isolation relies on non-root, dropped capabilities, seccomp and the NetworkPolicy; a read-only root filesystem is not applied because agents install toolchains, and the per-container process limit is the kubelet's `podPidsLimit`, which your cluster should set (Docker sandboxes set it per container). Allowlisted host names are resolved to addresses when the sandbox starts, and the pod is given those addresses for them. Beyond the namespace-wide `ResourceQuota`, `sandboxes.max_running_sandboxes` caps one organization so it cannot use up the shared capacity.
 5. **No ServiceAccount Mounts in Sandboxes:** All sandbox Pods run with `automountServiceAccountToken: false` to guarantee untrusted code executed in `/workspace` cannot authenticate to Kubernetes APIs.
 6. **Container Privilege Hardening & Capability Dropping:** Sandbox containers enforce `allowPrivilegeEscalation: false`, drop dangerous capabilities (`NET_RAW`, `SYS_ADMIN`, `SYS_PTRACE`, `DAC_READ_SEARCH`), and enforce Seccomp profile `RuntimeDefault`.
 7. **SSRF Mitigation & Internal Cluster Whitelisting (`NetworkPolicy`):**
-   - Restricts egress from `agent-sandboxes`, blocking the cloud instance metadata endpoint (`169.254.169.254/32`).
-   - Supports strict isolation of private networks (`blockInternalSubnets: true`) to prevent sandbox lateral movement into cluster workloads.
-   - Allows explicit egress whitelisting (`allowedEgressRules`) for internal package registries (e.g., in-cluster Artifactory, internal PyPI/npm mirrors, or CoreDNS).
+   - Restricts egress from `agent-sandboxes`: no private (RFC 1918), shared (`100.64.0.0/10`), link-local or cloud metadata address, which also keeps sandboxes away from each other and from cluster workloads (`blockInternalSubnets: true`).
+   - Allows DNS to the cluster's resolver only (`clusterDns`; empty, the default, means CoreDNS, NodeLocal DNSCache and, for GKE with Cloud DNS, port 53 of the metadata address; set your own peers on OpenShift or with a custom resolver).
+   - Lets only the operator open an internal range: `sandbox.networkPolicy.allowedInternalCidrs` opens it to unrestricted sandboxes, and to restricted ones whose organization lists it. An organization's own list never opens one.
+   - Allows further egress rules (`allowedEgressRules`), e.g. to an in-cluster package mirror by pod selector; they apply to unrestricted sandboxes only.
 
 ## MCP runner values
 
@@ -344,11 +345,14 @@ Command (stdio) MCP servers run in a dedicated pod, started per turn and stopped
 | `mcpRunner.token` | `""` | Shared secret; empty generates one and keeps it across upgrades (needs permission to read Secrets at render time, as Helm normally has) |
 | `mcpRunner.existingSecret` / `.existingSecretKey` | `""` / `MCP_RUNNER_TOKEN` | Use a Secret you manage instead |
 | `mcpRunner.maxProcesses` / `.maxProcessesPerOrg` | `32` / `8` | Servers running at once, in total and for one organization |
+| `mcpRunner.organizationId` | `""` | The organization the runner serves; empty: the first one that uses it |
+| `mcpRunner.organizations` | `[]` | Further organizations, each given a runner of its own ([why](/administer/security)): an id, or a map with `id` and `token` or `existingSecret` / `existingSecretKey` (needed when the chart is rendered without reading the cluster, as Argo CD does) |
+| `mcpRunner.shared` | `false` | One runner for every organization, with no isolation between them |
 | `mcpRunner.maxLifetimeSeconds` | `1800` | A server is stopped after this long |
-| `mcpRunner.persistence.enabled` / `.size` / `.storageClass` / `.existingClaim` | `true` / `5Gi` / cluster default / `""` | Volume for the package caches and installed server programs; without it they live on an emptyDir and are fetched again after a restart |
+| `mcpRunner.persistence.enabled` / `.size` / `.storageClass` / `.existingClaim` | `true` / `5Gi` / cluster default / `""` | Volume for the package caches, installed server programs and lasting server data (mounted at its `isolated/` sub-directory); without it they live on an emptyDir and are fetched again after a restart |
 | `mcpRunner.resources` | 100m / 256Mi, limit 2Gi memory | Sizing for the runner pod (each running server uses memory from it) |
 | `mcpRunner.networkPolicy.enabled` | `true` | Ingress only from the backend; egress to DNS and the internet |
-| `mcpRunner.networkPolicy.blockInternalSubnets` | `true` | Also forbid RFC 1918 ranges and the cloud metadata address |
+| `mcpRunner.networkPolicy.blockInternalSubnets` | `true` | Also forbid private, shared, link-local and cloud metadata addresses (DNS goes to `clusterDns` only) |
 | `mcpRunner.networkPolicy.allowedEgressRules` | `[]` | Extra egress rules, e.g. an in-cluster service a server must reach |
 
 The runner holds only the secret it shares with the backend: no database credentials, no master key and no Kubernetes access (`automountServiceAccountToken: false`).

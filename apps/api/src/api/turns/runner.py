@@ -78,6 +78,8 @@ from api.turns.context import (
     TurnState,
     WorkspaceStep,
     publisher_of,
+    requester_of,
+    sole_member,
 )
 from api.turns.continuation import check_and_schedule_continuation
 from api.turns.events import TurnEventHandlers
@@ -88,6 +90,8 @@ from api.turns.failure import (
     refusal_of,
 )
 from api.turns.finalise import housekeeping, persist_trace, publish_followup, record_answer
+from api.turns.limits import TurnLimits
+from api.turns.limits import remember as remember_limits
 from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
@@ -287,6 +291,12 @@ class TurnRunner:
         req, state = self.req, self.state
         session = await self._load_session()
         self._org_id = session.tenant_org_id
+        # Before the turn's trace: whatever resumes the turn, or shows what it asks (Slack, a chat
+        # platform), on any replica, reads here whose request it is and under which limits.
+        limits = TurnLimits(req.author_user_id, req.overlay)
+        await req.store.mutate_session(
+            session.session_id, session.tenant_org_id, lambda r: remember_limits(r, limits)
+        )
         await self._record_user_message(session)
 
         trace = TurnTraceAccumulator(
@@ -553,10 +563,13 @@ class TurnRunner:
             "ctx": ctx,
         }
 
+        limits = TurnLimits(req.author_user_id, req.overlay, sole_member(ctx))
+
         def _mark_processing(record: SessionRecord) -> None:
             record.is_processing = True
+            remember_limits(record, limits)
             if harness is not None:
-                record.metadata[RUNNING_KEY] = running_marker(self._requester(ctx), harness)
+                record.metadata[RUNNING_KEY] = running_marker(requester_of(ctx), harness)
 
         await req.store.mutate_session(session.session_id, session.tenant_org_id, _mark_processing)
         await publish_session_update(
@@ -630,7 +643,7 @@ class TurnRunner:
                 denied_tools=overlay.denied_tools if overlay is not None else None,
                 whitelisted_tools=(
                     overlay.tool_scope(_restriction(ctx.binding.whitelisted_tools))
-                    if overlay is not None and overlay.tool_scope is not None
+                    if overlay is not None
                     else ...
                 ),
                 callbacks=callbacks,
@@ -654,24 +667,20 @@ class TurnRunner:
         note = await step(driver, callbacks.ensure_sandbox, self.req.session_id)
         return f"{prompt}\n\n{note}" if note else prompt
 
-    @staticmethod
-    def _requester(ctx: TurnContext) -> str:
-        return ctx.binding.policy.attribution.requester_user_id or ctx.session.tenant_user_id
-
     async def _admit_harness(self, ctx: TurnContext) -> HarnessSpec | None:
         """The external harness this turn runs through, after the platform's rules; ``None``
         for the native loop (none set, or the agent falls back to it)."""
         spec = ctx.binding.policy.harness
         if spec is None:
             return None
-        admitted = await admit(self.req.db_mgr, ctx.session, self._requester(ctx), spec)
+        admitted = await admit(self.req.db_mgr, ctx.session, requester_of(ctx), spec)
         ctx.binding = replace(ctx.binding, policy=replace(ctx.binding.policy, harness=admitted))
         if admitted is not None:
             # A record that shows each subscription turn was its owner's own request.
             await ctx.audit.record(
                 "harness.turn",
                 org_id=ctx.session.tenant_org_id,
-                actor_user_id=self._requester(ctx),
+                actor_user_id=requester_of(ctx),
                 session_id=ctx.session_id,
                 tool_name=admitted.kind,
                 result_summary=(
@@ -993,14 +1002,16 @@ class TurnRunner:
             return
         from api.turns.tasks import owner_overlay, spawn_follow_up
 
-        record = await req.store.get_session(req.session_id)
+        record = await req.store.get_session(req.session_id, include_history=False)
+        if record is None:
+            return
         # Nobody asked for this one: it is the owner's, under the owner's limits.
         spawn_follow_up(
             req,
             MISSED_EVENTS_PROMPT,
             synthetic_prompt=False,
             author_user_id=None,
-            overlay=owner_overlay(record) if record is not None else None,
+            overlay=await owner_overlay(req.db_mgr, record),
         )
 
     async def _start_queued_turns(self) -> bool:
@@ -1013,13 +1024,16 @@ class TurnRunner:
         if org is None:
             return False
         try:
+            record = await req.store.get_session(req.session_id, include_history=False)
+            if record is None:
+                return False
             claimed = await QueuedMessageStore(req.db_mgr).claim_merged_turns(
                 org, req.session_id, req.event_bus
             )
         except Exception:
             logger.exception("Could not read the messages queued on %s", req.session_id)
             return False
-        from api.turns.tasks import overlay_for_author, spawn_follow_up
+        from api.turns.tasks import queued_overlay, spawn_follow_up
 
         for group in claimed:
             message = group.message
@@ -1029,7 +1043,7 @@ class TurnRunner:
                 synthetic_prompt=False,
                 message_id=message.id,
                 author_user_id=message.author_user_id,
-                overlay=overlay_for_author(req, message.author_user_id),
+                overlay=await queued_overlay(req.db_mgr, record, message),
             )
         return bool(claimed)
 

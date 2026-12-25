@@ -116,6 +116,8 @@ def readable_tool(name: str) -> str:
 
 
 SUBAGENT_SUMMARY_CHARS = 120
+# How much of a question a thread shows when it is answered elsewhere.
+NOTICE_CHARS = 500
 
 
 def _role_label(payload: dict[str, Any]) -> str:
@@ -345,6 +347,9 @@ class SlackTurnStreamMixin(SlackAssistantState):
             is_multi_select=payload.get("is_multi_select", False),
             default_recommended_option=payload.get("default_recommended_option"),
         )
+        if view.requester_slack_id is None:
+            await self._say_waits_elsewhere(view, f"a question: {question.question_text}")
+            return
         self._gate_owners[question.question_id] = (view.session_id, view.requester_slack_id)
         await view.say_fn(
             blocks=build_question_blocks(question),
@@ -352,12 +357,27 @@ class SlackTurnStreamMixin(SlackAssistantState):
             thread_ts=view.thread_ts,
         )
 
+    async def _say_waits_elsewhere(self, view: TurnView, what: str) -> None:
+        """What the turn waits for, without buttons: the person it is for is nobody Slack knows."""
+        link = self._session_link(await self._load_org_policy(view.org_id), view.session_id)
+        where = f"<{link}|in Majordome>" if link else "in Majordome"
+        await view.say_fn(
+            text=(
+                f"⏸️ This work waits for {what[:NOTICE_CHARS]}\n"
+                f"It was not asked from Slack: the person who asked answers {where}."
+            ),
+            thread_ts=view.thread_ts,
+        )
+
     async def _render_approval(self, payload: dict[str, Any], view: TurnView) -> None:
         if payload.get("policy_decision", "require_human") != "require_human":
             return
         action_id = str(payload.get("action_id", ""))
-        self._gate_owners[action_id] = (view.session_id, view.requester_slack_id)
         action_type = payload.get("action_type", "action")
+        if view.requester_slack_id is None:
+            await self._say_waits_elsewhere(view, f"an approval ({action_type})")
+            return
+        self._gate_owners[action_id] = (view.session_id, view.requester_slack_id)
         await view.say_fn(
             blocks=build_approval_blocks(
                 action_id=action_id,

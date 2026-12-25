@@ -7,6 +7,9 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   transpilePackages: ["@monaco-editor/react"],
   devIndicators: false,
+  // `next dev` otherwise writes an AGENTS.md of its own into the app; the repository has one.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // Pages retired when the settings were reorganized by owner; old links and bookmarks still land.
   async redirects() {
     return [

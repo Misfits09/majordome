@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.sso_policy import domain_vouches, open_sign_in
 from api.db.models import UserModel
@@ -69,7 +70,7 @@ def _is_account_of(account: UserModel, email: str, idp: IdpIdentity) -> bool:
 
 
 async def find_person(
-    session: Any, user_id: str, email: str, idp: IdpIdentity | None
+    session: AsyncSession, user_id: str, email: str, idp: IdpIdentity | None
 ) -> UserModel | None:
     """The person, by identity-provider key, else by an id that is provably theirs.
 
@@ -95,7 +96,7 @@ async def find_person(
     return None
 
 
-async def _account_made_for(session: Any, email: str) -> UserModel | None:
+async def _account_made_for(session: AsyncSession, email: str) -> UserModel | None:
     """The password account an administrator made for this address, not yet used with a provider.
 
     Its id is random, so only the address, which Google or GitHub verified, leads to it. One that

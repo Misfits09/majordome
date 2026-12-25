@@ -163,6 +163,9 @@ class BitbucketApi:
             page = await self._request("GET", following, token)
         return items
 
+    async def may_develop(self, repository: str, author_id: str, token: str) -> bool:
+        return False  # no Bitbucket event asks: its comments count on private repositories only
+
     async def whoami(self, token: str) -> str:
         return _person(await self._request("GET", "/user", token))
 

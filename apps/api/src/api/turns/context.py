@@ -8,11 +8,12 @@ only once the turn has been planned and holds everything the phases and event ha
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.permissions import changes_forge
 from agent_core.tools.registry import ToolRegistry
 from config_engine.cascading import ModelRouter
 from git_engine.engine import GitEngine
@@ -157,3 +158,28 @@ def publisher_of(ctx: TurnContext) -> str:
     if overlay is not None and overlay.publish_as_user_id:
         return overlay.publish_as_user_id
     return ctx.session.tenant_user_id
+
+
+def requester_of(ctx: TurnContext) -> str:
+    """Whom the turn is for: who asked, else (a turn nobody asked for) the session's owner."""
+    return ctx.binding.policy.attribution.requester_user_id or ctx.session.tenant_user_id
+
+
+def sole_member(ctx: TurnContext) -> str | None:
+    """The one member whose words reach the turn: it runs on their runner or subscription."""
+    harness = ctx.binding.policy.harness
+    return requester_of(ctx) if harness is not None and harness.serves_one_member else None
+
+
+def approver_of(ctx: TurnContext, call: Mapping[str, Any]) -> str | None:
+    """The one member whose yes counts for this call (an approval's payload): whose machine or
+    plan it runs on, or whose name it publishes in. None: anyone who may write here."""
+    if (sole := sole_member(ctx)) is not None:
+        return sole
+    overlay = ctx.req.overlay
+    if overlay is None or overlay.publish_as_user_id is None:
+        return None
+    tool = str(call.get("tool") or call.get("action_type") or "")
+    arguments = dict(call.get("arguments") or {})
+    publishes = tool in overlay.gated_tools or changes_forge(tool, arguments)
+    return overlay.publish_as_user_id if publishes else None

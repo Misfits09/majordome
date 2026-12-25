@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import hashlib
 import hmac
 import json
 import logging
+import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -16,11 +18,13 @@ from pathlib import Path
 from typing import Any
 
 import anyio.to_thread
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from starlette.requests import HTTPConnection
 
-from mcp_runner.process import ServerProcess
+from mcp_runner.process import ServerProcess, build_environment
 from mcp_runner.protocol import START_TIMEOUT_SECONDS, InvalidStart, StartRequest, validate_start
 from mcp_runner.settings import RunnerSettings
+from mcp_runner.tenancy import OrganizationRefused, Tenancy, organization_root
 from mcp_runner.tools import SetupFailed, ToolInstaller, executable_directories
 
 logger = logging.getLogger(__name__)
@@ -53,8 +57,8 @@ class Capacity:
             del self._by_org[org_id]
 
 
-def _authorised(websocket: WebSocket, token: str) -> bool:
-    header = websocket.headers.get("authorization", "")
+def _authorised(connection: HTTPConnection, token: str) -> bool:
+    header = connection.headers.get("authorization", "")
     presented = header.removeprefix("Bearer ").strip()
     # Digests of equal length, so the comparison does not reveal where the tokens differ.
     return hmac.compare_digest(
@@ -108,7 +112,11 @@ async def _serve(
         tool_dir = await installer.ensure(start.org_id, start.setup)
         tool_paths = await anyio.to_thread.run_sync(executable_directories, tool_dir)
     workdir = settings.work_dir / start.org_id / start.server_id
-    process = await ServerProcess.start(start.command, settings, workdir, start.env, tool_paths)
+    cache = organization_root(settings, start.org_id)
+    data_dir = cache / "data" / start.server_id
+    await anyio.Path(data_dir).mkdir(parents=True, exist_ok=True)
+    environment = build_environment(cache, workdir, start.env, tool_paths, data_dir)
+    process = await ServerProcess.start(start.command, workdir, environment)
     await _send(websocket, {"t": "ready"})
     output = asyncio.create_task(_stdout_to_socket(process, websocket))
     pumps = [output, asyncio.create_task(_socket_to_stdin(process, websocket))]
@@ -135,13 +143,12 @@ async def _serve(
 def create_app(settings: RunnerSettings | None = None) -> FastAPI:
     config = settings or RunnerSettings.from_env()
     capacity = Capacity(config.max_processes, config.max_processes_per_org)
+    tenancy = Tenancy(config)
     installer = ToolInstaller(config)
     started = time.time()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        for sub in ("npm", "uv", "xdg"):
-            (config.cache_dir / sub).mkdir(parents=True, exist_ok=True)
         config.work_dir.mkdir(parents=True, exist_ok=True)
         yield
 
@@ -155,6 +162,13 @@ def create_app(settings: RunnerSettings | None = None) -> FastAPI:
             "uptime_seconds": int(time.time() - started),
         }
 
+    @app.get("/v1/serves")
+    async def serves(request: Request, org_id: str) -> dict[str, Any]:
+        if not _authorised(request, config.token):
+            raise HTTPException(status_code=401)
+        reason = tenancy.refusal(org_id)
+        return {"serves": reason is None, "detail": reason or ""}
+
     @app.websocket("/v1/stdio")
     async def stdio(websocket: WebSocket) -> None:
         if not _authorised(websocket, config.token):
@@ -164,6 +178,9 @@ def create_app(settings: RunnerSettings | None = None) -> FastAPI:
         acquired: str | None = None
         try:
             start = await _read_start(websocket)
+            # On the event loop on purpose: no await between the check and the claim, so two
+            # organizations connecting at once cannot both take an unclaimed runner.
+            tenancy.admit(start.org_id)
             if not capacity.try_acquire(start.org_id):
                 await _send(
                     websocket,
@@ -173,7 +190,7 @@ def create_app(settings: RunnerSettings | None = None) -> FastAPI:
                 return
             acquired = start.org_id
             await _serve(websocket, config, installer, start)
-        except (InvalidStart, SetupFailed) as err:
+        except (InvalidStart, OrganizationRefused, SetupFailed) as err:
             await _send(websocket, {"t": "error", "message": str(err)})
         except (WebSocketDisconnect, TimeoutError):
             pass
@@ -191,7 +208,17 @@ def create_app(settings: RunnerSettings | None = None) -> FastAPI:
     return app
 
 
+def _hide_own_memory() -> None:
+    """Keep servers, which run as the runner's user, from reading its environment and token."""
+    if sys.platform != "linux":
+        return
+    pr_set_dumpable = 4
+    if ctypes.CDLL(None, use_errno=True).prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
+        logger.warning("Could not protect the runner's memory from its servers")
+
+
 def main() -> None:
     import uvicorn
 
+    _hide_own_memory()
     uvicorn.run(create_app(), host="0.0.0.0", port=8100, log_level="info")

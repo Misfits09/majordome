@@ -21,9 +21,13 @@ from sandbox_driver.egress import (
     EGRESS_LABEL,
     EGRESS_RESTRICTED,
     PlatformPeer,
+    blocked_for,
     build_egress_policy,
+    destinations,
+    host_aliases,
     is_restricted,
-    resolve_destinations,
+    network_id,
+    resolve_hosts,
 )
 from sandbox_driver.exceptions import (
     SandboxError,
@@ -326,7 +330,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 try:
                     # Synchronous in kubernetes_asyncio: awaiting its ``None`` raised and sent
                     # every in-cluster pod down the kubeconfig fallback with a spurious warning.
-                    config.load_incluster_config()  # type: ignore[no-untyped-call]  # untyped upstream
+                    config.load_incluster_config()
                 except config.ConfigException:
                     try:
                         await config.load_kube_config()
@@ -355,14 +359,19 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
     def _egress_policy_name(self, session_id: str) -> str:
         return f"np-session-{_sanitize_k8s_name(session_id)}"
 
-    async def _apply_egress_policy(self, spec: WorkspaceSpec) -> None:
-        """Give a restricted sandbox its own policy (create, or replace on conflict)."""
+    async def _apply_egress_policy(self, spec: WorkspaceSpec) -> list[client.V1HostAlias]:
+        """Give a restricted sandbox its own policy (create, or replace on conflict); returns
+        the host entries that keep the pod on the addresses the policy allows."""
         networking = await self._networking()
+        hosts = await resolve_hosts(spec.egress_allowlist)
+        blocked = blocked_for(spec)
+        aliases = host_aliases(hosts, blocked)
         policy = build_egress_policy(
             name=self._egress_policy_name(spec.session_id),
             namespace=self.namespace,
             session_label=_sanitize_label_value(spec.session_id),
-            cidrs=await resolve_destinations(spec.egress_allowlist),
+            cidrs=destinations(spec.egress_allowlist, hosts),
+            blocked=blocked,
             labels=self._build_labels(spec),
             internet_except_internal=not spec.egress_allowlist,
             platform_peer=self._platform_peer,
@@ -377,13 +386,16 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             await networking.replace_namespaced_network_policy(
                 name=policy.metadata.name, namespace=self.namespace, body=policy
             )
+        return aliases
 
-    async def _delete_egress_policy(self, session_id: str) -> None:
+    async def _delete_egress_policy(
+        self, session_id: str, *, even_if_unrestricted: bool = False
+    ) -> None:
         """Remove the sandbox's policy, if it can have one. Best effort: a missing policy (or an
         older chart whose role cannot touch policies) must never block destroying the workspace."""
         known = self._specs.get(session_id)
-        if known is not None and not is_restricted(known):
-            return  # a sandbox the driver knows is unrestricted never had a policy
+        if not even_if_unrestricted and known is not None and not is_restricted(known):
+            return  # a sandbox the driver knows is unrestricted has no policy left
         try:
             networking = await self._networking()
             await networking.delete_namespaced_network_policy(
@@ -557,11 +569,14 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             # A pod started before its agent ran a harness lacks the tools: recreate it (the PVC,
             # and so the workspace, stays).
             tools_match = annotations.get(HARNESS_TOOLS_ANNOTATION, "") == spec.harness_tools
-            if phase == "Running" and not is_evicted and not is_terminating and tools_match:
+            # A pod keeps the network policy it was started with: a changed one needs a new pod.
+            network_match = annotations.get(NETWORK_ANNOTATION, "") == network_id(spec)
+            current = tools_match and network_match
+            if phase == "Running" and not is_evicted and not is_terminating and current:
                 if existing_pod.spec and existing_pod.spec.node_name:
                     self._node_affinity_cache[session_id] = existing_pod.spec.node_name
                 return
-            if phase == "Pending" and not is_terminating:
+            if phase == "Pending" and not is_terminating and network_match:
                 # An earlier start ran out of time while the pod waited for a node or its image:
                 # keep waiting on it, since recreating it would start scheduling over.
                 await self._await_start(core_v1, pod_name, session_id)
@@ -579,10 +594,16 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 raise SandboxError(f"Error checking existing Pod {pod_name}: {err}") from err
 
         preferred_node = await self._preferred_node(core_v1, session_id)
+        aliases: list[client.V1HostAlias] = []
         if is_restricted(spec):
             # The policy must exist before the pod, or it would briefly run unrestricted.
-            await self._apply_egress_policy(spec)
+            aliases = await self._apply_egress_policy(spec)
+        else:
+            # Policies add up: one left from a stricter past would still open what it listed.
+            await self._delete_egress_policy(session_id, even_if_unrestricted=True)
         pod_manifest = self._build_pod(spec, pod_name, _soft_node_affinity(preferred_node))
+        if aliases:
+            pod_manifest.spec.host_aliases = aliases
 
         try:
             await core_v1.create_namespaced_pod(
@@ -644,6 +665,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             KARPENTER_DO_NOT_DISRUPT: "false",
             **(profile.annotations if profile else {}),
             **({HARNESS_TOOLS_ANNOTATION: spec.harness_tools} if spec.harness_tools else {}),
+            **({NETWORK_ANNOTATION: network_id(spec)} if is_restricted(spec) else {}),
         }
         # The platform's own labels win: they are how it finds and isolates its pods.
         labels = {**(profile.labels if profile else {}), **self._build_labels(spec)}
@@ -1584,6 +1606,7 @@ def parse_storage_bytes(quantity: str) -> int | None:
 EXEC_HEARTBEAT_SECONDS = 30.0
 HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
 HARNESS_TOOLS_ANNOTATION = "majordome.fly/harness-tools"
+NETWORK_ANNOTATION = "majordome.fly/network"
 _HARNESS_TOOLS_VOLUME = "harness-tools"
 
 

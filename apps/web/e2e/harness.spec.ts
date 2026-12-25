@@ -200,4 +200,21 @@ test.describe("External harnesses", () => {
     await expect(page.getByTestId("runner-created")).toHaveCount(0);
     await expect(page.getByTestId("runner-row")).toContainText("offline");
   });
+
+  test("the owner of a runner without the write fix is told to update it", async ({ page, request }) => {
+    const { token } = await (await request.post(`${API}/v1/harness/runners`, { data: { name: "Old box" } })).json();
+    const socket = new WebSocket(`${API.replace(/^http/, "ws")}/v1/runners/connect`);
+    await new Promise((resolve, reject) => {
+      socket.onopen = () => socket.send(JSON.stringify({ op: "hello", token, version: "0.18.0", isolation: "container", capabilities: { claude: true } }));
+      socket.onmessage = resolve;
+      socket.onclose = reject;
+    });
+    try {
+      await page.goto("/settings/user/harness");
+      const row = page.getByTestId("runner-row").filter({ hasText: "Old box" });
+      await expect(row.getByTestId("runner-outdated")).toContainText("uv tool install --force");
+    } finally {
+      socket.close();
+    }
+  });
 });

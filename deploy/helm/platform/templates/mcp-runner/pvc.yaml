@@ -1,19 +1,24 @@
-{{- if and .Values.mcpRunner.enabled .Values.mcpRunner.persistence.enabled (not .Values.mcpRunner.persistence.existingClaim) }}
+{{- if and .Values.mcpRunner.enabled .Values.mcpRunner.persistence.enabled }}
+{{- range (include "majordome.mcpRunnerInstances" . | fromJsonArray) }}
+{{- if or .suffix (not $.Values.mcpRunner.persistence.existingClaim) }}
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "majordome.fullname" . }}-mcp-runner-cache
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "majordome.fullname" $ }}-mcp-runner{{ .suffix }}-cache
+  namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "majordome.labels" . | nindent 4 }}
+    {{- include "majordome.labels" $ | nindent 4 }}
     app.kubernetes.io/component: mcp-runner
 spec:
   accessModes:
     - ReadWriteOnce
-  {{- with .Values.mcpRunner.persistence.storageClass }}
+  {{- with $.Values.mcpRunner.persistence.storageClass }}
   storageClassName: {{ . | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.mcpRunner.persistence.size | default "5Gi" }}
+      storage: {{ $.Values.mcpRunner.persistence.size | default "5Gi" }}
+{{- end }}
+{{- end }}
 {{- end }}

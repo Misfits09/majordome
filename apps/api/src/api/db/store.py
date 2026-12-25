@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import array as sql_array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.elements import ColumnElement
 
 from specifications.interfaces.llm import ChatMessage
@@ -701,6 +702,9 @@ class PostgresSessionStore(SessionStoreProtocol):
             self._chat_message_to_dict(m) for m in record.conversation_history
         ]
         model.metadata_json = _with_sharing(record)
+        # The record's metadata is the loaded object itself: changed in place, it equals what
+        # SQLAlchemy compares it with, and the change would be dropped without an error.
+        flag_modified(model, "metadata_json")
         model.is_pinned = record.is_pinned
         model.is_archived = record.is_archived
         model.is_processing = record.is_processing

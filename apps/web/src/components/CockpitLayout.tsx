@@ -3,7 +3,7 @@
 import { HarnessBanner, MissionBanner, ThreadBanner } from "./ThreadBanner";
 import React, { useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { PanelGroup, Panel, PanelResizeHandle } from "react-resizable-panels";
+import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { FlightTelemetryHeader } from "./FlightTelemetryHeader";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { FlightLogStream } from "./FlightLogStream";
@@ -26,6 +26,9 @@ import { useAuth } from "./AuthProvider";
 import { GripVertical, X } from "lucide-react";
 import { SessionAccessPrompt } from "./SessionAccessPrompt";
 import { SessionMissing } from "./SessionMissing";
+
+const CONVERSATION_PANEL = "flight-stream-panel";
+const INSPECTOR_PANEL = "telemetry-inspector-panel";
 
 interface CockpitLayoutProps {
   sessionId?: string;
@@ -54,6 +57,12 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   // Shown once something has printed (or when asked for): an empty terminal is wasted room.
   const terminalExpanded = terminalOpen ?? terminalActivity;
   const toggleTerminal = () => setTerminalOpen(!terminalExpanded);
+
+  // The page loads this component in the browser only, so the saved widths can be read while rendering.
+  const panelLayout = useDefaultLayout({
+    id: "majordome-cockpit-panels",
+    panelIds: isRightPanelOpen ? [CONVERSATION_PANEL, INSPECTOR_PANEL] : [CONVERSATION_PANEL],
+  });
 
   const [isMobile, setIsMobile] = React.useState(false);
   const [accessDenied, setAccessDenied] = React.useState<string | null>(null);
@@ -296,14 +305,19 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
               )}
             </div>
           ) : (
-            <PanelGroup direction="horizontal" autoSaveId="majordome-cockpit-panels" className="h-full w-full">
+            <Group
+              orientation="horizontal"
+              defaultLayout={panelLayout.defaultLayout}
+              onLayoutChanged={panelLayout.onLayoutChanged}
+              className="h-full w-full"
+            >
               {/* Center Panel: Continuous Flight Stream & Ignition Console */}
               <Panel
-                id="flight-stream-panel"
-                order={1}
-                defaultSize={isRightPanelOpen ? 50 : 100}
-                minSize={30}
+                id={CONVERSATION_PANEL}
+                defaultSize={isRightPanelOpen ? "50%" : "100%"}
+                minSize="30%"
                 className="flex flex-col h-full bg-surface-base"
+                style={{ overflow: "hidden" }}
               >
                 <FlightLogStream
                   onAnswerQuestion={handleAnswerQuestion}
@@ -322,22 +336,22 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
 
               {/* Draggable Divider Handle */}
               {isRightPanelOpen && (
-                <PanelResizeHandle className="w-1.5 bg-border/60 hover:bg-cyan/50 transition-colors flex items-center justify-center cursor-col-resize group relative select-none">
+                <Separator aria-label="Resize the inspector" className="w-1.5 bg-border/60 hover:bg-cyan/50 transition-colors flex items-center justify-center cursor-col-resize group relative select-none">
                   <div className="h-8 w-1 rounded-full bg-muted-foreground/40 group-hover:bg-cyan group-hover:shadow-[0_0_8px_rgba(0,242,254,0.6)] transition-all flex items-center justify-center">
                     <GripVertical className="w-3 h-3 text-transparent group-hover:text-cyan/80" />
                   </div>
-                </PanelResizeHandle>
+                </Separator>
               )}
 
               {/* Right Panel: Monaco Diff Matrix & Streaming Terminal */}
               {isRightPanelOpen && (
                 <Panel
-                  id="telemetry-inspector-panel"
-                  order={2}
-                  defaultSize={50}
-                  minSize={25}
+                  id={INSPECTOR_PANEL}
+                  defaultSize="50%"
+                  minSize="25%"
                   collapsible={true}
-                  className="flex flex-col h-full overflow-hidden bg-void"
+                  className="flex flex-col h-full bg-void"
+                  style={{ overflow: "hidden" }}
                 >
                   {/* Top: the inspector tabs; bottom: the terminal, folded to its title until used */}
                   <div className="min-h-0 flex-1 overflow-hidden">
@@ -348,7 +362,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
                   </div>
                 </Panel>
               )}
-            </PanelGroup>
+            </Group>
           )}
         </div>
       </div>

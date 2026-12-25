@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from agent_core.context import current_execution_ctx
-from config_engine import Preset
 from fastapi import FastAPI
 from sandbox_driver.blobs import read_bytes
 from slack_assistant.assistant import SlackAssistant
@@ -35,7 +34,6 @@ from api.services.missions import MissionStore
 from api.services.personas import list_personas
 from api.services.queued_messages import hold_for_running_turn
 from api.services.quota import SlackWorkspaceQuotaService
-from api.services.settings import resolve_settings
 from api.services.slack_bots import (
     SlackBotRecord,
     SlackBotStore,
@@ -43,9 +41,11 @@ from api.services.slack_bots import (
     runtime_bot,
 )
 from api.services.slack_connection import member_slack_token
+from api.services.slack_limits import slack_policy
 from api.services.slack_link import (
     ensure_slack_guest,
     find_member,
+    linked_slack_user,
     slack_guest_id,
     workspace_org,
 )
@@ -279,6 +279,7 @@ def _build_assistant(
         answer_stored_question_fn=callbacks.answer_stored_question,
         clear_stored_question_fn=callbacks.clear_stored_question,
         answer_approval_fn=callbacks.answer_approval,
+        slack_user_fn=callbacks.slack_user_of,
         bot=bot,
         classify_fn=classify_fn,
         follow_up_fn=callbacks.classify_follow_up,
@@ -417,8 +418,14 @@ class _SlackCallbacks:
         return await workspace_org(self._core.db_manager, team_id)
 
     async def hold_message(
-        self, *, session_id: str, prompt: str, author_user_id: str, message_id: str
-    ) -> bool:
+        self,
+        *,
+        session_id: str,
+        prompt: str,
+        author_user_id: str,
+        message_id: str,
+        overlay: TurnOverlay,
+    ) -> str | bool:
         """Hand a Slack message sent while a turn of its session runs to that turn (steering).
 
         It is stored durably first, so no restart or replica loses it; the running turn takes
@@ -429,7 +436,7 @@ class _SlackCallbacks:
         record = await core.session_store.get_session(session_id, include_history=False)
         if record is None:
             return False
-        return await hold_for_running_turn(
+        held = await hold_for_running_turn(
             session_store=core.session_store,
             orchestrator=core.orchestrator,
             event_bus=core.event_bus,
@@ -440,7 +447,9 @@ class _SlackCallbacks:
             delivery="steer",
             message_id=message_id,
             author_user_id=author_user_id,
+            overlay=overlay,
         )
+        return (held.reason or True) if held is not None else False
 
     async def resolve_agent(self, org_id: str, user_id: str, name: str) -> str | None:
         """The id of the agent named ``name`` (or with that id) that the member may use."""
@@ -537,24 +546,38 @@ class _SlackCallbacks:
             str(stored.get("question_text") or "your question"), options, text
         )
 
+    async def slack_user_of(self, org_id: str, member_id: str) -> str | None:
+        """Who a member or a workspace guest is in Slack; None for someone it does not know."""
+        if member_id.startswith("slack:"):
+            # ``slack:<team>:<user>``; a workspace's own guest (``slack:<team>``) is nobody.
+            parts = member_id.split(":", 2)
+            return parts[2] if len(parts) == 3 else None
+        return await linked_slack_user(self._core.db_manager, org_id, member_id)
+
     async def answer_approval(
-        self, session_id: str, action_id: str, approved: bool, slack_user_id: str, team_id: str
+        self,
+        session_id: str,
+        action_id: str,
+        approved: bool,
+        slack_user_id: str,
+        team_id: str,
+        member_id: str | None,
     ) -> None:
         """A click on an approval's buttons, recorded as the member it is, else as their guest."""
         core = self._core
         record = await core.session_store.get_session(session_id, include_history=False)
         if record is None:
             raise KeyError(f"Session {session_id} does not exist")
-        member = await self.resolve_user(slack_user_id, None, record.tenant_org_id)
         await answer_approval(
             orchestrator=core.orchestrator,
+            session_store=core.session_store,
             event_bus=core.event_bus,
             db_mgr=core.db_manager,
             org_id=record.tenant_org_id,
             session_id=session_id,
             action_id=action_id,
             approved=approved,
-            decided_by=member[0] if member else slack_guest_id(team_id, slack_user_id),
+            decided_by=member_id or slack_guest_id(team_id, slack_user_id),
         )
 
     async def clear_stored_question(self, session_id: str, org_id: str) -> None:
@@ -567,9 +590,9 @@ class _SlackCallbacks:
     async def resolve_policy(self, org_id: str, bot: SlackBot | None = None) -> SlackOrgPolicy:
         """The org's Slack policy (the ``slack`` settings), with the bot's overrides as a
         preset: a key the organization locked keeps the organization's value."""
-        presets = (Preset(f"slack_bot:{bot.id}", dict(bot.policy)),) if bot is not None else ()
-        resolved = await resolve_settings(self._core.db_manager, org_id, "slack", presets=presets)
-        return SlackOrgPolicy.from_settings(resolved.effective)
+        if bot is None:
+            return await slack_policy(self._core.db_manager, org_id)
+        return await slack_policy(self._core.db_manager, org_id, bot.id, bot.policy)
 
     async def audit(self, event_type: str, payload: dict[str, Any]) -> None:
         ctx = current_execution_ctx.get()

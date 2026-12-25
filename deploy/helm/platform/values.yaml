@@ -302,6 +302,8 @@ github:
 # GITLAB_WEBHOOK_SECRET, JIRA_API_TOKEN, JIRA_WEBHOOK_SECRET, LINEAR_API_KEY,
 # LINEAR_WEBHOOK_SECRET, TEAMS_APP_PASSWORD, MATTERMOST_BOT_TOKEN,
 # BITBUCKET_TOKEN, BITBUCKET_WEBHOOK_SECRET, DISCORD_BOT_TOKEN).
+# With several organizations, give each its own webhook secret (POST /v1/admin/webhook-secret):
+# the ones here then open the default organization only.
 integrations:
   existingSecret: ""
   # The organization Teams, Mattermost and Discord work for (empty: MAJORDOME_WEBHOOK_ORG_ID).
@@ -354,6 +356,20 @@ mcpRunner:
   existingSecretKey: "MCP_RUNNER_TOKEN"
   maxProcesses: 32 # servers running at once
   maxProcessesPerOrg: 8
+  # A runner serves one organization: its servers, files and environment are never another's.
+  # The runner above serves `organizationId`, or, when empty, the first organization that uses it.
+  organizationId: ""
+  # Further organizations: each gets a runner of its own (Deployment, Service, volume and token).
+  # An entry is an id, whose token is generated and kept across upgrades, or a map naming the
+  # token, which rendering without the cluster (Argo CD, `helm template`) needs:
+  #   - id: globex_com
+  #     token: ""           # letters and digits, different for every runner
+  #     existingSecret: ""  # or a Secret you manage
+  #     existingSecretKey: "MCP_RUNNER_TOKEN"
+  organizations: []
+  # true lets every organization use the one runner above, with NO isolation between them: a
+  # server can read the others' files and environment. Only when they all trust each other.
+  shared: false
   maxLifetimeSeconds: 1800 # a server is stopped after this long
   # Package caches (npm, uv) and installed server programs: kept across restarts so servers do not
   # download everything again.
@@ -460,6 +476,9 @@ search:
   braveApiKey: ""
   tavilyApiKey: ""
   fetchProxy: ""
+  # Let server-side requests (web_fetch, member-registered MCP and model endpoints) reach private
+  # addresses. Off: enable only for trusted single-tenant installs.
+  allowPrivate: false
 
 # OpenTelemetry tracing (turn -> tool -> sandbox spans). Leave the endpoint empty to disable.
 # Sampling, headers and resource attributes use the standard OTEL_* variables
@@ -482,6 +501,15 @@ harness:
   disabledKinds: []
   # How long a session's CLI stays warm between turns.
   idleSeconds: 600
+  # The platform's tools answer to the CLI only, never to another process of the session. Turn
+  # off only if your CLI starts its MCP server through a wrapper and loses its tools.
+  mcpPeerCheck: true
+
+# Safer defaults that change what an existing install did, each with its way back.
+security:
+  # "public": only the thread of a public channel is readable from its link by every member of
+  # the organization. "threads": every shared thread is, a private channel's too.
+  chatLinkAccess: public
 
 sandbox:
   # The image new sandboxes start from unless an organization or agent chooses another. Empty
@@ -546,6 +574,11 @@ sandbox:
     # services (package mirrors, ...) through allowedEgressRules. Needs a CNI that enforces
     # NetworkPolicy (Calico, Cilium, ...); on one that does not, the policy is silently inert.
     blockInternalSubnets: true
+    # Internal CIDRs sandboxes may reach (a package mirror, a self-hosted forge). This is what
+    # opens a range to restricted sandboxes too, when their organization lists it; an
+    # organization's own list never opens one. allowedEgressRules below only widens the
+    # namespace policy of unrestricted sandboxes.
+    allowedInternalCidrs: []
     # Whitelist specific internal cluster services, namespaces, or CIDR blocks when blockInternalSubnets is enabled
     # Example:
     # allowedEgressRules:
@@ -563,6 +596,18 @@ sandbox:
     #       - protocol: TCP
     #         port: 8080
     allowedEgressRules: []
+
+# Where sandboxes and the MCP runner may send DNS queries (NetworkPolicy peers), and nowhere
+# else. Empty: CoreDNS, NodeLocal DNSCache, and Cloud DNS for GKE (Autopilot's default), which
+# answers on the metadata address: only port 53 is opened there, never its HTTP service.
+# OpenShift and custom resolvers differ; your own list replaces the default one. Example:
+# clusterDns:
+#   - namespaceSelector:
+#       matchLabels:
+#         kubernetes.io/metadata.name: openshift-dns
+#   - ipBlock:
+#       cidr: 10.0.0.53/32
+clusterDns: []
 
 serviceAccount:
   create: true

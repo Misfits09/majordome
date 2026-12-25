@@ -21,7 +21,9 @@ from sqlalchemy import select, update
 from api.db.models import SessionQueuedMessageModel
 from api.services.turn_resume import awaiting_resume
 from api.services.turn_trace import session_running_turn
-from specifications.interfaces.agent import SteeringMessage
+from api.turns.limits import join_refusal, last_limits
+from specifications.interfaces.agent import SteeringMessage, TurnOverlay
+from specifications.interfaces.event_payloads import MessagePendingPayload
 from specifications.interfaces.events import EventType, SessionEvent
 
 Delivery = Literal["steer", "queue"]
@@ -42,6 +44,21 @@ class QueuedMessage:
     delivery: str
     author_user_id: str | None
     created_at: int  # epoch milliseconds: messages sent in one second keep their order
+    # What its sender may do (``{"overlay": ..., "reason": ...}``, see ``api.turns.limits``), and
+    # why it did not join the running turn; None: unknown.
+    limits: dict[str, Any] | None = None
+
+    @property
+    def reason(self) -> str | None:
+        return (self.limits or {}).get("reason")
+
+    def runs_like(self, other: QueuedMessage) -> bool:
+        """Whether one turn may run both: the same person, under the same limits."""
+        if self.author_user_id != other.author_user_id:
+            return False
+        if self.limits is None or other.limits is None:
+            return self.limits is other.limits
+        return bool(self.limits.get("overlay") == other.limits.get("overlay"))
 
 
 @dataclass(frozen=True)
@@ -57,13 +74,14 @@ class MergedMessage:
 
 
 def merge_by_author(messages: list[QueuedMessage]) -> list[MergedMessage]:
-    """Fold consecutive messages of the same author into one, keeping the order sent.
+    """Fold consecutive messages of the same author, under the same limits, into one, keeping
+    the order sent.
 
     A different author starts a new message: a shared conversation must keep who said what.
     """
     merged: list[MergedMessage] = []
     for message in messages:
-        if merged and merged[-1].message.author_user_id == message.author_user_id:
+        if merged and merged[-1].message.runs_like(message):
             previous = merged[-1]
             merged[-1] = MergedMessage(
                 replace(
@@ -85,6 +103,7 @@ def _plain(row: SessionQueuedMessageModel) -> QueuedMessage:
         delivery=row.delivery,
         author_user_id=row.author_user_id,
         created_at=row.created_at,
+        limits=row.limits,
     )
 
 
@@ -100,6 +119,7 @@ class QueuedMessageStore:
         content: str,
         delivery: Delivery,
         author_user_id: str | None,
+        limits: dict[str, Any] | None = None,
     ) -> QueuedMessage:
         row = SessionQueuedMessageModel(
             id=message_id,
@@ -108,6 +128,7 @@ class QueuedMessageStore:
             content=content,
             delivery=delivery,
             author_user_id=author_user_id,
+            limits=limits,
             status=PENDING,
             created_at=time.time_ns() // 1_000_000,
         )
@@ -159,14 +180,17 @@ class QueuedMessageStore:
     async def cancel(self, org_id: str, session_id: str, message_id: str) -> bool:
         return bool(await self._move(org_id, session_id, CANCELLED, [message_id]))
 
-    async def claim_for_next_turn(self, org_id: str, session_id: str) -> list[QueuedMessage]:
-        return await self._move(org_id, session_id, STARTED, None)
+    async def claim_for_next_turn(
+        self, org_id: str, session_id: str, ids: list[str] | None = None
+    ) -> list[QueuedMessage]:
+        return await self._move(org_id, session_id, STARTED, ids)
 
     async def claim_merged_turns(
-        self, org_id: str, session_id: str, event_bus: Any
+        self, org_id: str, session_id: str, event_bus: Any, ids: list[str] | None = None
     ) -> list[MergedMessage]:
-        """Claim every pending message and fold them into the messages the next turns run."""
-        merged = merge_by_author(await self.claim_for_next_turn(org_id, session_id))
+        """Claim every pending message (or those of ``ids``) and fold them into the messages
+        the next turns run."""
+        merged = merge_by_author(await self.claim_for_next_turn(org_id, session_id, ids))
         for group in merged:
             for message_id in group.absorbed:
                 # The client only removes the pending entry; the text now lives in the merged one.
@@ -245,6 +269,15 @@ async def turn_running(
     return record is not None and record.is_processing
 
 
+@dataclass(frozen=True)
+class Held:
+    """What became of a message kept while a turn ran."""
+
+    delivery: Delivery
+    # Why it does not join the running turn, to tell the person who sent it.
+    reason: str | None = None
+
+
 async def hold_for_running_turn(
     *,
     session_store: Any,
@@ -257,28 +290,40 @@ async def hold_for_running_turn(
     delivery: Delivery,
     message_id: str | None,
     author_user_id: str | None,
-) -> bool:
+    overlay: TurnOverlay | None,
+) -> Held | None:
     """Keep a message sent while a turn of the session runs (here or on another replica).
 
-    Whether it was kept; ``False`` means no turn runs and the caller starts one now. A steering
-    message is also handed to a turn running in this process, which takes it at its next step.
+    ``None`` means no turn runs and the caller starts one now. ``overlay`` is what the sender
+    may do (None: as in the web app); it is stored with the message. A steering message is also
+    handed to a turn running in this process, which takes it at its next step, unless the turn
+    may do more than the sender: it then waits for a turn of its own.
     """
     if not await turn_running(session_store, orchestrator, db_mgr, org_id, session_id):
-        return False
+        return None
+    record = await session_store.get_session(session_id, include_history=False)
+    reason = None
+    if record is not None and delivery == "steer":
+        running = last_limits(record) if record.is_processing else None
+        reason = join_refusal(running, author_user_id, overlay)
+    if reason is not None:
+        delivery = "queue"
     kept_id = message_id or f"msg_{uuid.uuid4().hex[:16]}"
+    stored = {"overlay": None if overlay is None else overlay.stored(), "reason": reason}
     await QueuedMessageStore(db_mgr).add(
-        org_id, session_id, kept_id, prompt, delivery, author_user_id
+        org_id, session_id, kept_id, prompt, delivery, author_user_id, stored
     )
+    payload: MessagePendingPayload = {
+        "message_id": kept_id,
+        "delivery": delivery,
+        "content": prompt,
+        "author_user_id": author_user_id,
+    }
+    if reason is not None:
+        payload["reason"] = reason
     await event_bus.publish(
         SessionEvent(
-            session_id=session_id,
-            event_type=EventType.MESSAGE_PENDING,
-            payload={
-                "message_id": kept_id,
-                "delivery": delivery,
-                "content": prompt,
-                "author_user_id": author_user_id,
-            },
+            session_id=session_id, event_type=EventType.MESSAGE_PENDING, payload=dict(payload)
         )
     )
     if delivery == "steer":
@@ -286,4 +331,4 @@ async def hold_for_running_turn(
             session_id,
             SteeringMessage(content=prompt, message_id=kept_id, author_user_id=author_user_id),
         )
-    return True
+    return Held(delivery, reason)

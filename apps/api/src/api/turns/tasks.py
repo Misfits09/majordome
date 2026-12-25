@@ -7,7 +7,7 @@ from typing import Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
-from chat_bridges import guest_overlay, turn_overlay
+from chat_bridges import turn_overlay
 from fastapi import (
     FastAPI,
 )
@@ -20,9 +20,17 @@ from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_records import RUN_ID_KEY, RunStore
-from api.services.queued_messages import QueuedMessageStore
+from api.services.queued_messages import MergedMessage, QueuedMessage, QueuedMessageStore
 from api.services.turn_resume import RESUME_NOTICE
 from api.turns.context import TurnRequest, TurnSelection, WorkspaceStep
+from api.turns.limits import (
+    is_guest,
+    join_refusal,
+    last_guest_limits,
+    last_limits,
+    limits_of,
+    strictest,
+)
 from api.turns.runner import execute_turn_background
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
@@ -204,33 +212,17 @@ def spawn_follow_up(req: TurnRequest, prompt: str, **changes: Any) -> asyncio.Ta
     return _spawn_background_turn(**{f.name: getattr(following, f.name) for f in fields(following)})
 
 
-def overlay_for_author(req: TurnRequest, author_user_id: str | None) -> TurnOverlay | None:
-    """The limits of a message kept during ``req`` and run after it. Another person's message
-    never publishes as the one who asked ``req``."""
-    overlay = req.overlay
-    if overlay is None:
-        return None
-    overlay = replace(overlay, attachments=())
-    if author_user_id == req.author_user_id or not overlay.publish_as_user_id:
-        return overlay
-    guest = guest_overlay()
-    return replace(
-        overlay,
-        publish_as_user_id=None,
-        gated_tools=frozenset(),
-        denied_tools=frozenset(overlay.denied_tools or ()) | frozenset(guest.denied_tools or ()),
-        forge_writes=False,
-    )
+async def owner_overlay(db_mgr: Any, record: SessionRecord) -> TurnOverlay | None:
+    """The limits of a turn nobody asked for (a pull request's events).
 
-
-def owner_overlay(record: SessionRecord) -> TurnOverlay | None:
-    """The limits a turn nobody asked for keeps from its session's owner.
-
-    A chat platform's guest may not publish when they ask; a pull request event waking their
-    session must not do it for them.
+    A guest may not publish when they ask; an event waking their session must not do it for
+    them, nor for whoever last wrote there. A member's own session keeps what they last asked
+    it under.
     """
-    platform, separator, _ = record.tenant_user_id.partition(":")
-    return guest_overlay() if separator and platform in CHAT_PLATFORMS else None
+    if is_guest(record.tenant_user_id):
+        return last_guest_limits(record) or await strictest(db_mgr, record)
+    last = last_limits(record)
+    return last.overlay if last is not None else await strictest(db_mgr, record)
 
 
 async def overlay_after_restart(
@@ -238,26 +230,43 @@ async def overlay_after_restart(
 ) -> TurnOverlay | None:
     """The limits of a turn rebuilt from what is stored, for the person who asked it.
 
-    A shared chat thread belongs to the platform's guest: under the owner's limits, the work a
-    linked member asked for there would be refused once a restart resumed it. Their link is read
-    again, so one undone meanwhile gives nothing, and a turn without an author stays the owner's.
+    A chat member's link is read again, so one undone meanwhile gives nothing.
     """
+    db_mgr = getattr(state, "db_manager", None)
+    if author_user_id is None:
+        return await owner_overlay(db_mgr, record)
+    kept = limits_of(record, author_user_id)
+    if kept is not None and kept.overlay is None:
+        return None
     metadata = record.metadata if isinstance(record.metadata, dict) else {}
     platform = str(metadata.get("chat_platform") or "")
-    if platform in CHAT_PLATFORMS and author_user_id:
-        links = await links_of_member(
-            getattr(state, "db_manager", None), record.tenant_org_id, author_user_id
-        )
-        for link in links:
-            if link.platform == platform:
-                member = ChatMember(link.member_id, link.may_publish)
-                return turn_overlay(platform, member, record.tenant_user_id)
-    return owner_overlay(record)
+    if platform not in CHAT_PLATFORMS:
+        return kept.overlay if kept is not None else await strictest(db_mgr, record)
+    links = await links_of_member(db_mgr, record.tenant_org_id, author_user_id)
+    for link in links:
+        if link.platform == platform:
+            member = ChatMember(link.member_id, link.may_publish)
+            return turn_overlay(platform, member, record.tenant_user_id)
+    guest = is_guest(author_user_id) and kept is not None
+    return kept.overlay if kept is not None and guest else await strictest(db_mgr, record)
 
 
-def _who_asked(record: SessionRecord | None) -> str | None:
-    """Who wrote the message the session's last turn answered (None: the platform did)."""
-    for message in reversed(record.conversation_history if record is not None else []):
+async def queued_overlay(
+    db_mgr: Any, record: SessionRecord, message: QueuedMessage
+) -> TurnOverlay | None:
+    """The limits stored with a held message; an older one, without them, gets the strictest."""
+    if message.limits is None:
+        return await strictest(db_mgr, record)
+    stored = message.limits.get("overlay")
+    return None if stored is None else TurnOverlay.from_stored(stored)
+
+
+def _who_asked(record: SessionRecord) -> str | None:
+    """Whose request the session's last turn was (None: the platform's). One from before the
+    session kept it is the author's of the message it answered."""
+    if (last := last_limits(record)) is not None:
+        return last.author
+    for message in reversed(record.conversation_history):
         if message.role == "user":
             return message.author_user_id
     return None
@@ -273,8 +282,11 @@ async def start_turn_on_session(
     synthetic_prompt: bool = False,
     message_id: str | None = None,
     author_user_id: str | None = None,
+    held: QueuedMessage | None = None,
 ) -> bool:
-    """Start a turn on an existing session that nobody typed into; False when it is gone."""
+    """Start a turn on an existing session that nobody typed into; False when it is gone.
+
+    ``held`` is the stored message the turn runs, whose own limits then apply."""
     state = app.state
     token = current_tenant_org_id.set(org_id)
     try:
@@ -289,7 +301,9 @@ async def start_turn_on_session(
             synthetic_prompt=synthetic_prompt,
             message_id=message_id,
             author_user_id=author_user_id,
-            overlay=await overlay_after_restart(state, record, author_user_id),
+            overlay=await queued_overlay(getattr(state, "db_manager", None), record, held)
+            if held is not None
+            else await overlay_after_restart(state, record, author_user_id),
         )
     finally:
         current_tenant_org_id.reset(token)
@@ -317,6 +331,7 @@ async def start_queued_turns(app: FastAPI, org_id: str, session_id: str) -> int:
             message.content,
             message_id=message.id,
             author_user_id=message.author_user_id,
+            held=message,
         )
     return len(claimed)
 
@@ -344,6 +359,22 @@ SENT_DURING_INTERRUPTION_NOTICE = (
 )
 
 
+async def _claim_what_may_join(state: Any, turn: ResumableTurn) -> list[MergedMessage]:
+    """The held messages the resumed turn may take; the others get a turn of their own."""
+    db_mgr = getattr(state, "db_manager", None)
+    store = QueuedMessageStore(db_mgr)
+    record = await state.session_store.get_session(turn.session_id, include_history=False)
+    if record is None:
+        return []
+    running = last_limits(record)
+    joining = []
+    for message in await store.pending(turn.org_id, turn.session_id):
+        overlay = await queued_overlay(db_mgr, record, message)
+        if join_refusal(running, message.author_user_id, overlay) is None:
+            joining.append(message.id)
+    return await store.claim_merged_turns(turn.org_id, turn.session_id, state.event_bus, joining)
+
+
 async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableTurn) -> bool:
     """Put what the person sent while the turn waited to be resumed into the conversation.
 
@@ -353,9 +384,7 @@ async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableT
     state = app.state
     token = current_tenant_org_id.set(turn.org_id)
     try:
-        claimed = await QueuedMessageStore(getattr(state, "db_manager", None)).claim_merged_turns(
-            turn.org_id, turn.session_id, state.event_bus
-        )
+        claimed = await _claim_what_may_join(state, turn)
         for group in claimed:
             message = ChatMessage(
                 role="user",
@@ -409,7 +438,8 @@ async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
     # Before what others sent meanwhile joins the conversation.
     token = current_tenant_org_id.set(turn.org_id)
     try:
-        author = _who_asked(await app.state.session_store.get_session(turn.session_id))
+        record = await app.state.session_store.get_session(turn.session_id)
+        author = _who_asked(record) if record is not None else None
     finally:
         current_tenant_org_id.reset(token)
     if await _take_messages_sent_during_interruption(app, turn):

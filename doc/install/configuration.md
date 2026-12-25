@@ -35,7 +35,7 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
 | `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |
-| `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE` | bool | `false` | Lets the agent's `web_fetch` reach private, loopback and link-local addresses. Off by default so a prompt-injected agent cannot read cloud metadata or internal services; enable only for trusted single-tenant installs that need internal docs. |
+| `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE` | bool | `false` | Lets server-side requests reach private, loopback and link-local addresses: the agent's `web_fetch`, and the MCP, OAuth and model endpoints that members and team administrators register (checked on the address each connection is made to). Helm: `search.allowPrivate`. Off by default so a prompt-injected agent cannot read cloud metadata or internal services; enable only for trusted single-tenant installs that need internal docs. |
 | `MAJORDOME_TOOL_TIMEOUT_SECONDS` | int | `600` | Per-tool working-time budget; an over-budget tool is recorded with `status="timeout"` rather than failing the whole batch. Time spent waiting for a person (a question or an approval) does not count: those wait as long as it takes. |
 | `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` | int | `16` | Process-wide maximum number of concurrent turns. |
 | `MAJORDOME_SESSION_LOCK_CAPACITY` | int | `256` | Maximum number of per-session single-writer locks retained (bounded registry). |
@@ -153,7 +153,10 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | :--- | :--- | :--- | :--- |
 | `MCP_RUNNER_URL` | url | *(empty)* | Where the API reaches the runner, for example `http://mcp-runner:8100`. |
 | `MCP_RUNNER_TOKEN` | secret | *(none)* | Shared secret (16+ characters) the API presents to the runner; the runner refuses to start without it. Set it on both sides. |
-| `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: package caches (npm, uv) and installed server programs. Mount a volume here. |
+| `MCP_RUNNER_ORG_ID` | string | *(empty)* | Runner: the only organization it serves. Empty: the first one that uses it. |
+| `MCP_RUNNER_SHARED` | bool | `false` | Runner: `true` serves every organization, with **no isolation** between them (see [Command MCP servers](/administer/security)). |
+| `MCP_RUNNERS` | JSON | *(empty)* | API: the runners of further organizations, `{"<org id>": {"url": "...", "token": "..."}}`, each with its own token. |
+| `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: each organization's package caches (npm, uv), installed server programs and lasting server data. Mount a volume here. |
 | `MCP_RUNNER_WORK_DIR` | path | `/tmp/mcp-work` | Runner: per-organization scratch directories. |
 | `MCP_RUNNER_MAX_PROCESSES` | int | `32` | Runner: servers running at once. |
 | `MCP_RUNNER_MAX_PROCESSES_PER_ORG` | int | `8` | Runner: servers one organization may run at once. |
@@ -174,7 +177,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_CHANNEL_HISTORY_LIMIT` | int | `50` | Maximum messages returned by the on-demand `slack_read_channel_history` tool. |
 | `SLACK_TEAM_ID` | string | `""` | *(Deprecated)* Workspace id. Discovered automatically via `auth.test` on bot connection. |
 | `SLACK_ALLOWED_TOOLS` | string | `*` | *(Deprecated)* Tool allowlist; use the organization's `slack.allowed_tools` setting or a bot's **Policy**. |
-| `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: destructive tools always denied across all Slack bots. |
+| `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: tools denied to people who have not linked their account, across all Slack bots. Taking the publishing tools out of it does not let those people publish. |
 | `SLACK_MAX_ATTACHMENTS_PER_TURN` | int | `5` | Slack files ingested per turn; the rest are skipped and reported back to the caller. |
 | `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Consecutive failed turns before the abuse breaker pauses the workspace (`0` disables). |
 | `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | Cooldown after the failure breaker trips. |
@@ -198,18 +201,19 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.18.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
-| `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. |
+| `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. It opens every organization with a mapped installation: never share it ([why](/administer/forges#webhook-secrets)). |
 | `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on GitHub events (see Missions). |
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
-| `GITLAB_WEBHOOK_SECRET` | string | `None` | The secret token of GitLab webhooks (`POST /v1/webhooks/gitlab?org=<organization id>`). Without it every GitLab webhook is refused. |
+| `GITLAB_WEBHOOK_SECRET` | string | `None` | The deployment's secret token for GitLab webhooks (`POST /v1/webhooks/gitlab`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |
-| `BITBUCKET_WEBHOOK_SECRET` | string | `None` | The secret Bitbucket Cloud signs its webhooks with (`POST /v1/webhooks/bitbucket?org=<organization id>`). Without it every Bitbucket webhook is refused. |
+| `BITBUCKET_WEBHOOK_SECRET` | string | `None` | The deployment's secret Bitbucket Cloud signs its webhooks with (`POST /v1/webhooks/bitbucket`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `BITBUCKET_TOKEN` | string | `None` | A deployment credential used for Bitbucket repositories when the member added none of their own: a workspace or repository access token, or `e-mail:API token`. |
 | `BITBUCKET_URL` / `BITBUCKET_API_URL` | string | `https://bitbucket.org` / `https://api.bitbucket.org/2.0` | Bitbucket Cloud's addresses. Change them only to go through a proxy; Bitbucket Data Center has another API and is not supported. |
 | `FORGE_TOKENS_ORG_ID` | string | `None` | The only organization `GITLAB_TOKEN` and `BITBUCKET_TOKEN` may be used for. Empty: every organization of the deployment can reach what those tokens reach, so set it when there are several. |
-| `JIRA_WEBHOOK_SECRET` | string | `None` | Secret of Jira webhooks (`POST /v1/webhooks/jira?org=<organization id>`, `X-Hub-Signature: sha256=…`). Without it Jira webhooks are refused. |
+| `MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG` | bool | `false` | With several organizations, lets the deployment's webhook secrets name any organization in `?org=` again, except one with its own [webhook secret](/administer/forges#webhook-secrets). For migrating only. |
+| `JIRA_WEBHOOK_SECRET` | string | `None` | The deployment's secret of Jira webhooks (`POST /v1/webhooks/jira`, `X-Hub-Signature: sha256=…`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | string | `None` | Where and as whom a session started from a Jira issue comments its outcome on the issue. |
-| `LINEAR_WEBHOOK_SECRET` | string | `None` | Signing secret of Linear webhooks (`POST /v1/webhooks/linear?org=<organization id>`). Without it Linear webhooks are refused. |
+| `LINEAR_WEBHOOK_SECRET` | string | `None` | The deployment's signing secret of Linear webhooks (`POST /v1/webhooks/linear`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `LINEAR_API_KEY` | string | `None` | Key a session started from a Linear issue comments its outcome with. |
 
 ### Microsoft Teams, Mattermost and Discord
@@ -244,6 +248,7 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES` | bool | `false` | Whether members' own subscriptions may run in this deployment's sandboxes (`harness.subscriptions_in_sandboxes`); otherwise only on their runners. Anthropic's terms allow a person to run the official Claude Code with their own subscription: check that your deployment's use fits them. |
 | `MAJORDOME_HARNESS_DISABLED_KINDS` | csv | *(empty)* | Harnesses switched off for every organization (`claude_code`, `codex`), whatever the organizations chose. |
 | `MAJORDOME_HARNESS_IDLE_SECONDS` | int | `600` | How long a session's CLI process stays warm after a turn, so a follow-up skips the start. |
+| `MAJORDOME_HARNESS_MCP_PEER_CHECK` | bool | `true` | The platform's tools answer only to the harness CLI, and only once: another process of the sandbox or runner that connects gets nothing. Set to `false` if a CLI installed behind a wrapper loses its tools. Helm: `harness.mcpPeerCheck`. |
 | `MAJORDOME_HARNESS_TOOLS_DIR` | path | `/opt/majordome-harness` | Where the harness tools are found in a sandbox. Only for development with the fake driver (point it at `tests/fixtures/harness/tools`). |
 | `MAJORDOME_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
 | `MAJORDOME_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `majordome-runner connect --token`. |
@@ -258,7 +263,9 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `SANDBOX_CPU_REQUEST` | string | `50m` | Kubernetes only. CPU the scheduler reserves for a sandbox (a placement profile may override it). |
 | `SANDBOX_MEMORY_REQUEST` | string | `128Mi` | Kubernetes only. Memory the scheduler reserves for a sandbox (a placement profile may override it). |
 | `CLOUD_PROVIDER` | string | *(unset)* | Cloud of the cluster (`aws`, `azure`, `gcp`), used to pick a persistent-volume storage class when none is configured. `K8S_CLOUD_PROVIDER` is the same variable. |
-| `MAJORDOME_EGRESS_PROXY_IMAGE` | string | `python:3.12-slim` | Docker driver only. Image of the allow-listing egress proxy started for organizations with an egress allow-list. |
+| `MAJORDOME_EGRESS_PROXY_IMAGE` | string | `python:3.12-slim` | Docker driver only. Image of the allow-listing egress proxy started for restricted sandboxes, and the base of the firewall image below: a Debian or Alpine image with `python3` (for another base, set the firewall image too). |
+| `MAJORDOME_NETWORK_GATE_IMAGE` | string | built once | Docker driver only. Image of the per-sandbox firewall; it needs `python3` and `iptables`. Unset, the driver builds it from the proxy image on first use (which needs its distribution's package mirror); set it on air-gapped hosts. A sandbox whose firewall cannot be installed does not start. |
+| `MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS` | list | empty | Internal ranges sandboxes may reach, as comma-separated CIDRs (an internal package mirror, a self-hosted forge). Every other private, shared, link-local and cloud metadata address, the Docker host and other sandboxes stay blocked, whatever an organization chooses. `0.0.0.0/0,::/0` removes the block (on Docker, unrestricted sandboxes then get the plain default network). Set on the Helm chart with `sandbox.networkPolicy.allowedInternalCidrs`. An organization with `block_internal_subnets` keeps these ranges closed to its own sandboxes. |
 | `CORS_ALLOW_ORIGINS` | string | `http://localhost:3000` | Comma-separated origins the API accepts cross-origin browser requests from. |
 | `ADMIN_EMAILS` | string | *(unset)* | Comma-separated e-mail addresses that receive the administrator role when they sign in (`INITIAL_ADMIN_EMAIL` does the same for one address). |
 | `OPENROUTER_API_KEY` | secret | *(unset)* | The deployment's own OpenRouter key: the fallback when a member and the organization have no key of their own (see the *Members' own keys* model setting); an organization credential for the same provider replaces it for that organization. |
@@ -281,6 +288,12 @@ These names still work but log a warning at start-up; use the name on the right.
 | `DEFAULT_MODEL` | `MAJORDOME_DEFAULT_MODEL` |
 
 ---
+
+### Who may open a chat thread's session
+
+| Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `MAJORDOME_CHAT_LINK_ACCESS` | `public` \| `threads` | `public` | `public`: a session opened in Slack, Mattermost or Discord is readable from its link by every member of the organization only when the platform confirms the channel is public; otherwise only those who took part, and whoever it is shared with, can open it. Threads of sessions created before this rule count as participants-only until someone writes in them again. `threads`: the earlier rule, every shared thread is readable from its link, a private channel's too. Helm: `security.chatLinkAccess`. |
 
 ## 2. Settings you change in the app
 

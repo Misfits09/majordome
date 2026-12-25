@@ -76,6 +76,50 @@ test("an approval can be allowed for the whole session", async ({ page, request 
     .toMatchObject({ action_id: "ap_1", approved: true, remember: "session" });
 });
 
+/** The agent publishes in a colleague's name: their "yes" is theirs alone, a "no" is anyone's. */
+test("only the person published for can approve", async ({ page, request }) => {
+  const { socket } = await openSession(page, request, "Someone else's approval");
+  socket.emit("approval_required", {
+    action_id: "ap_2",
+    action_type: "git_push",
+    command_or_path: "git_push: feat/x",
+    risk_level: "medium",
+    remember_options: ["session"],
+    approver_user_id: "somebody-else",
+  });
+  const card = page.getByTestId("approval-card");
+  await expect(card.getByTestId("approval-not-yours")).toBeVisible();
+  await expect(card.getByTestId("approval-approve")).toBeDisabled();
+  await expect(card.getByTestId("approval-remember-session")).toHaveCount(0);
+  await card.getByTestId("approval-reject").click();
+  await expect
+    .poll(() => socket.sent.find((f) => (f as { type?: string }).type === "approval"))
+    .toMatchObject({ action_id: "ap_2", approved: false });
+});
+
+/** The agent works on a colleague's own runner, which takes nobody else's words. */
+test("only the member whose runner works can answer its question", async ({ page, request }) => {
+  const { socket } = await openSession(page, request, "Someone else's question");
+  socket.emit("decision_required", {
+    question_id: "q2",
+    question_text: "Which region?",
+    options: ["EU", "US"],
+    answerer_user_id: "somebody-else",
+  });
+  const card = page.getByTestId("decision-card");
+  await expect(card.getByTestId("decision-not-yours")).toBeVisible();
+  await expect(card.getByTestId("decision-submit")).toBeDisabled();
+  await card.getByTestId("decision-other").fill("US please");
+  await card.getByTestId("decision-other").press("Enter");
+  // Another person's question is answered as usual, and is the first answer sent.
+  socket.emit("decision_required", { question_id: "q3", question_text: "Which files?", options: ["a.py"] });
+  await expect(card.getByTestId("decision-not-yours")).toHaveCount(0);
+  await card.getByTestId("decision-other").press("Enter");
+  await expect
+    .poll(() => socket.sent.filter((f) => (f as { type?: string }).type === "answer_question"))
+    .toMatchObject([{ question_id: "q3" }]);
+});
+
 /** A proposed plan is approved in a chosen mode. */
 test("a plan card approves the plan in the chosen mode", async ({ page, request }) => {
   const { sessionId, socket } = await openSession(page, request, "Plan");

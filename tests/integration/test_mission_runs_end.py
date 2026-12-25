@@ -154,7 +154,7 @@ async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follo
     request = _comment("@majordome please rename the test")
     request.app = deployment.app
 
-    answer = await github_webhook_endpoint(request, None, None, None)
+    answer = await github_webhook_endpoint(request)
     await deployment.quiet()
 
     assert answer == {"status": "delivered", "sessions": [following]}
@@ -168,7 +168,7 @@ async def test_a_mention_nobody_follows_still_starts_the_built_in_mission(
     request = _comment("@majordome please rename the test")
     request.app = deployment.app
 
-    answer = await github_webhook_endpoint(request, None, None, None)
+    answer = await github_webhook_endpoint(request)
     await deployment.quiet()
 
     assert answer["status"] == "created" and answer["session_id"].startswith("gh_acme_api_7")

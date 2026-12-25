@@ -203,7 +203,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         for session_id in list(self._active_turns):
             if self._session_meta.get(session_id, ("", ""))[0] != channel_id:
                 continue
-            if await self._durable_requester(session_id) != user_id:
+            if not await self._may_stop(session_id, user_id):
                 continue
             await self._stop_session(session_id, user_id)
             stopped += 1

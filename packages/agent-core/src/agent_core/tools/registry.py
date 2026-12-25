@@ -27,6 +27,7 @@ from agent_core.permissions import (
     ApprovalNeed,
     approval_details,
     approval_needed,
+    asked_every_time,
     changes_forge,
     covering_rule,
     gated_call,
@@ -575,7 +576,7 @@ class ToolRegistry:
             # The run's caller runs it, and nobody else is there to approve it.
             return None
         mode = ctx.policy.permission_mode if ctx is not None else DEFAULT_PERMISSION_MODE
-        always_gated = ctx is not None and name in ctx.policy.gated_tools
+        always_gated = ctx is not None and asked_every_time(ctx.policy.gated_tools, name, arguments)
         need = approval_needed(mode, name, arguments) or (
             gated_call(name, arguments) if always_gated else None
         )
@@ -709,11 +710,24 @@ class ToolRegistry:
         """Whether this turn may not use ``name`` (its scope, or a toolset it did not enable)."""
         return self._scope_tool_blocked(name) or self._toolset_blocked(name)
 
+    def _cli_action_blocked(self, name: str) -> bool:
+        """Whether the turn's scope forbids an external CLI's own action, under the name
+        ``harness.cli_tools`` gives it. Codex edits files through patches alone, stopping a shell
+        comes with the shell, and a tool the platform does not know counts as a command."""
+        same = {"apply_patch": ("apply_patch", "file_edit"), "process_stop": ("bash_exec",)}
+        allowed_by = ("bash_exec",) if name.startswith("cli:") else same.get(name, (name,))
+        return all(self._scope_tool_blocked(tool) for tool in allowed_by)
+
     async def gate_call(self, name: str, arguments: dict[str, Any]) -> str | None:
-        """The gates a call passes before it runs, without running it: plan mode, the session's
-        permission mode, always-gated tools and remembered approvals. ``None`` lets it run;
-        otherwise the refusal to report. Used for the actions of an external harness, whose
-        own tools run outside the registry."""
+        """The gates a call passes before it runs, without running it: the turn's tool scope,
+        plan mode, the session's permission mode, always-gated tools and remembered approvals.
+        ``None`` lets it run; otherwise the refusal to report. Used for the actions of an
+        external harness, whose own tools run outside the registry."""
+        if self._cli_action_blocked(name):
+            return (
+                f"Blocked: '{name}' is outside this turn's tool scope (the agent's tool list or "
+                "the chat channel's allowlist). Do not try another way; say what you could not do."
+            )
         if self._plan_mode_blocked(name, arguments):
             return (
                 f"Blocked: '{name}' is not permitted while the session is in plan mode "

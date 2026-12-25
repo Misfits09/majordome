@@ -1,5 +1,6 @@
 """Git Engine implementing GitEngineProtocol with Co-Authoring, Signing, and Webhooks."""
 
+import copy
 import fnmatch
 import hashlib
 import hmac
@@ -8,6 +9,7 @@ import logging
 import shlex
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 from urllib.parse import quote
 
@@ -17,7 +19,7 @@ from sandbox_driver.workspace import resolve_repository_dir
 
 from git_engine.bitbucket import BitbucketHost
 from git_engine.config import GitEngineSettings
-from git_engine.github_triggers import parse_github_trigger
+from git_engine.github_triggers import parse_github_trigger, payload_installation
 from git_engine.gitlab import GitLabHost
 from git_engine.mentions import addresses_agent
 from git_engine.publish import BranchPublisher, OtherForge, PublishError
@@ -42,11 +44,6 @@ MAX_INSTALLATION_PAGES = 10
 
 # GitHub `author_association` values that imply write access to the repository.
 _TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-
-
-def _installation_id(payload: dict[str, Any]) -> int | None:
-    raw = (payload.get("installation") or {}).get("id")
-    return int(raw) if isinstance(raw, int) else None
 
 
 def pick_installation(installations: Sequence[tuple[int, str]], repo: str | None) -> int | None:
@@ -102,6 +99,14 @@ class GitEngine(GitEngineProtocol):
             "gitlab": GitLabHost(),
             "bitbucket": BitbucketHost(),
         }
+
+    def with_webhook_secret(self, secret: str) -> "GitEngine":
+        """This engine, verifying GitHub webhooks with ``secret`` (an organization's own)."""
+        engine = copy.copy(self)
+        engine.settings = replace(
+            self.settings, github_webhook_secret=secret, allow_unsigned_webhooks=False
+        )
+        return engine
 
     def forge_of(self, remote_url: str) -> ForgeApiProtocol | None:
         """The forge besides GitHub a repository's URL is on, if any."""
@@ -600,7 +605,7 @@ def _github_trigger(
 ) -> WebhookTrigger:
     return WebhookTrigger(
         provider="github",
-        installation_id=_installation_id(payload),
+        installation_id=payload_installation(payload),
         event_type=event_type,
         repo_full_name=payload.get("repository", {}).get("full_name", "unknown/repo"),
         issue_or_pr_number=number,
@@ -632,7 +637,7 @@ def _repo_event(payload: dict[str, Any], **fields: Any) -> RepoEvent:
     return RepoEvent(
         repo_full_name=str(payload.get("repository", {}).get("full_name", "")).lower(),
         actor=str(payload.get("sender", {}).get("login", "")),
-        installation_id=_installation_id(payload),
+        installation_id=payload_installation(payload),
         **fields,
     )
 
@@ -649,7 +654,7 @@ def _push_event(payload: dict[str, Any], allowed_repos: Sequence[str]) -> PushEv
         repo_full_name=repository.lower(),
         branch=ref.removeprefix("refs/heads/"),
         head_sha=after,
-        installation_id=_installation_id(payload),
+        installation_id=payload_installation(payload),
     )
 
 

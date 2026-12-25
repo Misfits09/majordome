@@ -8,6 +8,7 @@ from typing import Any
 from config_engine.sandbox_images import HARNESS_TOOLS_IMAGE
 from sandbox_driver.exceptions import SandboxError
 
+from api.services.audit import EgressPolicy
 from api.services.git_credentials import (
     inject_git_credentials_into_sandbox,
     resolve_session_git_credentials,
@@ -15,15 +16,22 @@ from api.services.git_credentials import (
 from api.services.git_gateway_env import gateway_endpoint, github_api_url_of
 from api.services.repo_setup import find_setup_plan, run_setup
 from api.services.sandbox_catalogue import SandboxCatalogue, SandboxEntry
+from api.services.sandbox_network import (
+    APPLIED_NETWORK_KEY,
+    network_fingerprint,
+    session_allowlist,
+)
 from api.services.sandbox_quota import enforce_running_sandbox_quota
 from api.services.session_files import materialise_session_files, turn_session_file_store
 from api.services.session_support import _repo_slug
 from api.services.settings import (
     effective_settings,
+    load_org_config,
 )
 from api.services.skills_lookup import _find_visible_skill
 from api.services.slash_commands import expand_skill, parse_slash_command
 from api.services.teams import turn_teams
+from specifications.interfaces.agent import AgentBinding, ModelAttribution, TurnPolicy
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import (
     ResourceLimits,
@@ -102,28 +110,41 @@ async def provision_session_sandbox(
     git_engine: Any,
     session_id: str,
     binding: Any,
-    egress_allowed_cidrs: Sequence[str],
-    block_internal_subnets: bool,
+    egress: EgressPolicy,
     fallback_user: str,
     fallback_org: str,
+    parent_session_id: str | None = None,
 ) -> None:
     """Bring the session's sandbox up: workspace and credentials.
 
     The workspace starts blank; the agent clones what it needs. Idempotent. A turn calls it
     lazily on the first tool that needs a sandbox; creating a session with ``prepare_sandbox``
     calls it straight away, so the sandbox is warm while the person types the first instruction.
+
+    A subagent's own sandbox has no session record: it runs under the rules (network, image,
+    owner) of its parent's, never under the ones a record without any choice would give.
     """
     s_rec = await store.get_session(session_id)
+    ruled_by = s_rec
+    if s_rec is None and parent_session_id not in (None, session_id):
+        ruled_by = await store.get_session(str(parent_session_id))
+        if ruled_by is None:
+            raise SandboxError("The session this sandbox works for no longer exists.")
+    metadata = _session_metadata(ruled_by)
+    allowlist = session_allowlist(egress, metadata, git_engine)
+    network = network_fingerprint(allowlist, egress.block_internal_subnets)
     # The stored status can be stale (the idle reaper hibernates sandboxes), so
-    # trust the driver, not the record.
+    # trust the driver, not the record. A sandbox provisioned under another network
+    # policy (or before one was recorded) goes through the driver again, which replaces it.
     if (
         s_rec
         and s_rec.sandbox_status == SandboxStatus.RUNNING
+        and metadata.get(APPLIED_NETWORK_KEY) == network
         and await driver.get_status(session_id) == SandboxStatus.RUNNING
     ):
         return
-    t_user = s_rec.tenant_user_id if s_rec else fallback_user
-    t_org = s_rec.tenant_org_id if s_rec else fallback_org
+    t_user = ruled_by.tenant_user_id if ruled_by else fallback_user
+    t_org = ruled_by.tenant_org_id if ruled_by else fallback_org
     # Transports surface this as their "working" indicator (Slack status loader).
     await event_bus.publish(
         SessionEvent(
@@ -142,9 +163,9 @@ async def provision_session_sandbox(
         git_engine=git_engine,
         db_mgr=db_mgr,
         user_overrides=member_prefs,
-        repo=_repo_slug(s_rec.git_repo if s_rec else None),
+        repo=_repo_slug(ruled_by.git_repo if ruled_by else None),
     )
-    image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, s_rec, binding)
+    image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, ruled_by, binding)
     await enforce_running_sandbox_quota(
         store,
         driver,
@@ -159,10 +180,11 @@ async def provision_session_sandbox(
         image,
         sandbox_type,
         sandbox_cfg,
-        egress_allowed_cidrs,
-        block_internal_subnets,
+        allowlist,
+        egress.block_internal_subnets,
     )
-    await driver.ensure_workspace(with_harness(spec, binding))
+    # A harness runs in the session's sandbox, never in a subagent's.
+    await driver.ensure_workspace(with_harness(spec, binding) if ruled_by is s_rec else spec)
     await _start_sandbox_or_report(driver, event_bus, session_id)
     await inject_git_credentials_into_sandbox(
         driver,
@@ -176,6 +198,7 @@ async def provision_session_sandbox(
 
         def mark_running(record: SessionRecord) -> None:
             record.sandbox_status = SandboxStatus.RUNNING
+            record.metadata = {**(record.metadata or {}), APPLIED_NETWORK_KEY: network}
 
         await store.mutate_session(session_id, s_rec.tenant_org_id, mark_running)
         await materialise_session_files(
@@ -328,32 +351,66 @@ def with_harness(spec: WorkspaceSpec, binding: Any) -> WorkspaceSpec:
     return replace(spec, harness_tools=HARNESS_TOOLS_IMAGE, egress_allowlist=allowlist)
 
 
+def requester_binding(requester_id: str | None) -> AgentBinding:
+    """The binding of a sandbox no agent asked for: provisioning reads the requester from it
+    (team types, quotas), so it carries that person and nothing else."""
+    attribution = ModelAttribution(requester_user_id=requester_id)
+    return AgentBinding(id="", policy=TurnPolicy(attribution=attribution))
+
+
 async def child_workspace_spec(
     store: SessionStoreProtocol,
     db_mgr: Any,
     session_id: str,
     child_id: str,
     binding: Any,
-    egress_allowed_cidrs: Sequence[str],
-    block_internal_subnets: bool,
+    egress: EgressPolicy,
+    git_engine: Any,
 ) -> WorkspaceSpec:
     """The workspace of a subagent's own sandbox: the session's image, resources and egress
     rules, so isolating a child never loosens what its sandbox may reach."""
     s_rec = await store.get_session(session_id)
     if s_rec is None:
         raise ValueError(f"no session {session_id}")
+    return await _spec_under_rules_of(s_rec, child_id, db_mgr, binding, egress, git_engine)
+
+
+async def fork_workspace_spec(
+    db_mgr: Any, fork: SessionRecord, requester_id: str | None, git_engine: Any
+) -> WorkspaceSpec:
+    """The workspace a fork is seeded into, under the rules (network, image, resources) its
+    first turn will apply: a copied mission choice and the organization's own hold already."""
+    governance, _ = await load_org_config(db_mgr, fork.tenant_org_id, "governance")
+    return await _spec_under_rules_of(
+        fork,
+        fork.session_id,
+        db_mgr,
+        requester_binding(requester_id),
+        EgressPolicy.from_settings(governance),
+        git_engine,
+    )
+
+
+async def _spec_under_rules_of(
+    record: SessionRecord,
+    session_id: str,
+    db_mgr: Any,
+    binding: Any,
+    egress: EgressPolicy,
+    git_engine: Any,
+) -> WorkspaceSpec:
     image, sandbox_type, sandbox_cfg = await _sandbox_choice(
-        db_mgr, s_rec.tenant_org_id, s_rec, binding
+        db_mgr, record.tenant_org_id, record, binding
     )
     return _workspace_spec(
-        child_id,
-        s_rec.tenant_org_id,
-        s_rec.tenant_user_id,
+        session_id,
+        record.tenant_org_id,
+        record.tenant_user_id,
         image,
         sandbox_type,
         sandbox_cfg,
-        egress_allowed_cidrs,
-        block_internal_subnets,
+        session_allowlist(egress, record.metadata, git_engine),
+        egress.block_internal_subnets,
     )
 
 

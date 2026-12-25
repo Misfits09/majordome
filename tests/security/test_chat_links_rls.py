@@ -7,6 +7,7 @@ import asyncio
 import os
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from api.db.models import (
@@ -19,7 +20,13 @@ from api.db.models import (
 )
 from api.db.session import DatabaseSessionManager
 from api.services import chat_links
+from api.turns.tasks import overlay_after_restart
+from chat_bridges import turn_overlay
 from sqlalchemy import delete, select
+
+from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.chat import ChatMember
+from specifications.interfaces.session import SessionRecord, SessionSource
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -84,6 +91,21 @@ async def test_a_person_who_left_or_only_reads_publishes_nothing() -> None:
     link = await chat_links.link_of(db, org, "teams", "t1")
     assert link is not None and not link.may_publish
 
+    async def rebuilt() -> TurnOverlay | None:
+        """The limits of a turn that wakes in a channel for them, after a CI wait say."""
+        record = SessionRecord(
+            session_id="s",
+            tenant_org_id=org,
+            tenant_user_id="teams:default:g",
+            title="thread",
+            source=SessionSource.CHAT,
+            metadata={"chat_platform": "teams"},
+        )
+        return await overlay_after_restart(SimpleNamespace(db_manager=db), record, viewer)
+
+    asked = ChatMember(viewer, link.may_publish)
+    assert await rebuilt() == turn_overlay("teams", asked, "teams:default:g")
+
     elsewhere, _ = await _org_with_member(db)
     async with db.session(tenant_org_id=org) as s:
         await s.execute(delete(MembershipModel).where(MembershipModel.user_id == viewer))
@@ -91,4 +113,6 @@ async def test_a_person_who_left_or_only_reads_publishes_nothing() -> None:
         assert member is not None
         member.org_id = elsewhere
     assert await chat_links.link_of(db, org, "teams", "t1") is None
+    left = await rebuilt()
+    assert left is not None and not left.forge_writes and not left.gated_tools
     await db.close()

@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from api.db.session import DatabaseSessionManager
+from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import PostgresSessionStore
 from api.routers.fork import router as fork_router
 from api.routers.session_crud import router as sessions_router
@@ -27,7 +28,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import WorkspaceSpec
-from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 HEADERS = {
     "X-Tenant-Org-Id": "default_org",
@@ -55,9 +56,17 @@ class CapturingBus:
 async def client() -> AsyncIterator[
     tuple[AsyncClient, InMemorySessionStore, CapturingBus, FakeSandboxDriver]
 ]:
-    test_app = FastAPI()
     store = InMemorySessionStore()
     bus = CapturingBus()
+    async with _client_on(store, bus) as (ac, driver):
+        yield ac, store, bus, driver
+
+
+@asynccontextmanager
+async def _client_on(
+    store: SessionStoreProtocol, bus: CapturingBus
+) -> AsyncIterator[tuple[AsyncClient, FakeSandboxDriver]]:
+    test_app = FastAPI()
     driver = FakeSandboxDriver()
     test_app.state.session_store = store
     test_app.state.sandbox_driver = driver
@@ -68,7 +77,7 @@ async def client() -> AsyncIterator[
     test_app.include_router(fork_router)
     test_app.include_router(sessions_router)
     async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as ac:
-        yield ac, store, bus, driver
+        yield ac, driver
 
 
 async def _create_session(client: AsyncClient, title: str = "Parent") -> str:
@@ -306,6 +315,59 @@ def _pg_record(session_id: str, updated_at: int) -> SessionRecord:
         updated_at=updated_at,
         created_at=updated_at,
     )
+
+
+async def test_a_fork_works_through_its_own_copy_of_the_checklist(
+    postgres_store: PostgresSessionStore,
+) -> None:
+    """The database reads nothing back but what was written: the fork's checklist came back empty.
+    What ended the conversation (the next step offered, the size of the context) is true of a
+    whole fork, not of one cut earlier; going back on the original clears its checklist."""
+    tasks = [
+        {"id": "1", "title": "Find the bug", "status": "completed"},
+        {"id": "2", "title": "Fix it", "status": "in_progress"},
+    ]
+    current_tenant_org_id.set("default_org")
+    async with _client_on(postgres_store, CapturingBus()) as (ac, _):
+        parent = await _create_session(ac, "With a checklist")
+
+        def work(record: SessionRecord) -> None:
+            record.conversation_history = [
+                ChatMessage(role="user", content="find and fix it"),
+                ChatMessage(role="assistant", content="Found it."),
+            ]
+            record.metadata["suggested_followup"] = "Fix it"
+            record.metadata["active_context"] = {"tokens": 1200, "limit": 200_000}
+
+        await postgres_store.mutate_session(parent, "default_org", work)
+        saved = await ac.patch(f"/v1/sessions/{parent}", json={"checklist": tasks}, headers=HEADERS)
+        assert saved.status_code == 200, saved.text
+
+        async def fork(**body: Any) -> dict[str, Any]:
+            made = await ac.post(f"/v1/sessions/{parent}/fork", json=body, headers=HEADERS)
+            assert made.status_code == 200, made.text
+            read = await ac.get(f"/v1/sessions/{made.json()['session_id']}", headers=HEADERS)
+            return dict(read.json())
+
+        whole, cut = await fork(), await fork(up_to_turn=1)
+        assert whole["checklist"] == cut["checklist"] == tasks
+        assert whole["metadata"]["active_context"]["tokens"] == 1200
+        assert whole["metadata"]["suggested_followup"] == "Fix it"
+        assert not {"active_context", "suggested_followup"} & set(cut["metadata"])
+
+        # The fork's list is its own.
+        await ac.patch(
+            f"/v1/sessions/{whole['session_id']}", json={"checklist": []}, headers=HEADERS
+        )
+        assert (await ac.get(f"/v1/sessions/{parent}", headers=HEADERS)).json()[
+            "checklist"
+        ] == tasks
+
+        back = await ac.post(
+            f"/v1/sessions/{parent}/rewind", json={"target_turn": 1}, headers=HEADERS
+        )
+        assert back.status_code == 200, back.text
+        assert (await ac.get(f"/v1/sessions/{parent}", headers=HEADERS)).json()["checklist"] == []
 
 
 @pytest.mark.asyncio

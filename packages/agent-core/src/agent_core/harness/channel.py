@@ -71,6 +71,13 @@ class SupervisorChannel:
             if frame.get("t") == "stderr":
                 self._keep_stderr(str(frame.get("data") or ""))
                 return
+            if frame.get("t") == "mcp_refused":
+                # Something in the session tried to reach the platform's tools.
+                logger.warning(
+                    "A connection to the platform's tools was refused: %s",
+                    str(frame.get("reason") or "")[:200],
+                )
+                return
             self.frames.put_nowait(cast(SupervisorFrame, frame))
 
     def _keep_stderr(self, text: str) -> None:

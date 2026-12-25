@@ -144,6 +144,8 @@ class RepoEvent:
     # The author is a repository insider; only their events may start a turn on their own.
     trusted: bool = False
     installation_id: int | None = None
+    # As ``TriggerEvent.unverified_author``.
+    unverified_author: str = ""
     # The commit a CI event is about: a run for an older commit must not wake a session that
     # has pushed since.
     head_sha: str = ""

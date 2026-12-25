@@ -4,19 +4,97 @@ import inspect
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
+from agent_core.permissions import FORGE_PUBLISH_TOOLS
 from agent_core.tool_loading import ESSENTIAL_TOOLS
 
+from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.guardrails import (
     DEFAULT_BLOCKED_TOOLS,
     QuotaDecision,
     parse_tool_csv,
 )
-from slack_assistant.policy import SlackOrgPolicy
+from slack_assistant.policy import ChannelProfile, SlackOrgPolicy
 from slack_assistant.state import SlackAssistantState
+from specifications.interfaces.agent import TurnOverlay
 
 logger = logging.getLogger(__name__)
+
+
+def allowed_in_channel(
+    policy: SlackOrgPolicy, profile: ChannelProfile | None
+) -> tuple[str, ...] | None:
+    """The tools the organization and the channel both allow; None when neither lists any."""
+    everywhere = policy.allowed_tools or None
+    here = (profile.allowed_tools or None) if profile is not None else None
+    if everywhere is None or "*" in everywhere:
+        return here or everywhere
+    if here is None or "*" in here:
+        return everywhere
+    return tuple(tool for tool in everywhere if tool in here)
+
+
+def tool_selection(
+    settings: SlackAssistantSettings, allowed: tuple[str, ...] | None
+) -> tuple[frozenset[str] | None, frozenset[str]]:
+    """(allowed tool names or None for every tool, blocked tool names) for Slack turns;
+    ``allowed`` is the organization's list, None leaving it to ``SLACK_ALLOWED_TOOLS``."""
+    names = (
+        parse_tool_csv(settings.slack_allowed_tools) or frozenset({"*"})
+        if allowed is None
+        else frozenset(allowed)
+    )
+    blocked = parse_tool_csv(settings.slack_blocked_tools) or frozenset(DEFAULT_BLOCKED_TOOLS)
+    # A blocklist cannot take away what a platform gate sends the agent to.
+    return (None if "*" in names else names), blocked - ESSENTIAL_TOOLS
+
+
+@dataclass(frozen=True)
+class Requester:
+    """Who a Slack turn is for, as far as its limits go."""
+
+    # The member the session belongs to: a direct message or a private request of their own.
+    owns_session: bool = False
+    # The member, of the thread's organization, who publishes as themselves in it.
+    publishes_as: str | None = None
+
+
+GUEST = Requester()
+
+
+def turn_limits(
+    settings: SlackAssistantSettings,
+    policy: SlackOrgPolicy,
+    channel_id: str,
+    requester: Requester,
+) -> TurnOverlay:
+    """What a Slack turn may do: the one rule, for the turn a message starts and for one rebuilt
+    from its session. ``channel_id`` is empty for a direct message, which has no channel rules.
+
+    The blocklist guards against anyone in the workspace reaching publishing tools through the
+    bot. A linked member's own session runs with their account and credentials, as in the web
+    cockpit, unless the organization restricts members too.
+    """
+    profile = policy.profile_for(channel_id) if channel_id else None
+    allowed, blocked = tool_selection(settings, allowed_in_channel(policy, profile))
+    limits = TurnOverlay(
+        # The channel's agent, else the routed or bot's agent, else the organization's.
+        default_agent_id=(profile.agent_persona if profile else "")
+        or policy.default_agent_persona
+        or None,
+        allowed_tools=allowed if policy.readable else frozenset(),
+        denied_tools=blocked,
+    )
+    if requester.owns_session:
+        if not policy.restrict_linked_members:
+            return replace(limits, denied_tools=frozenset())
+        # A pull request opened through the GitHub API is still a pull request.
+        return replace(limits, forge_writes=not blocked & FORGE_PUBLISH_TOOLS)
+    if requester.publishes_as and not policy.restrict_linked_members:
+        return limits.publishing_as(requester.publishes_as)
+    return limits.for_guest()
 
 
 class SlackAdmissionMixin(SlackAssistantState):
@@ -98,18 +176,6 @@ class SlackAdmissionMixin(SlackAssistantState):
 
         return False
 
-    def _slack_tool_selection(
-        self, org_allowed: tuple[str, ...] = ()
-    ) -> tuple[frozenset[str] | None, frozenset[str]]:
-        """(allowed tool names or None for every tool, blocked tool names) for Slack turns."""
-        allowed_raw = ",".join(org_allowed) if org_allowed else self.settings.slack_allowed_tools
-        allowed = parse_tool_csv(allowed_raw) or frozenset({"*"})
-        blocked = parse_tool_csv(self.settings.slack_blocked_tools) or frozenset(
-            DEFAULT_BLOCKED_TOOLS
-        )
-        # A blocklist cannot take away what a platform gate sends the agent to.
-        return (None if "*" in allowed else allowed), blocked - ESSENTIAL_TOOLS
-
     def _slack_whitelisted_tools(
         self,
         base: list[str] | None = None,
@@ -125,18 +191,9 @@ class SlackAdmissionMixin(SlackAssistantState):
         ``denied_tools``; ``blocked`` is that turn's set (default: the deployment's list), so an
         agent's own allowlist never takes back what the turn was given.
         """
-        allowed, default_blocked = self._slack_tool_selection(org_allowed)
+        allowed, default_blocked = tool_selection(self.settings, org_allowed or None)
         blocked = default_blocked if blocked is None else blocked
-        agent_scope = None if base is None or "*" in base else frozenset(base)
-        if allowed is None and agent_scope is None:
-            return None
-        if allowed is None:
-            selected = agent_scope or frozenset()
-        elif agent_scope is None:
-            selected = allowed
-        else:
-            selected = allowed & agent_scope
-        return sorted(selected - blocked)
+        return TurnOverlay(allowed_tools=allowed, denied_tools=blocked).tool_scope(base)
 
     def _rate_limit_decision(
         self, team_id: str, user_id: str | None, channel_id: str, now: float
@@ -262,7 +319,7 @@ class SlackAdmissionMixin(SlackAssistantState):
         await fallback_say(text=text, thread_ts=thread_ts)
 
     async def _load_org_policy(self, org_id: str) -> SlackOrgPolicy:
-        """The organization's Slack policy; permissive defaults when unavailable."""
+        """The organization's Slack policy; when it cannot be read, one that gives no tool."""
         bot = getattr(self, "bot", None)
         if self._resolve_slack_policy_fn is None:
             return bot.apply_to(SlackOrgPolicy()) if bot is not None else SlackOrgPolicy()
@@ -272,6 +329,7 @@ class SlackAdmissionMixin(SlackAssistantState):
             policy = await self._resolve_slack_policy_fn(org_id)
         except Exception as err:
             logger.warning("Slack policy resolution failed for %s: %s", org_id, err)
+            policy = SlackOrgPolicy(readable=False)
         return bot.with_agent(policy) if bot is not None else policy
 
     def quota_counters(self) -> dict[str, int]:

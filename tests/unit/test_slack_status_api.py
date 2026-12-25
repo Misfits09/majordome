@@ -37,7 +37,7 @@ def test_slack_status_exposes_quota_counters() -> None:
     fake.settings.slack_app_token = "xapp-test"
     fake.is_connected = AsyncMock(return_value=True)
     fake.quota_counters = MagicMock(return_value={"quota_denied": 3, "turns_admitted": 7})
-    fake._last_activity = {}
+    fake._last_activity = {"slack_C1_1_0": 1.0}
     fake.handler = None
     fake.bot_user_id = None
     fake.bot_user_name = None
@@ -56,3 +56,5 @@ def test_slack_status_exposes_quota_counters() -> None:
 
     assert data["quota_counters"] == {"quota_denied": 3, "turns_admitted": 7}
     assert data["is_configured"] is True
+    # Counted, never named: the ids of other people's sessions are not the status's to give.
+    assert data["channels_linked_count"] == 1 and "slack_C1" not in str(data)

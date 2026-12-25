@@ -151,7 +151,8 @@ async def choose_host(db_mgr: Any, org_id: str, requester: str, spec: HarnessSpe
         return replace(spec, host="sandbox")
     raise HarnessUnavailableError(
         "harness_unavailable",
-        "Your runner is offline: start it on your machine (Settings > Subscriptions & runners).",
+        "Your runner is offline: start it on your machine (Settings > Subscriptions & runners). "
+        "Your messages run on your own runner only, never on another member's.",
     )
 
 

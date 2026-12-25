@@ -28,7 +28,7 @@ jobs:
       MAJORDOME_DEFAULT_SANDBOX_IMAGE: majordome-sandbox:bench
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - name: Build the sandbox image
         run: docker build -f deploy/docker/Dockerfile.sandbox -t majordome-sandbox:bench .
@@ -50,7 +50,7 @@ jobs:
             --report live-report.json --baseline tests/harness/live/baseline.json
       - name: Keep the report and the API log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: live-bench
           path: |

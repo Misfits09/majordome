@@ -11,7 +11,12 @@ from typing import Any
 from llm_gateway.errors import is_retryable_provider_error
 
 from specifications.interfaces.agent import AgentEvent
-from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, StreamChunk
+from specifications.interfaces.llm import (
+    CONTEXT_WINDOW_EXCEEDED,
+    LLMGatewayProtocol,
+    ModelRequest,
+    StreamChunk,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +113,11 @@ class RetryNoticeEmitter:
         )
 
 
+def _judged_the_request(chunk: StreamChunk) -> bool:
+    """Whether the model took the call: it sent output, or found the request too large."""
+    return not chunk.error or chunk.finish_reason == CONTEXT_WINDOW_EXCEEDED
+
+
 async def execute_stream_with_retry[T](
     gateway: LLMGatewayProtocol,
     request: ModelRequest,
@@ -124,26 +134,32 @@ async def execute_stream_with_retry[T](
     """
     emitter = RetryNoticeEmitter(session_id, event_queue)
     candidate_models = [request.model, *(request.fallback_models or [])]
-    last_err: Exception | None = None
+    primary_error: Exception | None = None
 
     for model_idx, current_model in enumerate(candidate_models):
+        # One model per call: the gateway picks that provider's key and applies the data rules.
         curr_request = dataclasses.replace(request, model=current_model)
         max_attempts = len(delays) + 1
 
         for attempt in range(1, max_attempts + 1):
             collector = collector_factory()
+            taken = False
             try:
                 async for chunk in gateway.chat_stream(curr_request):
+                    taken = taken or _judged_the_request(chunk)
                     res = feed_chunk(collector, chunk)
                     if asyncio.iscoroutine(res):
                         await res
                 return collector, current_model
             except Exception as err:
-                last_err = err
-                if not is_retryable_provider_error(err):
+                # A fail-over that cannot be used (no key, a data rule it cannot follow) is
+                # skipped: what the person has to know is why the chosen model failed. Once it
+                # took the call, its error is the caller's to act on (compact, ask to decide).
+                if (model_idx == 0 or taken) and not is_retryable_provider_error(err):
                     raise
+                primary_error = primary_error or err
 
-                if attempt < max_attempts:
+                if attempt < max_attempts and is_retryable_provider_error(err):
                     delay = delays[attempt - 1]
                     await emitter.emit_retry(attempt, max_attempts, delay, current_model, err)
                     await asyncio.sleep(delay)
@@ -154,6 +170,6 @@ async def execute_stream_with_retry[T](
                     await emitter.emit_fallback(current_model, next_model, err)
                 break
 
-    if last_err is not None:
-        raise last_err
+    if primary_error is not None:
+        raise primary_error
     raise RuntimeError("No candidate models to execute")

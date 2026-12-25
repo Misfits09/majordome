@@ -100,6 +100,9 @@ class BitbucketHost(BitbucketApi):
         if not hmac.compare_digest(expected.encode(), sent.encode()):
             raise ValueError("Invalid Bitbucket webhook signature")
 
+    def with_webhook_secret(self, secret: str) -> BitbucketHost:
+        return BitbucketHost(replace(self.settings, webhook_secret=secret))
+
     def trigger_event(self, raw_body: bytes, headers: dict[str, str]) -> TriggerEvent | None:
         self.verify_webhook(raw_body, headers)
         kind, payload = _parsed(raw_body, headers)

@@ -18,6 +18,7 @@ import anyio
 
 from mcp_runner.process import build_environment
 from mcp_runner.settings import RunnerSettings
+from mcp_runner.tenancy import organization_root
 
 SETUP_TIMEOUT_SECONDS = 600.0
 OUTPUT_TAIL_CHARS = 2000
@@ -46,7 +47,7 @@ class SetupFailed(RuntimeError):
 
 def tool_directory(settings: RunnerSettings, org_id: str, setup: str) -> Path:
     digest = hashlib.sha256(setup.encode()).hexdigest()[:16]
-    return settings.cache_dir / "tools" / org_id / digest
+    return organization_root(settings, org_id) / "tools" / digest
 
 
 class ToolInstaller:
@@ -63,18 +64,18 @@ class ToolInstaller:
             if await marker.exists():
                 return directory
             await anyio.Path(directory).mkdir(parents=True, exist_ok=True)
-            await self._run(setup, directory)
+            await self._run(setup, organization_root(self._settings, org_id), directory)
             await marker.touch()
         return directory
 
-    async def _run(self, setup: str, directory: Path) -> None:
+    async def _run(self, setup: str, cache: Path, directory: Path) -> None:
         process = await asyncio.create_subprocess_exec(
             "sh",
             "-ec",
             setup,
             cwd=directory,
             env={
-                **build_environment(self._settings, directory, {}),
+                **build_environment(cache, directory, {}),
                 "MCP_TOOL_DIR": str(directory),
             },
             stdin=asyncio.subprocess.DEVNULL,

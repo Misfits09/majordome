@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -273,6 +273,17 @@ def approval_needed(mode: str, name: str, arguments: dict[str, Any]) -> Approval
     if not gated:
         return None
     return ApprovalNeed(action_type=name, description=_summarise(name, arguments), risk_level=risk)
+
+
+def asked_every_time(gated: Collection[str], name: str, arguments: dict[str, Any]) -> bool:
+    """Whether the transport gates this call whatever the mode (``TurnPolicy.gated_tools``). Where
+    publishing is gated, so is what the generic GitHub tool changes: it can open a pull request or
+    write a commit as well as the tools named."""
+    return name in gated or (
+        name == "github_api"
+        and not FORGE_PUBLISH_TOOLS.isdisjoint(gated)
+        and changes_forge(name, arguments)
+    )
 
 
 def gated_call(name: str, arguments: dict[str, Any]) -> ApprovalNeed:

@@ -1,6 +1,7 @@
 """Identity and session-access helpers shared by every router."""
 
 import logging
+import os
 
 from fastapi import (
     HTTPException,
@@ -11,6 +12,7 @@ from api.auth.context import caller_admin_teams, caller_teams
 from api.auth.identity import resolve_identity
 from api.auth.roles import can_write, is_admin
 from specifications.interfaces.session import (
+    PUBLIC_THREAD_KEY,
     SessionRecord,
     owning_team_of,
     restriction_of,
@@ -131,5 +133,14 @@ def require_shareable(record: SessionRecord) -> None:
 LINK_ACCESS_KEY = "link_access"
 
 
+# ``threads`` restores the earlier rule: every shared thread is readable from its link, a
+# private channel's too.
+CHAT_LINK_ACCESS_ENV = "MAJORDOME_CHAT_LINK_ACCESS"
+
+
 def has_link_access(record: SessionRecord) -> bool:
-    return isinstance(record.metadata, dict) and bool(record.metadata.get(LINK_ACCESS_KEY))
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    if metadata.get(PUBLIC_THREAD_KEY):
+        return True
+    every_thread = os.getenv(CHAT_LINK_ACCESS_ENV, "").strip().lower() == "threads"
+    return every_thread and bool(metadata.get(LINK_ACCESS_KEY))

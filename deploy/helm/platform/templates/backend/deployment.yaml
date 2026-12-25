@@ -25,6 +25,9 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secrets: {{ include (print $.Template.BasePath "/secrets.yaml") . | sha256sum }}
+        {{- if and .Values.mcpRunner.enabled .Values.mcpRunner.organizations }}
+        checksum/mcp-runners: {{ include "majordome.mcpRunnerInstances" . | sha256sum }}
+        {{- end }}
       labels:
         {{- include "majordome.backendSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: backend
@@ -93,6 +96,24 @@ spec:
                 secretKeyRef:
                   name: {{ include "majordome.mcpRunnerSecretName" . }}
                   key: {{ .Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN" }}
+            {{- $runners := dict }}
+            {{- range (include "majordome.mcpRunnerInstances" . | fromJsonArray) }}
+            {{- if .suffix }}
+            {{- $variable := include "majordome.mcpRunnerTokenVariable" . }}
+            {{- $url := printf "http://%s-mcp-runner%s:8100" (include "majordome.fullname" $) .suffix }}
+            {{- $_ := set $runners .org (dict "url" $url "token" (printf "$(%s)" $variable)) }}
+            - name: {{ $variable }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .secretName }}
+                  key: {{ .secretKey }}
+            {{- end }}
+            {{- end }}
+            {{- if $runners }}
+            # Kubernetes puts the tokens above in place of each $(NAME).
+            - name: MCP_RUNNERS
+              value: {{ toJson $runners | quote }}
+            {{- end }}
             {{- end }}
             {{- if and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret }}
             - name: INITIAL_ADMIN_PASSWORD

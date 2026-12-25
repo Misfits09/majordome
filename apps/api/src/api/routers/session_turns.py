@@ -25,11 +25,10 @@ from api.services.session_support import _new_message_id
 from api.services.waits import get_wait_store, settle_waits
 from api.turns.context import TurnSelection
 from api.turns.gates import (
-    _forget_pending_decisions,
+    NotTheirsError,
     answer_approval,
-    continue_from_stored_question,
-    publish_question_answer,
 )
+from api.turns.gates import answer_question as answer_pending_question
 from api.turns.shared import _api_rate_limiter
 from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
@@ -77,19 +76,23 @@ async def start_session_turn(
     _check_session_access(record, req_user, roles, require_write=True)
 
     message_id = _new_message_id()
-    if not req.attachment_ids and await hold_for_running_turn(
-        session_store=store,
-        orchestrator=orchestrator,
-        event_bus=event_bus,
-        db_mgr=db_mgr,
-        org_id=record.tenant_org_id,
-        session_id=session_id,
-        prompt=req.prompt,
-        delivery=req.delivery,
-        message_id=message_id,
-        author_user_id=req_user,
-    ):
-        status = "steering" if req.delivery == "steer" else "queued"
+    held = None
+    if not req.attachment_ids:
+        held = await hold_for_running_turn(
+            session_store=store,
+            orchestrator=orchestrator,
+            event_bus=event_bus,
+            db_mgr=db_mgr,
+            org_id=record.tenant_org_id,
+            session_id=session_id,
+            prompt=req.prompt,
+            delivery=req.delivery,
+            message_id=message_id,
+            author_user_id=req_user,
+            overlay=None,
+        )
+    if held is not None:
+        status = "steering" if held.delivery == "steer" else "queued"
         return {"status": status, "session_id": session_id, "message_id": message_id}
     start_turn(
         request.app.state,
@@ -119,18 +122,8 @@ async def answer_question(
     """Submit choice or write-in to an in-stream Interactive Decision Card."""
     record, req_user = await session_for_caller(request, session_id, write=True)
 
-    orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
-    event_bus: EventBusProtocol = request.app.state.event_bus
-
     try:
-        await orchestrator.submit_question_answer(
-            session_id=session_id,
-            question_id=question_id,
-            selected_options=req.selected_options,
-            custom_text=req.custom_text,
-        )
-    except KeyError as err:
-        if not await continue_from_stored_question(
+        await answer_pending_question(
             request.app.state,
             record.tenant_org_id,
             session_id,
@@ -138,16 +131,11 @@ async def answer_question(
             req.selected_options,
             req.custom_text,
             req_user,
-        ):
-            raise HTTPException(status_code=404, detail=str(err)) from err
-        return {"status": "submitted", "question_id": question_id}
-    await publish_question_answer(
-        event_bus, session_id, question_id, req.selected_options, req.custom_text
-    )
-    await _forget_pending_decisions(
-        getattr(request.app.state, "db_manager", None), session_id, record.tenant_org_id
-    )
-
+        )
+    except NotTheirsError as err:
+        raise HTTPException(status_code=403, detail=str(err)) from err
+    except KeyError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
     return {"status": "submitted", "question_id": question_id}
 
 
@@ -166,6 +154,7 @@ async def submit_approval(
     try:
         remembered = await answer_approval(
             orchestrator=orchestrator,
+            session_store=request.app.state.session_store,
             event_bus=event_bus,
             db_mgr=getattr(request.app.state, "db_manager", None),
             org_id=record.tenant_org_id,
@@ -175,6 +164,8 @@ async def submit_approval(
             decided_by=req_user,
             remember=req.remember,
         )
+    except NotTheirsError as err:
+        raise HTTPException(status_code=403, detail=str(err)) from err
     except KeyError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
 
@@ -218,6 +209,9 @@ class PendingMessageResponse(BaseModel):
     delivery: str = Field(..., description="steer (next step of the running turn) or queue")
     content: str = Field(..., description="What the person wrote")
     author_user_id: str | None = Field(default=None, description="Who sent it")
+    reason: str | None = Field(
+        default=None, description="Why it waits for a turn of its own instead of joining this one"
+    )
 
 
 @router.get("/sessions/{session_id}/queued-messages", response_model=list[PendingMessageResponse])
@@ -238,6 +232,7 @@ async def list_queued_messages(session_id: str, request: Request) -> list[Pendin
             delivery=m.delivery,
             content=m.content,
             author_user_id=m.author_user_id,
+            reason=m.reason,
         )
         for m in pending
     ]

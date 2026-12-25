@@ -10,7 +10,12 @@ export const createComposerSlice: StateCreator<MissionStore, [], [], ComposerSli
   addPendingMessage: (message) =>
     set((state) =>
       state.pendingMessages.some((m) => m.messageId === message.messageId)
-        ? state
+        ? // The server says how it was kept, which may differ from what was asked for.
+          {
+            pendingMessages: state.pendingMessages.map((m) =>
+              m.messageId === message.messageId ? { ...m, delivery: message.delivery, reason: message.reason } : m
+            ),
+          }
         : { pendingMessages: [...state.pendingMessages, message] }
     ),
   setPendingMessages: (pendingMessages) => set({ pendingMessages }),

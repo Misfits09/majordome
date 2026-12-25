@@ -137,7 +137,7 @@ Reports one edit the agent made to a file, with its unified diff. It is also the
 The remaining catalogue uses the same envelope: `token`, `status_changed` (payload: `status`, `message`, `context_tokens`, `context_limit`, `context_model_limit`, `context_target_tokens`, `context_source`, `context_tier2_tokens`, `context_tier3_tokens`, `step` (the model call a running turn is on, from 1), `error_kind` (on a failed turn's closing status), `turn_start` and `message_id` (on the first `running` status of a turn: where it begins, and the id of the message that started it when the sender gave one); `cost_usd` (on the closing status of a completed or waiting turn: what its model calls cost); `runtime` (`claude_code` or `codex` while an external harness runs the turn); `resets_at` (on a `harness_limit` failure: when the limit resets, epoch seconds); while a step runs tools, `status: "running"` carries a short action such as `Reading files...` or `Running a command...`, never the model's own text, which arrives as `token` events; `context_tokens` and `context_limit` provide live context window gauge metrics with pruning and compaction thresholds),
 `plan_updated`, `post_failure_synthesis`, `subagent_started` (payload: `subagent_id`, `role`, `name`, `task`, `parent_tool_call_id`, `model`, `isolation`, `background`),
 `subagent_progress` (payload: `subagent_id`, `delta`, `is_reasoning`; merged, at most one event per 250 ms or 200 characters), `subagent_completed` (payload: `subagent_id`, `role`, `task`, `summary`, `status`: `completed`, `partial`, `blocked`, `failed` or `cancelled`, `duration_ms`, `turns_taken`, `tool_calls_count`, `tokens`, `cost`, `changed_files`, `artefacts`, `parent_tool_call_id`, `model`, `branch` holding its changes, and `report`: the whole structured report with `status`, `summary`, `findings` (`file`, `line`, `severity`, `evidence`), `changes` (`branch`, `diff_stat`, `files`), `open_questions`, `next_steps`, `data`), `followup_suggestion`,
-`session_updated`, `sandbox_state` (payload: `state`, `message`; `state: "failed"` means the sandbox could not start and `message` says why, for example an image that cannot be pulled), `decision_submitted`, `user_message`, `message_pending` (payload: `message_id`, `delivery`, `content`, `author_user_id`), `message_cancelled` (payload: `message_id`), `process_started`,
+`session_updated`, `sandbox_state` (payload: `state`, `message`; `state: "failed"` means the sandbox could not start and `message` says why, for example an image that cannot be pulled), `decision_submitted`, `user_message`, `message_pending` (payload: `message_id`, `delivery`, `content`, `author_user_id`, and `reason` when a message meant for the running turn waits for one of its own), `message_cancelled` (payload: `message_id`), `process_started`,
 `process_exited` (payload: `process_id`, `name`, `command`, `state`, `port`, `exit_code`), `github_event` (activity on a pull request the session follows; payload: `kind`, `repo`, `pr_number`, `summary`, `outcome`, `url`, `actor`, `at`, `woke`), `context_compacted` (payload: `tokens_before`, `tokens_after`, `compacted_messages_count`, `summary`, `summary_status`, and `by` / `trigger` when an external harness compacted its own context, with `summary_status: "harness"`), `harness_status` (what an external harness reported during the turn; payload: `kind`, and `quota` (`plan`, `windows` by name with `utilization` in percent, `resets_at` and `status`, `overage`, `expires_at`, `as_of`) or `context` (`total_tokens`, `max_tokens`, `percentage`, `categories`)), `goal_updated` (payload: `goal_id`, `description`, `status`, `consumed_tokens`, `consumed_cost_usd`, `continuation_count`, `max_continuations`, `stop_condition`), `continuation_scheduled` (payload: `continuation_index`, `max_continuations`, `reason`, `goal_id`), `wait_started` (payload: `wait_id`, `wait_type`, `target`, `timeout_seconds`, `sha` for a CI wait on a named commit), `wait_completed` (payload: `wait_id`, `wait_type`, `target`, `status`, `payload`), `artifact_created` (payload: `artifact_id`, `title`, `kind`, `path`), `artifact_updated` (payload: `artifact_id`, `title`, `kind`, `path`), `task_started` (payload: `task_id`, `command`, `state`), `task_completed` (payload: `task_id`, `exit_code`, `status`), `budget_warning` (a spend limit that applies to the turn is nearly used; payload: `limit_id`, `subject`, `subject_id`, `period`, `mode`, `label`, `spent`, `amount`, `resets_at`), `budget_blocked` (a block limit refused the turn's next model call before anything was bought; payload: `limit_id`, `subject`, `period`, `spent`, `amount`, `resets_at`, `message`), `agent_access_denied` (the person who sent the message may not use the session's agent, never granted or revoked; payload: `agent_id`, `agent_name`, `message`), and `error` (payload: `error`, `error_kind`: `provider`, `budget`, `model`, `sandbox`, `access`, `internal`, `harness_auth`, `harness_unavailable`, `harness_limit` or `model_not_allowed`; `resets_at` with `harness_limit`). `budget_blocked` and `agent_access_denied` come just before the turn's `error`.
 
 ### E2. Replay After a Reconnect (`replay`)
@@ -181,7 +181,7 @@ Prompts the human engineer for clarification. Emitted by the orchestrator's
   }
 }
 ```
-The cockpit renders `DecisionCard` (radios, or checkboxes when `is_multi_select`, and an "Other" answer); Slack renders Block Kit option buttons. A question a subagent asks (only a role allowed to ask) adds `subagent_id` and `subagent_role`.
+The cockpit renders `DecisionCard` (radios, or checkboxes when `is_multi_select`, and an "Other" answer); Slack renders Block Kit option buttons. A question a subagent asks (only a role allowed to ask) adds `subagent_id` and `subagent_role`. `answerer_user_id` names the one member who may answer, when the turn runs on their own runner or subscription; anyone else's answer is refused with an `error` frame, or `403` over REST.
 
 ### G. Human Approval Gates (`approval_required`)
 Emitted when the agent pauses for explicit human approval — entering/exiting plan
@@ -200,7 +200,10 @@ mode, or any sensitive action routed through the `request_approval` tool:
 The payload also carries the structured call when there is one: `tool`, `arguments` (each value
 cut at 2,000 characters), `diff` for an edit (cut at 20,000), `repository` (`owner/name`),
 `remember_options` (`session`, `repository`: how a "yes" may be remembered, empty when none
-applies), and `subagent_id` / `subagent_role` when a subagent needs the approval.
+applies), `approver_user_id` when only one person's "yes" is accepted (the call publishes in their name, or
+the turn runs on their own runner or subscription; anyone else's is refused with an `error`
+frame, or `403` over REST), and `subagent_id` /
+`subagent_role` when a subagent needs the approval.
 The session enters `paused_for_input` and the turn stays suspended until a
 decision arrives. The cockpit renders `ApprovalCard` (Approve / Reject); Slack
 renders `approve_action` / `reject_action` Block Kit buttons. Approving resumes
@@ -319,7 +322,7 @@ Resolves a pending `approval_required` gate:
 }
 ```
 `remember` (optional, with `approved: true`) is one of the gate's `remember_options`: the same
-call is then answered for the rest of the session (`session`) or, for the same command in the
+call is then answered in your own turns for the rest of the session (`session`) or, for the same command in the
 same repository, in every session of yours (`repository`).
 The equivalent REST endpoint is `POST /v1/sessions/{session_id}/approvals/{action_id}`.
 
@@ -342,6 +345,10 @@ it, and announced with a `message_pending` event (`message_id`, `delivery`, `con
   `user_message` event is broadcast), so the agent can change course without the turn being
   cancelled;
 * `"queue"`: it runs after the turn, as a turn of its own.
+
+A `"steer"` message becomes `"queue"`, with a `reason`, when the running turn is not its sender's to
+steer: it may do more than they may, publishes in someone else's name, or runs on someone else's
+own runner or subscription.
 
 A message the turn did not take, and every queued one, runs as the next turns, one each, in the
 order they were sent. They are stored, so a restart or another replica loses none. A

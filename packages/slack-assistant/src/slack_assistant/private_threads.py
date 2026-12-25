@@ -112,7 +112,7 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
     async def _session_record(self, session_id: str) -> SessionRecord | None:
         raise NotImplementedError
 
-    async def _durable_requester(self, session_id: str) -> str | None:
+    async def _may_stop(self, session_id: str, user: str) -> bool:
         raise NotImplementedError
 
     async def _stop_session(self, session_id: str, stopped_by: str) -> None:
@@ -295,9 +295,8 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         return True
 
     async def _stop_private_thread(self, thread: PrivateThread, user_id: str) -> None:
-        if (
-            thread.session_id in self._active_turns
-            and await self._durable_requester(thread.session_id) == user_id
+        if thread.session_id in self._active_turns and await self._may_stop(
+            thread.session_id, user_id
         ):
             await self._stop_session(thread.session_id, user_id)
             return

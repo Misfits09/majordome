@@ -87,6 +87,7 @@ from api.routers.tools import router as tools_router
 from api.routers.turns import router as turns_router
 from api.routers.usage import router as usage_router
 from api.routers.version import router as version_router
+from api.routers.webhook_settings import router as webhook_settings_router
 from api.routers.webhooks import router as webhooks_router
 from api.routers.workspace import router as workspace_router
 from api.routers.workspace_snapshots import router as workspace_snapshots_router
@@ -376,7 +377,9 @@ app.include_router(plan_router)
 app.include_router(approval_rules_router)
 app.include_router(workspace_router)
 app.include_router(webhooks_router, prefix="/v1")
+app.include_router(webhook_settings_router, prefix="/v1")
 app.include_router(webhooks_router, prefix="/api/v1")
+app.include_router(webhook_settings_router, prefix="/api/v1")
 # Behind the same authentication and tenant middlewares as every route.
 app.mount(SANDBOX_MCP_PATH, sandbox_mcp_app)
 

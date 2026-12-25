@@ -119,7 +119,66 @@ Verification: unit tests cover quota/rate-limit allow/deny/expire on an injected
 
 ## 4a. Command MCP servers
 
-A command (stdio) MCP server is an administrator-supplied program, so it never runs in the API pod (which holds the database credentials and the master key) or in an agent sandbox (where the agent's code could read its credentials). It runs in the MCP runner: a separate pod, non-root with a read-only root filesystem and no capabilities, no Kubernetes token, and a NetworkPolicy that accepts connections only from the backend and allows internet egress but not private networks. Each server starts with a clean environment (only the variables configured for it, never the runner's own secret), in its own process group, and is killed when its turn ends or after `maxLifetimeSeconds`. Registering one, an install script, and a member's own values (stored encrypted, never returned) are administrator/owner-only and the first two are recorded in the audit log. Servers of different organizations share the runner pod but not directories, environments or install results; run a separate release if you need hard isolation between tenants.
+A command (stdio) MCP server is an administrator-supplied program, so it never runs in the API pod (which holds the database credentials and the master key) or in an agent sandbox (where the agent's code could read its credentials). It runs in the MCP runner: a separate pod, non-root with a read-only root filesystem and no capabilities, no Kubernetes token, and a NetworkPolicy that accepts connections only from the backend and allows internet egress but not private networks. Each server starts with a clean environment (only the variables configured for it, never the runner's own secret), in its own process group, and is killed when its turn ends or after `maxLifetimeSeconds`. Registering one, an install script, and a member's own values (stored encrypted, never returned) are administrator/owner-only and the first two are recorded in the audit log. The servers of one runner run as the same user in the same container: they can read each other's environment and files. **A runner therefore serves one organization**, and refuses every other. With one organization there is nothing to configure: the runner serves the first organization that uses it.
+
+### One runner per organization
+
+With several organizations, give each its own runner. An organization's id is the `org_id` of `GET /v1/me/access`.
+
+* **Helm:** set `mcpRunner.organizationId` to the organization the existing runner serves (otherwise the first one to use it takes it), and list the others in `mcpRunner.organizations`. Each gets its own Deployment, Service, volume and token.
+* **Docker Compose:** set `MCP_RUNNER_ORG_ID`, and add one service per further organization, each with its own token, volume and network, so runners cannot reach each other:
+
+```yaml
+# docker-compose.runners.yml, started with: docker compose -f docker-compose.prod.yml -f docker-compose.runners.yml up -d
+services:
+  mcp-runner-globex:
+    extends: {file: docker-compose.prod.yml, service: mcp-runner} # same image and hardening
+    environment:
+      MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN_GLOBEX:?}
+      MCP_RUNNER_ORG_ID: globex_com
+    volumes: [mcp_runner_data_globex:/cache]
+    networks: [runner-globex]
+  backend:
+    environment:
+      MCP_RUNNERS: '{"globex_com":{"url":"http://mcp-runner-globex:8100","token":"${MCP_RUNNER_TOKEN_GLOBEX}"}}'
+    networks: [default, runner-globex]
+networks:
+  runner-globex: {}
+volumes:
+  mcp_runner_data_globex:
+```
+
+**Tokens with Helm.** Each runner's token is generated and kept across upgrades. Where the chart is rendered without reading the cluster (Argo CD, `helm template`), each render would make new ones and restart the backend and these runners, so name every token yourself: `mcpRunner.token` or `existingSecret` for the first runner, and a map for each of the others.
+
+```yaml
+mcpRunner:
+  organizationId: acme_com
+  existingSecret: majordome-mcp-runner-acme # its key: MCP_RUNNER_TOKEN
+  organizations:
+    - id: globex_com
+      existingSecret: majordome-mcp-runner-globex # or token: "..."
+```
+
+Use letters and digits (`openssl rand -hex 32`), different for every runner. After changing a Secret you manage, restart the backend and that runner.
+
+The API ignores `MCP_RUNNERS`, and turns command servers off, when it is malformed or two runners share a token.
+
+**Assign every runner** (`organizationId`, `MCP_RUNNER_ORG_ID`) once there are several organizations. An unassigned runner records its owner in a directory its own servers can delete, so after a restart another organization could take it. A runner of your own manifests must not have an exec health check: it would hand the runner's token to its servers.
+
+**Moving a runner to another organization** (the wrong one used it first, for example): assign it, restart it, then empty its volume. It refuses the assigned organization while another's files are there. This deletes that organization's packages, installed programs and Memory notes.
+
+```bash
+docker compose -f docker-compose.prod.yml exec mcp-runner sh -c 'rm -rf /cache/*'   # Compose
+kubectl exec -n majordome deploy/majordome-mcp-runner -- sh -c 'rm -rf /cache/*'     # Helm
+```
+
+**Sharing one runner anyway.** `mcpRunner.shared=true` (Compose: `MCP_RUNNER_SHARED=true`) lets every organization use the one runner. Each keeps its own caches and Memory notes in normal use, but **nothing stops a server of one organization from reading another's credentials and files**: use it only when the organizations trust each other.
+
+### Upgrading a runner from an earlier version
+
+Earlier versions kept one cache for every organization, so no server sees it any more: packages are downloaded again and install scripts run again. It stays on disk, at the root of the Helm volume (the runner now mounts its `isolated/` sub-directory) and in the Compose volume `mcp_runner_cache` (the runner now uses `mcp_runner_data`). If you run the runner from your own manifests, mount an empty volume at `/cache`: it refuses one that holds the old shared cache.
+
+The **Memory** connector kept its notes in that cache. They are not carried over, and with several organizations they are mixed and must not be. On an installation that only ever had one organization, you can restore them: find `memory.jsonl` under `npm/_npx/` on the old volume and copy it to `orgs/<organization id>/data/<server id>/memory.jsonl` on the new one.
 
 ## 4b. What the browser may do
 
@@ -218,15 +277,24 @@ The authenticated turn path is bounded per user and per org with token buckets
 path's per-`(team,user)`/`(team,channel)` limits. A rejection returns `429` with a
 `Retry-After` header and increments `majordome_quota_rejections_total{scope="api_user"|"api_org"}`.
 
-### G. Workspace data-egress allowlist
-The platform-wide sandbox egress default is `sandbox.networkPolicy.allowedEgressRules` in
-the Helm chart. An organisation can additionally declare `egress_allowlist` and
-`block_internal_subnets` in its `governance` settings. On Kubernetes the sandbox driver enforces that per
-sandbox: the pod is labelled `majordome.fly/egress=restricted`, excluded from the chart's namespace-wide
-egress policy, and given its own NetworkPolicy (created before the pod starts) allowing DNS plus the
-allowlisted CIDRs/IPs/hosts - or the internet minus private ranges when only `block_internal_subnets` is set.
-Host names are resolved once at sandbox start; NetworkPolicy enforcement needs a CNI that implements it.
-The Docker driver has no per-container firewall and does **not** enforce these rules.
+**Member-registered endpoints.** Remote MCP servers, their OAuth endpoints and a member's or team
+administrator's model `api_base` are resolved, checked and connected to in one step: the address a
+connection uses is the one that passed, so a name whose answer changes cannot lead inside. A model
+endpoint inside the network needs an organization key, or a team key saved by an organization
+administrator (team keys saved before this rule must be saved again). Behind an `HTTP(S)_PROXY` the
+proxy resolves and connects, and must enforce the same rule.
+
+### G. Workspace network egress
+Sandboxes have open Internet access by default, and on both drivers never reach private, shared or
+link-local addresses, the cloud metadata service or each other; only the operator opens an internal range
+(`MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS`, `sandbox.networkPolicy.allowedInternalCidrs` on the chart). An
+organisation restricts further with `egress_allowlist` and `block_internal_subnets` in its `governance`
+settings. On Kubernetes a restricted pod is labelled `majordome.fly/egress=restricted`, excluded from the
+chart's namespace-wide egress policy, and given its own NetworkPolicy (created before the pod starts)
+allowing the cluster's DNS plus the allowlisted CIDRs, IPs and hosts, minus the blocked ranges. Host names
+are resolved once at sandbox start and written into the pod's `/etc/hosts`; NetworkPolicy enforcement needs
+a CNI that implements it. On Docker a firewall in each sandbox's network enforces the block, and restricted
+sandboxes go through an allow-listing proxy. See [Sandboxes](/administer/sandboxes#network-egress).
 
 Verification: unit tests cover redaction positive/negative cases, retention-cutoff
 selection, the approval policy, egress translation and the rate limiter; an integration

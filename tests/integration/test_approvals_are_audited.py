@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from api.main import app
 from api.services.audit import AuditService
+from api.store import InMemorySessionStore
 from api.turns.gates import answer_approval
 from fastapi.testclient import TestClient
 
@@ -70,6 +71,7 @@ async def test_an_approval_nothing_waits_for_records_nothing(
     with pytest.raises(KeyError):
         await answer_approval(
             orchestrator=gone,
+            session_store=InMemorySessionStore(),
             event_bus=None,
             db_mgr=None,
             org_id="o",

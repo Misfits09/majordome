@@ -24,7 +24,7 @@ from api.services.queued_messages import QueuedMessageStore
 from api.services.session_support import _new_message_id
 from api.services.turn_trace import record_running_tool_call
 from api.turns.attention import update_attention
-from api.turns.context import TurnContext
+from api.turns.context import TurnContext, approver_of, sole_member
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
 from api.turns.held_stream import HeldStream
 from api.turns.subagent_callbacks import child_step
@@ -518,7 +518,12 @@ class TurnEventHandlers:
         ctx.state.open_decision = dict(question)
         if ctx.req.db_mgr is not None:
             await _remember_pending_decision(ctx.req.db_mgr, ctx.trace, ctx.state.open_decision)
-        await self._publish(EventType.DECISION_REQUIRED, question)
+        # Not kept with the stored copy: once the turn is gone, whoever answers starts their own.
+        sole = sole_member(ctx)
+        await self._publish(
+            EventType.DECISION_REQUIRED,
+            {**question, **({"answerer_user_id": sole} if sole else {})},
+        )
         await self._mark_awaiting("question")
         timeout = ctx.governance.question_timeout_seconds
         if timeout and event.payload.get("question_id"):
@@ -611,9 +616,15 @@ class TurnEventHandlers:
         if _command_of(shown) != _command_of(event.payload):
             # A rule saved from a redacted command would never match the real one.
             remember = [scope for scope in remember if scope != REPOSITORY]
+        approver = approver_of(ctx, event.payload)
         await self._publish(
             EventType.APPROVAL_REQUIRED,
-            {**shown, "policy_decision": decision, "remember_options": remember},
+            {
+                **shown,
+                "policy_decision": decision,
+                "remember_options": remember,
+                **({"approver_user_id": approver} if approver else {}),
+            },
         )
         if decision in ("auto_approve", "deny"):
             await self._answer_by_policy(event, decision, risk_level, action_type)

@@ -101,6 +101,9 @@ class GitLabHost(GitLabApi):
         if not hmac.compare_digest(secret, token):
             raise ValueError("Invalid GitLab webhook token")
 
+    def with_webhook_secret(self, secret: str) -> GitLabHost:
+        return GitLabHost(replace(self.settings, webhook_secret=secret))
+
     def trigger_event(self, raw_body: bytes, headers: dict[str, str]) -> TriggerEvent | None:
         self.verify_webhook(raw_body, headers)
         payload, kind, delivery = _parsed(raw_body, headers)
@@ -146,12 +149,21 @@ def _with_common(event: TriggerEvent, payload: dict[str, Any], delivery: str) ->
 
 
 def _trusted(payload: dict[str, Any]) -> bool:
-    """GitLab sends no author association: an event is trusted when it comes from the project
-    itself (not a fork) and its author is not an external user. Labels need Reporter access."""
+    """Whether a merge request is the project's own, not a fork's: its branch was pushed by
+    someone with write access."""
     attributes = payload.get("object_attributes") or {}
     source = attributes.get("source_project_id")
     target = attributes.get("target_project_id")
     return source is None or source == target
+
+
+def _user_id(payload: dict[str, Any]) -> str:
+    return str((payload.get("user") or {}).get("id") or "")
+
+
+def _note_author(payload: dict[str, Any], item: dict[str, Any]) -> str:
+    """Whose access to ask about, for a note on ``item``; nobody's on a fork's merge request."""
+    return _user_id(payload) if _trusted({"object_attributes": item}) else ""
 
 
 def _labels(payload: dict[str, Any]) -> tuple[str, ...]:
@@ -169,6 +181,8 @@ def _issue(payload: dict[str, Any]) -> TriggerEvent | None:
         str(label.get("title")) for label in (changes.get("labels") or {}).get("previous") or []
     }
     added = tuple(label for label in _labels(payload) if label not in previous)
+    if not added:
+        return None  # a label trigger: an issue opened without one asks for nothing
     return TriggerEvent(
         source="gitlab_issue_label",
         number=int(attributes.get("iid") or 0),
@@ -177,7 +191,7 @@ def _issue(payload: dict[str, Any]) -> TriggerEvent | None:
         labels=added,
         url=str(attributes.get("url") or ""),
         action=str(attributes.get("action") or ""),
-        trusted=True,
+        unverified_author=_user_id(payload),
     )
 
 
@@ -218,9 +232,7 @@ def _note(payload: dict[str, Any]) -> TriggerEvent | None:
         branch=str(item.get("source_branch") or ""),
         url=str(attributes.get("url") or ""),
         action="created",
-        # A note author's access is not in the payload; only a note addressed to the agent on
-        # the project's own item (not a fork's merge request) is taken.
-        trusted=_trusted({"object_attributes": item}),
+        unverified_author=_note_author(payload, item),
         mentions_agent=addresses_agent(body),
     )
 
@@ -302,7 +314,7 @@ def _repo_note(payload: dict[str, Any]) -> RepoEvent | None:
         pr_numbers=(number,),
         actor=author,
         url=str(attributes.get("url") or ""),
-        trusted=_trusted({"object_attributes": merge_request}),
+        unverified_author=_note_author(payload, merge_request),
         mentions_agent=addresses_agent(str(attributes.get("note") or "")),
         text=str(attributes.get("note") or ""),
     )

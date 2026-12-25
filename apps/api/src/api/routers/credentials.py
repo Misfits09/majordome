@@ -23,6 +23,8 @@ from api.services.audit import AuditService
 from api.services.model_credentials import (
     HARNESS_ONLY_KINDS,
     CredentialChanges,
+    EndpointAuthor,
+    EndpointChangeNeedsKeyError,
     ModelCredentialStore,
     NewCredential,
     StoredCredential,
@@ -74,6 +76,12 @@ class UpdateCredentialRequest(BaseModel):
     label: str | None = Field(default=None, max_length=255)
     api_base: str | None = Field(default=None, max_length=500)
     clear_api_base: bool = False
+    api_key: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=500,
+        description="The key again: required to change or clear the endpoint",
+    )
     default_for_provider: bool | None = None
     restricted_to_agents: bool | None = None
     shared_with_org_agents: list[str] | None = Field(
@@ -139,14 +147,33 @@ async def _audit(
             "owner": item.owner,
             "team_id": item.team_id,
             "fingerprint": item.fingerprint,
+            "api_base": item.api_base,
         },
     )
 
 
-async def _validate_api_base(api_base: str | None, owner: str) -> None:
-    """Members may only point a key at public endpoints; administrators are trusted to name
-    internal ones (a private vLLM or Ollama), which is the main reason to set a base URL."""
-    if not api_base or owner == "org":
+def _endpoint_author(viewer: Viewer) -> EndpointAuthor:
+    """A team administrator's key points at public endpoints, like a member's."""
+    return "admin" if viewer.is_org_admin else "member"
+
+
+async def _apply_changes(
+    request: Request, org_id: str, credential_id: str, changes: CredentialChanges
+) -> StoredCredential:
+    try:
+        updated = await credential_store(request).update(org_id, credential_id, changes)
+    except EndpointChangeNeedsKeyError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Credential not found")
+    return updated
+
+
+async def _validate_api_base(api_base: str | None, author: EndpointAuthor) -> None:
+    """Members and team administrators may only point a key at public endpoints; organization
+    administrators are trusted to name internal ones (a private vLLM or Ollama), which is the
+    main reason to set a base URL. Calls check a member's or a team's again."""
+    if not api_base or author == "admin":
         return
     try:
         await resolve_public_target(api_base)
@@ -205,6 +232,7 @@ async def create_my_credential(body: CreateCredentialRequest, request: Request) 
         org_id,
         NewCredential(
             owner_kind="member",
+            api_base_set_by="member",
             owner_user_id=user_id,
             provider=body.provider,
             api_key=body.api_key,
@@ -231,21 +259,22 @@ async def update_my_credential(
             detail="A subscription is personal: it cannot be shared, made a default or re-pointed.",
         )
     await _validate_api_base(body.api_base, "member")
-    updated = await credential_store(request).update(
+    updated = await _apply_changes(
+        request,
         org_id,
         credential_id,
         CredentialChanges(
             label=body.label,
             api_base=body.api_base,
             clear_api_base=body.clear_api_base,
+            api_key=body.api_key,
+            api_base_set_by="member",
             default_for_provider=body.default_for_provider,
             shared_with_org_agents=tuple(dict.fromkeys(body.shared_with_org_agents))
             if body.shared_with_org_agents is not None
             else None,
         ),
     )
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Credential not found")
     summary = "updated their own credential"
     if set(updated.shared_with_org_agents) != set(current.shared_with_org_agents):
         summary = "changed which organization agents may use their credential"
@@ -316,11 +345,12 @@ async def list_platform_credentials(request: Request) -> list[PlatformKeyView]:
 async def create_org_credential(body: CreateCredentialRequest, request: Request) -> CredentialView:
     """Add an organization credential; a restricted one serves only the agents bound to it."""
     org_id, admin_id, _ = _require_admin(request)
-    await _validate_api_base(body.api_base, "org")
+    await _validate_api_base(body.api_base, "admin")
     created = await credential_store(request).create(
         org_id,
         NewCredential(
             owner_kind="org",
+            api_base_set_by="admin",
             owner_user_id=None,
             provider=body.provider,
             api_key=body.api_key,
@@ -344,20 +374,21 @@ async def update_org_credential(
         raise HTTPException(
             status_code=422, detail="Organization credentials are bound on the agent instead."
         )
-    await _validate_api_base(body.api_base, "org")
-    updated = await credential_store(request).update(
+    await _validate_api_base(body.api_base, "admin")
+    updated = await _apply_changes(
+        request,
         org_id,
         credential_id,
         CredentialChanges(
             label=body.label,
             api_base=body.api_base,
             clear_api_base=body.clear_api_base,
+            api_key=body.api_key,
+            api_base_set_by="admin",
             default_for_provider=body.default_for_provider,
             restricted_to_agents=body.restricted_to_agents,
         ),
     )
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Credential not found")
     await _audit(request, org_id, admin_id, "updated an organization credential", updated)
     return _view(updated)
 
@@ -408,12 +439,6 @@ async def _team_key(
     return found
 
 
-def _endpoint_owner(viewer: Viewer) -> str:
-    """Whose rule an ``api_base`` follows: only organization administrators name internal
-    endpoints, so a team administrator's key points at public ones, like a member's."""
-    return "org" if viewer.is_org_admin else "team"
-
-
 @router.get("/teams/{team_id}/credentials", response_model=list[CredentialView])
 async def list_team_credentials(team_id: str, request: Request) -> list[CredentialView]:
     """The team's provider keys (fingerprints only; its administrators)."""
@@ -428,11 +453,12 @@ async def create_team_credential(
 ) -> CredentialView:
     """Add a team key: the team's agents use it before the organization's."""
     org_id, viewer = await _team_manager(request, team_id)
-    await _validate_api_base(body.api_base, _endpoint_owner(viewer))
+    await _validate_api_base(body.api_base, _endpoint_author(viewer))
     created = await credential_store(request).create(
         org_id,
         NewCredential(
             owner_kind="team",
+            api_base_set_by=_endpoint_author(viewer),
             owner_user_id=None,
             team_id=team_id,
             provider=body.provider,
@@ -457,20 +483,21 @@ async def update_team_credential(
         raise HTTPException(
             status_code=422, detail="Team credentials are bound on the agent instead."
         )
-    await _validate_api_base(body.api_base, _endpoint_owner(viewer))
-    updated = await credential_store(request).update(
+    await _validate_api_base(body.api_base, _endpoint_author(viewer))
+    updated = await _apply_changes(
+        request,
         org_id,
         credential_id,
         CredentialChanges(
             label=body.label,
             api_base=body.api_base,
             clear_api_base=body.clear_api_base,
+            api_key=body.api_key,
+            api_base_set_by=_endpoint_author(viewer),
             default_for_provider=body.default_for_provider,
             restricted_to_agents=body.restricted_to_agents,
         ),
     )
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Credential not found")
     await _audit(request, org_id, viewer.user_id, "updated a team credential", updated)
     return _view(updated)
 

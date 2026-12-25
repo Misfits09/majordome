@@ -421,6 +421,9 @@ class _Run:
     def steer(self, message: SteeringMessage) -> bool:
         if not self._live or self.process is None or not self.process.adapter.supports_steering:
             return False
+        sole = self.launch.sole_author if self.launch is not None else ""
+        if sole and message.author_user_id != sole:
+            return False  # it stays stored, and runs as a turn of its author's own
         self._steering.append(message)
         task = asyncio.ensure_future(self._deliver_steering())
         self._tasks.add(task)
@@ -591,6 +594,7 @@ class _Run:
                 "env": adapter.env(),
                 "secret_fd_env": secret_env or "",
                 "mcp_socket": socket,
+                **({} if launch.mcp_peer_check else {"mcp_any_peer": True}),
             }
         )
         await adapter.begin()

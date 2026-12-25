@@ -49,7 +49,7 @@ function withSecurityHeaders(request: NextRequest): NextResponse {
   return response;
 }
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   if (needsSignIn(request)) {
     const loginUrl = new URL("/login", request.url);
     // With the query: an invitation link carries its token there.
