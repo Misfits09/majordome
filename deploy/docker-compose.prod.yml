@@ -115,12 +115,25 @@ services:
       # after repeated failures). Set LOCAL_AUTH_ENABLED=false when you use only SSO.
       LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED:-true}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      # "true" lets an administrator of one organization reset the password of someone who also
+      # belongs to another one (and could so enter it).
+      LOCAL_AUTH_RESET_ACROSS_ORGS: ${LOCAL_AUTH_RESET_ACROSS_ORGS:-false}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING: ${GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      # The GitHub client links members' accounts; "true" also lets people sign in with GitHub.
+      GITHUB_SIGN_IN_ENABLED: ${GITHUB_SIGN_IN_ENABLED:-false}
+      # Only these e-mail domains may sign in with a provider, even invited people and the
+      # administrators listed. Empty: Google and GitHub admit members, invited people and those
+      # administrators. SSO_OPEN_SIGN_IN=true admits anyone.
+      SSO_ALLOWED_DOMAINS: ${SSO_ALLOWED_DOMAINS:-}
+      SSO_OPEN_SIGN_IN: ${SSO_OPEN_SIGN_IN:-false}
+      # Lets whoever sends it as a bearer token drain this replica (POST /v1/drain).
+      MAJORDOME_DRAIN_TOKEN: ${MAJORDOME_DRAIN_TOKEN:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
@@ -158,6 +171,8 @@ services:
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8000
+      # enforce, report-only (the browser only reports what it would refuse) or off.
+      MAJORDOME_CONTENT_SECURITY_POLICY: ${MAJORDOME_CONTENT_SECURITY_POLICY:-enforce}
     depends_on:
       backend:
         condition: service_healthy

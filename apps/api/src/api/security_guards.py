@@ -8,7 +8,7 @@ from config_engine.crypto import is_published_key
 from config_engine.environment import env_value
 
 from api.auth.identity import is_production
-from api.auth.session_manager import DEFAULT_SESSION_SECRET
+from api.auth.signed_token import DEFAULT_SESSION_SECRET
 
 _TRUTHY = ("true", "1", "yes")
 MIN_SECRET_LENGTH = 32

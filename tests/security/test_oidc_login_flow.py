@@ -114,6 +114,8 @@ def test_a_state_issued_for_another_provider_is_refused(
     client: TestClient, idp: FakeProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GITHUB_CLIENT_ID", "gh")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
+    monkeypatch.setenv("GITHUB_SIGN_IN_ENABLED", "true")
     github = client.get("/api/auth/github/login")
     state = parse_qs(urlparse(github.headers["location"]).query)["state"][0]
 

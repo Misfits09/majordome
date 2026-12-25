@@ -1,41 +1,66 @@
 import { NextRequest, NextResponse } from "next/server";
+import { contentSecurityPolicy, policyMode, setSecurityHeaders } from "./lib/security-headers";
+
+/*
+ * Reachable without a session:
+ * - /login (authentication entry point)
+ * - /shared/:token (a public session link: its signed token is the credential)
+ * - /favicon.ico, /icon.svg, /apple-icon.png (Next.js convention icons)
+ * - the public/ logo assets (components fetch these directly, e.g. MajordomeIcon)
+ */
+const OPEN_PATHS =
+  /^\/(login|shared\/|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg)/;
+/** Passed on to the API, which sets its own headers (an app preview must be framed and run). */
+const API_PATHS = /^\/(v1|api|health)(\/|$)/;
+
+function needsSignIn(request: NextRequest): boolean {
+  // Allow bypass in explicit test mode or disabled auth mode
+  if (process.env.PLAYWRIGHT_TEST === "true" || process.env.DISABLE_AUTH === "true") return false;
+  if (OPEN_PATHS.test(request.nextUrl.pathname)) return false;
+  // Check unified backend session cookie (the API verifies it)
+  return !request.cookies.get("majordome_session")?.value;
+}
+
+/** The host people open; "" when a header holds anything but one, which must not reach the policy. */
+function publicHost(request: NextRequest): string {
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "";
+  return /^[\w.:[\]-]+$/.test(host) ? host : "";
+}
+
+function withSecurityHeaders(request: NextRequest): NextResponse {
+  const mode = policyMode(process.env.MAJORDOME_CONTENT_SECURITY_POLICY);
+  const nonce = btoa(crypto.randomUUID());
+  const policy = contentSecurityPolicy({
+    host: publicHost(request),
+    nonce,
+    development: process.env.NODE_ENV === "development",
+    webSocketUrl: process.env.NEXT_PUBLIC_WS_URL,
+  });
+  const forwarded = new Headers(request.headers);
+  forwarded.delete("x-nonce");
+  forwarded.delete("content-security-policy");
+  if (mode !== "off") {
+    // Next.js reads the nonce from this header and puts it on the scripts it writes.
+    forwarded.set("content-security-policy", policy);
+    forwarded.set("x-nonce", nonce);
+  }
+  const response = NextResponse.next({ request: { headers: forwarded } });
+  setSecurityHeaders(response.headers, mode, policy);
+  return response;
+}
 
 export function middleware(request: NextRequest) {
-  // Allow bypass in explicit test mode or disabled auth mode
-  if (
-    process.env.PLAYWRIGHT_TEST === "true" ||
-    process.env.DISABLE_AUTH === "true"
-  ) {
-    return NextResponse.next();
-  }
-
-  // Check unified backend session cookie (or legacy NextAuth cookie during transition)
-  const sessionCookie =
-    request.cookies.get("majordome_session")?.value ||
-    request.cookies.get("__Secure-next-auth.session-token")?.value ||
-    request.cookies.get("next-auth.session-token")?.value;
-
-  if (!sessionCookie) {
+  if (needsSignIn(request)) {
     const loginUrl = new URL("/login", request.url);
     // With the query: an invitation link carries its token there.
     loginUrl.searchParams.set("return_to", request.nextUrl.pathname + request.nextUrl.search);
     return NextResponse.redirect(loginUrl);
   }
-
-  return NextResponse.next();
+  if (API_PATHS.test(request.nextUrl.pathname)) return NextResponse.next();
+  return withSecurityHeaders(request);
 }
 
 export const config = {
-  matcher: [
-    /*
-     * Match all request paths except:
-     * - /login (authentication entry point)
-     * - /shared/:token (a public session link: its signed token is the credential)
-     * - /api/auth/:path* (SSO and authentication routes)
-     * - /_next/:path* (Next.js assets and client bundles)
-     * - /favicon.ico, /icon.svg, /apple-icon.png (Next.js convention icons)
-     * - the public/ logo assets (components fetch these directly, e.g. MajordomeIcon)
-     */
-    "/((?!login|shared/|api/auth|_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg).*)",
-  ],
+  // Everything but the sign-in routes of the API and Next.js's own assets.
+  matcher: ["/((?!api/auth|_next/static|_next/image).*)"],
 };

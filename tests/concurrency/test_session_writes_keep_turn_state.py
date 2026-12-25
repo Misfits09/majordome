@@ -12,6 +12,7 @@ import copy
 from collections.abc import AsyncIterator, Callable
 
 import pytest
+from api.events import AsyncIOEventBus
 from api.main import app
 from api.services.session_support import ACTIVE_REPOSITORY_KEY
 from api.store import InMemorySessionStore
@@ -54,6 +55,7 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[AsyncClien
         SessionRecord(session_id="s_w", tenant_org_id="org_w", tenant_user_id="owner", title="t"),
     )
     monkeypatch.setattr(app.state, "session_store", store, raising=False)
+    monkeypatch.setattr(app.state, "event_bus", AsyncIOEventBus(), raising=False)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client, store
 

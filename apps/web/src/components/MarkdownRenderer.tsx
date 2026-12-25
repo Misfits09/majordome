@@ -4,6 +4,8 @@ import React, { useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
+import { ImageLink, MarkdownImage } from "./MarkdownImage";
+import { holdsImage, separateLinkedImages } from "../lib/linked-images";
 
 interface MarkdownRendererProps {
   content: string;
@@ -150,7 +152,9 @@ const MARKDOWN_COMPONENTS: Components = {
   td({ children }) {
     return <td className="px-3.5 py-2 border-t border-surface-border text-foreground/90 text-xs font-mono">{children}</td>;
   },
-  a({ href, children }) {
+  a({ node, href, children }) {
+    // The image links itself once it is loaded: until then its button must not open the link.
+    if (node && holdsImage(node)) return <ImageLink.Provider value={href ?? null}>{children}</ImageLink.Provider>;
     return (
       <a
         href={href}
@@ -162,18 +166,22 @@ const MARKDOWN_COMPONENTS: Components = {
       </a>
     );
   },
+  img({ src, alt }) {
+    return <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />;
+  },
   hr() {
     return <hr className="border-surface-border my-4" />;
   },
 };
 
 const REMARK_PLUGINS = [remarkGfm];
+const REHYPE_PLUGINS = [separateLinkedImages];
 
 /** Memoised: a long conversation re-renders while a turn streams, and only the streaming text changes. */
 export const MarkdownRenderer = React.memo(function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
   return (
     <div className={`prose-avionics min-w-0 max-w-full font-sans text-sm leading-relaxed [overflow-wrap:anywhere] ${className || ""}`}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
         {content}
       </ReactMarkdown>
     </div>

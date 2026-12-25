@@ -190,12 +190,21 @@ data:
   {{- if .Values.auth }}
   {{- if and .Values.auth.local .Values.auth.local.enabled }}
   LOCAL_AUTH_ENABLED: "true"
+  {{- if .Values.auth.local.resetAcrossOrganizations }}
+  LOCAL_AUTH_RESET_ACROSS_ORGS: "true"
+  {{- end }}
   {{- end }}
   {{- if .Values.auth.initialAdminEmail }}
   INITIAL_ADMIN_EMAIL: {{ .Values.auth.initialAdminEmail | quote }}
   {{- end }}
   {{- if .Values.auth.adminEmails }}
   ADMIN_EMAILS: {{ .Values.auth.adminEmails | quote }}
+  {{- end }}
+  {{- if .Values.auth.allowedDomains }}
+  SSO_ALLOWED_DOMAINS: {{ .Values.auth.allowedDomains | quote }}
+  {{- end }}
+  {{- if .Values.auth.openSignIn }}
+  SSO_OPEN_SIGN_IN: "true"
   {{- end }}
   {{- if .Values.auth.enabled }}
   {{- if .Values.auth.oidc.issuer }}
@@ -218,6 +227,9 @@ data:
   {{- end }}
   {{- if .Values.auth.github.clientId }}
   GITHUB_CLIENT_ID: {{ .Values.auth.github.clientId | quote }}
+  {{- end }}
+  {{- if .Values.auth.github.signIn }}
+  GITHUB_SIGN_IN_ENABLED: "true"
   {{- end }}
   {{- if and .Values.auth.google .Values.auth.google.clientId }}
   GOOGLE_CLIENT_ID: {{ .Values.auth.google.clientId | quote }}

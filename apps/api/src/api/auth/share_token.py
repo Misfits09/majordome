@@ -12,11 +12,10 @@ from dataclasses import dataclass
 
 import jwt
 
-from .session_manager import get_session_secret
+from .signed_token import TokenPurpose, read, sign
 
 MAX_LINK_DAYS = 30
 DEFAULT_LINK_DAYS = 7
-_TYPE = "share"
 
 
 @dataclass(frozen=True)
@@ -30,17 +29,15 @@ class ShareGrant:
 def mint(session_id: str, org_id: str, link_id: str, days: int) -> tuple[str, int]:
     now = int(time.time())
     expires_at = now + max(1, min(days, MAX_LINK_DAYS)) * 86400
-    token = jwt.encode(
+    token = sign(
+        TokenPurpose.SHARE,
         {
-            "typ": _TYPE,
             "sid": session_id,
             "org": org_id,
             "lid": link_id,
             "iat": now,
             "exp": expires_at,
         },
-        get_session_secret(),
-        algorithm="HS256",
     )
     return token, expires_at
 
@@ -48,11 +45,9 @@ def mint(session_id: str, org_id: str, link_id: str, days: int) -> tuple[str, in
 def verify(token: str) -> ShareGrant:
     """The grant in a genuine, unexpired share token, or ``ValueError``."""
     try:
-        claims = jwt.decode(token, get_session_secret(), algorithms=["HS256"])
+        claims = read(TokenPurpose.SHARE, token)
     except jwt.InvalidTokenError as err:
         raise ValueError("This link is invalid or has expired") from err
-    if claims.get("typ") != _TYPE:
-        raise ValueError("This link is invalid or has expired")
     return ShareGrant(
         session_id=str(claims["sid"]),
         org_id=str(claims["org"]),

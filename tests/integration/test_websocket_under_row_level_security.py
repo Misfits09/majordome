@@ -146,3 +146,39 @@ def test_mid_turn_websocket_reconnect_sees_running_turn_and_completed_steps() ->
             assert len(sync["running_turn"]["steps"]) == 1
             assert sync["running_turn"]["steps"][0]["name"] == "bash_exec"
             assert sync["running_turn"]["steps"][0]["result"] == "On branch main\nnothing to commit"
+
+
+def test_a_member_who_lost_their_role_loses_it_on_the_open_socket_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.auth.session_manager import SESSION_COOKIE_NAME, create_session_token
+
+    monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
+    started: list[str] = []
+    monkeypatch.setattr(
+        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+    )
+    admin = {**HEADERS, "X-Tenant-User-Id": "root", "X-User-Role": "admin"}
+
+    with TestClient(app) as client:
+        body = {"email": f"{uuid.uuid4().hex[:8]}@acme.test", "name": "Mel", "role": "member"}
+        user_id = client.post("/v1/admin/users", json=body, headers=admin).json()["user"]["id"]
+        token = create_session_token(user_id, "test_org", roles=["member"])
+        cookie = {"Cookie": f"{SESSION_COOKIE_NAME}={token}"}
+        session_id = client.post("/v1/sessions", json={"title": "t"}, headers=cookie).json()[
+            "session_id"
+        ]
+
+        with client.websocket_connect(f"/v1/sessions/{session_id}/ws", headers=cookie) as ws:
+            assert ws.receive_json()["type"] == "sync"
+            demoted = client.patch(
+                f"/v1/admin/users/{user_id}", json={"role": "viewer"}, headers=admin
+            )
+            assert demoted.status_code == 200, demoted.text
+            ws.send_json({"type": "turn", "content": "one more thing"})
+            # Answered in order: a turn that is accepted shows as a pong first, not as a hang.
+            ws.send_json({"type": "ping"})
+            answer = ws.receive_json()
+
+    assert answer["type"] == "error" and "viewers" in answer["detail"]
+    assert started == []

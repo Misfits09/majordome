@@ -21,6 +21,8 @@ affinity remains the shipped topology.
 from __future__ import annotations
 
 import asyncio
+import hmac
+import ipaddress
 import logging
 import os
 from collections import OrderedDict
@@ -689,13 +691,47 @@ async def readiness_endpoint(request: Request) -> Response:
     return JSONResponse(status_code=200 if (db_ok and not draining) else 503, content=payload)
 
 
+_FORWARDING_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "forwarded",
+    "x-real-ip",
+    "via",
+)
+
+
+def _may_drain(request: Request) -> bool:
+    token = os.getenv("MAJORDOME_DRAIN_TOKEN", "").strip()
+    presented = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if token and hmac.compare_digest(presented.encode(), token.encode()):
+        return True
+    # A proxy on this host also connects over loopback, for anyone, and need not say so in its
+    # headers (nginx does not by default). Only in a pod is loopback the pod itself, and only
+    # there does a preStop hook need this.
+    if not os.getenv("KUBERNETES_SERVICE_HOST"):
+        return False
+    if any(name in request.headers for name in _FORWARDING_HEADERS):
+        return False
+    try:
+        return ipaddress.ip_address(request.client.host if request.client else "").is_loopback
+    except ValueError:
+        return False
+
+
 async def drain_endpoint(request: Request) -> Response:
     """Flip the pod into draining mode ahead of termination.
 
     Kubernetes runs the ``preStop`` hook before sending SIGTERM: the hook calls this
     endpoint, which makes ``/v1/ready`` fail so the endpoint is removed from the
     Service while in-flight turns keep the pod alive for the grace period.
+
+    It takes a replica out of service and nothing puts it back, so it answers only the pod itself
+    or the operator's token.
     """
+    if not _may_drain(request):
+        logger.warning("Refused a drain request that did not come from this host")
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
     request.app.state.draining = True
     begin_shutdown()
     logger.info("Drain requested; /v1/ready will report draining until termination.")

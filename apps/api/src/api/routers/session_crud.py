@@ -39,6 +39,7 @@ from api.services.session_support import (
     slice_history_tail,
     user_turns_in,
 )
+from api.services.session_updates import publish_sharing_change
 from api.services.settings import (
     effective_settings,
 )
@@ -293,6 +294,8 @@ async def update_session(
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    if req.is_shared is not None or req.collaborators is not None:
+        await publish_sharing_change(request.app.state.event_bus, updated)
     return _to_response(updated)
 
 
@@ -417,6 +420,7 @@ async def share_session(
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    await publish_sharing_change(request.app.state.event_bus, updated)
     return _to_response(updated)
 
 

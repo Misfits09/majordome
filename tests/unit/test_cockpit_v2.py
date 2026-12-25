@@ -310,3 +310,10 @@ async def test_setup_health_says_what_is_missing_and_where_to_fix_it(
         for c in await setup_health(None, "cockpit_health", None, "anthropic/claude-sonnet-5-5")
     }
     assert checks["models"].status == "ok" and checks["search"].status == "ok"
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "g")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "s")
+    monkeypatch.setenv("SSO_OPEN_SIGN_IN", "true")
+    found = await setup_health(None, "cockpit_health", None, "")
+    (sign_in,) = [c for c in found if c.id == "sign_in"]
+    assert sign_in.status == "warning", "an installation open to every Google account says so"

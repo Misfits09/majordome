@@ -60,6 +60,7 @@ from api.routers.preview import router as preview_router
 from api.routers.processes import router as processes_router
 from api.routers.proposals import router as proposals_router
 from api.routers.provider_oauth import router as provider_oauth_router
+from api.routers.remote_images import router as remote_images_router
 from api.routers.repository_setups import router as repository_setups_router
 from api.routers.sandboxes import router as sandboxes_router
 from api.routers.session_crud import router as session_crud_router
@@ -364,6 +365,7 @@ app.include_router(api_tokens_router)
 app.include_router(repository_setups_router)
 app.include_router(version_router)
 app.include_router(setup_health_router)
+app.include_router(remote_images_router)
 app.include_router(automation_router)
 app.include_router(workspace_snapshots_router)
 app.include_router(chat_router)
@@ -420,5 +422,6 @@ app.add_api_route(
     tags=["Operations"],
     summary="Start draining",
     description="Marks this replica as draining: new work is refused with 503 while running "
-    "turns finish. Called by the pod's preStop hook; administrators only.",
+    "turns finish. Called by the pod's preStop hook: accepted from the pod itself only, or "
+    "with the operator's `MAJORDOME_DRAIN_TOKEN` as a bearer token.",
 )

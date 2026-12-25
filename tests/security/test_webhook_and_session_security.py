@@ -8,6 +8,7 @@ import json
 
 import pytest
 from api.auth.session_manager import SESSION_COOKIE_NAME, create_session_token
+from api.events import AsyncIOEventBus
 from api.main import app
 from api.security_guards import enforce_production_config, production_config_problems
 from api.store import InMemorySessionStore
@@ -96,6 +97,7 @@ def owner_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
     monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
     app.state.session_store = InMemorySessionStore()
+    app.state.event_bus = AsyncIOEventBus()
     client = TestClient(app)
     client.cookies.set(
         SESSION_COOKIE_NAME,

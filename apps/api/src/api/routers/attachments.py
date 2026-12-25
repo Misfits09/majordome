@@ -20,6 +20,7 @@ from api.services.attachments import (
     AttachmentService,
     record_response,
 )
+from api.services.untrusted_content import untrusted_response
 from specifications.interfaces.session import SessionStoreProtocol
 
 router = APIRouter(prefix="/v1", tags=["Attachments"])
@@ -125,7 +126,7 @@ async def download_session_attachment(
         data = await service.read_bytes(stored)
     except AttachmentError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
-    return Response(content=data, media_type=stored.mime)
+    return untrusted_response(data, stored.mime, stored.name)
 
 
 @router.get("/sessions/{session_id}/attachments", response_model=AttachmentListResponse)

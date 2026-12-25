@@ -61,6 +61,42 @@ def map_org(email: str, claimed_org: str | None = None) -> str:
     return default_org_id()
 
 
+def _flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("true", "1", "yes")
+
+
+def open_sign_in() -> bool:
+    """Whether anyone with a Google or GitHub account may become a member (off unless asked)."""
+    return _flag("SSO_OPEN_SIGN_IN")
+
+
+def github_sign_in_enabled() -> bool:
+    """GitHub sign-in is asked for by name: its client alone only links members' accounts."""
+    return _flag("GITHUB_SIGN_IN_ENABLED") and bool(
+        os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET")
+    )
+
+
+def google_sign_in_enabled() -> bool:
+    return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
+
+
+def _deployment_domains() -> set[str]:
+    return _parse_domains(os.getenv("SSO_ALLOWED_DOMAINS")) | _parse_domains(
+        os.getenv("GOOGLE_ALLOWED_DOMAIN")
+    )
+
+
+def _organization_domains(settings: dict[str, object]) -> set[str]:
+    return _parse_domains(settings.get("sso_allowed_domains"))  # type: ignore[arg-type]
+
+
+def domain_vouches(email: str, org_general_settings: dict[str, object]) -> bool:
+    """Whether the address is in a domain the deployment or the organization lists."""
+    listed = _deployment_domains() | _organization_domains(org_general_settings)
+    return email_domain(email) in listed
+
+
 def domain_permitted(email: str, org_general_settings: dict[str, object] | None = None) -> bool:
     """Whether ``email`` may sign in, per the deployment and the organization's policy.
 
@@ -71,13 +107,11 @@ def domain_permitted(email: str, org_general_settings: dict[str, object] | None 
     domain = email_domain(email)
     settings = org_general_settings or {}
 
-    deployment = _parse_domains(os.getenv("SSO_ALLOWED_DOMAINS")) | _parse_domains(
-        os.getenv("GOOGLE_ALLOWED_DOMAIN")
-    )
+    deployment = _deployment_domains()
     if deployment and domain not in deployment:
         return False
 
-    org_domains = _parse_domains(settings.get("sso_allowed_domains"))  # type: ignore[arg-type]
+    org_domains = _organization_domains(settings)
     return not (
         settings.get("sso_enforce_domain_match") and org_domains and domain not in org_domains
     )

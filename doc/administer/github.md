@@ -128,6 +128,8 @@ GITHUB_CLIENT_ID="Iv23li..."
 GITHUB_CLIENT_SECRET="generated-on-the-app-page"
 ```
 
+This links accounts only. To also let people sign in to Majordome with GitHub, see [Single sign-on](/administer/sso#4-setting-up-github-oauth).
+
 ---
 
 ## 8. Dual-Layer GitHub Integration Architecture

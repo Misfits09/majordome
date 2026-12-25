@@ -130,16 +130,45 @@ async def member_count(session: AsyncSession, org_id: str, *, exclude: tuple[str
     )
 
 
-async def admin_count(session: AsyncSession, org_id: str) -> int:
+async def admin_count(
+    session: AsyncSession, org_id: str, roles: tuple[str, ...] = _ADMIN_ROLES
+) -> int:
+    """How many people hold one of ``roles`` in ``org_id``."""
     return int(
         (
             await session.execute(
                 select(func.count(MembershipModel.id)).where(
-                    MembershipModel.org_id == org_id, MembershipModel.role.in_(_ADMIN_ROLES)
+                    MembershipModel.org_id == org_id, MembershipModel.role.in_(roles)
                 )
             )
         ).scalar_one()
     )
+
+
+async def _has_owner(session: AsyncSession, org_id: str) -> bool:
+    rows = select(MembershipModel.user_id).where(MembershipModel.org_id == org_id)
+    owner = select(UserModel.id).where(
+        or_(
+            UserModel.id.in_(rows.where(MembershipModel.role == OWNER)),
+            # A home organization still counts as a membership (see the module's docstring).
+            (UserModel.org_id == org_id) & (UserModel.role == OWNER) & UserModel.id.not_in(rows),
+        )
+    )
+    return (await session.execute(owner.limit(1))).scalar_one_or_none() is not None
+
+
+async def may_act_on(
+    session: AsyncSession, org_id: str, roles: list[str], *affected: str | None
+) -> bool:
+    """Whether a holder of ``roles`` may add, change or sign in for people of the ``affected`` roles.
+
+    Only an owner may for an owner: an administrator who could do any of these would be one.
+    While the organization has no owner (a new installation starts with an administrator), its
+    administrators name the first.
+    """
+    if OWNER not in affected or OWNER in roles:
+        return True
+    return ADMIN in roles and not await _has_owner(session, org_id)
 
 
 async def member_display_name(db_mgr: Any, org_id: str, user_id: str) -> str:
@@ -287,6 +316,34 @@ async def revoke_invite(db_mgr: Any, org_id: str, invite_id: str) -> bool:
             return False
         await session.delete(row)
         return True
+
+
+async def open_invite(db_mgr: Any, org_id: str, email: str, token: str = "") -> Invite | None:
+    """An unused, unexpired invitation for this address: the one ``token`` is the link of, else
+    any in ``org_id``."""
+    parsed = parse_invite_token(token)
+    invite_org = parsed[0] if parsed else org_id
+    conditions = [
+        OrgInviteModel.org_id == invite_org,
+        OrgInviteModel.email == email.strip().lower(),
+        OrgInviteModel.accepted_at.is_(None),
+        OrgInviteModel.expires_at > int(time.time()),
+    ]
+    if parsed:
+        conditions += [
+            OrgInviteModel.id == parsed[1],
+            OrgInviteModel.token_hash == _hash(parsed[2]),
+        ]
+    async with db_mgr.session(tenant_org_id=invite_org) as session:
+        row = (
+            await session.execute(
+                select(OrgInviteModel)
+                .where(*conditions)
+                .order_by(OrgInviteModel.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return _invite(row) if row is not None else None
 
 
 async def accept_invite(db_mgr: Any, token: str, user_id: str, email: str) -> Membership:

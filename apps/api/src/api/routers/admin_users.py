@@ -8,17 +8,18 @@ Admin/owner-only, scoped to the caller's organization. A role is the member's
 from __future__ import annotations
 
 import time
-import uuid
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.access import _require_admin as require_admin
-from api.auth.local import LocalAccounts, generate_temporary_password
+from api.auth.local import LocalAccounts, SeveralOrganizations, generate_temporary_password
 from api.auth.roles import ADMIN, OWNER, ROLES, assignable_role, invalidate_role
+from api.auth.user_ids import random_user_id
 from api.db.models import UserModel
 from api.services.audit import AuditService
-from api.services.memberships import Member, admin_count, members, membership_row
+from api.services.memberships import Member, admin_count, may_act_on, members, membership_row
 
 router = APIRouter(prefix="/v1", tags=["Admin · Users"])
 
@@ -52,6 +53,15 @@ class UpdateUserRoleResponse(BaseModel):
 
 def _require_admin(request: Request) -> tuple[str, str, list[str]]:
     return require_admin(request)
+
+
+async def _require_may_act_on(
+    session: AsyncSession, org_id: str, roles: list[str], *affected: str | None
+) -> None:
+    if not await may_act_on(session, org_id, roles, *affected):
+        raise HTTPException(
+            status_code=403, detail="Only an owner can add, change or reset an owner"
+        )
 
 
 def _to_summary(member: Member) -> UserSummary:
@@ -105,10 +115,15 @@ async def update_user_role(
         person = await session.get(UserModel, user_id)
         if membership is None or person is None:
             raise HTTPException(status_code=404, detail="User not found in this organization")
-        if new_role == OWNER and OWNER not in roles:
-            raise HTTPException(status_code=403, detail="Only an owner can make someone an owner")
+        await _require_may_act_on(session, org_id, roles, membership.role, new_role)
 
-        # Never strand the organization without an administrator.
+        # Never strand the organization without an owner (an administrator could then become one) or
+        # administrator.
+        if membership.role == OWNER != new_role:
+            if await admin_count(session, org_id, (OWNER,)) <= 1:
+                raise HTTPException(
+                    status_code=409, detail="Cannot remove the last owner of the organization."
+                )
         if membership.role in _ADMIN_ROLES and new_role not in _ADMIN_ROLES:
             if await admin_count(session, org_id) <= 1:
                 raise HTTPException(
@@ -164,18 +179,21 @@ def _local_accounts(request: Request) -> LocalAccounts:
 @router.post("/admin/users", response_model=TemporaryCredential)
 async def create_local_user(body: CreateLocalUserRequest, request: Request) -> TemporaryCredential:
     """Create a password-login member with a one-time temporary password (admin/owner only)."""
-    org_id, admin_id, _ = _require_admin(request)
+    org_id, admin_id, roles = _require_admin(request)
     accounts = _local_accounts(request)
     role = assignable_role(body.role) or ""
     if role not in ALLOWED_USER_ROLES:
         raise HTTPException(
             status_code=422, detail=f"Invalid role. Allowed: {', '.join(ALLOWED_USER_ROLES)}."
         )
+    db_mgr = request.app.state.db_manager
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        await _require_may_act_on(session, org_id, roles, role)
     email = body.email.strip().lower()
     if "@" not in email or email.startswith("@") or email.endswith("@"):
         raise HTTPException(status_code=422, detail="Enter a valid e-mail address.")
     password = generate_temporary_password()
-    user_id = f"usr_{uuid.uuid4().hex[:12]}"
+    user_id = random_user_id()
     try:
         await accounts.create_user(
             user_id=user_id,
@@ -188,7 +206,7 @@ async def create_local_user(body: CreateLocalUserRequest, request: Request) -> T
         )
     except ValueError as err:
         raise HTTPException(status_code=409, detail=str(err)) from err
-    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+    await AuditService(db_mgr).record(
         "credential_change",
         org_id=org_id,
         actor_user_id=admin_id,
@@ -205,28 +223,32 @@ async def create_local_user(body: CreateLocalUserRequest, request: Request) -> T
 
 @router.post("/admin/users/{user_id}/reset-password", response_model=TemporaryCredential)
 async def reset_local_password(user_id: str, request: Request) -> TemporaryCredential:
-    """Issue a new one-time password for a member and unlock their account (admin/owner only)."""
-    org_id, admin_id, _ = _require_admin(request)
+    """Issue a new one-time password for a member and unlock their account (admin/owner only).
+
+    Refused (409) for a person who also belongs to another organization: one password opens them all.
+    """
+    org_id, admin_id, roles = _require_admin(request)
     accounts = _local_accounts(request)
-    password = generate_temporary_password()
-    if not await accounts.reset_password(org_id, user_id, password):
-        raise HTTPException(status_code=404, detail="User not found in this organization")
     db_mgr = request.app.state.db_manager
     async with db_mgr.session(tenant_org_id=org_id) as session:
         target = await session.get(UserModel, user_id)
         membership = await membership_row(session, user_id, org_id)
-        summary = (
-            UserSummary(
-                id=target.id,
-                email=target.email,
-                name=target.name,
-                role=membership.role,
-                created_at=membership.created_at,
-            )
-            if target is not None and membership is not None
-            else None
+        if target is None or membership is None:
+            raise HTTPException(status_code=404, detail="User not found in this organization")
+        await _require_may_act_on(session, org_id, roles, membership.role)
+        summary = UserSummary(
+            id=target.id,
+            email=target.email,
+            name=target.name,
+            role=membership.role,
+            created_at=membership.created_at,
         )
-    if summary is None:
+    password = generate_temporary_password()
+    try:
+        found = await accounts.reset_password(org_id, user_id, password)
+    except SeveralOrganizations as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    if not found:
         raise HTTPException(status_code=404, detail="User not found in this organization")
     await AuditService(db_mgr).record(
         "credential_change",

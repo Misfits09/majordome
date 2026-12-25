@@ -12,22 +12,12 @@ from starlette.requests import HTTPConnection
 from api.auth.roles import expand_roles
 
 from .context import RequestContext
+from .signed_token import TokenPurpose, read, sign
 
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE_NAME = "majordome_session"
-DEFAULT_SESSION_SECRET = "majordome-development-session-secret-key-32-chars-min"
 SESSION_DURATION_SECONDS = 30 * 24 * 60 * 60  # 30 days
-
-
-def get_session_secret() -> str:
-    """Resolve session secret key from environment configuration."""
-    secret = os.getenv("SESSION_SECRET") or os.getenv("NEXTAUTH_SECRET")
-    if secret:
-        return secret
-    if os.getenv("ENVIRONMENT", "").strip().lower() == "production":
-        raise RuntimeError("SESSION_SECRET is required in production")
-    return DEFAULT_SESSION_SECRET
 
 
 def create_session_token(
@@ -57,15 +47,13 @@ def create_session_token(
         "exp": now + expires_in,
     }
 
-    secret = get_session_secret()
-    return jwt.encode(payload, secret, algorithm="HS256")
+    return sign(TokenPurpose.SESSION, payload)
 
 
 def verify_session_token(token: str) -> RequestContext | None:
     """Verify signed session token and return RequestContext."""
-    secret = get_session_secret()
     try:
-        claims = jwt.decode(token, secret, algorithms=["HS256"])
+        claims = read(TokenPurpose.SESSION, token)
         user_id = claims.get("sub") or claims.get("user_id")
         if not user_id:
             return None

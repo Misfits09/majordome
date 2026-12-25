@@ -11,7 +11,7 @@ from typing import Any
 import jwt
 import pytest
 from api.auth import preview_token
-from api.auth.session_manager import get_session_secret
+from api.auth.signed_token import get_session_secret
 from api.main import app
 from api.services.preview_rewrite import rewrite_css, rewrite_html, rewrite_location
 from fastapi.testclient import TestClient
@@ -114,7 +114,7 @@ def test_forged_expired_and_foreign_tokens_are_rejected() -> None:
         get_session_secret(),
         algorithm="HS256",
     )
-    with pytest.raises(ValueError, match="Not a preview token"):
+    with pytest.raises(ValueError, match="Invalid or expired preview link"):
         preview_token.verify(other_kind)
     wrong_key = jwt.encode(
         {

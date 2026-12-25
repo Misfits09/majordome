@@ -81,8 +81,9 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `NEXTAUTH_URL` | string | `http://localhost:3000` | Canonical public URL of the Majordome web application. |
-| `NEXTAUTH_SECRET` | string | *(Required in prod)* | Cryptographic session signing key for NextAuth.js JWT session cookies. |
+| `NEXTAUTH_SECRET` | string | *(Required in prod)* | Former name of `SESSION_SECRET`, used when that one is not set. |
 | `LOCAL_AUTH_ENABLED` | bool | `false` | Enables email + password sign-in with built-in accounts (argon2id, lock-out after 5 failures for 15 minutes). Needs PostgreSQL. See [SSO & sign-in setup](/administer/sso). |
+| `LOCAL_AUTH_RESET_ACROSS_ORGS` | bool | `false` | Lets an administrator of one organization reset the password of a person who also belongs to another. The password opens every organization of that person, so enable it only when the same people administer them all. Helm: `auth.local.resetAcrossOrganizations`. |
 | `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` | string | `None` | With local accounts, the first administrator is created from these on start (never modifies an existing account). `INITIAL_ADMIN_EMAIL` alone also promotes an SSO login with that address to administrator. |
 | `OIDC_ISSUER` | string | `None` | The provider's issuer URL. Enterprise login and bearer-token validation find every endpoint and the signing keys through `<issuer>/.well-known/openid-configuration` (Okta, Azure AD / Entra, Google, Keycloak, Authentik, ...), and tokens must carry this `iss`. |
 | `OIDC_SCOPES` | string | `openid email profile` | Scopes requested at login. |
@@ -91,13 +92,16 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `OIDC_CLIENT_ID` | string | `None` | OAuth client ID for enterprise OpenID Connect. |
 | `OIDC_CLIENT_SECRET` | string | `None` | OAuth client secret for enterprise OpenID Connect. |
 | `GITHUB_CLIENT_ID` | string | `None` | The GitHub App's **Client ID**, for linking members' GitHub accounts (with `GITHUB_CLIENT_SECRET`, a client secret generated on the App's page). The App's Callback URL is `https://<your Majordome>/api/auth/github/callback`. |
-| `GITHUB_CLIENT_SECRET` | string | `None` | GitHub OAuth client secret for authentication. |
+| `GITHUB_CLIENT_SECRET` | string | `None` | The client secret that goes with `GITHUB_CLIENT_ID`. |
+| `GITHUB_SIGN_IN_ENABLED` | bool | `false` | Also offers **Sign in with GitHub**, with the client above. Off, that client only links the accounts of people who are signed in. Helm: `auth.github.signIn`. |
 | `GOOGLE_CLIENT_ID` | string | `None` | Google OAuth client ID for corporate Google Workspace login. |
 | `GOOGLE_CLIENT_SECRET` | string | `None` | Google OAuth client secret. |
 | `GOOGLE_ALLOWED_DOMAIN` | string | `None` | Optional domain restriction for Google logins (e.g. `company.com`). |
 | `OIDC_PUBLIC_KEY` | string | `None` | Static PEM-formatted RSA public key for offline RS256 JWT signature verification. |
 | `OIDC_AUDIENCE` | string | `None` | Expected JWT audience (`aud` claim). |
 | `ENVIRONMENT` | string | `development` | Set to `production` to fail closed: the API refuses to boot with a default/missing `SESSION_SECRET`/`ENCRYPTION_MASTER_KEY` or with `DEV_AUTH_BYPASS`, `MAJORDOME_DEV_LOGIN` or `ALLOW_DEV_LOGIN` enabled, and ignores the development identity. The Helm chart sets it to `production`. |
+| `MAJORDOME_CONTENT_SECURITY_POLICY` | `enforce` \| `report-only` \| `off` | `enforce` | Read by the **web app**. Pages carry a content security policy: only their own scripts run, they talk to Majordome alone, images come from Majordome alone, and no other site can show them in a frame. `report-only` refuses nothing and lists in the browser's console what would be; `off` sends no policy (needed to embed the cockpit in another site). Helm: `frontend.contentSecurityPolicy`. |
+| `MAJORDOME_DRAIN_TOKEN` | string | `None` | Lets a caller that sends it as a bearer token drain a replica (`POST /v1/drain`) from anywhere. Unset, only a Kubernetes pod may drain itself, as the Helm chart's hook does; with Docker Compose nobody can. |
 | `SESSION_SECRET` | string | *(Required in prod)* | Signs the `majordome_session` cookie (>= 32 chars). Falls back to `NEXTAUTH_SECRET`. |
 | `DEV_AUTH_BYPASS` | bool | `false` | **Local development only.** Gives anonymous requests an admin `dev_user` identity and honours `X-Tenant-*` / `X-User-Role` headers. Ignored (and refused at startup) in production. |
 | `MAJORDOME_DEV_LOGIN` | bool | `false` | Enables the login-page developer form without the anonymous bypass. Roles are server-assigned and the org is fixed unless `DEV_AUTH_BYPASS` is also on. |
@@ -105,7 +109,8 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `MAJORDOME_TRUSTED_PROXIES` | string | `None` | Comma-separated CIDR ranges of your reverse proxies and load balancers (`10.0.0.0/8`). Only a connection from one of them has its `X-Forwarded-For` read, from the right, up to the first address that is not one of them: that is the caller that the IP ranges of a mission's webhook and the sign-in throttle see. Unset, the header is ignored. List only proxies that add the address they saw, and leave uvicorn's own `FORWARDED_ALLOW_IPS` unset (`*` would believe the caller). |
 | `MAJORDOME_SSO_ORG_MODE` | `single` \| `domain` | `single` | `single` puts every SSO user in `MAJORDOME_DEFAULT_ORG_ID`; `domain` derives the org from a corporate e-mail domain (public mail domains still map to the default org). |
 | `MAJORDOME_DEFAULT_ORG_ID` | string | `default_org` | Organization for SSO users in `single` mode. |
-| `SSO_ALLOWED_DOMAINS` | string | `None` | Comma-separated e-mail domains allowed to sign in with any provider. The org setting `general.sso_allowed_domains` applies in addition when `sso_enforce_domain_match` is on. |
+| `SSO_ALLOWED_DOMAINS` | string | `None` | Comma-separated e-mail domains allowed to sign in with any provider; every other address is refused, even with an invitation or named in `ADMIN_EMAILS`. The org setting `general.sso_allowed_domains` applies in addition when `sso_enforce_domain_match` is on. Helm: `auth.allowedDomains`. |
+| `SSO_OPEN_SIGN_IN` | bool | `false` | Lets anyone with a Google or GitHub account become a member. Off, those sign-ins admit only the allowed domains or, when none is set, members, people with an invitation, and `INITIAL_ADMIN_EMAIL` / `ADMIN_EMAILS`. An OIDC provider is not concerned: it decides itself who may sign in. Helm: `auth.openSignIn`. |
 | `GITHUB_WEBHOOK_SECRET` | string | *(Required)* | HMAC secret for `POST /v1/webhooks/github`. Without it every webhook is rejected. |
 | `GITHUB_ALLOWED_REPOS` | string | `None` | Comma-separated fnmatch patterns (`acme/*`) of repositories whose events may start sessions. |
 | `MAJORDOME_WEBHOOK_ORG_ID` | string | `default_org` | Organization that owns sessions started by webhooks. |

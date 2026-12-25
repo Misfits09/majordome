@@ -13,10 +13,9 @@ from dataclasses import dataclass
 
 import jwt
 
-from .session_manager import get_session_secret
+from .signed_token import TokenPurpose, read, sign
 
 PREVIEW_TTL_SECONDS = 3600
-_TYPE = "preview"
 
 
 @dataclass(frozen=True)
@@ -31,9 +30,9 @@ class PreviewGrant:
 def mint(session_id: str, org_id: str, user_id: str, port: int) -> tuple[str, int]:
     now = int(time.time())
     expires_at = now + PREVIEW_TTL_SECONDS
-    token = jwt.encode(
+    token = sign(
+        TokenPurpose.PREVIEW,
         {
-            "typ": _TYPE,
             "sid": session_id,
             "org": org_id,
             "uid": user_id,
@@ -41,8 +40,6 @@ def mint(session_id: str, org_id: str, user_id: str, port: int) -> tuple[str, in
             "iat": now,
             "exp": expires_at,
         },
-        get_session_secret(),
-        algorithm="HS256",
     )
     return token, expires_at
 
@@ -50,11 +47,9 @@ def mint(session_id: str, org_id: str, user_id: str, port: int) -> tuple[str, in
 def verify(token: str) -> PreviewGrant:
     """The grant in a genuine, unexpired preview token, or ``ValueError``."""
     try:
-        claims = jwt.decode(token, get_session_secret(), algorithms=["HS256"])
+        claims = read(TokenPurpose.PREVIEW, token)
     except jwt.InvalidTokenError as err:
         raise ValueError("Invalid or expired preview link") from err
-    if claims.get("typ") != _TYPE:
-        raise ValueError("Not a preview token")
     return PreviewGrant(
         session_id=str(claims["sid"]),
         org_id=str(claims["org"]),

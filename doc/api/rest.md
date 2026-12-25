@@ -67,6 +67,8 @@ Change a member's role (admin/owner only). Applies to their open sessions within
 
 Issue a new one-time password for a member and unlock their account (admin/owner only).
 
+Refused (409) for a person who also belongs to another organization: one password opens them all.
+
 **Parameters**
 
 | Name | In | Required | Type |
@@ -475,7 +477,7 @@ Retrieve a single artifact including its complete content (or one of its version
 
 ### `GET /v1/sessions/{session_id}/artifacts/{artifact_id}/raw`
 
-Stream raw content with appropriate Content-Type header.
+Download the raw content with its Content-Type; a browser never opens it as a page.
 
 **Parameters**
 
@@ -2257,7 +2259,7 @@ Prometheus text exposition of the API's counters, gauges and histograms.
 
 ### `POST /v1/drain`
 
-Marks this replica as draining: new work is refused with 503 while running turns finish. Called by the pod's preStop hook; administrators only.
+Marks this replica as draining: new work is refused with 503 while running turns finish. Called by the pod's preStop hook: accepted from the pod itself only, or with the operator's `MAJORDOME_DRAIN_TOKEN` as a bearer token.
 
 **Responses:** `200`
 
@@ -2981,6 +2983,27 @@ Return available LLM models and sandbox execution driver status.
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | scope | query | no | `session` / `agents` |
+
+**Responses:** `200`
+
+### `POST /v1/remote-images`
+
+Fetch an image from another site for the reader who asked for it.
+
+PNG, JPEG, GIF, WebP, BMP and ICO only: an SVG is a document that can run script.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| url | string | yes | The image's http or https address |
+| automatic | boolean | no | Nobody clicked: every host on the way, redirects included, must be trusted |
+
+**Responses:** `200`
+
+### `GET /v1/remote-images/hosts`
+
+The hosts whose images show without a click (the organization's `general.image_hosts`).
 
 **Responses:** `200`
 

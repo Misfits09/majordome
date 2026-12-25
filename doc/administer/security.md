@@ -121,7 +121,15 @@ Verification: unit tests cover quota/rate-limit allow/deny/expire on an injected
 
 A command (stdio) MCP server is an administrator-supplied program, so it never runs in the API pod (which holds the database credentials and the master key) or in an agent sandbox (where the agent's code could read its credentials). It runs in the MCP runner: a separate pod, non-root with a read-only root filesystem and no capabilities, no Kubernetes token, and a NetworkPolicy that accepts connections only from the backend and allows internet egress but not private networks. Each server starts with a clean environment (only the variables configured for it, never the runner's own secret), in its own process group, and is killed when its turn ends or after `maxLifetimeSeconds`. Registering one, an install script, and a member's own values (stored encrypted, never returned) are administrator/owner-only and the first two are recorded in the audit log. Servers of different organizations share the runner pod but not directories, environments or install results; run a separate release if you need hard isolation between tenants.
 
-## 4b. Public session links
+## 4b. What the browser may do
+
+What the agent writes can hold something a web page or an issue told it to write, so the cockpit limits what an answer can do in the reader's browser:
+
+* **Images from other sites wait for a click.** Loading an image tells its host whatever its address holds, which could be part of a private file. A click has Majordome fetch it (public addresses only, 10 MB at most; not SVG, which can carry a script and is offered as a link), so the site never sees the reader either. **Settings > Organization > General > Trusted image hosts** (`image_hosts`) lists the sites whose images show at once, such as `images.example.com` or `*.example.com`; a listed site that redirects to one that is not needs a click again; list only sites where nobody else can read the requests. On a public session link, images from other sites are links.
+* **HTML artifacts** are drawn in a sandboxed frame that runs no script and loads nothing from other sites, whatever `MAJORDOME_CONTENT_SECURITY_POLICY` is set to. Downloaded files, artifacts and uploads are saved instead of opened, images excepted.
+* **Security headers.** Every page has a content security policy, cannot be framed by another site, and gives no address away to the sites it links to. If something of yours stops working, set `MAJORDOME_CONTENT_SECURITY_POLICY=report-only` on the web app, look at the browser's console, and tell us. Majordome does not send `Strict-Transport-Security`: set it on the proxy that holds your certificate.
+
+## 4c. Public session links
 
 A session owner can create a read-only public link (`/shared/<token>`). It is a bearer capability: anyone holding it can read the conversation's questions and answers (never tool calls, files, the terminal or reasoning) until it expires (1-30 days) or is revoked. The feature is **off by default**; enable it with `general.public_session_links`. Turning it off immediately disables every link already issued, and creating or revoking a link is recorded in the audit log. Responses carry `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
 

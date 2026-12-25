@@ -23,7 +23,7 @@ Agents, Slack bots and channel profiles are *presets*: they offer values for a s
 
 ## Setup health
 
-The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
+The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), whether anyone with a Google or GitHub account can become a member, the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
 
 ## General
 
@@ -35,8 +35,8 @@ Organization name, how visible new sessions are by default (private to the creat
 
 People can belong to several organizations and switch between them from the organization menu at the top of the sidebar. **Settings → Members & teams** has two tabs, *Members* and [*Teams*](#teams). In *Members*:
 
-* **Roles**: `owner`, `admin`, `member` and `viewer`. A viewer can open what is shared with them but change nothing. Only an owner can make someone an owner, and the last administrator cannot be demoted. A role change applies to the person's open sessions within 15 seconds. (`developer` and `readonly` from earlier versions are read as `member` and `viewer`.)
-* **Invite people**: enter an e-mail address, a role (only an owner can invite an owner) and a lifetime (7 days by default, 30 at most), then copy the link, which is shown once, and send it to the person: Majordome does not send e-mail. The link works once, only for that address. The person signs in with an account that has that address (with SSO, the first sign-in creates it), accepts, and the organization is added to theirs. Pending invitations are listed, and can be withdrawn, on the same page.
+* **Roles**: `owner`, `admin`, `member` and `viewer`. A viewer can open what is shared with them but change nothing. Only an owner can add an owner, change an owner's role or reset an owner's password, and the last owner and the last administrator cannot be demoted. An organization without an owner, as a new installation is, lets any of its administrators name the first, themselves included: change your own role to `owner`. Do it soon after the installation, because from then on only owners decide who else is one; the audit log records who made whom an owner. A role change applies to the person's open sessions within 15 seconds. (`developer` and `readonly` from earlier versions are read as `member` and `viewer`.)
+* **Invite people**: enter an e-mail address, a role (only an owner can invite an owner, once there is one) and a lifetime (7 days by default, 30 at most), then copy the link, which is shown once, and send it to the person: Majordome does not send e-mail. The link works once, only for that address. The person signs in with an account that has that address (with SSO, the first sign-in creates it), accepts, and the organization is added to theirs. Pending invitations are listed, and can be withdrawn, on the same page.
 * **Capabilities**: what each role may do beyond its own work. Owners hold every capability.
 
 | Capability | Default | What it allows |

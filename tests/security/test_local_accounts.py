@@ -15,6 +15,8 @@ from api.auth.local import (
     hash_password,
     verify_password,
 )
+from api.db.models import UserModel
+from api.db.session import DatabaseSessionManager
 from api.main import app
 from fastapi.testclient import TestClient
 
@@ -218,3 +220,108 @@ def test_password_sign_in_is_off_unless_enabled(monkeypatch: pytest.MonkeyPatch)
         assert c.get("/api/auth/configured-providers").json()["local"] is False
         res = c.post("/api/auth/local/login", json={"email": "a@b.co", "password": STRONG})
         assert res.status_code == 403
+
+
+OWNER_HEADERS = {**ADMIN_HEADERS, "X-Tenant-User-Id": "chief", "X-User-Role": "owner"}
+
+
+def _create(client: TestClient, role: str, headers: dict[str, str]) -> tuple[int, str]:
+    body = {"email": f"{role}-{uuid.uuid4().hex[:8]}@acme.test", "name": role, "role": role}
+    created = client.post("/v1/admin/users", json=body, headers=headers)
+    return created.status_code, created.json().get("user", {}).get("id", "")
+
+
+def test_only_an_owner_adds_changes_invites_or_resets_an_owner(client: TestClient) -> None:
+    owners = [_create(client, "owner", OWNER_HEADERS)[1] for _ in range(2)]
+
+    def attempts(headers: dict[str, str], owner: str) -> list[int]:
+        invitation = {"email": "boss@acme.test", "role": "owner"}
+        users = "/v1/admin/users"
+        return [
+            _create(client, "owner", headers)[0],
+            client.post("/v1/admin/invites", json=invitation, headers=headers).status_code,
+            client.post(f"{users}/{owner}/reset-password", headers=headers).status_code,
+            client.patch(f"{users}/{owner}", json={"role": "admin"}, headers=headers).status_code,
+            client.patch(f"{users}/{owner}", json={"role": "owner"}, headers=headers).status_code,
+        ]
+
+    assert attempts(ADMIN_HEADERS, owners[0]) == [403] * 5
+    assert attempts(OWNER_HEADERS, owners[0]) == [200] * 5
+    _, member = _create(client, "member", ADMIN_HEADERS)
+    reset = client.post(f"/v1/admin/users/{member}/reset-password", headers=ADMIN_HEADERS)
+    assert reset.status_code == 200
+
+
+def test_the_last_owner_stays_one(client: TestClient) -> None:
+    listed = client.get("/v1/admin/users?role=owner", headers=OWNER_HEADERS).json()["users"]
+    owners = [u["id"] for u in listed] or [_create(client, "owner", OWNER_HEADERS)[1]]
+    answers = [
+        client.patch(f"/v1/admin/users/{o}", json={"role": "admin"}, headers=OWNER_HEADERS)
+        for o in owners
+    ]
+    assert [a.status_code for a in answers] == [200] * (len(owners) - 1) + [409]
+
+
+def test_a_password_that_opens_another_organization_is_not_reset_from_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    email = f"both-{uuid.uuid4().hex[:8]}@acme.test"
+    body = {"email": email, "name": "Both", "role": "member"}
+    created = client.post("/v1/admin/users", json=body, headers=ADMIN_HEADERS).json()
+    signed_in = _login(client, email, created["temporary_password"])
+    assert signed_in.status_code == 200  # type: ignore[attr-defined]
+    elsewhere = {**ADMIN_HEADERS, "X-Tenant-Org-Id": "usage_org", "X-User-Role": "owner"}
+    invitation = client.post(
+        "/v1/admin/invites", json={"email": email, "role": "owner"}, headers=elsewhere
+    ).json()
+    joined = client.post("/v1/invites/accept", json={"token": invitation["token"]})
+    assert joined.status_code == 200, joined.text
+
+    path = f"/v1/admin/users/{created['user']['id']}/reset-password"
+    refused = client.post(path, headers=ADMIN_HEADERS)
+
+    assert refused.status_code == 409 and "temporary_password" not in refused.json()
+    still = _login(client, email, created["temporary_password"])
+    assert still.status_code == 200, "their own password still works"  # type: ignore[attr-defined]
+
+    monkeypatch.setenv("LOCAL_AUTH_RESET_ACROSS_ORGS", "true")
+    client.cookies.clear()
+    assert client.post(path, headers=ADMIN_HEADERS).status_code == 200
+
+
+def test_the_administrator_of_a_new_installation_names_its_first_owner(client: TestClient) -> None:
+    fresh = {**ADMIN_HEADERS, "X-Tenant-Org-Id": f"fresh_{uuid.uuid4().hex[:8]}"}
+    status, first = _create(client, "admin", fresh)
+    assert status == 200
+    _, second = _create(client, "admin", fresh)
+
+    def make_owner(user_id: str) -> int:
+        path = f"/v1/admin/users/{user_id}"
+        return client.patch(path, json={"role": "owner"}, headers=fresh).status_code
+
+    assert make_owner(first) == 200
+    recorded = client.get("/v1/admin/audit", headers=fresh).json()["events"]
+    (named,) = [e for e in recorded if e["result_summary"].endswith("to 'owner'")]
+    (owner,) = client.get("/v1/admin/users?role=owner", headers=fresh).json()["users"]
+    assert owner["id"] == first and owner["email"] in named["result_summary"]
+    assert named["actor_user_id"] == "root"
+    assert make_owner(second) == 403, "from then on, owners decide"
+    invitation = {"email": "boss@acme.test", "role": "owner"}
+    assert client.post("/v1/admin/invites", json=invitation, headers=fresh).status_code == 403
+
+
+async def test_the_initial_admin_is_created_when_a_lookalike_holds_the_id(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tag = uuid.uuid4().hex[:8]
+    db = DatabaseSessionManager(os.environ["TEST_DATABASE_URL"])
+    try:
+        async with db.session(tenant_org_id="default_org") as session:
+            held = {"id": f"usr_x_{tag}_acme_test", "email": f"x_{tag}@acme.test"}
+            session.add(UserModel(**held, org_id="default_org", name="Lookalike"))
+        monkeypatch.setenv("INITIAL_ADMIN_EMAIL", f"x.{tag}@acme.test")
+        assert await local.bootstrap_initial_admin(db)
+        who = await local.LocalAccounts(db).authenticate(f"x.{tag}@acme.test", STRONG)
+        assert who.role == "admin" and who.user_id != held["id"]
+    finally:
+        await db.close()

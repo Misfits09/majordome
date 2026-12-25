@@ -6,6 +6,7 @@ import os
 
 from fastapi import Request
 
+MAX_RETURN_PATH = 512
 # Set by the Helm chart (MAJORDOME_PUBLIC_URL, derived like NEXTAUTH_URL) or by the operator.
 _ORIGIN_VARIABLES = ("MAJORDOME_PUBLIC_URL", "NEXTAUTH_URL", "APP_URL", "FRONTEND_URL")
 
@@ -33,6 +34,19 @@ def public_base_url() -> str:
         if explicit := (os.getenv(name) or "").strip():
             return explicit.rstrip("/")
     return ""
+
+
+def safe_return_path(path: str | None, default: str = "/") -> str:
+    """A page of this site to come back to, else ``default``.
+
+    It is appended to the public origin, so only a path may follow: ``@evil.example`` or
+    ``.evil.example`` would change the host, and ``//`` or a backslash is read as another site.
+    """
+    if not path or not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return default
+    if any(ord(char) < 0x20 for char in path):
+        return default  # browsers drop tabs and newlines: "/\t/evil.example" becomes "//..."
+    return path[:MAX_RETURN_PATH]
 
 
 def mcp_oauth_callback_url(request: Request) -> str:

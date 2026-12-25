@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from api.auth.access import _check_session_access, _get_request_identity
 from api.services.artifacts import get_artifact_store
+from api.services.untrusted_content import untrusted_response
 from specifications.interfaces.session import SessionArtifact, SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -166,7 +167,7 @@ async def list_artifact_versions(
     summary="Download or stream raw artifact content",
 )
 async def get_session_artifact_raw(session_id: str, artifact_id: str, request: Request) -> Response:
-    """Stream raw content with appropriate Content-Type header."""
+    """Download the raw content with its Content-Type; a browser never opens it as a page."""
     store: SessionStoreProtocol = request.app.state.session_store
     record = await store.get_session(session_id)
     if record is None:
@@ -188,4 +189,4 @@ async def get_session_artifact_raw(session_id: str, artifact_id: str, request: R
     elif art.artifact_type == "html":
         media_type = "text/html; charset=utf-8"
 
-    return Response(content=art.content, media_type=media_type)
+    return untrusted_response(art.content, media_type, art.filename or art.title)

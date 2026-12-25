@@ -47,6 +47,8 @@ GUEST_ID_PREFIX = "apitoken:"
 GUEST_ROLE = "guest"
 GUEST_SETTINGS_KEY = "api_token_guest"
 GUEST_TOKEN_SOURCE = "guest_token"
+MEMBER_TOKEN_SOURCE = "api_token"
+API_TOKEN_SOURCES = frozenset({MEMBER_TOKEN_SOURCE, GUEST_TOKEN_SOURCE})
 # What a guest token may call: its conversations, nothing about the organization or itself.
 _GUEST_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"GET"}), re.compile(r"/v1/agents")),
@@ -256,5 +258,5 @@ class ApiTokens:
                 email=user.email,
                 name=user.name,
                 roles=[GUEST_ROLE] if guest else roles_for(role),
-                source=GUEST_TOKEN_SOURCE if guest else "api_token",
+                source=GUEST_TOKEN_SOURCE if guest else MEMBER_TOKEN_SOURCE,
             )

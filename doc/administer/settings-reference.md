@@ -30,11 +30,12 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `repository_skills` | Organization | bool | `True` | Offer the skills a cloned repository brings (`.majordome/skills/<name>/SKILL.md`, and `.claude/skills/`) to the agent: their names and descriptions are listed when it clones the repository, and `execute_skill` reads them. |
 | `session_privacy_default` | Organization | `private` / `shared_org` | `private` | Whether new sessions are private to their owner or shared with the organization. |
 | `public_session_links` | Organization | bool | `False` | Let members create read-only public links to a session's conversation (anyone with the link can read it; turning this off disables links already issued). |
+| `image_hosts` | Organization | list | empty | Sites whose images show at once in answers (such as images.example.com, or *.example.com). An image from any other site shows after a click, because loading it can send away what its address holds. |
 | `max_turns` | Organization (ceiling: may only be lowered); operator default `AGENT_MAX_TURNS` | min 0, max 500 | `100` | Maximum reasoning steps per turn (0: no limit, the turn runs until the agent answers, is cancelled or reaches a cost cap). It is the default for agents, and the ceiling for an agent that sets its own limit. |
 | `output_offload_threshold` | Organization | min 500, max 100000 | `6000` | Character threshold above which tool execution outputs are offloaded to /workspace/.majordome/outputs with head and tail preserved in context. |
 | `session_files_max_mb` | Organization | min 1, max 1024 | `64` | Megabytes of files kept with one session outside its sandbox (offloaded tool outputs, the scratch files of an agent without a sandbox). The oldest are evicted past it; one file is at most a sixteenth of it, up to 4 MB. |
 | `plan_critic` | Organization | bool | `False` | Before a person decides on a plan the agent proposes (exit_plan_mode), a 'reviewer' subagent reads it and its notes are shown on the plan card and given to the agent. Costs one subagent run per proposed plan. |
-| `sso_allowed_domains` | Organization | list | empty | E-mail domains allowed to sign in (enforced when sso_enforce_domain_match is on). |
+| `sso_allowed_domains` | Organization | list | empty | E-mail domains whose addresses may sign in with Google or GitHub. With sso_enforce_domain_match on, every other address is refused, whatever the provider. |
 | `sso_enforce_domain_match` | Organization | bool | `False` | Block sign-in from e-mail domains outside sso_allowed_domains. |
 
 ## Models (`models`)
