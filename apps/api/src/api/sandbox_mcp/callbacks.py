@@ -32,14 +32,15 @@ from api.services.session_env import remember_agent_env
 from api.services.session_support import choose_active_repository, remember_active_repository
 from api.services.settings import effective_settings
 from api.turns.callbacks import repository_extras
-from api.turns.provisioning import provision_session_sandbox, run_repository_setup
+from api.turns.provisioning import (
+    provision_session_sandbox,
+    requester_binding,
+    run_repository_setup,
+)
 from specifications.interfaces.agent import (
-    AgentBinding,
     FolderSetupOutcome,
     GithubAccess,
-    ModelAttribution,
     TurnCallbacks,
-    TurnPolicy,
 )
 from specifications.interfaces.session import SessionRecord
 
@@ -84,11 +85,7 @@ def model_free_callbacks(
 
 def _ensure_sandbox(scope: CallScope) -> Callable[[str], Awaitable[None]]:
     platform, record = scope.platform, scope.record
-    # Provisioning reads the requester (team types, quotas) from an agent binding; the sandbox
-    # MCP has no agent, so the binding carries the caller and nothing else.
-    binding = AgentBinding(
-        id="", policy=TurnPolicy(attribution=ModelAttribution(requester_user_id=scope.requester_id))
-    )
+    binding = requester_binding(scope.requester_id)
 
     async def ensure(session_id: str) -> None:
         await provision_session_sandbox(
@@ -99,8 +96,7 @@ def _ensure_sandbox(scope: CallScope) -> Callable[[str], Awaitable[None]]:
             git_engine=platform.git_engine,
             session_id=session_id,
             binding=binding,
-            egress_allowed_cidrs=scope.governance.egress.allowed_cidrs,
-            block_internal_subnets=scope.governance.egress.block_internal_subnets,
+            egress=scope.governance.egress,
             fallback_user=record.tenant_user_id,
             fallback_org=record.tenant_org_id,
         )

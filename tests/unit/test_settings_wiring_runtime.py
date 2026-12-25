@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agent_core.tools.git_tools import commit_spec_for_policy, git_open_pr
+from api.services.audit import EgressPolicy
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from api.services.sandbox_catalogue import SandboxCatalogue
 from api.services.settings import save_org_config
@@ -58,8 +59,7 @@ async def _provision(org: str, image: str | None = None, **binding: Any) -> Any:
                 **binding,
             }
         ),
-        egress_allowed_cidrs=[],
-        block_internal_subnets=False,
+        egress=EgressPolicy(),
         fallback_user="u1",
         fallback_org=org,
     )
@@ -139,9 +139,7 @@ def _turn(org: str, driver: Any = None) -> Any:
             model_router=None,
             policy=TurnPolicy(),
         ),
-        governance=SimpleNamespace(
-            egress=SimpleNamespace(allowed_cidrs=[], block_internal_subnets=False)
-        ),
+        governance=SimpleNamespace(egress=EgressPolicy()),
     )
 
 
@@ -353,8 +351,7 @@ async def test_an_organization_at_its_running_sandbox_cap_cannot_start_another()
                     attribution=SimpleNamespace(requester_user_id=None, team_id=None)
                 ),
             ),
-            egress_allowed_cidrs=[],
-            block_internal_subnets=False,
+            egress=EgressPolicy(),
             fallback_user="u1",
             fallback_org=org,
         )

@@ -113,3 +113,63 @@ rotate it and restart both pods), else a new random one.
 {{- randAlphaNum 48 -}}
 {{- end -}}
 {{- end }}
+
+{{/* Ranges no sandbox or MCP server reaches: the list of sandbox_driver/network_rules.py. */}}
+{{- define "majordome.blockedCidrs" -}}
+- 0.0.0.0/8
+- 10.0.0.0/8
+- 100.64.0.0/10
+- 127.0.0.0/8
+- 169.254.0.0/16
+- 172.16.0.0/12
+- 192.0.0.0/24
+- 192.0.2.0/24
+- 192.168.0.0/16
+- 198.18.0.0/15
+- 198.51.100.0/24
+- 203.0.113.0/24
+- 224.0.0.0/4
+- 240.0.0.0/4
+- 168.63.129.16/32
+{{- end }}
+
+{{/* Cloud metadata addresses, blocked even where private networks are not. */}}
+{{- define "majordome.metadataCidrs" -}}
+- 169.254.0.0/16
+- 100.100.100.200/32
+- 192.0.0.192/32
+- 168.63.129.16/32
+{{- end }}
+
+{{/* What the operator opened to sandboxes, for the policies the API builds per sandbox. */}}
+{{- define "majordome.allowedInternalCidrs" -}}
+{{- $policy := .Values.sandbox.networkPolicy -}}
+{{- $opened := $policy.allowedInternalCidrs | default list -}}
+{{- if not $policy.blockInternalSubnets -}}
+{{- $opened = concat $opened (list "10.0.0.0/8" "100.64.0.0/10" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7") -}}
+{{- if not $policy.blockCloudMetadata -}}
+{{- $opened = append $opened "169.254.169.254/32" -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $opened -}}
+{{- end }}
+
+{{/* Where port 53 is open: the list of sandbox_driver/egress.py unless the operator names one.
+Kept here, not in values.yaml: `helm upgrade --reuse-values` from a release that predates
+clusterDns has no such value, and a rule with an empty `to` allows every address. */}}
+{{- define "majordome.dnsPeers" -}}
+{{- if .Values.clusterDns -}}
+{{- toYaml .Values.clusterDns -}}
+{{- else -}}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: kube-system
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+- ipBlock:
+    cidr: 169.254.20.10/32
+- ipBlock:
+    cidr: 169.254.169.254/32
+{{- end -}}
+{{- end }}

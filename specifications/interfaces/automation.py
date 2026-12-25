@@ -521,6 +521,9 @@ class Mission:
     permission_mode: str = ""
     model_tier: str = ""
     sandbox_type: str = ""
+    # What the runs' sandboxes reach: empty takes the organization's network access, ``trusted``
+    # narrows it to the trusted preset.
+    network_access: str = ""
     mode: str = "work"
     # After the run's pull request: wake it on a failed check or a review comment to fix what is
     # clear (bounded by the session's continuation limits).

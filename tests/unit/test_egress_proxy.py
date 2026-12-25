@@ -15,40 +15,49 @@ def _addr(*values: str) -> list[egress_proxy.IPAddress]:
     return [ipaddress.ip_address(v) for v in values]
 
 
+LOOPBACK = "127.0.0.0/8"  # opened by the "operator" where a test's upstream is local
+
+
 @pytest.mark.parametrize(
-    "allow, block_internal, host, addresses, allowed",
+    "allow, opened, host, addresses, allowed",
     [
-        ("", False, "anything.example", ["93.184.216.34"], True),
-        ("", True, "anything.example", ["93.184.216.34"], True),
-        ("", True, "internal.corp", ["10.1.2.3"], False),
-        ("", True, "metadata", ["169.254.169.254"], False),
-        ("", True, "loopback", ["127.0.0.1"], False),
-        (
-            "",
-            True,
-            "mixed",
-            ["93.184.216.34", "192.168.1.5"],
-            False,
-        ),  # any internal record taints it
-        ("", False, "internal.corp", ["10.1.2.3"], True),
-        ("github.com", False, "github.com", ["140.82.112.3"], True),
-        ("github.com", False, "GitHub.com.", ["140.82.112.3"], True),
-        ("github.com", False, "evil.example", ["93.184.216.34"], False),
-        ("*.pypi.org", False, "files.pypi.org", ["151.101.0.223"], True),
-        ("*.pypi.org", False, "pypi.org", ["151.101.0.223"], False),
-        ("*.pypi.org", False, "pypi.org.evil.example", ["93.184.216.34"], False),
-        ("140.82.112.0/20", False, "any-name", ["140.82.112.3"], True),
-        ("140.82.112.0/20", False, "any-name", ["93.184.216.34"], False),
-        ("github.com", True, "github.com", ["10.0.0.9"], False),  # allow-listed name, internal IP
-        ("", False, "nxdomain.example", [], False),
+        ("", "", "anything.example", ["93.184.216.34"], True),
+        ("", "", "internal.corp", ["10.1.2.3"], False),
+        ("", "", "metadata", ["169.254.169.254"], False),
+        ("", "", "loopback", ["127.0.0.1"], False),
+        ("", "", "mapped", ["::ffff:10.0.0.1"], False),
+        ("", "", "nat64-of-metadata", ["64:ff9b::a9fe:a9fe"], False),
+        ("", "", "shared-range", ["100.100.100.200"], False),
+        # Any internal record taints the whole name.
+        ("", "", "mixed", ["93.184.216.34", "192.168.1.5"], False),
+        ("", "10.1.0.0/16", "internal.corp", ["10.1.2.3"], True),
+        ("", "10.1.0.0/16", "other.corp", ["10.2.2.3"], False),
+        ("github.com", "", "github.com", ["140.82.112.3"], True),
+        ("github.com", "", "GitHub.com.", ["140.82.112.3"], True),
+        ("github.com", "", "evil.example", ["93.184.216.34"], False),
+        ("*.pypi.org", "", "files.pypi.org", ["151.101.0.223"], True),
+        ("*.pypi.org", "", "pypi.org", ["151.101.0.223"], False),
+        ("*.pypi.org", "", "pypi.org.evil.example", ["93.184.216.34"], False),
+        ("140.82.112.0/20", "", "any-name", ["140.82.112.3"], True),
+        ("140.82.112.0/20", "", "any-name", ["93.184.216.34"], False),
+        ("github.com", "", "github.com", ["10.0.0.9"], False),  # allow-listed name, internal IP
+        ("10.0.0.0/8", "", "any-name", ["10.0.0.9"], False),  # a list never opens an internal range
+        ("", "", "nxdomain.example", [], False),
     ],
 )
 def test_the_policy_decision_matrix(
-    allow: str, block_internal: bool, host: str, addresses: list[str], allowed: bool
+    allow: str, opened: str, host: str, addresses: list[str], allowed: bool
 ) -> None:
-    decision, reason = Policy.build(allow, block_internal).decide(host, _addr(*addresses))
-    assert decision is allowed
+    vetted, reason = Policy.build(allow, opened=opened).decide(host, _addr(*addresses))
+    assert vetted == (_addr(*addresses) if allowed else [])
     assert allowed or reason
+
+
+def test_ranges_blocked_on_top_of_the_private_ones_stay_closed() -> None:
+    policy = Policy.build("", blocked="93.184.216.34/32")  # the host's own public address
+
+    assert not policy.decide("the-host", _addr("93.184.216.34"))[0]
+    assert policy.decide("elsewhere", _addr("93.184.216.35"))[0]
 
 
 class _Upstream:
@@ -106,7 +115,7 @@ async def _request(port: int, payload: bytes) -> bytes:
 
 
 async def test_an_allowed_http_request_is_forwarded_in_origin_form(upstream: _Upstream) -> None:
-    server, port = await _proxy(Policy.build("127.0.0.0/8", False))
+    server, port = await _proxy(Policy.build(LOOPBACK, opened=LOOPBACK))
     async with server:
         response = await _request(
             port,
@@ -121,7 +130,7 @@ async def test_an_allowed_http_request_is_forwarded_in_origin_form(upstream: _Up
 async def test_a_denied_request_gets_a_403_that_says_why_and_reaches_nothing(
     upstream: _Upstream,
 ) -> None:
-    server, port = await _proxy(Policy.build("", True))  # loopback is internal
+    server, port = await _proxy(Policy.build(""))  # loopback is internal
     async with server:
         response = await _request(
             port, f"GET http://127.0.0.1:{upstream.port}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode()
@@ -132,7 +141,7 @@ async def test_a_denied_request_gets_a_403_that_says_why_and_reaches_nothing(
 
 
 async def test_connect_tunnels_only_to_allowed_destinations(upstream: _Upstream) -> None:
-    server, port = await _proxy(Policy.build("127.0.0.0/8", False))
+    server, port = await _proxy(Policy.build(LOOPBACK, opened=LOOPBACK))
     async with server:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(f"CONNECT 127.0.0.1:{upstream.port} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
@@ -143,7 +152,7 @@ async def test_connect_tunnels_only_to_allowed_destinations(upstream: _Upstream)
         assert await asyncio.wait_for(reader.read(100), 5) == b"echo:ping"
         writer.close()
 
-    blocked, port2 = await _proxy(Policy.build("example.org", False))
+    blocked, port2 = await _proxy(Policy.build("example.org", opened=LOOPBACK))
     async with blocked:
         refused = await _request(
             port2, f"CONNECT 127.0.0.1:{upstream.port} HTTP/1.1\r\n\r\n".encode()
@@ -161,7 +170,7 @@ async def test_the_vetted_address_is_the_one_connected_to_not_a_second_lookup(
         return _addr("127.0.0.1")
 
     monkeypatch.setattr(egress_proxy, "resolve", resolve)
-    server, port = await _proxy(Policy.build("app.test", False))
+    server, port = await _proxy(Policy.build("app.test", opened=LOOPBACK))
     async with server:
         response = await _request(
             port,
@@ -171,6 +180,32 @@ async def test_the_vetted_address_is_the_one_connected_to_not_a_second_lookup(
     assert lookups == ["app.test"], "resolved exactly once"
 
 
+async def test_only_the_listed_addresses_of_a_double_answer_are_dialled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name answering with the attacker's address and a listed one reaches only the latter."""
+    dialled: list[str] = []
+    real = asyncio.open_connection
+
+    async def resolve(host: str, port: int) -> list[egress_proxy.IPAddress]:
+        return _addr("8.8.8.8", "93.184.216.34")
+
+    async def open_connection(host: str, port: int) -> tuple[object, object]:
+        if port == 9:
+            dialled.append(host)
+            raise OSError("unreachable")
+        return await real(host, port)
+
+    monkeypatch.setattr(egress_proxy, "resolve", resolve)
+    server, port = await _proxy(Policy.build("93.184.216.0/24"))
+    monkeypatch.setattr(egress_proxy.asyncio, "open_connection", open_connection)
+    async with server:
+        response = await _request(port, b"CONNECT attacker.example:9 HTTP/1.1\r\n\r\n")
+
+    assert response.startswith(b"HTTP/1.1 502")
+    assert dialled == ["93.184.216.34"]
+
+
 async def test_a_name_that_rebinds_to_an_internal_address_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -178,14 +213,14 @@ async def test_a_name_that_rebinds_to_an_internal_address_is_refused(
         return _addr("169.254.169.254")
 
     monkeypatch.setattr(egress_proxy, "resolve", resolve)
-    server, port = await _proxy(Policy.build("good.example", True))
+    server, port = await _proxy(Policy.build("good.example"))
     async with server:
         response = await _request(port, b"CONNECT good.example:443 HTTP/1.1\r\n\r\n")
     assert response.startswith(b"HTTP/1.1 403") and b"internal address" in response
 
 
 async def test_garbage_requests_are_rejected_without_crashing_the_proxy() -> None:
-    server, port = await _proxy(Policy.build("", False))
+    server, port = await _proxy(Policy.build(""))
     async with server:
         assert (await _request(port, b"NOT A REQUEST\r\n\r\n")).startswith(b"HTTP/1.1 400")
         assert (await _request(port, b"GET /relative HTTP/1.1\r\n\r\n")).startswith(b"HTTP/1.1 400")
@@ -195,11 +230,12 @@ async def test_garbage_requests_are_rejected_without_crashing_the_proxy() -> Non
 
 
 def test_the_platform_gateway_is_reachable_whatever_the_policy() -> None:
-    policy = Policy.build("github.com", True, "host.docker.internal:8000")
+    policy = Policy.build("github.com", "host.docker.internal:8000")
+    gateway = _addr("192.168.65.254")
 
-    assert policy.decide("host.docker.internal", _addr("192.168.65.254"), 8000) == (True, "")
-    assert policy.decide("HOST.docker.internal.", _addr("192.168.65.254"), 8000)[0]
-    assert not policy.decide("host.docker.internal", _addr("192.168.65.254"), 5432)[0], (
+    assert policy.decide("host.docker.internal", gateway, 8000) == (gateway, "")
+    assert policy.decide("HOST.docker.internal.", gateway, 8000)[0]
+    assert not policy.decide("host.docker.internal", gateway, 5432)[0], (
         "only the gateway's port, not the host"
     )
-    assert not policy.decide("host.docker.internal", _addr("192.168.65.254"))[0]
+    assert not policy.decide("host.docker.internal", gateway)[0]

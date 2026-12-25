@@ -212,16 +212,13 @@ class ModelDataGovernance:
 
 @dataclass(frozen=True)
 class EgressPolicy:
-    """Per-org data-egress allowlist for agent sandboxes.
-
-    The Helm chart already renders ``sandbox.networkPolicy.allowedEgressRules`` into the
-    namespace NetworkPolicy; this carries the *organisation* allowlist and translates it
-    into the same rule shape, so the sandbox driver can add per-session egress rules
-    without the chart having to know tenant policy.
-    """
+    """Per-organization network access of agent sandboxes (``services/sandbox_network.py``
+    turns it into a session's allowlist, which the sandbox driver enforces)."""
 
     allowed_cidrs: tuple[str, ...] = ()
     block_internal_subnets: bool = False
+    # ``open`` or ``trusted`` (package registries and forges, plus ``allowed_cidrs``).
+    network_access: str = "open"
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any] | None) -> EgressPolicy:
@@ -235,32 +232,8 @@ class EgressPolicy:
         return cls(
             allowed_cidrs=cidrs,
             block_internal_subnets=bool(source.get("block_internal_subnets", False)),
+            network_access=str(source.get("network_access") or "open"),
         )
-
-    def network_policy_egress_rules(self) -> list[dict[str, Any]]:
-        """Translate the allowlist into Kubernetes NetworkPolicy egress rule dicts."""
-        rules: list[dict[str, Any]] = [
-            {"to": [{"ipBlock": {"cidr": cidr}}]} for cidr in self.allowed_cidrs
-        ]
-        if self.block_internal_subnets:
-            rules.append(
-                {
-                    "to": [
-                        {
-                            "ipBlock": {
-                                "cidr": "0.0.0.0/0",
-                                "except": [
-                                    "169.254.169.254/32",
-                                    "10.0.0.0/8",
-                                    "172.16.0.0/12",
-                                    "192.168.0.0/16",
-                                ],
-                            }
-                        }
-                    ]
-                }
-            )
-        return rules
 
 
 @dataclass(frozen=True)

@@ -109,6 +109,16 @@ services:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:?set MCP_RUNNER_TOKEN (openssl rand -hex 24)}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
       MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES:-}
+      # Sandboxes never reach private or link-local addresses, the Docker host or each other.
+      # Name the internal ranges they may (comma-separated CIDRs); 0.0.0.0/0,::/0 opens all.
+      MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS: ${MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS:-}
+      # A Debian or Alpine image with python3 (python:3.12-slim when unset): the allow-list proxy,
+      # and what the sandboxes' firewall image is built from.
+      MAJORDOME_EGRESS_PROXY_IMAGE: ${MAJORDOME_EGRESS_PROXY_IMAGE:-}
+      # An image with python3 and iptables for the sandboxes' firewall; built once when unset.
+      MAJORDOME_NETWORK_GATE_IMAGE: ${MAJORDOME_NETWORK_GATE_IMAGE:-}
+      # Let server-side requests (web_fetch, member-registered endpoints) reach private addresses.
+      MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-}
       NEXTAUTH_URL: https://${MAJORDOME_DOMAIN:?set MAJORDOME_DOMAIN to the host name people open, such as agents.example.com}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       # Password sign-in for installs without an identity provider (argon2id hashes, lock-out

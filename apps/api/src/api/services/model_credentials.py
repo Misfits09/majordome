@@ -86,6 +86,7 @@ class StoredCredential:
     quota: Mapping[str, Any] | None = None
     # ``{"status": "rejected", "error", "at", "alerted_at"}`` once the provider refused it.
     health: Mapping[str, Any] | None = None
+    internal_endpoint_allowed: bool = False
 
     @property
     def owner(self) -> Literal["org", "team", "user"]:
@@ -111,6 +112,7 @@ class CredentialChanges:
     restricted_to_agents: bool | None = None
     shared_with_org_agents: tuple[str, ...] | None = None
     clear_api_base: bool = False
+    internal_endpoint_allowed: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,15 @@ class NewCredential:
     kind: str = "api_key"
     shared_with_org_agents: tuple[str, ...] = field(default_factory=tuple)
     team_id: str | None = None
+    internal_endpoint_allowed: bool = False
+
+
+def _public_only(api_base: str | None, owner_kind: str, internal_allowed: bool) -> bool:
+    """Whether a key's endpoint must be public: every member's, and a team's unless an
+    organization administrator named it."""
+    if not api_base or owner_kind == "org":
+        return False
+    return owner_kind == "member" or not internal_allowed
 
 
 def _owner_kind(value: str) -> OwnerKind:
@@ -154,6 +165,7 @@ def _stored(row: ProviderCredentialModel) -> StoredCredential:
         terms_ack=dict(row.terms_ack) if isinstance(row.terms_ack, dict) else None,
         quota=dict(row.quota) if isinstance(row.quota, dict) else None,
         health=dict(row.health) if isinstance(row.health, dict) else None,
+        internal_endpoint_allowed=bool(row.api_base_internal_allowed),
     )
 
 
@@ -164,6 +176,10 @@ def _apply(stored: StoredCredential, changes: CredentialChanges, now: int) -> St
         api_base=None
         if changes.clear_api_base
         else (changes.api_base if changes.api_base is not None else stored.api_base),
+        # A new address is allowed to be internal only if whoever names it may say so.
+        internal_endpoint_allowed=stored.internal_endpoint_allowed
+        if changes.api_base is None
+        else bool(changes.internal_endpoint_allowed),
         default_for_provider=stored.default_for_provider
         if changes.default_for_provider is None
         else changes.default_for_provider,
@@ -201,6 +217,7 @@ class ModelCredentialStore:
             kind=new.kind,
             fingerprint=CredentialCipher.fingerprint(new.api_key),
             api_base=new.api_base,
+            internal_endpoint_allowed=new.internal_endpoint_allowed,
             default_for_provider=new.default_for_provider and not new.restricted_to_agents,
             restricted_to_agents=new.restricted_to_agents,
             shared_with_org_agents=new.shared_with_org_agents,
@@ -229,6 +246,7 @@ class ModelCredentialStore:
                     encrypted_secret=encrypted,
                     key_fingerprint=stored.fingerprint,
                     api_base=stored.api_base,
+                    api_base_internal_allowed=stored.internal_endpoint_allowed,
                     default_for_provider=stored.default_for_provider,
                     restricted_to_agents=stored.restricted_to_agents,
                     shared_with_org_agents=list(stored.shared_with_org_agents),
@@ -310,6 +328,7 @@ class ModelCredentialStore:
                 updated = _apply(_stored(found), changes, now)
                 found.label = updated.label
                 found.api_base = updated.api_base
+                found.api_base_internal_allowed = updated.internal_endpoint_allowed
                 found.default_for_provider = updated.default_for_provider
                 found.restricted_to_agents = updated.restricted_to_agents
                 found.shared_with_org_agents = list(updated.shared_with_org_agents)
@@ -455,6 +474,11 @@ class ModelCredentialStore:
                     provider=row.stored.provider,
                     api_key=self._cipher.decrypt(row.encrypted),
                     api_base=row.stored.api_base,
+                    public_endpoint_only=_public_only(
+                        row.stored.api_base,
+                        row.stored.owner_kind,
+                        row.stored.internal_endpoint_allowed,
+                    ),
                 )
         else:
             async with self._db.session(tenant_org_id=org_id) as session:
@@ -464,6 +488,9 @@ class ModelCredentialStore:
                         provider=found.provider,
                         api_key=self._cipher.decrypt(found.encrypted_secret),
                         api_base=found.api_base,
+                        public_endpoint_only=_public_only(
+                            found.api_base, found.owner_kind, found.api_base_internal_allowed
+                        ),
                     )
         self._cache[cache_key] = (time.monotonic(), credentials)
         return credentials

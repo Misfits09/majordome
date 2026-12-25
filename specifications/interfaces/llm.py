@@ -18,6 +18,9 @@ class BYOKCredentials:
     api_key: str
     api_base: str | None = None
     custom_headers: dict[str, str] = field(default_factory=dict)
+    # ``api_base`` was named by someone who may not reach the platform's network (a member, a
+    # team administrator): the call connects only to public addresses, checked as it connects.
+    public_endpoint_only: bool = False
 
 
 @dataclass(frozen=True)

@@ -76,6 +76,8 @@ export interface MissionBody {
   permission_mode: string;
   model_tier: string;
   sandbox_type: string;
+  /** Empty: the organization's network access; "trusted" narrows its runs to the preset. */
+  network_access: "" | "trusted";
   mode: "work" | "review";
   auto_fix: boolean;
   /** owner/name; an event's own repository comes first. */
@@ -317,6 +319,7 @@ export function blankMission(): MissionBody {
     permission_mode: "",
     model_tier: "",
     sandbox_type: "",
+    network_access: "",
     mode: "work",
     auto_fix: false,
     git_repos: [],
@@ -468,7 +471,7 @@ export function stepOfField(field: string): MissionStep | null {
   if (name === "triggers") return "when";
   if (name === "deliveries") return "deliver";
   if (["instructions", "git_repos", "git_branch", "github_write", "pre_checks"].includes(name)) return "task";
-  if (["agent_id", "mode", "permission_mode", "model_tier", "sandbox_type", "auto_fix", "caller_servers"].includes(name)) return "agent";
+  if (["agent_id", "mode", "permission_mode", "model_tier", "sandbox_type", "network_access", "auto_fix", "caller_servers"].includes(name)) return "agent";
   return null;
 }
 

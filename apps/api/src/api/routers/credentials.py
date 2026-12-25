@@ -439,6 +439,7 @@ async def create_team_credential(
             api_key=body.api_key,
             label=body.label,
             api_base=body.api_base,
+            internal_endpoint_allowed=viewer.is_org_admin,
             default_for_provider=body.default_for_provider,
             restricted_to_agents=body.restricted_to_agents,
         ),
@@ -464,6 +465,7 @@ async def update_team_credential(
         CredentialChanges(
             label=body.label,
             api_base=body.api_base,
+            internal_endpoint_allowed=viewer.is_org_admin,
             clear_api_base=body.clear_api_base,
             default_for_provider=body.default_for_provider,
             restricted_to_agents=body.restricted_to_agents,

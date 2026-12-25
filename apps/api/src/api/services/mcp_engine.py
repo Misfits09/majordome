@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from agent_core.tools.safe_http import resolve_public_target
+from agent_core.tools.safe_http import pin_public, resolve_public_target
 from config_engine.crypto import CredentialCipher
 from mcp_runner.client import ExitReport, RunnerError
 
@@ -133,7 +133,7 @@ def take_oauth_state(state: str, cookie_value: str | None) -> dict[str, Any]:
 async def _post_token_request(token_url: str, payload: dict[str, str]) -> dict[str, Any]:
     """POST to a token endpoint after the SSRF check (members can configure these URLs)."""
     await resolve_public_target(token_url)
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with pin_public(httpx.AsyncClient(timeout=15.0)) as client:
         resp = await client.post(
             token_url,
             data=payload,

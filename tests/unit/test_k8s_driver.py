@@ -775,6 +775,7 @@ def _pod(phase: str) -> MagicMock:
     pod.status.container_statuses = []
     pod.spec.node_name = "k8s-worker-node-7" if phase == "Running" else None
     pod.metadata.deletion_timestamp = None
+    pod.metadata.annotations = {}
     return pod
 
 

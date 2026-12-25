@@ -1668,6 +1668,7 @@ Create a mission for the caller, one of their teams or the organization.
 | permission_mode | string | no |  |
 | model_tier | string | no |  |
 | sandbox_type | string | no |  |
+| network_access | string | no | What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges |
 | mode | string | no |  |
 | auto_fix | boolean | no |  |
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
@@ -1717,6 +1718,7 @@ Check a mission without saving it: everything that would make saving it fail, by
 | permission_mode | string | no |  |
 | model_tier | string | no |  |
 | sandbox_type | string | no |  |
+| network_access | string | no | What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges |
 | mode | string | no |  |
 | auto_fix | boolean | no |  |
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
@@ -1765,6 +1767,7 @@ Replace a mission; naming another owner moves it (managing both sides).
 | permission_mode | string | no |  |
 | model_tier | string | no |  |
 | sandbox_type | string | no |  |
+| network_access | string | no | What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges |
 | mode | string | no |  |
 | auto_fix | boolean | no |  |
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |
@@ -1802,6 +1805,7 @@ Change some fields of a mission (`{"enabled": false}` switches it off). A list
 | permission_mode | string | no |  |
 | model_tier | string | no |  |
 | sandbox_type | string | no |  |
+| network_access | string | no | What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges |
 | mode | string | no |  |
 | auto_fix | boolean | no |  |
 | git_repos | list of string | no | Repositories the runs work in (owner/name); an event's own comes first |

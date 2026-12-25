@@ -3,6 +3,7 @@
 import logging
 import os
 
+from agent_core.tools.safe_http import public_endpoint
 from config_engine.environment import env_value
 from config_engine.model_defaults import default_model_for, providers_from_environment
 from llm_gateway.gateway import LiteLLMGateway
@@ -39,7 +40,7 @@ def build_llm_gateway() -> LiteLLMGateway | DeterministicStubGateway:
     if stub_enabled():
         logger.info("Initializing Deterministic Stub LLM Gateway (tests/CI)...")
         return DeterministicStubGateway()
-    return LiteLLMGateway()
+    return LiteLLMGateway(endpoint_guard=public_endpoint)
 
 
 def default_model() -> str:

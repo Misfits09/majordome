@@ -2385,6 +2385,10 @@
             "title": "Name",
             "type": "string"
           },
+          "network_access": {
+            "title": "Network Access",
+            "type": "string"
+          },
           "next_run_at": {
             "anyOf": [
               {
@@ -2485,6 +2489,7 @@
           "permission_mode",
           "model_tier",
           "sandbox_type",
+          "network_access",
           "mode",
           "auto_fix",
           "git_repos",
@@ -5897,6 +5902,13 @@
             "title": "Name",
             "type": "string"
           },
+          "network_access": {
+            "default": "",
+            "description": "What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges",
+            "maxLength": 16,
+            "title": "Network Access",
+            "type": "string"
+          },
           "permission_mode": {
             "default": "",
             "maxLength": 16,
@@ -6037,6 +6049,13 @@
             "maxLength": 120,
             "minLength": 1,
             "title": "Name",
+            "type": "string"
+          },
+          "network_access": {
+            "default": "",
+            "description": "What the runs' sandboxes reach: empty takes the organization's network access, 'trusted' narrows it to package registries and forges",
+            "maxLength": 16,
+            "title": "Network Access",
             "type": "string"
           },
           "permission_mode": {
@@ -6270,6 +6289,10 @@
             "title": "Name",
             "type": "string"
           },
+          "network_access": {
+            "title": "Network Access",
+            "type": "string"
+          },
           "next_run_at": {
             "anyOf": [
               {
@@ -6359,6 +6382,7 @@
           "permission_mode",
           "model_tier",
           "sandbox_type",
+          "network_access",
           "mode",
           "auto_fix",
           "git_repos",

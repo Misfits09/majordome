@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -254,6 +255,10 @@ class ProviderCredentialModel(Base):
     key_fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
     # Self-hosted or proxied endpoints (Ollama, vLLM, an OpenAI-compatible gateway).
     api_base: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Set when an organization administrator saved a team key's internal ``api_base``.
+    api_base_internal_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     default_for_provider: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Skipped by the default chain: used only by the agents bound to it.
     restricted_to_agents: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -1646,6 +1651,10 @@ class MissionModel(Base):
     permission_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     model_tier: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     sandbox_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # Empty: the organization's network access; ``trusted``: the trusted preset for its runs.
+    network_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="", server_default=""
+    )
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="work")
     auto_fix: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # ["owner/name", ...]: the repositories the runs work in.

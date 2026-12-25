@@ -18,9 +18,12 @@ import docker.models.containers
 from sandbox_driver.blocking import run_blocking
 from sandbox_driver.docker_egress import (
     HOST_GATEWAY,
+    NETWORK_LABEL,
     POLICY_LABEL,
-    ensure_egress,
-    is_restricted,
+    ensure_gate,
+    gate_is_current,
+    plan_network,
+    remove_gate,
     remove_unused_proxies,
 )
 from sandbox_driver.exceptions import (
@@ -134,6 +137,9 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     def _get_container_name(self, session_id: str) -> str:
         return f"sandbox_ctr_{session_id}"
 
+    def _get_gate_name(self, session_id: str) -> str:
+        return f"sandbox_net_{session_id}"
+
     def _sync_get_container(self, session_id: str) -> docker.models.containers.Container | None:
         name = self._get_container_name(session_id)
         try:
@@ -175,16 +181,28 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
 
         def _sync_start() -> None:
             container_name = self._get_container_name(session_id)
+            gate_name = self._get_gate_name(session_id)
             volume_name = self._get_volume_name(session_id)
+            plan = plan_network(self._client, spec)
 
             try:
                 existing = self._client.containers.get(container_name)
                 labels = existing.labels if isinstance(existing.labels, dict) else {}
                 mounted = labels.get(HARNESS_TOOLS_LABEL, "")
-                # A sandbox started before its agent ran a harness lacks the tools: recreate it
-                # (the workspace volume, and so everything in it, stays).
+                # A sandbox started before its agent ran a harness lacks the tools, and one
+                # started under another network policy (or before there was one) keeps it:
+                # recreate it (the workspace volume, and so everything in it, stays).
                 if existing.status == "running" and mounted == spec.harness_tools:
-                    return
+                    if labels.get(NETWORK_LABEL) == (plan.policy_id if plan else None) and (
+                        plan is None
+                        or gate_is_current(
+                            self._client,
+                            gate_name,
+                            plan,
+                            existing.attrs.get("State", {}).get("StartedAt", ""),
+                        )
+                    ):
+                        return
                 # Force remove non-running or crashed container to reset state
                 existing.remove(force=True)
             except docker.errors.NotFound:
@@ -209,13 +227,16 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 tools = self._sync_harness_tools(spec.harness_tools)
                 volumes[tools] = {"bind": HARNESS_TOOLS_MOUNT, "mode": "ro"}
                 labels[HARNESS_TOOLS_LABEL] = spec.harness_tools
-            network: str | None = None
-            if is_restricted(spec):
-                # No route out except through the organization's allow-listing proxy.
-                egress = ensure_egress(self._client, spec)
-                network = egress.network
-                environment.update(egress.environment)
-                labels[POLICY_LABEL] = egress.policy_id
+            networking: dict[str, Any] = {"extra_hosts": HOST_GATEWAY}
+            if plan is not None:
+                if plan.proxy is not None:
+                    # No route out except through the organization's allow-listing proxy.
+                    environment.update(plan.proxy.environment)
+                    labels[POLICY_LABEL] = plan.proxy.policy_id
+                labels[NETWORK_LABEL] = plan.policy_id
+                ensure_gate(self._client, gate_name, session_id, plan)
+                # The gate's network, so its firewall (and its host entries) are this one's.
+                networking = {"network_mode": f"container:{gate_name}"}
 
             try:
                 self._client.containers.run(
@@ -227,8 +248,6 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                     volumes=volumes,
                     environment=environment,
                     labels=labels,
-                    network=network,
-                    extra_hosts=HOST_GATEWAY,
                     nano_cpus=nano_cpus,
                     mem_limit=mem_bytes,
                     pids_limit=256,
@@ -238,6 +257,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                     cap_drop=sandbox_dropped_capabilities(spec.require_non_root),
                     user=SANDBOX_UID_GID if spec.require_non_root else None,
                     security_opt=["no-new-privileges:true"],
+                    **networking,
                 )
             except docker.errors.APIError as err:
                 # A concurrent creator (another worker, or a container left over from a
@@ -308,6 +328,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 ctr.remove(force=True)
             except docker.errors.NotFound:
                 pass
+            remove_gate(self._client, self._get_gate_name(session_id))
 
         await run_blocking(_sync_hibernate)
 
@@ -393,6 +414,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 ctr.remove(force=True)
             except docker.errors.NotFound:
                 pass
+            remove_gate(self._client, self._get_gate_name(session_id))
 
             try:
                 vol = self._client.volumes.get(volume_name)

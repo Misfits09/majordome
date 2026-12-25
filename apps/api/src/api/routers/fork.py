@@ -15,7 +15,6 @@ import uuid
 from typing import Any
 
 from agent_core.tools import git_tools
-from config_engine.sandbox_images import DEFAULT_SANDBOX_IMAGE
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sandbox_driver.seeding import seed_workspace_from
@@ -35,7 +34,9 @@ from api.routers.sessions_list import (
     session_list_item,
 )
 from api.services.artifacts import get_artifact_store
-from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
+from api.services.sandbox_network import APPLIED_NETWORK_KEY
+from api.turns.provisioning import fork_workspace_spec
+from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     OWNING_TEAM_KEY,
     RESTRICTED_KEY,
@@ -101,7 +102,6 @@ async def fork_session(
 ) -> SessionListItem:
     """Branch a session into a new one with its own history and workspace."""
     store: SessionStoreProtocol = request.app.state.session_store
-    driver = getattr(request.app.state, "sandbox_driver", None)
     _, user_id, roles = _get_request_identity(request)
 
     parent = await store.get_session(session_id)
@@ -120,6 +120,8 @@ async def fork_session(
         "slack_user_id",
         "slack_message_ts",
         "sandbox_id",
+        # It describes the parent's running sandbox, not the fork's.
+        APPLIED_NETWORK_KEY,
         "turn_lease_holder",
         "turn_lease_expires",
         "processes_reported",
@@ -155,7 +157,7 @@ async def fork_session(
         checklist=list(parent.checklist or []),
     )
 
-    await _seed_child_workspace(driver, parent, record, metadata)
+    await _seed_child_workspace(request.app.state, parent, record, user_id)
     await store.create_session(record)
 
     art_store = get_artifact_store(getattr(request.app.state, "db_manager", None))
@@ -188,10 +190,10 @@ async def fork_session(
 
 
 async def _seed_child_workspace(
-    driver: Any,
+    state: Any,
     parent: SessionRecord,
     record: SessionRecord,
-    metadata: dict[str, Any],
+    requester_id: str | None,
 ) -> None:
     """Seed the fork's own workspace and record how it was produced.
 
@@ -199,16 +201,18 @@ async def _seed_child_workspace(
     it degrades to an unseeded workspace with an explicit origin marker rather than
     aborting the request.
     """
+    driver = getattr(state, "sandbox_driver", None)
+    metadata = record.metadata
     if driver is None:
         metadata["workspace_origin"] = "none"
         return
-    spec = WorkspaceSpec(
-        session_id=record.session_id,
-        tenant_org_id=record.tenant_org_id,
-        tenant_user_id=record.tenant_user_id,
-        container_image=parent.container_image or DEFAULT_SANDBOX_IMAGE,
-    )
     try:
+        spec = await fork_workspace_spec(
+            getattr(state, "db_manager", None),
+            record,
+            requester_id,
+            getattr(state, "git_engine", None),
+        )
         seed = await seed_workspace_from(driver, parent.session_id, record.session_id, spec)
     except Exception:
         logger.exception("Fork %s: workspace seeding failed", record.session_id)

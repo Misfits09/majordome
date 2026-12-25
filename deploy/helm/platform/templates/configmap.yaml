@@ -85,6 +85,10 @@ data:
   MAJORDOME_PLATFORM_NAMESPACE: {{ .Release.Namespace | quote }}
   MAJORDOME_PLATFORM_POD_LABELS: {{ printf "app.kubernetes.io/name=%s-backend,app.kubernetes.io/instance=%s" (include "majordome.name" .) .Release.Name | quote }}
   MAJORDOME_PLATFORM_POD_PORT: "8000"
+  # The internal ranges the operator opened to sandboxes, and where their DNS may go.
+  MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS: {{ include "majordome.allowedInternalCidrs" . | quote }}
+  MAJORDOME_SANDBOX_DNS_PEERS: {{ include "majordome.dnsPeers" . | fromYamlArray | toJson | quote }}
+  MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: {{ .Values.search.allowPrivate | default false | quote }}
   K8S_STORAGE_CLASS: {{ .Values.sandbox.storageClass | default "" | quote }}
   {{- with .Values.integrations }}
   GITLAB_URL: {{ .gitlab.url | default "https://gitlab.com" | quote }}

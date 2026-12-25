@@ -187,3 +187,23 @@ async def test_a_partial_change_keeps_the_rest_and_a_broken_mission_still_switch
         held.agent_id = "deleted-agent"
         off = await admin.patch(path, json={"enabled": False})
         assert off.status_code == 200 and off.json()["enabled"] is False
+
+
+async def test_a_missions_network_choice_reaches_the_sandbox_of_its_run(
+    deployment: MissionDeployment,
+) -> None:
+    async with deployment.client() as admin:
+        refused = await admin.post(
+            "/v1/missions", json={"name": "Wide", "scope": "org", "network_access": "open"}
+        )
+        assert refused.status_code == 422, "a mission only narrows the organization's choice"
+        mission = await _create(deployment, network_access="trusted", deliveries=[])
+        assert mission["network_access"] == "trusted"
+        deployment.model.steps = [("call", "bash_exec", {"command": "echo hi"})]
+        started = await admin.post(f"/v1/missions/{mission['id']}/run", json={})
+        assert started.status_code == 200, started.text
+        await deployment.quiet()
+
+    driver = deployment.app.state.sandbox_driver
+    spec = driver._specs[started.json()["session_id"]]
+    assert "registry.npmjs.org" in spec.egress_allowlist

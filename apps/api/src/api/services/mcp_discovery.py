@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 
 import httpx2
-from agent_core.tools.safe_http import resolve_public_target
+from agent_core.tools.safe_http import pin_public, resolve_public_target
 from mcp.client.auth import utils as sdk
 from mcp.shared.auth import OAuthClientMetadata, OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
@@ -69,7 +69,7 @@ async def _send(client: httpx2.AsyncClient, request: httpx2.Request) -> httpx2.R
 async def discover(server_url: str, *, client: httpx2.AsyncClient | None = None) -> Discovered:
     """Find the authorization server for ``server_url`` and its endpoints."""
     owned = client is None
-    http = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
+    http = client or pin_public(httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False))
     try:
         challenge = await _send(http, http.build_request("GET", server_url))
         www_authenticate_url = sdk.extract_resource_metadata_from_www_auth(challenge)
@@ -139,7 +139,7 @@ async def register_client(
             "This server needs a pre-registered client: enter a client ID (and secret) for it."
         )
     owned = client is None
-    http = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
+    http = client or pin_public(httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False))
     try:
         metadata = OAuthClientMetadata(
             redirect_uris=[AnyUrl(redirect_uri)],

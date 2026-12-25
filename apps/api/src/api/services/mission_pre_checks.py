@@ -34,6 +34,7 @@ from api.services.opened_repositories import (
     opened_entries,
     run_repositories,
 )
+from api.services.sandbox_network import NETWORK_ACCESS_KEY
 from api.services.session_purge import purge_session
 from specifications.interfaces.automation import (
     MAX_PRE_CHECK_OUTPUT_CHARS,
@@ -101,6 +102,7 @@ async def _own_sandbox(
         metadata={
             OPENED_REPOSITORIES_KEY: opened_entries(run_repositories(mission, event), event.branch),
             **({"sandbox_id": mission.sandbox_type} if mission.sandbox_type else {}),
+            NETWORK_ACCESS_KEY: mission.network_access,
         },
     )
     await store.create_session(record)

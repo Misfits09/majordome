@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -256,9 +257,19 @@ async def test_the_members_own_key_is_used_and_recorded_as_theirs(
     gateway.credential_resolver = CredentialResolver(None, store, member_may_use_keys=_may)
     await _key(store, None, "sk-or-ORG-KEY-1234")
     await _key(store, USER, "sk-or-USER-KEY-5678", "https://proxy.example/v1")
+    vetted: list[str] = []
+
+    @asynccontextmanager
+    async def guard(url: str) -> AsyncIterator[Any]:
+        vetted.append(url)
+        yield nullcontext
+
+    gateway.endpoint_guard = guard
 
     await _call(gateway)
     await _call(gateway, user=OTHER)
+
+    assert vetted == ["https://proxy.example/v1"], "only the member's own endpoint is vetted"
 
     assert provider[0]["api_key"] == "sk-or-USER-KEY-5678"
     assert provider[0]["api_base"] == "https://proxy.example/v1"

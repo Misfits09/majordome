@@ -460,6 +460,9 @@ search:
   braveApiKey: ""
   tavilyApiKey: ""
   fetchProxy: ""
+  # Let server-side requests (web_fetch, member-registered MCP and model endpoints) reach private
+  # addresses. Off: enable only for trusted single-tenant installs.
+  allowPrivate: false
 
 # OpenTelemetry tracing (turn -> tool -> sandbox spans). Leave the endpoint empty to disable.
 # Sampling, headers and resource attributes use the standard OTEL_* variables
@@ -546,6 +549,11 @@ sandbox:
     # services (package mirrors, ...) through allowedEgressRules. Needs a CNI that enforces
     # NetworkPolicy (Calico, Cilium, ...); on one that does not, the policy is silently inert.
     blockInternalSubnets: true
+    # Internal CIDRs sandboxes may reach (a package mirror, a self-hosted forge). This is what
+    # opens a range to restricted sandboxes too, when their organization lists it; an
+    # organization's own list never opens one. allowedEgressRules below only widens the
+    # namespace policy of unrestricted sandboxes.
+    allowedInternalCidrs: []
     # Whitelist specific internal cluster services, namespaces, or CIDR blocks when blockInternalSubnets is enabled
     # Example:
     # allowedEgressRules:
@@ -563,6 +571,18 @@ sandbox:
     #       - protocol: TCP
     #         port: 8080
     allowedEgressRules: []
+
+# Where sandboxes and the MCP runner may send DNS queries (NetworkPolicy peers), and nowhere
+# else. Empty: CoreDNS, NodeLocal DNSCache, and Cloud DNS for GKE (Autopilot's default), which
+# answers on the metadata address: only port 53 is opened there, never its HTTP service.
+# OpenShift and custom resolvers differ; your own list replaces the default one. Example:
+# clusterDns:
+#   - namespaceSelector:
+#       matchLabels:
+#         kubernetes.io/metadata.name: openshift-dns
+#   - ipBlock:
+#       cidr: 10.0.0.53/32
+clusterDns: []
 
 serviceAccount:
   create: true

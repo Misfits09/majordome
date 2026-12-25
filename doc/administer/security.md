@@ -218,15 +218,24 @@ The authenticated turn path is bounded per user and per org with token buckets
 path's per-`(team,user)`/`(team,channel)` limits. A rejection returns `429` with a
 `Retry-After` header and increments `majordome_quota_rejections_total{scope="api_user"|"api_org"}`.
 
-### G. Workspace data-egress allowlist
-The platform-wide sandbox egress default is `sandbox.networkPolicy.allowedEgressRules` in
-the Helm chart. An organisation can additionally declare `egress_allowlist` and
-`block_internal_subnets` in its `governance` settings. On Kubernetes the sandbox driver enforces that per
-sandbox: the pod is labelled `majordome.fly/egress=restricted`, excluded from the chart's namespace-wide
-egress policy, and given its own NetworkPolicy (created before the pod starts) allowing DNS plus the
-allowlisted CIDRs/IPs/hosts - or the internet minus private ranges when only `block_internal_subnets` is set.
-Host names are resolved once at sandbox start; NetworkPolicy enforcement needs a CNI that implements it.
-The Docker driver has no per-container firewall and does **not** enforce these rules.
+**Member-registered endpoints.** Remote MCP servers, their OAuth endpoints and a member's or team
+administrator's model `api_base` are resolved, checked and connected to in one step: the address a
+connection uses is the one that passed, so a name whose answer changes cannot lead inside. A model
+endpoint inside the network needs an organization key, or a team key saved by an organization
+administrator (team keys saved before this rule must be saved again). Behind an `HTTP(S)_PROXY` the
+proxy resolves and connects, and must enforce the same rule.
+
+### G. Workspace network egress
+Sandboxes have open Internet access by default, and on both drivers never reach private, shared or
+link-local addresses, the cloud metadata service or each other; only the operator opens an internal range
+(`MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS`, `sandbox.networkPolicy.allowedInternalCidrs` on the chart). An
+organisation restricts further with `egress_allowlist` and `block_internal_subnets` in its `governance`
+settings. On Kubernetes a restricted pod is labelled `majordome.fly/egress=restricted`, excluded from the
+chart's namespace-wide egress policy, and given its own NetworkPolicy (created before the pod starts)
+allowing the cluster's DNS plus the allowlisted CIDRs, IPs and hosts, minus the blocked ranges. Host names
+are resolved once at sandbox start and written into the pod's `/etc/hosts`; NetworkPolicy enforcement needs
+a CNI that implements it. On Docker a firewall in each sandbox's network enforces the block, and restricted
+sandboxes go through an allow-listing proxy. See [Sandboxes](/administer/sandboxes#network-egress).
 
 Verification: unit tests cover redaction positive/negative cases, retention-cutoff
 selection, the approval policy, egress translation and the rate limiter; an integration

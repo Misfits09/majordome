@@ -21,6 +21,12 @@ from specifications.interfaces.sandbox import (
 )
 
 
+@pytest.fixture
+def no_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The container lifecycle alone; the gate in front of it is ``test_docker_egress``'s."""
+    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec: None)
+
+
 def test_normalize_workspace_path() -> None:
     assert normalize_workspace_path("file.txt") == "/workspace/file.txt"
     assert normalize_workspace_path("/custom/file.txt") == "/custom/file.txt"
@@ -97,8 +103,12 @@ async def test_hibernate_sandbox_removes_container_only() -> None:
     driver = DockerSandboxDriver(client=mock_client)
     await driver.hibernate_sandbox("test_session_2")
 
-    mock_client.containers.get.assert_called_once_with("sandbox_ctr_test_session_2")
-    mock_container.remove.assert_called_once_with(force=True)
+    # The sandbox, then the container holding its network.
+    assert [c.args[0] for c in mock_client.containers.get.call_args_list] == [
+        "sandbox_ctr_test_session_2",
+        "sandbox_net_test_session_2",
+    ]
+    assert mock_container.remove.call_count == 2
     # Named volume must not be touched during hibernate
     mock_client.volumes.get.assert_not_called()
 
@@ -114,7 +124,7 @@ async def test_destroy_workspace_removes_container_and_volume() -> None:
     driver = DockerSandboxDriver(client=mock_client)
     await driver.destroy_workspace("test_session_3")
 
-    mock_container.remove.assert_called_once_with(force=True)
+    assert mock_container.remove.call_count == 2
     mock_volume.remove.assert_called_once_with(force=True)
 
     status = await driver.get_status("test_session_3")
@@ -168,6 +178,7 @@ async def test_client_side_backstop_fires_when_the_stream_never_returns(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gate")
 async def test_start_sandbox_security_hardening() -> None:
     mock_client = MagicMock()
     mock_client.containers.get.side_effect = docker.errors.NotFound("Not found")
@@ -208,6 +219,7 @@ def _client_without_container() -> MagicMock:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gate")
 async def test_start_sandbox_reuses_an_existing_container_name_on_409() -> None:
     """A 409 conflict means a concurrent creator won the name; reuse it silently."""
     client = _client_without_container()
@@ -220,6 +232,7 @@ async def test_start_sandbox_reuses_an_existing_container_name_on_409() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gate")
 async def test_start_sandbox_propagates_other_api_errors() -> None:
     """Non-409 Docker failures must not be swallowed."""
     client = _client_without_container()
@@ -231,6 +244,7 @@ async def test_start_sandbox_propagates_other_api_errors() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gate")
 async def test_concurrent_starts_create_exactly_one_container() -> None:
     """Per-session locking prevents the check-then-create race entirely."""
     client = _client_without_container()

@@ -24,7 +24,9 @@ spec:
         - protocol: TCP
           port: 8100
   egress:
-    - ports:
+    - to:
+        {{- include "majordome.dnsPeers" . | nindent 8 }}
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -39,10 +41,7 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              - 169.254.169.254/32
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
+              {{- include "majordome.blockedCidrs" . | nindent 14 }}
     {{- else }}
     - {}
     {{- end }}

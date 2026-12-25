@@ -86,7 +86,7 @@ function usesAdvanced(draft: MissionBody, schemas: Record<number, string>): bool
   );
   return (
     triggerNeedsIt ||
-    !!(draft.permission_mode || draft.model_tier || draft.sandbox_type || draft.git_branch) ||
+    !!(draft.permission_mode || draft.model_tier || draft.sandbox_type || draft.network_access || draft.git_branch) ||
     Object.values(schemas).some((text) => text.trim() !== "")
   );
 }

@@ -69,7 +69,29 @@ When an agent delegates work concurrently using parallel subagents (`delegate_su
 
 ## Network egress
 
-The governance settings can restrict what a sandbox reaches: an allowlist of hosts, CIDRs or `*.suffix` names, and blocking internal subnets (including the cloud metadata address). Rules are applied to the **resolved** address, on Docker through an allow-listing proxy and on Kubernetes through network policy. Loopback always works, so previews and local servers keep working.
+Sandboxes have open Internet access by default, so package registries and web pages work. Whatever an organization chooses, they never reach private, shared or link-local addresses, the cloud metadata service, the Docker host or another sandbox, on Docker and on Kubernetes alike. What stays reachable is what the platform gives a sandbox (the git gateway, previews) and the services the session starts itself on `localhost`.
+
+Only the operator opens an internal range, for a package mirror or a self-hosted forge: `MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS` ([configuration](/install/configuration)), or `sandbox.networkPolicy.allowedInternalCidrs` in the Helm chart.
+
+### Trusted preset
+
+An organization, or one mission, can give up open access for the **trusted preset**: an organization under **Settings → Security & data → Sandbox network access** (`governance.network_access = trusted`), a mission under **Agent → Sandbox network** (Advanced) or with `"network_access": "trusted"` in the [API](/api/rest). A mission can only narrow what its organization chose: under an organization with open access and its own egress allowlist, a mission on the preset reaches only the preset's hosts that a name or `*.suffix` of that list matches (the list's networks are left out), which can be none beyond the platform's own services.
+
+With the preset a sandbox reaches:
+
+* package registries: PyPI, npm and Yarn, Go, crates.io and rustup, RubyGems, Maven Central and Gradle, Node.js, and the Debian, Ubuntu and Alpine package mirrors;
+* the forges the deployment works with (for github.com, its API, archive, release and raw file hosts too);
+* for an agent that runs a coding CLI, that vendor's endpoints;
+* what the organization's egress allowlist adds (a private registry, a documentation site).
+
+The platform's own services (git gateway, previews) stay reachable, and model calls are made by the platform, not by the sandbox. Server-side web search and page fetching are not part of the sandbox and are not limited by this choice.
+
+The governance settings restrict an organization further: `egress_allowlist` (hosts, CIDRs or `*.suffix` names) is, with open access, the only thing a sandbox may reach once it lists anything, and `block_internal_subnets` keeps the operator's opened ranges closed to the organization's sandboxes. Rules apply to the address actually connected to. An allowlist never opens an internal range by itself.
+
+* **Docker**: each sandbox shares the network of a small companion container whose firewall holds the rules, for every protocol. A sandbox with an allowlist has no route out but an allow-listing HTTP/HTTPS proxy, so a program that does not honour the proxy variables cannot connect.
+* **Kubernetes**: NetworkPolicies, which need a CNI that enforces them.
+
+A change applies when a sandbox next starts, or at the session's next turn that uses it, which replaces the sandbox (the workspace is kept, running processes end).
 
 ## Sleeping and cleanup
 

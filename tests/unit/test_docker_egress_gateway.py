@@ -13,7 +13,7 @@ def _spec(**kwargs: object) -> WorkspaceSpec:
         tenant_org_id="o",
         tenant_user_id="u",
         container_image="i",
-        block_internal_subnets=True,
+        egress_allowlist=["github.com"],
         **kwargs,  # type: ignore[arg-type]
     )
 

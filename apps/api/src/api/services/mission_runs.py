@@ -55,6 +55,7 @@ from api.services.opened_repositories import (
     run_repositories,
 )
 from api.services.repository_hint import with_repositories_hint
+from api.services.sandbox_network import NETWORK_ACCESS_KEY
 from api.services.session_support import active_repository_of
 from api.turns.tasks import start_turn
 from specifications.interfaces.automation import (
@@ -375,9 +376,14 @@ def _new_session(
 
 
 def _agent_settings(mission: Mission) -> dict[str, str]:
-    """The agent and permission mode the mission names, for its sessions' metadata."""
+    """The agent, permission mode and network access the mission names, for its sessions'
+    metadata."""
     agent_id = mission.agent_id or (REVIEWER_AGENT_ID if mission.mode == "review" else "")
-    settings = {"agent_id": agent_id, "permission_mode": mission.permission_mode}
+    settings = {
+        "agent_id": agent_id,
+        "permission_mode": mission.permission_mode,
+        NETWORK_ACCESS_KEY: mission.network_access,
+    }
     return {key: value for key, value in settings.items() if value}
 
 
@@ -421,6 +427,8 @@ def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
         known[RUN_ID_KEY] = run_id
         known[GITHUB_WRITE_KEY] = mission.github_write
         known[OWNING_TEAM_KEY] = mission.team_id
+        # A choice the mission has since dropped goes too.
+        known.pop(NETWORK_ACCESS_KEY, None)
         known.update(_agent_settings(mission))
         if schema is not None:
             known[SCHEMA_KEY] = schema

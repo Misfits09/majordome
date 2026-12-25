@@ -243,39 +243,59 @@ def _proposals(ctx: TurnContext) -> BoundProposals | None:
     )
 
 
-async def build_turn_callbacks(
-    ctx: TurnContext, git_bundle: GitCredentialBundle, external_tools: ExternalToolProvider | None
-) -> TurnCallbacks:
-    """Bind this turn's tools to its session, organization and credentials."""
-    req, session, binding = ctx.req, ctx.session, ctx.binding
-    store, event_bus, db_mgr, driver = req.store, req.event_bus, req.db_mgr, req.driver
+def _sandbox_provisioner(
+    ctx: TurnContext, git_bundle: GitCredentialBundle
+) -> Callable[[str], Awaitable[None]]:
+    """Brings up the session's sandbox, or one that works for it (a subagent's own)."""
+    req, session = ctx.req, ctx.session
+    # The sandboxes other than the session's that this turn brought up: no session record says
+    # so, and neither their rules nor their credentials change until it ends.
+    ready: set[str] = set()
 
     async def ensure_sandbox(target_session_id: str) -> None:
-        assert driver is not None
+        assert req.driver is not None
+        if (
+            target_session_id in ready
+            and await req.driver.get_status(target_session_id) == SandboxStatus.RUNNING
+        ):
+            return
         await provision_session_sandbox(
-            store=store,
-            driver=driver,
-            event_bus=event_bus,
-            db_mgr=db_mgr,
+            store=req.store,
+            driver=req.driver,
+            event_bus=req.event_bus,
+            db_mgr=req.db_mgr,
             git_engine=req.git_engine,
             session_id=target_session_id,
-            binding=binding,
-            egress_allowed_cidrs=ctx.governance.egress.allowed_cidrs,
-            block_internal_subnets=ctx.governance.egress.block_internal_subnets,
+            binding=ctx.binding,
+            egress=ctx.governance.egress,
             fallback_user=session.tenant_user_id,
             fallback_org=session.tenant_org_id,
+            parent_session_id=ctx.session_id,
         )
         publisher = publisher_of(ctx)
         if publisher != session.tenant_user_id:
             # Provisioning sets the owner's git access up; this turn publishes as its requester.
             await inject_git_credentials_into_sandbox(
-                driver,
+                req.driver,
                 target_session_id,
                 git_bundle,
                 org_id=session.tenant_org_id,
                 user_id=publisher,
                 api_url=github_api_url_of(req.git_engine),
             )
+        if target_session_id != ctx.session_id:
+            ready.add(target_session_id)
+
+    return ensure_sandbox
+
+
+async def build_turn_callbacks(
+    ctx: TurnContext, git_bundle: GitCredentialBundle, external_tools: ExternalToolProvider | None
+) -> TurnCallbacks:
+    """Bind this turn's tools to its session, organization and credentials."""
+    req, session, binding = ctx.req, ctx.session, ctx.binding
+    store, event_bus, db_mgr, driver = req.store, req.event_bus, req.db_mgr, req.driver
+    ensure_sandbox = _sandbox_provisioner(ctx, git_bundle)
 
     async def rename(target_session_id: str, new_title: str) -> None:
 

@@ -5,7 +5,9 @@ import base64
 import dataclasses
 import logging
 import os
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+import re
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from fnmatch import fnmatch
 from typing import Any
 
@@ -159,6 +161,37 @@ _REGION_PROVIDERS = (
 )
 
 
+# Refuses, for the calls made inside it, any connection that would not reach a public address;
+# gives what holds the same refusal around each later read of the answer.
+HoldGuard = Callable[[], AbstractContextManager[None]]
+EndpointGuard = Callable[[str], AbstractAsyncContextManager[HoldGuard]]
+
+
+def _member_endpoint(model: str, credentials: BYOKCredentials | None) -> str | None:
+    """An address this call goes to that someone without access to the platform's network could
+    have named: a member's ``api_base``, or a URL in the model's own name (LiteLLM calls
+    ``oobabooga/http://...`` there, whatever the key says)."""
+    if named := re.search(r"https?://\S+", model or "", re.IGNORECASE):
+        return named.group()
+    if credentials is not None and credentials.public_endpoint_only:
+        return credentials.api_base
+    return None
+
+
+async def _read_guarded(stream: Any, hold: HoldGuard) -> AsyncIterator[Any]:
+    """``stream`` read under the guard: LiteLLM connects to some providers (Gemini, the text
+    completions) only at the first read. Never held across a ``yield``, where it would apply to
+    whoever consumes the stream."""
+    chunks = aiter(stream)
+    while True:
+        with hold():
+            try:
+                chunk = await anext(chunks)
+            except StopAsyncIteration:
+                return
+        yield chunk
+
+
 class LiteLLMGateway(LLMGatewayProtocol):
     """Universal LLM router managing provider dispatch, credential injection, and token streaming."""
 
@@ -167,7 +200,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
     # must not also call `record_usage`.
     records_usage = True
 
-    def __init__(self) -> None:
+    def __init__(self, endpoint_guard: EndpointGuard | None = None) -> None:
+        # Entered around a call to an ``api_base`` that must be public (the platform's SSRF
+        # guard, which this package does not import).
+        self.endpoint_guard = endpoint_guard
         self.usage_sink: UsageSinkProtocol | None = None
         self.budget_guard: BudgetGuardProtocol | None = None
         self.credential_resolver: CredentialResolverProtocol | None = None
@@ -634,12 +670,24 @@ class LiteLLMGateway(LLMGatewayProtocol):
         """Start the completion, once more without signed reasoning when the provider says it no
         longer matches the conversation (a transient note, or pruned tool results, before it)."""
         try:
-            return await litellm.acompletion(**self._completion_kwargs(model, request))
+            return await self._complete(model, request)
         except litellm.exceptions.BadRequestError as err:
             if not (is_stale_reasoning(err) and forget_reasoning_blocks(request.messages)):
                 raise
             logger.info("%s refused replayed reasoning; sending the request without it", model)
-        return await litellm.acompletion(**self._completion_kwargs(model, request))
+        return await self._complete(model, request)
+
+    async def _complete(self, model: str, request: ModelRequest) -> Any:
+        kwargs = self._completion_kwargs(model, request)
+        endpoint = _member_endpoint(model, request.credentials)
+        if not endpoint:
+            return await litellm.acompletion(**kwargs)
+        if self.endpoint_guard is None:
+            raise DataGovernanceError(
+                "This call names its own endpoint, which cannot be checked here; it is not made."
+            )
+        async with self.endpoint_guard(endpoint) as hold:
+            return _read_guarded(await litellm.acompletion(**kwargs), hold)
 
     async def _stream_model(
         self,

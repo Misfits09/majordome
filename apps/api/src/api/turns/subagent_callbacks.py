@@ -191,8 +191,8 @@ def _sandbox_spec(ctx: TurnContext) -> Callable[[str], Awaitable[WorkspaceSpec]]
             ctx.session_id,
             child_id,
             ctx.binding,
-            ctx.governance.egress.allowed_cidrs,
-            ctx.governance.egress.block_internal_subnets,
+            ctx.governance.egress,
+            ctx.req.git_engine,
         )
 
     return spec

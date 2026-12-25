@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import socket
 import subprocess
@@ -13,7 +14,8 @@ import yaml
 from kubernetes_asyncio.client.exceptions import ApiException
 from sandbox_driver import egress
 from sandbox_driver.egress import EGRESS_LABEL, build_egress_policy, resolve_destinations
-from sandbox_driver.k8s_driver import K8sSandboxDriver
+from sandbox_driver.k8s_driver import NETWORK_ANNOTATION, K8sSandboxDriver
+from sandbox_driver.network_rules import ALLOWED_INTERNAL_ENV, blocked_ranges
 
 from specifications.interfaces.sandbox import ResourceLimits, WorkspaceSpec
 
@@ -98,27 +100,44 @@ def test_the_policy_allows_dns_and_the_listed_destinations_only() -> None:
         name="np-session-x",
         namespace="agent-sandboxes",
         session_label="sess-x",
-        cidrs=["10.1.0.0/16", "1.2.3.4/32"],
+        cidrs=["93.184.216.0/24", "1.2.3.4/32"],
         labels={"a": "b"},
+        blocked=blocked_ranges(),
     )
 
     assert policy.spec.pod_selector.match_labels == {"agent.session.id": "sess-x"}
     assert policy.spec.policy_types == ["Egress"]
     dns, destinations = policy.spec.egress
     assert {(p.protocol, p.port) for p in dns.ports} == {("UDP", 53), ("TCP", 53)}
-    assert dns.to is None, "DNS rule carries ports only"
-    assert [peer.ip_block.cidr for peer in destinations.to] == ["10.1.0.0/16", "1.2.3.4/32"]
+    cluster, node_local, cloud_dns = dns.to  # never "any address" on port 53
+    assert cluster.pod_selector.match_labels == {"k8s-app": "kube-dns"}
+    assert cluster.namespace_selector.match_labels == {"kubernetes.io/metadata.name": "kube-system"}
+    assert node_local.ip_block.cidr == "169.254.20.10/32"
+    # GKE's Cloud DNS answers on the metadata address: DNS only, its HTTP service stays closed.
+    assert cloud_dns.ip_block.cidr == "169.254.169.254/32"
+    assert [peer.ip_block.cidr for peer in destinations.to] == ["93.184.216.0/24", "1.2.3.4/32"]
 
 
 def test_an_empty_allowlist_after_resolution_means_dns_only() -> None:
-    policy = build_egress_policy(name="n", namespace="ns", session_label="s", cidrs=[], labels={})
+    policy = build_egress_policy(
+        name="n", namespace="ns", session_label="s", cidrs=[], labels={}, blocked=[]
+    )
 
     assert len(policy.spec.egress) == 1
 
 
+def test_operators_name_their_own_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(egress.DNS_PEERS_ENV, '[{"ipBlock": {"cidr": "10.96.0.10/32"}}]')
+    policy = build_egress_policy(
+        name="n", namespace="ns", session_label="s", cidrs=[], labels={}, blocked=[]
+    )
+
+    assert [peer.ip_block.cidr for peer in policy.spec.egress[0].to] == ["10.96.0.10/32"]
+
+
 @pytest.mark.asyncio
 async def test_a_restricted_sandbox_gets_its_policy_before_its_pod_and_a_label() -> None:
-    spec = _spec(["203.0.113.0/24"])
+    spec = _spec(["93.184.215.0/24"])
     driver, core_v1, networking = _driver(spec)
     order: list[str] = []
     networking.create_namespaced_network_policy.side_effect = lambda **_: order.append("policy")
@@ -131,7 +150,7 @@ async def test_a_restricted_sandbox_gets_its_policy_before_its_pod_and_a_label()
     assert pod.metadata.labels[EGRESS_LABEL] == "restricted"
     policy = networking.create_namespaced_network_policy.call_args.kwargs["body"]
     assert policy.metadata.name == "np-session-sess-egress"
-    assert policy.spec.egress[1].to[0].ip_block.cidr == "203.0.113.0/24"
+    assert policy.spec.egress[1].to[0].ip_block.cidr == "93.184.215.0/24"
 
 
 @pytest.mark.asyncio
@@ -148,7 +167,7 @@ async def test_an_unrestricted_sandbox_gets_no_policy_and_no_label() -> None:
 
 @pytest.mark.asyncio
 async def test_an_existing_policy_is_replaced_not_duplicated() -> None:
-    spec = _spec(["203.0.113.0/24"])
+    spec = _spec(["93.184.215.0/24"])
     driver, _, networking = _driver(spec)
     networking.create_namespaced_network_policy.side_effect = ApiException(status=409)
 
@@ -159,7 +178,7 @@ async def test_an_existing_policy_is_replaced_not_duplicated() -> None:
 
 @pytest.mark.asyncio
 async def test_a_policy_failure_stops_the_sandbox_from_starting() -> None:
-    spec = _spec(["203.0.113.0/24"])
+    spec = _spec(["93.184.215.0/24"])
     driver, core_v1, networking = _driver(spec)
     networking.create_namespaced_network_policy.side_effect = ApiException(status=403)
 
@@ -171,7 +190,7 @@ async def test_a_policy_failure_stops_the_sandbox_from_starting() -> None:
 
 @pytest.mark.asyncio
 async def test_destroying_a_sandbox_removes_its_policy_and_tolerates_absence() -> None:
-    spec = _spec(["203.0.113.0/24"])
+    spec = _spec(["93.184.215.0/24"])
     driver, _, networking = _driver(spec)
 
     await driver.destroy_workspace(spec.session_id)
@@ -234,26 +253,167 @@ async def test_blocking_internal_ranges_alone_allows_the_internet_but_not_privat
     policy = networking.create_namespaced_network_policy.call_args.kwargs["body"]
     block = policy.spec.egress[1].to[0].ip_block
     assert block.cidr == "0.0.0.0/0"
-    assert set(block._except) == {
-        "169.254.169.254/32",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-    }
+    assert {"169.254.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"} <= (
+        set(block._except)
+    )
     pod = core_v1.create_namespaced_pod.call_args.kwargs["body"]
     assert pod.metadata.labels[EGRESS_LABEL] == "restricted"
 
 
+def _allowed(networking: MagicMock) -> list[tuple[str, list[str]]]:
+    policy = networking.create_namespaced_network_policy.call_args.kwargs["body"]
+    return [
+        (peer.ip_block.cidr, peer.ip_block._except or [])
+        for rule in policy.spec.egress[1:]
+        for peer in rule.to
+    ]
+
+
+HOSTILE_LIST = [
+    "10.0.0.0/8",
+    "169.254.169.254/32",
+    "0.0.0.0/0",
+    "fd00::/8",
+    "::/0",
+    "metadata.test",
+    "public.test",
+]
+
+
 @pytest.mark.asyncio
-async def test_an_explicit_allowlist_wins_over_the_internal_range_block() -> None:
-    spec = _spec(["10.50.0.0/16"])  # the org deliberately allows one internal network
-    spec.block_internal_subnets = True
+async def test_an_organizations_list_never_lifts_the_block_on_internal_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def resolve(entries: list[str]) -> dict[str, list[str]]:
+        return {"metadata.test": ["169.254.169.254"], "public.test": ["93.184.216.34"]}
+
+    monkeypatch.setattr("sandbox_driver.k8s_driver.resolve_hosts", resolve)
+    spec = _spec(HOSTILE_LIST)
+    driver, core_v1, networking = _driver(spec)
+
+    await driver.start_sandbox(spec.session_id)
+
+    allowed = _allowed(networking)
+    cidrs = [cidr for cidr, _ in allowed]
+    assert not {"10.0.0.0/8", "169.254.169.254/32", "fd00::/8"} & set(cidrs)
+    holes = dict(allowed)
+    assert {"10.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12"} <= set(holes["0.0.0.0/0"])
+    assert {"fc00::/7", "fe80::/10"} <= set(holes["::/0"])
+    # The pod is told the very address the policy allows, and nothing for a blocked name.
+    pod = core_v1.create_namespaced_pod.call_args.kwargs["body"]
+    assert [(a.ip, a.hostnames) for a in pod.spec.host_aliases] == [
+        ("93.184.216.34", ["public.test"])
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("org_blocks", [False, True])
+async def test_only_the_operator_opens_an_internal_range(
+    org_blocks: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ALLOWED_INTERNAL_ENV, "10.50.0.0/16")
+    spec = _spec(["10.50.1.0/24", "10.60.0.0/16"])
+    spec.block_internal_subnets = org_blocks
     driver, _, networking = _driver(spec)
 
     await driver.start_sandbox(spec.session_id)
 
-    policy = networking.create_namespaced_network_policy.call_args.kwargs["body"]
-    assert [peer.ip_block.cidr for peer in policy.spec.egress[1].to] == ["10.50.0.0/16"]
+    cidrs = [cidr for cidr, _ in _allowed(networking)]
+    assert cidrs == ([] if org_blocks else ["10.50.1.0/24"])
+
+
+@pytest.mark.asyncio
+async def test_a_running_pod_started_under_another_policy_is_replaced() -> None:
+    spec = _spec(["93.184.215.0/24", "93.184.216.0/24"])
+    driver, core_v1, _ = _driver(spec)
+    stale = MagicMock()
+    stale.status.phase, stale.status.reason = "Running", None
+    stale.metadata.deletion_timestamp = None
+    stale.metadata.annotations = {}  # a pod from before its policy was recorded
+    fresh = MagicMock()
+    fresh.status.phase = "Running"
+    core_v1.read_namespaced_pod.side_effect = [stale, fresh]
+
+    await driver.start_sandbox(spec.session_id)
+
+    core_v1.delete_namespaced_pod.assert_awaited_once()
+    created = core_v1.create_namespaced_pod.call_args.kwargs["body"]
+    assert created.metadata.annotations[NETWORK_ANNOTATION]
+
+    stale.metadata.annotations = created.metadata.annotations
+    core_v1.read_namespaced_pod.side_effect = [stale]
+    await driver.start_sandbox(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_awaited_once()  # the same policy keeps the pod
+
+
+@pytest.mark.asyncio
+async def test_a_sandbox_no_longer_restricted_loses_its_old_policy() -> None:
+    spec = _spec()
+    driver, _, networking = _driver(spec)
+
+    await driver.start_sandbox(spec.session_id)
+
+    networking.delete_namespaced_network_policy.assert_awaited_once()
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_the_chart_pins_dns_and_opens_only_what_the_operator_names() -> None:
+    def render(*values: str) -> tuple[dict[str, dict], str]:
+        rendered = subprocess.run(
+            ["helm", "template", "t", "deploy/helm/platform", "-f"]
+            + ["deploy/helm/platform/ci/values.yaml"]
+            + [arg for value in values for arg in ("--set", value)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        docs = [d for d in yaml.safe_load_all(rendered) if d]
+        policies = {d["metadata"]["name"]: d for d in docs if d["kind"] == "NetworkPolicy"}
+        env = next(
+            d["data"]
+            for d in docs
+            if d["kind"] == "ConfigMap" and "MAJORDOME_GIT_GATEWAY_URL" in d.get("data", {})
+        )
+        return policies, env
+
+    def dns_rules(policies: dict[str, dict]) -> dict[str, list]:
+        return {
+            name: rule.get("to")
+            for name, policy in policies.items()
+            for rule in policy["spec"].get("egress", [])
+            if any(p.get("port") == 53 for p in rule.get("ports", []))
+        }
+
+    policies, env = render()
+    default = list(egress.DEFAULT_DNS_PEERS)
+    pinned = dns_rules(policies)
+    assert {"sandbox-default-egress", "t-majordome-mcp-runner"} <= set(pinned)
+    assert all(peers == default for peers in pinned.values()), pinned
+    assert json.loads(env[egress.DNS_PEERS_ENV]) == default
+    # What `helm upgrade --reuse-values` gives from a release that had no such value.
+    reused, env_reused = render("clusterDns=null")
+    assert (dns_rules(reused), env_reused) == (pinned, env)
+
+    named, env_named = render("clusterDns[0].ipBlock.cidr=10.0.0.53/32")
+    own = [{"ipBlock": {"cidr": "10.0.0.53/32"}}]
+    assert all(peers == own for peers in dns_rules(named).values())
+    assert json.loads(env_named[egress.DNS_PEERS_ENV]) == own
+
+    assert env[ALLOWED_INTERNAL_ENV] == ""
+    everywhere = policies["sandbox-default-egress"]["spec"]["egress"][-1]["to"][0]["ipBlock"]
+    # The namespace policy and the per-sandbox ones close the same ranges.
+    assert set(everywhere["except"]) == {str(n) for n in blocked_ranges() if n.version == 4}
+
+    opened, env = render("sandbox.networkPolicy.allowedInternalCidrs={10.50.0.0/16}")
+    assert env[ALLOWED_INTERNAL_ENV] == "10.50.0.0/16"
+    assert {"to": [{"ipBlock": {"cidr": "10.50.0.0/16"}}]} in (
+        opened["sandbox-default-egress"]["spec"]["egress"]
+    )
+
+    _, env = render("sandbox.networkPolicy.blockInternalSubnets=false")
+    assert "10.0.0.0/8" in env[ALLOWED_INTERNAL_ENV], "restricted sandboxes follow the switch"
+    assert "169.254" not in env[ALLOWED_INTERNAL_ENV]
 
 
 def test_a_restricted_sandbox_can_still_reach_the_platforms_git_gateway(
@@ -270,7 +430,13 @@ def test_a_restricted_sandbox_can_still_reach_the_platforms_git_gateway(
     assert peer is not None
 
     policy = build_egress_policy(
-        name="n", namespace="ns", session_label="s", cidrs=[], labels={}, platform_peer=peer
+        name="n",
+        namespace="ns",
+        session_label="s",
+        cidrs=[],
+        labels={},
+        blocked=blocked_ranges(),
+        platform_peer=peer,
     )
 
     rule = policy.spec.egress[1]
@@ -289,3 +455,22 @@ def test_without_platform_settings_there_is_no_peer(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.delenv("MAJORDOME_PLATFORM_NAMESPACE", raising=False)
     assert PlatformPeer.from_env() is None
+
+
+@pytest.mark.asyncio
+async def test_listed_hosts_are_pinned_under_names_the_api_server_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def resolved(entries: list[str]) -> dict[str, list[str]]:
+        return {entry: ["93.184.216.34"] for entry in entries}
+
+    monkeypatch.setattr("sandbox_driver.k8s_driver.resolve_hosts", resolved)
+    spec = _spec(["GitHub.com", "github.com.", "my_mirror.example.com", "b\u00fccher.example"])
+    driver, core_v1, _ = _driver(spec)
+
+    await driver.start_sandbox(spec.session_id)
+
+    pod = core_v1.create_namespaced_pod.call_args.kwargs["body"]
+    assert [(alias.ip, alias.hostnames) for alias in pod.spec.host_aliases] == [
+        ("93.184.216.34", ["github.com", "xn--bcher-kva.example"])
+    ]

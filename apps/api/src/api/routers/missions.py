@@ -43,6 +43,7 @@ from api.services.repository_validation import (
     parse_any_repository,
     validate_branch,
 )
+from api.services.sandbox_network import MISSION_NETWORK_ACCESS
 from api.services.settings import effective_settings
 from api.services.sharing import members_by_id
 from api.services.slack_bots import SlackBotStore
@@ -203,6 +204,12 @@ class MissionBody(BaseModel):
     permission_mode: str = Field(default="", max_length=16)
     model_tier: str = Field(default="", max_length=16)
     sandbox_type: str = Field(default="", max_length=64)
+    network_access: str = Field(
+        default="",
+        max_length=16,
+        description="What the runs' sandboxes reach: empty takes the organization's network "
+        "access, 'trusted' narrows it to package registries and forges",
+    )
     mode: str = Field(default="work", max_length=16)
     auto_fix: bool = False
     git_repos: list[str] = Field(
@@ -268,6 +275,7 @@ class MissionView(BaseModel):
     permission_mode: str
     model_tier: str
     sandbox_type: str
+    network_access: str
     mode: str
     auto_fix: bool
     git_repos: list[str]
@@ -367,6 +375,7 @@ def _mission_from(body: MissionBody, org_id: str, base: Mission | None) -> Missi
         permission_mode=body.permission_mode,
         model_tier=body.model_tier,
         sandbox_type=body.sandbox_type,
+        network_access=body.network_access,
         mode=body.mode,
         auto_fix=body.auto_fix,
         git_repos=tuple(body.git_repos),
@@ -441,6 +450,8 @@ def _check_fields(
         raise HTTPException(
             status_code=422, detail=f"permission_mode must be one of: {', '.join(PERMISSION_MODES)}"
         )
+    if body.network_access not in MISSION_NETWORK_ACCESS:
+        raise HTTPException(status_code=422, detail="network_access must be empty or 'trusted'")
     try:
         body.git_repos = [
             _repository_name(repository, forge_of)
