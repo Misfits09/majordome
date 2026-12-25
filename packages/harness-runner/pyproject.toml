@@ -5,7 +5,7 @@ description = "Runs Majordome agents' Claude Code and Codex turns on your own ma
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "websockets>=13.0",
+    "websockets>=17.4",
 ]
 
 [project.scripts]
