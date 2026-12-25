@@ -126,6 +126,11 @@ class HarnessSpec:
     reasoning_effort: str | None = None
     fallback: HarnessFallback = "refuse"
 
+    @property
+    def serves_one_member(self) -> bool:
+        """It runs on a member's machine or plan: for that member, and nobody else's words."""
+        return self.host == "runner" or self.auth == "subscription"
+
     def to_mapping(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
@@ -239,6 +244,11 @@ class HarnessLaunch:
     digest: str = ""
     # For the usage ledger and the trace.
     cli_version: str = ""
+    # The platform's tools answer to the CLI only (``MAJORDOME_HARNESS_MCP_PEER_CHECK``).
+    mcp_peer_check: bool = True
+    # The only member whose words may reach this CLI ("": anyone who writes in the session):
+    # the owner of the runner or of the subscription it runs on.
+    sole_author: str = ""
 
 
 class HarnessUnavailableError(Exception):
@@ -273,12 +283,13 @@ class SupervisorFrame(TypedDict, total=False):
 
     To the supervisor: ``secret`` (``value``, once, before ``start``), ``start`` (``argv``,
     ``env``, ``cwd``, ``secret_fd_env``: the variable that names the pipe holding the secret,
-    ``mcp_socket``), ``stdin`` (``data``: one line for the CLI), ``eof`` (close the CLI's
+    ``mcp_socket``, ``mcp_any_peer`` to take any connection to it), ``stdin`` (``data``: one line for the CLI), ``eof`` (close the CLI's
     stdin), ``signal`` (``name``: ``INT``, ``TERM`` or ``KILL``), ``mcp`` (``conn``, ``data``:
     a JSON-RPC message for the CLI's MCP client) and ``close``.
     From the supervisor: ``ready`` (``version``), ``cli`` (``data``: one line the CLI wrote),
-    ``stderr`` (``data``), ``mcp_open`` / ``mcp`` / ``mcp_close`` (``conn``), ``exit``
-    (``code``) and ``error`` (``message``).
+    ``stderr`` (``data``), ``mcp_open`` / ``mcp`` / ``mcp_close`` (``conn``), ``mcp_refused``
+    (``reason``: a connection that got no tools), ``exit`` (``code``) and ``error``
+    (``message``).
     """
 
     t: str
@@ -289,6 +300,8 @@ class SupervisorFrame(TypedDict, total=False):
     cwd: str
     secret_fd_env: str
     mcp_socket: str
+    mcp_any_peer: bool
+    reason: str
     value: str
     name: str
     code: int

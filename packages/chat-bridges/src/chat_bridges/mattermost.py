@@ -59,6 +59,14 @@ class MattermostPlatform:
         # Only people of the organization's own server reach the bot.
         return True
 
+    async def is_public(self, conversation_id: str) -> bool:
+        try:
+            made = await self._client.get(f"/channels/{conversation_id}")
+            return str(made.raise_for_status().json().get("type")) == "O"
+        except (httpx.HTTPError, ValueError) as err:
+            logger.warning("Could not read the channel %s: %s", conversation_id, type(err).__name__)
+            return False
+
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         body = {"channel_id": conversation_id, "message": text, "root_id": thread_id}
         made = (await self._client.post("/posts", json=body)).raise_for_status().json()

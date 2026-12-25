@@ -501,6 +501,15 @@ harness:
   disabledKinds: []
   # How long a session's CLI stays warm between turns.
   idleSeconds: 600
+  # The platform's tools answer to the CLI only, never to another process of the session. Turn
+  # off only if your CLI starts its MCP server through a wrapper and loses its tools.
+  mcpPeerCheck: true
+
+# Safer defaults that change what an existing install did, each with its way back.
+security:
+  # "public": only the thread of a public channel is readable from its link by every member of
+  # the organization. "threads": every shared thread is, a private channel's too.
+  chatLinkAccess: public
 
 sandbox:
   # The image new sandboxes start from unless an organization or agent chooses another. Empty

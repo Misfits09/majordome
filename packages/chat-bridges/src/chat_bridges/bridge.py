@@ -35,6 +35,7 @@ from specifications.interfaces.chat import (
     IncomingChatMessage,
 )
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
+from specifications.interfaces.session import PUBLIC_THREAD_KEY, SPEAKER_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +45,6 @@ WATCH_TIMEOUT_SECONDS = 3600.0
 # Turns a person may start per minute (a bucket per platform user).
 TURNS_PER_MINUTE = 6
 MAX_PROMPT_CHARS = 20_000
-# Publishing leaves the sandbox under someone's identity: never for an unlinked chat user, and
-# only after their own approval for a linked one in a shared thread.
-PUBLISH_TOOLS = frozenset({"git_push", "git_open_pr", "git_revert"})
 # The message id of a turn this bridge runs and shows itself; ``follow`` shows the others.
 OWN_TURN_PREFIX = "chat-run-"
 _CONNECT = re.compile(r"^\s*/?connect(?:\s+(\S+))?\s*$", re.I)
@@ -58,20 +56,11 @@ _STOP_REPLIES: dict[StopOutcome, str] = {
 }
 _STOP = re.compile(r"^\s*/?stop\s*$", re.I)
 _NEW = re.compile(r"^\s*/?new\s+(?=\S)", re.I)
-_APPROVE = re.compile(r"^\s*(approve|yes|ok)\b", re.I)
-_REJECT = re.compile(r"^\s*(reject|no|deny)\b", re.I)
-
-
-def guest_overlay(about: str = "") -> TurnOverlay:
-    """What a turn may do for a person who is not linked: read the forges, publish nothing."""
-    return TurnOverlay(
-        stable_suffix=(
-            f"{about} Publishing (push, pull requests) and changes on the Git forge are not "
-            "available to this person here; say what to publish instead."
-        ).strip(),
-        denied_tools=PUBLISH_TOOLS,
-        forge_writes=False,
-    )
+# A decision is the whole message: "yes, but what does it push?" or "ok, wait" decides nothing.
+_APPROVE = re.compile(r"^\s*(approve|approved|yes)\s*[.!]*\s*$", re.I)
+_REJECT = re.compile(r"^\s*(reject|rejected|no|deny)\s*[.!]*\s*$", re.I)
+# How much of the call to approve a thread shows.
+APPROVAL_SHOWN_CHARS = 500
 
 
 def turn_overlay(platform: str, member: ChatMember | None, owner: str) -> TurnOverlay:
@@ -84,27 +73,23 @@ def turn_overlay(platform: str, member: ChatMember | None, owner: str) -> TurnOv
         "it in Markdown, concise."
     )
     if member is None or not member.may_publish:
-        return guest_overlay(about)
+        return TurnOverlay(stable_suffix=about).for_guest()
     if owner == member.member_id:
         return TurnOverlay(stable_suffix=about)
     return TurnOverlay(
         stable_suffix=(
             f"{about} Others read this thread: each publication waits for the approval of the "
             "person who asked."
-        ),
-        gated_tools=PUBLISH_TOOLS,
-        publish_as_user_id=member.member_id,
-    )
+        )
+    ).publishing_as(member.member_id)
 
 
 @dataclass(frozen=True)
 class PendingGate:
-    """What a session is waiting for, and from whom."""
+    """What a session is waiting for from the person who asked."""
 
     kind: str  # approval or question
     gate_id: str
-    # The platform user whose request the turn is.
-    requester: str
     options: tuple[str, ...] = ()
 
 
@@ -125,22 +110,25 @@ class BridgeCallbacks:
     # (platform, conversation, a new session id, start over) -> the session a direct chat
     # without threads continues.
     direct_session: Callable[[str, str, str, bool], Awaitable[str]]
-    # (session id, owner, title, metadata): create the session when it does not exist; its owner.
-    ensure_session: Callable[[str, str, str, dict[str, Any]], Awaitable[str]]
-    # (session id, platform user id): whose request the turn about to run is.
-    note_requester: Callable[[str, str], Awaitable[None]]
-    pending_gate: Callable[[str], Awaitable[PendingGate | None]]
+    # (session id, owner, title, metadata, member taking part): create the session when it does
+    # not exist, and let the linked member who wrote in it take part; its owner.
+    ensure_session: Callable[[str, str, str, dict[str, Any], str | None], Awaitable[str]]
+    # (session id, message): what the session waits for, when its sender is the one to answer.
+    pending_gate: Callable[[str, IncomingChatMessage], Awaitable[PendingGate | None]]
+    # (session id, platform): whether the person the turn is for can answer on this platform.
+    asked_here: Callable[[str, str], Awaitable[bool]]
     run_turn: Callable[..., Coroutine[Any, Any, None]]
-    # Whether the message was handed to the turn already running.
-    hold_message: Callable[..., Awaitable[bool]]
+    # Falsy when no turn runs. Otherwise the message was kept for the running turn, or, with
+    # why as a string, for a turn of its own.
+    hold_message: Callable[..., Awaitable[str | bool]]
     # (session id, approval id, yes or no, platform, the platform user who said it)
     submit_approval: Callable[[str, str, bool, str, str], Awaitable[None]]
     # (session id, question id, options, own words): None once answered, or the prompt of the
     # turn that carries on when the one that asked ended with its server.
     submit_answer: Callable[[str, str, list[str], str | None], Awaitable[str | None]]
-    # (session id, platform user id): stop the turn that runs, or what would resume a paused
-    # one, when it is theirs; whether there was any.
-    stop_turn: Callable[[str, str], Awaitable[StopOutcome]]
+    # (session id, message): stop the turn that runs, or what would resume a paused one, when
+    # it is its sender's; whether there was any.
+    stop_turn: Callable[[str, IncomingChatMessage], Awaitable[StopOutcome]]
     stored_answer: Callable[[str], Awaitable[str | None]]
     event_bus: EventBusProtocol
     org_id: str
@@ -191,7 +179,7 @@ class ChatBridge:
         session_id = await self._session_for(message, restart)
         if _STOP.match(message.text):
             # A running turn's own message says how it ended; nothing else says a pause is over.
-            outcome = await self.callbacks.stop_turn(session_id, message.user_id)
+            outcome = await self.callbacks.stop_turn(session_id, message)
             if outcome != "running":
                 await self._say(message, _STOP_REPLIES[outcome])
             return
@@ -205,7 +193,7 @@ class ChatBridge:
             await self._say(message, f"I only work for linked members here. {self._how_to_link()}")
             return
         text = _NEW.sub("", message.text, count=1) if restart else message.text
-        prompt = f"[Speaker: {message.user_name}] {text[:MAX_PROMPT_CHARS]}"
+        prompt = f"{SPEAKER_PREFIX}{message.user_name}] {text[:MAX_PROMPT_CHARS]}"
         await self._start(message, session_id, prompt, member)
 
     async def _say(self, message: IncomingChatMessage, text: str) -> None:
@@ -244,17 +232,23 @@ class ChatBridge:
                 "chat_direct": message.direct,
                 "chat_address": self.platform.address_of(message.conversation_id),
                 "toolsets": [],
+                PUBLIC_THREAD_KEY: not message.direct
+                and await self.platform.is_public(message.conversation_id),
             },
+            member.member_id if member is not None else None,
         )
-        if await self.callbacks.hold_message(
+        overlay = turn_overlay(self.platform.name, member, owner)
+        held = await self.callbacks.hold_message(
             session_id=session_id,
             prompt=prompt,
             author_user_id=author,
             message_id=f"chat-{message.message_id}",
-        ):
+            overlay=overlay,
+        )
+        if held:
+            if isinstance(held, str):
+                await self._say(message, held)
             return
-        await self.callbacks.note_requester(session_id, message.user_id)
-        overlay = turn_overlay(self.platform.name, member, owner)
         await self._run(message, session_id, prompt, author, overlay)
 
     # -- commands --------------------------------------------------------------------------
@@ -461,7 +455,23 @@ class ChatBridge:
             text += f" {self.platform.thread_note}"
         await self._say(turn.message, text)
 
+    async def _waits_elsewhere(self, turn: _Turn, what: str) -> bool:
+        """Say where the turn is answered when the person it is for is nobody this platform
+        knows; whether that was so. A turn a message here started is its sender's."""
+        if not turn.followed or await self.callbacks.asked_here(
+            turn.session_id, self.platform.name
+        ):
+            return False
+        await self._say(
+            turn.message,
+            f"This work waits for {what[:APPROVAL_SHOWN_CHARS]}\n\nIt was not asked from here: "
+            f"the person who asked answers {self._in_the_session(turn.session_id)}.",
+        )
+        return True
+
     async def _ask(self, turn: _Turn, payload: dict[str, Any]) -> None:
+        if await self._waits_elsewhere(turn, f"a question: {payload.get('question_text')}"):
+            return
         options = [str(o) for o in payload.get("options") or []]
         listed = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
         how = "the number of your choice, or your own answer" if options else "your answer"
@@ -469,17 +479,30 @@ class ChatBridge:
         await self._need(turn, text)
 
     async def _ask_approval(self, turn: _Turn, payload: dict[str, Any]) -> None:
+        if await self._waits_elsewhere(turn, f"an approval ({payload.get('action_type')})."):
+            return
         what = str(payload.get("command_or_path") or payload.get("action_type") or "an action")
         risk = payload.get("risk_level", "medium")
+        cut = ""
+        if len(what) > APPROVAL_SHOWN_CHARS:
+            cut = (
+                f"\n\nOnly the first {APPROVAL_SHOWN_CHARS} of {len(what)} characters are shown: "
+                f"read all of it {self._in_the_session(turn.session_id)} before you approve."
+            )
         await self._need(
             turn,
-            f"**Approval needed** ({risk} risk): `{what[:500]}`\n\nReply **approve** or **reject**.",
+            f"**Approval needed** ({risk} risk): `{what[:APPROVAL_SHOWN_CHARS]}`{cut}\n\n"
+            "Reply **approve** or **reject**.",
         )
+
+    def _in_the_session(self, session_id: str) -> str:
+        base = self.callbacks.web_base_url.rstrip("/")
+        return f"[in Majordome]({base}/chat/{session_id})" if base else "in the Majordome session"
 
     async def _answered_gate(self, session_id: str, message: IncomingChatMessage) -> bool:
         """Whether the message answered what the session waits for."""
-        gate = await self.callbacks.pending_gate(session_id)
-        if gate is None or gate.requester != message.user_id:
+        gate = await self.callbacks.pending_gate(session_id, message)
+        if gate is None:
             return False
         try:
             if gate.kind == "approval":
@@ -495,7 +518,10 @@ class ChatBridge:
         yes, no = _APPROVE.match(message.text), _REJECT.match(message.text)
         if not (yes or no):
             # Kept for the agent, which cannot read it before the approval is settled.
-            await self._say(message, "First reply **approve** or **reject** to the step above.")
+            await self._say(
+                message,
+                "First reply **approve** or **reject**, that word alone, to the step above.",
+            )
             return False
         await self.callbacks.submit_approval(
             session_id, gate.gate_id, bool(yes), message.platform, message.user_id

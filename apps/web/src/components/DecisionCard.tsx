@@ -3,6 +3,7 @@
 import React, { useId, useState } from "react";
 import { HelpCircle, Send } from "lucide-react";
 import { DecisionQuestion } from "../types/mission";
+import { useAuth } from "./AuthProvider";
 
 interface DecisionCardProps {
   decision: DecisionQuestion;
@@ -13,6 +14,8 @@ interface DecisionCardProps {
  * Number keys pick an option only while focus is inside the card, never from the composer. */
 export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }) => {
   const multi = decision.is_multi_select;
+  const viewer = useAuth().user?.user_id;
+  const notTheirs = decision.answerer_user_id !== undefined && decision.answerer_user_id !== viewer;
   const recommended = decision.default_recommended_option || "";
   const [selected, setSelected] = useState<string[]>(
     recommended ? [recommended] : multi || decision.options.length === 0 ? [] : [decision.options[0]]
@@ -37,7 +40,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (selected.length === 0 && !other.trim()) return;
+    if (notTheirs || (selected.length === 0 && !other.trim())) return;
     onSubmit(selected, other.trim() || undefined);
   };
 
@@ -102,11 +105,18 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
             className="w-full rounded border border-border bg-surface-base px-3 py-2 text-sm text-foreground focus:border-cyan focus:outline-none"
           />
         </div>
+        {notTheirs && (
+          <p className="text-xs text-foreground" data-testid="decision-not-yours">
+            This work runs on another member&apos;s own runner or subscription, so only they can answer. What you
+            write in the composer waits for a turn of its own.
+          </p>
+        )}
         <div className="flex justify-end">
           <button
             type="submit"
+            disabled={notTheirs}
             data-testid="decision-submit"
-            className="flex items-center gap-2 rounded bg-flame px-4 py-2 text-xs font-semibold text-white hover:bg-flame-hover"
+            className="flex items-center gap-2 rounded bg-flame px-4 py-2 text-xs font-semibold text-white hover:bg-flame-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
             Answer

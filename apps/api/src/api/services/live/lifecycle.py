@@ -261,6 +261,7 @@ async def tell(app: FastAPI, run: LiveRun, text: str) -> bool:
         delivery="steer",
         message_id=None,
         author_user_id=record.tenant_user_id,
+        overlay=None,
     )
     if not kept:
         await _work_on(app, run, text, synthetic=False)

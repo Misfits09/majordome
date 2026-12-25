@@ -67,6 +67,9 @@ def _profiles(raw: Any) -> Mapping[str, ChannelProfile]:
 class SlackOrgPolicy:
     """What the org permits the assistant to do (all fields default to the permissive value)."""
 
+    # ``False``: the settings could not be read, so nobody can tell what they forbid. A turn then
+    # keeps no tool but the ones no list takes away: it can only answer.
+    readable: bool = True
     dm_policy: str = ""
     outbound_channels: frozenset[str] = field(default_factory=frozenset)
     allowed_channel_types: frozenset[str] = ALL_CHANNEL_TYPES

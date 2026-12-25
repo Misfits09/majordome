@@ -44,9 +44,6 @@ class SlackRevisitsMixin(SlackAssistantState):
     ) -> None:
         raise NotImplementedError
 
-    async def _durable_requester(self, session_id: str) -> str | None:
-        raise NotImplementedError
-
     # -- Retry --------------------------------------------------------------------------------
 
     async def _retry_request(self, body: dict[str, Any]) -> None:

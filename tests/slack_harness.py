@@ -14,6 +14,7 @@ from collections import defaultdict
 from typing import Any
 
 from api.events import AsyncIOEventBus
+from api.turns.limits import TurnLimits, remember
 from slack_assistant.assistant import SlackAssistant
 
 from specifications.interfaces.agent import (
@@ -25,7 +26,7 @@ from specifications.interfaces.agent import (
 )
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
-from specifications.interfaces.session import SessionStoreProtocol
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 _DIRECT = {
     "tool_call": EventType.TOOL_STARTED,
@@ -98,16 +99,20 @@ class OrchestratorPipeline:
         async with self._locks[session_id]:
             await self._run(session_id, prompt, overlay, author_user_id, message_id)
 
-    async def _store(self, session_id: str, message: ChatMessage) -> None:
+    async def _store(
+        self, session_id: str, message: ChatMessage, limits: TurnLimits | None = None
+    ) -> None:
         if self.store is None:
             return
         record = await self.store.get_session(session_id)
+
+        def keep(stored: SessionRecord) -> None:
+            stored.conversation_history.append(message)
+            if limits is not None:
+                remember(stored, limits)
+
         if record is not None:
-            await self.store.mutate_session(
-                session_id,
-                record.tenant_org_id,
-                lambda r: r.conversation_history.append(message),
-            )
+            await self.store.mutate_session(session_id, record.tenant_org_id, keep)
 
     async def _run(
         self,
@@ -117,7 +122,8 @@ class OrchestratorPipeline:
         author_user_id: str,
         message_id: str | None,
     ) -> None:
-        await self._store(session_id, ChatMessage(role="user", content=prompt))
+        limits = TurnLimits(author_user_id, overlay)
+        await self._store(session_id, ChatMessage(role="user", content=prompt), limits)
         await self.bus.publish(
             SessionEvent(
                 session_id,
@@ -146,15 +152,15 @@ class OrchestratorPipeline:
         binding = self.binding
         persona = binding.system_prompt if binding and binding.system_prompt else ""
         tools = binding.whitelisted_tools if binding else None
-        if overlay.tool_scope is not None:
-            tools = overlay.tool_scope(tools)
+        tools = overlay.tool_scope(tools)
         try:
             async for event in self.orchestrator.process_user_turn(
                 session_id,
                 prompt,
                 model=binding.model if binding else None,
                 system_prompt_parts=SystemPrompt(
-                    stable=f"{persona}\n{overlay.stable_suffix}".strip(), dynamic=overlay.dynamic
+                    stable=f"{persona}\n{overlay.stable_suffix}".strip(),
+                    dynamic=f"{overlay.others_wrote}\n{overlay.dynamic}".strip(),
                 ),
                 whitelisted_tools=tools,
                 denied_tools=overlay.denied_tools,

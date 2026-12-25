@@ -4,8 +4,7 @@ from chat_bridges.bridge import (
     BridgeCallbacks,
     ChatBridge,
     PendingGate,
-    guest_overlay,
     turn_overlay,
 )
 
-__all__ = ["BridgeCallbacks", "ChatBridge", "PendingGate", "guest_overlay", "turn_overlay"]
+__all__ = ["BridgeCallbacks", "ChatBridge", "PendingGate", "turn_overlay"]

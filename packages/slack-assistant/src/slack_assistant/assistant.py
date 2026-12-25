@@ -33,7 +33,11 @@ from slack_sdk.http_retry.builtin_async_handlers import (
 )
 from slack_sdk.web.async_client import AsyncWebClient
 
-from slack_assistant.admission import SlackAdmissionMixin
+from slack_assistant.admission import (
+    Requester,
+    SlackAdmissionMixin,
+    turn_limits,
+)
 from slack_assistant.block_kit import (
     QUESTION_CHECKBOXES_ACTION_ID,
     QUESTION_OTHER_ACTION_ID,
@@ -58,12 +62,11 @@ from slack_assistant.file_ingestion import (
 )
 from slack_assistant.gates import SlackGatesMixin
 from slack_assistant.guardrails import (
-    MEMBER_PUBLISH_TOOLS,
     FailureTracker,
     WorkspaceQuotaGate,
 )
 from slack_assistant.health import EventDeduplicator, SocketHealth
-from slack_assistant.policy import ChannelProfile, SlackOrgPolicy
+from slack_assistant.policy import SlackOrgPolicy
 from slack_assistant.private_threads import (
     UNAVAILABLE_NOTICE,
     InMemoryPrivateThreads,
@@ -102,9 +105,12 @@ from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import AttachmentRef
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import (
+    PUBLIC_THREAD_KEY,
+    SPEAKER_PREFIX,
     SessionRecord,
     SessionSource,
     SessionStoreProtocol,
+    add_collaborators,
 )
 
 logger = logging.getLogger(__name__)
@@ -150,10 +156,14 @@ class _Admitted:
         """A linked member of the thread's organization asking in a workspace-owned thread:
         they may publish under their own identity, each publication approved by them."""
         return (
-            self.linked
-            and not self.runs_as_member
-            and self.majordome_org_id == self.session_org_id
-            and not self.org_policy.restrict_linked_members
+            self.linked and not self.runs_as_member and self.majordome_org_id == self.session_org_id
+        )
+
+    @property
+    def requester(self) -> Requester:
+        return Requester(
+            owns_session=self.runs_as_member,
+            publishes_as=self.majordome_user_id if self.publishes_as_member else None,
         )
 
 
@@ -202,7 +212,9 @@ class SlackAssistant(
         ]
         | None = None,
         clear_stored_question_fn: Callable[[str, str], Awaitable[None]] | None = None,
-        answer_approval_fn: Callable[[str, str, bool, str, str], Awaitable[None]] | None = None,
+        answer_approval_fn: Callable[[str, str, bool, str, str, str | None], Awaitable[None]]
+        | None = None,
+        slack_user_fn: Callable[[str, str], Awaitable[str | None]] | None = None,
         quota_gate: WorkspaceQuotaGate | None = None,
         clock: Callable[[], float] | None = None,
         ingest_attachment_fn: Callable[..., Any] | None = None,
@@ -262,10 +274,14 @@ class SlackAssistant(
         # Reads a sandbox file for upload (screenshots); injected by the API layer.
         self._read_file_bytes_fn = read_file_bytes_fn
         self._answer_stored_question_fn = answer_stored_question_fn
-        # ``answer_approval_fn``: (session, approval, yes or no, Slack user, team), audited.
-        self._clear_stored_question_fn, self._answer_approval_fn = (
+        # ``answer_approval_fn``: (session, approval, yes or no, Slack user, team, the member
+        # they are linked to), audited.
+        # ``slack_user_fn``: (organization, member or guest id) -> who that is in Slack, None
+        # for nobody there.
+        self._clear_stored_question_fn, self._answer_approval_fn, self._slack_user_fn = (
             clear_stored_question_fn,
             answer_approval_fn,
+            slack_user_fn,
         )
         self._active_turns: set[str] = set()
         self._init_delivery()
@@ -752,6 +768,17 @@ class SlackAssistant(
             )
         for failure in result.failures:
             logger.warning("Slack attachment ingestion failed: %s", failure)
+        if result.failures:
+            listed = "\n".join(f"• {failure[:200]}" for failure in result.failures)
+            await self._send_ephemeral(
+                text=f"📎 Some attached files were not read:\n{listed}",
+                channel_id=channel_id,
+                user_id=user_id,
+                thread_ts=thread_ts,
+                is_dm=is_dm,
+                ephemeral_fn=ephemeral_fn,
+                fallback_say=say_fn,
+            )
         if not result.attachments:
             return "", ()
         lines = [f"- {a.name} ({a.mime}) → {a.workspace_path}" for a in result.attachments]
@@ -985,7 +1012,7 @@ class SlackAssistant(
         )
         if user_id:
             speaker_name = await self._resolve_slack_user_name(user_id)
-            prompt = f"[Speaker: {speaker_name} (<@{user_id}>)] {prompt}"
+            prompt = f"{SPEAKER_PREFIX}{speaker_name} (<@{user_id}>)] {prompt}"
 
         # Private DMs belong to the linked member; shared channel threads belong to the
         # workspace and never borrow a member's credentials.
@@ -1074,7 +1101,7 @@ class SlackAssistant(
             else edit_notice(admitted.prompt, admitted.edited_from)
         )
         if not overlay.attachments and await self._hold_if_busy(
-            view, held_prompt, admitted.majordome_user_id
+            view, held_prompt, admitted.majordome_user_id, overlay
         ):
             return
         if self.handler is not None:
@@ -1091,8 +1118,8 @@ class SlackAssistant(
                 clock=self._clock,
             )
         if session_id not in self._active_turns:
-            # No Slack turn runs before this one: it is the session's next at once, so who may
-            # stop it or answer its gates is known before its first step.
+            # No Slack turn runs before this one: it is the session's next at once, so deleting
+            # its message stops it before its first step too.
             await self._remember_requester(session_id, view.org_id, view.requester_slack_id, view)
         self._active_turns.add(session_id)
         error: str | None = None
@@ -1193,8 +1220,7 @@ class SlackAssistant(
         return True
 
     async def _own_turn_started(self, view: TurnView) -> None:
-        # Only now: until this turn begins, the gates in flight belong to the turn before it,
-        # whose requester must stay the one who may answer them.
+        # Only now: until this turn begins, the request in progress is the one before it.
         await self._remember_requester(view.session_id, view.org_id, view.requester_slack_id, view)
 
     async def _remember_requester(
@@ -1204,8 +1230,8 @@ class SlackAssistant(
         slack_user_id: str | None,
         view: TurnView | None = None,
     ) -> None:
-        """Record who started this turn on the session, so any replica can check who may answer,
-        and its request (for Retry, and to know an edited or deleted message as this one)."""
+        """Record the session's last Slack request and who made it: for Retry, and to know an
+        edited or deleted message as this one. Who may answer a turn is not read from here."""
         if self.session_store is None or not slack_user_id:
             return
         request = (
@@ -1282,19 +1308,27 @@ class SlackAssistant(
         """
         if not slack_user_id:
             return "slack_user", workspace_org, False
-        resolved = None
-        if self.resolve_user_fn is not None:
-            resolved = await self.resolve_user_fn(slack_user_id, None, workspace_org)
-            if not resolved and org_policy.auto_link_by_verified_email:
-                profile = await self._fetch_slack_user(slack_user_id)
-                email = (profile or {}).get("profile", {}).get("email") if profile else None
-                if email:
-                    resolved = await self.resolve_user_fn(slack_user_id, email, workspace_org)
+        resolved = await self._linked_member(slack_user_id, workspace_org, org_policy)
         if not resolved:
             return await self._guest(workspace_org, team_id, slack_user_id), workspace_org, False
         member_id, member_org = resolved
         self._user_pairings[slack_user_id] = member_id
         return member_id, member_org, True
+
+    async def _linked_member(
+        self, slack_user_id: str, org_id: str, org_policy: SlackOrgPolicy
+    ) -> tuple[str, str] | None:
+        """(member, their organization) ``slack_user_id`` is linked to: the one rule for who a
+        Slack user is, whether they write, answer, approve or stop."""
+        if self.resolve_user_fn is None:
+            return None
+        resolved = await self.resolve_user_fn(slack_user_id, None, org_id)
+        if not resolved and org_policy.auto_link_by_verified_email:
+            profile = await self._fetch_slack_user(slack_user_id)
+            email = (profile or {}).get("profile", {}).get("email")
+            if email:
+                resolved = await self.resolve_user_fn(slack_user_id, email, org_id)
+        return resolved or None
 
     async def _ensure_session_record(
         self,
@@ -1309,9 +1343,17 @@ class SlackAssistant(
         """Create the thread's cockpit-visible session on first contact."""
         if self.session_store is None:
             return
+        public = not (admitted.is_dm or admitted.private) and await self._is_public_channel(
+            channel_id
+        )
         try:
             existing = await self.session_store.get_session(session_id)
             if existing is not None:
+                if bool((existing.metadata or {}).get(PUBLIC_THREAD_KEY)) != public:
+                    # What the channel is now: one made private stops being readable by link.
+                    await self.session_store.mutate_session(
+                        session_id, admitted.session_org_id, _with_visibility(public)
+                    )
                 joining = [
                     m for m in _participants(admitted) if m not in (existing.collaborators or [])
                 ]
@@ -1337,6 +1379,7 @@ class SlackAssistant(
                     )
                 return
             record = _new_session_record(session_id, admitted, channel_id, thread_ts, slack_user_id)
+            _with_visibility(public)(record)
             # Which bot owns the thread: only it posts the turns no request waits on.
             _with_bot(self.bot)(record)
             permalink = await self._thread_permalink(channel_id, thread_ts)
@@ -1381,17 +1424,16 @@ class SlackAssistant(
                 "This is a shared team thread: keep answers clear, professional and concise, "
                 "formatted for Slack. "
             )
-        dynamic = ""
+        others_wrote = ""
         thread_context = await self._load_thread_context(channel_id, thread_ts)
         if thread_context:
-            dynamic = (
+            others_wrote = (
                 "Slack Thread Context (chronological transcript, most recent last):\n"
                 f"{thread_context}\n"
                 "Use `slack_read_thread` for more thread history and "
                 "`slack_read_channel_history` for preceding channel messages when needed."
             )
-        if attachment_note:
-            dynamic = f"{dynamic}\n{attachment_note}".strip()
+        dynamic = attachment_note
         profile = None if is_dm else org_policy.profile_for(channel_id)
         if profile and profile.instructions:
             stable += f"House rules for this channel: {profile.instructions} "
@@ -1404,45 +1446,16 @@ class SlackAssistant(
         viewing = self._viewing_channels.get(f"{channel_id}:{thread_ts}")
         if viewing:
             dynamic = f"{dynamic}\nThe person is viewing <#{viewing}> in Slack.".strip()
-        allowed = org_policy.allowed_tools
-        if profile and profile.allowed_tools:
-            allowed = (
-                tuple(t for t in allowed if t in profile.allowed_tools)
-                if allowed and "*" not in allowed
-                else profile.allowed_tools
-            )
-        denied = self._denied_tools(admitted, allowed)
-        gated = denied & MEMBER_PUBLISH_TOOLS if admitted.publishes_as_member else frozenset()
-        denied = denied - gated
-        return TurnOverlay(
-            stable_suffix=stable,
+        limits = turn_limits(
+            self.settings, org_policy, "" if is_dm else channel_id, admitted.requester
+        )
+        return replace(
+            limits,
+            stable_suffix=stable + limits.stable_suffix,
             dynamic=dynamic,
+            others_wrote=others_wrote,
             enabled_toolsets=frozenset({"slack", SLACK_READ_TOOLSET}),
             attachments=attachments,
-            default_agent_id=self._agent_for(org_policy, profile),
-            tool_scope=lambda base: self._slack_whitelisted_tools(
-                base=base, org_allowed=allowed, blocked=denied
-            ),
-            denied_tools=denied,
-            gated_tools=gated,
-            publish_as_user_id=admitted.majordome_user_id if gated else None,
-        )
-
-    def _denied_tools(self, admitted: _Admitted, allowed: tuple[str, ...]) -> frozenset[str]:
-        """The tools blocked for this turn: none when it acts as a linked member.
-
-        The blocklist guards against anyone in the workspace reaching publishing tools through
-        the bot. A linked member's DM or private request runs with their own account and
-        credentials, as in the web cockpit, unless the organization restricts members too.
-        """
-        if admitted.runs_as_member and not admitted.org_policy.restrict_linked_members:
-            return frozenset()
-        return self._slack_tool_selection(allowed)[1]
-
-    def _agent_for(self, org_policy: SlackOrgPolicy, profile: ChannelProfile | None) -> str | None:
-        """The channel's agent, else the routed or bot's agent, else the organization's."""
-        return (
-            (profile.agent_persona if profile else "") or org_policy.default_agent_persona or None
         )
 
     async def is_connected(self) -> bool:
@@ -1586,14 +1599,14 @@ def _participants(admitted: _Admitted) -> list[str]:
 
 
 def _with_participants(members: list[str]) -> Callable[[SessionRecord], None]:
-    def join(record: SessionRecord) -> None:
-        known = record.metadata if isinstance(record.metadata, dict) else {}
-        current = list(record.collaborators or known.get("collaborators") or [])
-        merged = list(dict.fromkeys([*current, *members]))
-        record.collaborators = merged
-        record.metadata = {**known, "collaborators": merged}
+    return lambda record: add_collaborators(record, members)
 
-    return join
+
+def _with_visibility(public: bool) -> Callable[[SessionRecord], None]:
+    def mark(record: SessionRecord) -> None:
+        record.metadata = {**(record.metadata or {}), PUBLIC_THREAD_KEY: public}
+
+    return mark
 
 
 def _repository_line(repository: str, branch: str) -> str:

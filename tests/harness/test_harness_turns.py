@@ -14,6 +14,7 @@ import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -23,7 +24,7 @@ from api.services.settings import save_org_config
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import TurnOutcome, run_turn
 
-from specifications.interfaces.agent import SteeringMessage
+from specifications.interfaces.agent import SteeringMessage, TurnOverlay
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tests" / "fixtures" / "harness" / "tools"
@@ -119,6 +120,27 @@ async def test_a_turn_streams_the_cli_steps_and_stores_its_answer(harness: Harne
     assert _status(outcome)["status"] == "completed" and _status(outcome).get("final")
     assert outcome.session.conversation_history[-1].content == "The command printed hi."
     assert "Looking at the repository." in outcome.text_of_events()
+
+
+@pytest.mark.parametrize("channel", [frozenset({"file_read"}), frozenset()])
+async def test_a_channels_tool_list_holds_for_the_clis_own_tools(
+    harness: Harness, channel: frozenset[str]
+) -> None:
+    """The agent may do anything; a guest in this channel may read files, or nothing at all."""
+    org = f"harness_channel_{len(channel)}"
+    agent = await harness.agent(org)
+    reached = ("Bash", "Write", "Edit")
+    harness.script([*({"tool": t, "input": {}} for t in reached), {"answer": "Done."}])
+
+    await harness.turn(org, agent, overlay=TurnOverlay(allowed_tools=channel))
+
+    (argv,) = [entry["argv"] for entry in harness.log() if "argv" in entry]
+    off = set(argv[argv.index("--disallowedTools") + 1].split(","))
+    assert {"Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task", "Grep"} <= off
+    assert ("Read" in off) == (not channel)
+    # A CLI that offers them all the same is refused.
+    decided = {e["approve"]: e["decision"]["behavior"] for e in harness.log() if "approve" in e}
+    assert decided == dict.fromkeys(reached, "deny")
 
 
 async def test_the_turn_is_named_by_the_harness_model_not_the_platform_default(
@@ -347,7 +369,8 @@ async def test_a_runner_runs_the_turn_with_the_members_own_token(
         "secret": "sk-ant-oat01-members-own-token",
     }
     assert (
-        outcome.session.metadata["harness_threads"]["claude_code:runner"]["id"] == "fake-thread-1"
+        outcome.session.metadata["harness_threads"]["claude_code:runner:u1"]["id"]
+        == "fake-thread-1"
     )
     assert (home / "sessions").is_dir()
     # The sandbox's tools would act on a sandbox this turn does not use.
@@ -424,3 +447,331 @@ async def test_a_wait_the_cli_registers_ends_the_turn_waiting(harness: Harness) 
         m.content != "I kept going instead of waiting."
         for m in outcome.session.conversation_history
     )
+
+
+class _RunnerSocket:
+    """The platform's end of a runner's WebSocket, joined to a real runner in process."""
+
+    def __init__(self, link: _Link, runner: Any, hello: dict[str, Any]) -> None:
+        self.link, self.runner = link, runner
+        self.inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.inbox.put_nowait(hello)
+        self.closed_with: int | None = None
+        self.welcomed = asyncio.Event()
+        self.app = MagicMock(state=MagicMock(db_manager=None))
+
+    async def accept(self) -> None:
+        return None
+
+    async def receive_json(self) -> dict[str, Any]:
+        return await self.inbox.get()
+
+    async def send_json(self, message: dict[str, Any]) -> None:
+        if message.get("op") == "welcome":
+            self.welcomed.set()
+        else:
+            self.link.spawn(self.runner.handle(message))
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed_with = code
+
+    async def send(self, raw: str) -> None:
+        """What the runner sends."""
+        self.inbox.put_nowait(json.loads(raw))
+
+
+@pytest.mark.parametrize("announced", [True, False])
+async def test_removing_a_runner_through_another_replica_ends_its_turn_at_once(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, announced: bool
+) -> None:
+    from api.auth.context import RequestContext
+    from api.routers import harness as harness_routes
+    from api.services.harness.runner_hub import RUNNER_HUB, RunnerHub
+    from api.services.harness.runners import create_runner
+    from majordome_runner import credentials, hosts
+    from majordome_runner.agent import Runner
+
+    home = tmp_path / "runner-home"
+    monkeypatch.setattr(credentials, "HOME", home)
+    monkeypatch.setattr(credentials, "_FILE", home / "credentials.json")
+    monkeypatch.setattr(hosts, "HOME", home)
+    credentials.save("claude", "sk-ant-oat01-invented-runner-token")
+    org = "harness_removed_runner"
+    agent = await harness.agent(
+        org, harness={"kind": "claude_code", "auth": "subscription", "host": "runner"}
+    )
+    info, token = await create_runner(None, org, "u1", "laptop")
+    handlers: dict[str, Any] = {}
+
+    class _BusOfThisReplica:
+        def on_control(self, kind: str, handler: Any) -> None:
+            handlers[kind] = handler
+
+    class _BusOfTheOtherReplica:
+        async def publish_control(self, kind: str, body: dict[str, Any]) -> None:
+            if announced:
+                await handlers[kind](body)
+
+    RUNNER_HUB.follow(_BusOfThisReplica())
+    link = _Link()
+    runner = Runner("http://majordome.test", token, hosts.NativeHost(TOOLS))
+    socket = _RunnerSocket(
+        link, runner, {"op": "hello", "token": token, "isolation": "native", "version": "1"}
+    )
+    runner._ws = socket
+    # The announcement ends it at once; a replica that missed it notices by itself.
+    monkeypatch.setattr(harness_routes, "REMOVAL_CHECK_SECONDS", 3600 if announced else 0.2)
+    monkeypatch.setattr(harness_routes, "isolation_problem", AsyncMock(return_value=None))
+    serving = asyncio.ensure_future(harness_routes.runner_socket(socket))  # type: ignore[arg-type]
+    await asyncio.wait_for(socket.welcomed.wait(), 5)
+    harness.script([{"say": "Working."}, {"wait_for_steer": True}, {"answer": "Never said."}])
+    turn = asyncio.ensure_future(harness.turn(org, agent))
+    for _ in range(200):  # until the CLI has the prompt and is at work
+        if any("user" in entry for entry in harness.log()):
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.3)
+
+    request = MagicMock()
+    request.app.state.event_bus = _BusOfTheOtherReplica()
+    request.app.state.db_manager = None
+    request.state.context = RequestContext(
+        user_id="u1", org_id=org, email="u1@example.com", roles=["member"]
+    )
+    monkeypatch.setattr(harness_routes, "RUNNER_HUB", RunnerHub())
+    await harness_routes.remove_runner(info.id, request)
+
+    try:
+        outcome = await asyncio.wait_for(turn, 8)
+        await asyncio.wait_for(serving, 5)
+    finally:
+        for job in list(runner.jobs.values()):
+            await job.stop()
+    assert socket.closed_with == 4401
+    assert RUNNER_HUB.host_for(info.id) is None
+    assert "removed from your account" in _status(outcome)["message"]
+    assert outcome.session.conversation_history[-1].content != "Never said."
+
+
+async def _connect_runner(link: _Link, org: str, member: str) -> tuple[Any, Any, list[str]]:
+    """A real runner of ``member``, joined in process; what it was asked to do is recorded."""
+    from api.services.harness.runner_hub import RUNNER_HUB, RunnerConnection
+    from api.services.harness.runners import create_runner, record_presence
+    from majordome_runner import hosts
+    from majordome_runner.agent import Runner
+
+    info, token = await create_runner(None, org, member, f"{member}'s laptop")
+    runner = Runner("http://majordome.test", token, hosts.NativeHost(TOOLS))
+    asked: list[str] = []
+
+    class _Socket:
+        async def send(self, raw: str) -> None:
+            link.spawn(connection.receive(json.loads(raw)))
+
+    async def to_runner(message: dict[str, Any]) -> None:
+        asked.append(str(message.get("op")))
+        link.spawn(runner.handle(message))
+
+    runner._ws = _Socket()
+    connection = RunnerConnection(info.id, org, member, to_runner)
+    RUNNER_HUB.attach(connection)
+    await record_presence(None, org, info.id, replica="test")
+    return runner, connection, asked
+
+
+async def test_a_members_runner_runs_and_reads_only_their_own_messages(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.services.harness.runner_hub import RUNNER_HUB
+    from api.services.queued_messages import hold_for_running_turn
+    from api.store import InMemorySessionStore
+    from api.turns.limits import SOLE_REASON
+    from majordome_runner import credentials, hosts
+
+    home = tmp_path / "runner-home"
+    monkeypatch.setattr(credentials, "HOME", home)
+    monkeypatch.setattr(credentials, "_FILE", home / "credentials.json")
+    monkeypatch.setattr(hosts, "HOME", home)
+    credentials.save("claude", "sk-ant-oat01-invented-runner-token")
+    org = "harness_shared_runner"
+    agent = await harness.agent(
+        org, harness={"kind": "claude_code", "auth": "subscription", "host": "runner"}
+    )
+    link = _Link()
+    alice, alices, asked_alice = await _connect_runner(link, org, "u1")
+    bob, bobs, asked_bob = await _connect_runner(link, org, "u2")
+    store, session_id = InMemorySessionStore(), f"session_{org}"
+    harness.script([{"wait_for_steer": True}, {"answer": "Alice's work is done."}])
+
+    def heard(kind: str) -> list[str]:
+        return [str(entry[kind]) for entry in harness.log() if kind in entry]
+
+    turn = asyncio.ensure_future(harness.turn(org, agent, prompt="alice-words", store=store))
+    try:
+        for _ in range(200):
+            if heard("user"):
+                break
+            await asyncio.sleep(0.05)
+        # What the next CLI to start will say: the running one has read its script.
+        harness.script([{"answer": "Bob's work is done."}])
+        held = await hold_for_running_turn(
+            session_store=store,
+            orchestrator=harness.orchestrators[-1],
+            event_bus=MagicMock(publish=AsyncMock()),
+            db_mgr=None,
+            org_id=org,
+            session_id=session_id,
+            prompt="bob-words",
+            delivery="steer",
+            message_id="m-bob",
+            author_user_id="u2",
+            overlay=None,
+        )
+        assert held is not None and (held.delivery, held.reason) == ("queue", SOLE_REASON)
+        # Even handed straight to the engine, as another replica's relay might.
+        theirs = SteeringMessage(content="bob-again", message_id="m-2", author_user_id="u2")
+        assert not harness.orchestrators[-1].steer(session_id, theirs)
+        before = len(asked_alice)
+        assert not asked_bob
+        own = SteeringMessage(content="alice-more", message_id="m-3", author_user_id="u1")
+        assert harness.orchestrators[-1].steer(session_id, own)
+        await asyncio.wait_for(turn, 20)
+        for _ in range(300):
+            record = await store.get_session(session_id)
+            assert record is not None
+            if record.conversation_history[-1].content == "Bob's work is done.":
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        for connection in (alices, bobs):
+            RUNNER_HUB.detach(connection)
+        for job in [*alice.jobs.values(), *bob.jobs.values()]:
+            await job.stop()
+
+    assert record.conversation_history[-1].content == "Bob's work is done."
+    assert heard("steer") == ["alice-more"]
+    # Bob's turn ran on Bob's machine, which never saw what Alice wrote.
+    assert "job.open" in asked_bob and "job.open" not in asked_alice[before:]
+    bobs_prompt = heard("user")[-1]
+    assert "bob-words" in bobs_prompt and "alice" not in bobs_prompt.lower()
+
+
+async def test_a_members_runner_takes_answers_and_approvals_from_them_alone(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request's event works on Alice's own machine: Bob, who may write in the session,
+    neither answers its question nor lets it run a command, whichever route he uses."""
+    from api.auth.context import RequestContext
+    from api.events import AsyncIOEventBus
+    from api.models import AnswerQuestionRequest, ApprovalRequestModel
+    from api.routers.plan import PlanDecisionRequest, decide_plan
+    from api.routers.session_turns import answer_question, submit_approval
+    from api.services.harness.runner_hub import RUNNER_HUB
+    from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
+    from api.store import InMemorySessionStore
+    from api.turns.limits import SOLE_REASON
+    from fastapi import HTTPException
+    from majordome_runner import credentials, hosts
+
+    from specifications.interfaces.events import EventType
+
+    home = tmp_path / "runner-home"
+    monkeypatch.setattr(credentials, "HOME", home)
+    monkeypatch.setattr(credentials, "_FILE", home / "credentials.json")
+    monkeypatch.setattr(hosts, "HOME", home)
+    credentials.save("claude", "sk-ant-oat01-invented-runner-token")
+    org = "harness_runner_gates"
+    agent = await harness.agent(
+        org, harness={"kind": "claude_code", "auth": "subscription", "host": "runner"}
+    )
+    link, store, bus = _Link(), InMemorySessionStore(), AsyncIOEventBus()
+    alice, connection, _ = await _connect_runner(link, org, "u1")
+    session_id = f"session_{org}"
+    harness.script(
+        [
+            {"mcp": "ask_question", "input": {"question": "Where?", "options": ["EU", "US"]}},
+            {"tool": "Bash", "input": {"command": "rm -rf ~/notes"}, "result": "gone"},
+            {"answer": "Done."},
+        ]
+    )
+
+    async def published(kind: EventType) -> dict[str, Any]:
+        async with asyncio.timeout(15):
+            while True:
+                events, _ = bus.replay_since(session_id, 0)
+                if found := [e.payload for e in events if e.event_type is kind]:
+                    return dict(found[-1])
+                await asyncio.sleep(0.05)
+
+    def by(member: str) -> Any:
+        request = MagicMock()
+        request.app.state.session_store = store
+        request.app.state.event_bus = bus
+        request.app.state.orchestrator = harness.orchestrators[-1]
+        request.app.state.db_manager = None
+        request.state.context = RequestContext(
+            user_id=member, org_id=org, email=f"{member}@example.com", roles=["admin"]
+        )
+        return request
+
+    async def refused(call: Any) -> None:
+        with pytest.raises(HTTPException) as error:
+            await call
+        assert error.value.status_code == 403
+
+    turn = asyncio.ensure_future(
+        harness.turn(
+            org,
+            agent,
+            store=store,
+            bus=bus,
+            metadata={"agent_id": agent, "permission_mode": "ask"},
+            overlay=TurnOverlay(dynamic="the-files-sent", others_wrote="bob-in-the-thread"),
+        )
+    )
+    try:
+        question = await published(EventType.DECISION_REQUIRED)
+        assert question["answerer_user_id"] == "u1"
+        answer = AnswerQuestionRequest(selected_options=[], custom_text="bob-says-US")
+        await refused(answer_question(session_id, question["question_id"], answer, by("u2")))
+        for member, reason in (("u1", None), ("u2", SOLE_REASON)):
+            held = await hold_for_running_turn(
+                session_store=store,
+                orchestrator=MagicMock(),
+                event_bus=MagicMock(publish=AsyncMock()),
+                db_mgr=None,
+                org_id=org,
+                session_id=session_id,
+                prompt="more",
+                delivery="steer",
+                message_id=f"m-{member}",
+                author_user_id=member,
+                overlay=None,
+            )
+            assert held is not None and held.reason == reason, member
+            await QueuedMessageStore(None).cancel(org, session_id, f"m-{member}")
+        own = AnswerQuestionRequest(selected_options=["EU"])
+        await answer_question(session_id, question["question_id"], own, by("u1"))
+
+        asked = await published(EventType.APPROVAL_REQUIRED)
+        yes = ApprovalRequestModel(approved=True)
+        await refused(submit_approval(session_id, asked["action_id"], yes, by("u2")))
+        for approved in (True, False):
+            plan = PlanDecisionRequest(
+                action_id=asked["action_id"],
+                approved=approved,
+                permission_mode="auto" if approved else None,
+                feedback="bob-insists",
+            )
+            await refused(decide_plan(session_id, plan, by("u2")))
+        assert not turn.done()
+        await submit_approval(session_id, asked["action_id"], yes, by("u1"))
+        outcome = await asyncio.wait_for(turn, 20)
+    finally:
+        RUNNER_HUB.detach(connection)
+        for job in list(alice.jobs.values()):
+            await job.stop()
+
+    assert outcome.session.conversation_history[-1].content == "Done."
+    heard = json.dumps(harness.log())
+    assert "the-files-sent" in heard and "bob-" not in heard

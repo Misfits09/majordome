@@ -406,6 +406,8 @@ class SessionQueuedMessageModel(Base):
     author_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     delivery: Mapped[str] = mapped_column(String(16), nullable=False)
+    # What the sender may do; NULL (older rows) is read as the strictest.
+    limits: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     # Epoch milliseconds: messages sent within one second must keep their order when merged.
     created_at: Mapped[int] = mapped_column(

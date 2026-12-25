@@ -177,7 +177,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_CHANNEL_HISTORY_LIMIT` | int | `50` | Maximum messages returned by the on-demand `slack_read_channel_history` tool. |
 | `SLACK_TEAM_ID` | string | `""` | *(Deprecated)* Workspace id. Discovered automatically via `auth.test` on bot connection. |
 | `SLACK_ALLOWED_TOOLS` | string | `*` | *(Deprecated)* Tool allowlist; use the organization's `slack.allowed_tools` setting or a bot's **Policy**. |
-| `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: destructive tools always denied across all Slack bots. |
+| `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: tools denied to people who have not linked their account, across all Slack bots. Taking the publishing tools out of it does not let those people publish. |
 | `SLACK_MAX_ATTACHMENTS_PER_TURN` | int | `5` | Slack files ingested per turn; the rest are skipped and reported back to the caller. |
 | `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Consecutive failed turns before the abuse breaker pauses the workspace (`0` disables). |
 | `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | Cooldown after the failure breaker trips. |
@@ -248,6 +248,7 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES` | bool | `false` | Whether members' own subscriptions may run in this deployment's sandboxes (`harness.subscriptions_in_sandboxes`); otherwise only on their runners. Anthropic's terms allow a person to run the official Claude Code with their own subscription: check that your deployment's use fits them. |
 | `MAJORDOME_HARNESS_DISABLED_KINDS` | csv | *(empty)* | Harnesses switched off for every organization (`claude_code`, `codex`), whatever the organizations chose. |
 | `MAJORDOME_HARNESS_IDLE_SECONDS` | int | `600` | How long a session's CLI process stays warm after a turn, so a follow-up skips the start. |
+| `MAJORDOME_HARNESS_MCP_PEER_CHECK` | bool | `true` | The platform's tools answer only to the harness CLI, and only once: another process of the sandbox or runner that connects gets nothing. Set to `false` if a CLI installed behind a wrapper loses its tools. Helm: `harness.mcpPeerCheck`. |
 | `MAJORDOME_HARNESS_TOOLS_DIR` | path | `/opt/majordome-harness` | Where the harness tools are found in a sandbox. Only for development with the fake driver (point it at `tests/fixtures/harness/tools`). |
 | `MAJORDOME_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
 | `MAJORDOME_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `majordome-runner connect --token`. |
@@ -287,6 +288,12 @@ These names still work but log a warning at start-up; use the name on the right.
 | `DEFAULT_MODEL` | `MAJORDOME_DEFAULT_MODEL` |
 
 ---
+
+### Who may open a chat thread's session
+
+| Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `MAJORDOME_CHAT_LINK_ACCESS` | `public` \| `threads` | `public` | `public`: a session opened in Slack, Mattermost or Discord is readable from its link by every member of the organization only when the platform confirms the channel is public; otherwise only those who took part, and whoever it is shared with, can open it. Threads of sessions created before this rule count as participants-only until someone writes in them again. `threads`: the earlier rule, every shared thread is readable from its link, a private channel's too. Helm: `security.chatLinkAccess`. |
 
 ## 2. Settings you change in the app
 

@@ -97,14 +97,14 @@ class ApprovalRuleStore:
                 existing.command,
                 existing.repository,
                 existing.session_id,
-                existing.user_id if rule.scope == REPOSITORY else "",
+                existing.user_id,
             ) == (
                 rule.scope,
                 rule.tool,
                 rule.command,
                 rule.repository,
                 rule.session_id,
-                rule.user_id if rule.scope == REPOSITORY else "",
+                rule.user_id,
             ):
                 return existing
         if self._db is None:
@@ -164,8 +164,10 @@ class ApprovalRuleStore:
         ]
 
     async def for_turn(self, org_id: str, session_id: str, requester: str) -> list[StoredRule]:
+        """What ``requester`` said yes to: another participant's yes answers nothing of theirs."""
+        session_rules = await self.for_session(org_id, session_id)
         return [
-            *await self.for_session(org_id, session_id),
+            *(r for r in session_rules if r.user_id == requester),
             *await self.for_member(org_id, requester),
         ]
 

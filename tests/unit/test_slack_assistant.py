@@ -536,6 +536,7 @@ async def test_approval_required_renders_block_kit_approval_buttons() -> None:
         channel_id="C_APPROVE",
         thread_ts="1.0",
         raw_text="<@UBOT> reset the workspace",
+        user_id="U1",
         say_fn=say_mock,
         status_fn=status_mock,
     )

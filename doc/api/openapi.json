@@ -6748,6 +6748,18 @@
             "description": "The message's id",
             "title": "Message Id",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it waits for a turn of its own instead of joining this one",
+            "title": "Reason"
           }
         },
         "required": [
@@ -8347,6 +8359,18 @@
             "description": "The latest plan usage its CLI reported, per harness kind (with as_of)",
             "title": "Quota",
             "type": "object"
+          },
+          "update_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set for a runner installed before its file writes were confined to the session's folder: the command that updates it, to run on its machine",
+            "title": "Update Command"
           },
           "version": {
             "title": "Version",

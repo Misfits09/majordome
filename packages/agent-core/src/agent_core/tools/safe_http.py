@@ -42,6 +42,10 @@ class UnsafeURLError(ValueError):
     """The URL is malformed or points somewhere agents may not fetch from."""
 
 
+class DownloadTooLargeError(ValueError):
+    """A download went past the bytes its caller accepts."""
+
+
 @dataclass(frozen=True)
 class ResolvedTarget:
     host: str
@@ -348,6 +352,75 @@ async def _read_capped(response: httpx.Response, max_bytes: int) -> bytes:
     return bytes(body)
 
 
+def _pinned_request(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    target: ResolvedTarget,
+    proxy: str | None,
+    *,
+    headers: dict[str, str] | None = None,
+    content: bytes | None = None,
+) -> httpx.Request:
+    """A request to the address that was checked. Behind an egress proxy the proxy performs the
+    connection (and its own allowlisting), so the address cannot be pinned here."""
+    if proxy:
+        return client.build_request(method, url, content=content, headers=headers)
+    parsed = urlparse(url)
+    netloc = f"[{target.address}]" if ":" in target.address else target.address
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    return client.build_request(
+        method,
+        parsed._replace(netloc=netloc).geturl(),
+        content=content,
+        headers={**(headers or {}), "Host": parsed.netloc},
+        # TLS must still verify the original hostname, not the pinned address.
+        extensions={"sni_hostname": target.host},
+    )
+
+
+def _require_host(url: str, allowed_hosts: frozenset[str]) -> None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in allowed_hosts or "@" in parsed.netloc:
+        raise UnsafeURLError(f"'{host or url[:80]}' is not a host this file may be read from.")
+
+
+async def safe_download(
+    url: str,
+    *,
+    allowed_hosts: frozenset[str],
+    headers: dict[str, str],
+    max_bytes: int,
+    timeout_seconds: float = 30.0,
+) -> bytes:
+    """GET a file with a credential in ``headers``: over https, only from ``allowed_hosts`` (every
+    redirect included, so the credential reaches no other), refused past ``max_bytes``."""
+    current = url
+    proxy = os.getenv(PROXY_ENV, "").strip() or None
+    async with httpx.AsyncClient(
+        timeout=timeout_seconds, follow_redirects=False, proxy=proxy
+    ) as client:
+        for _ in range(MAX_REDIRECTS + 1):
+            _require_host(current, allowed_hosts)
+            target = await resolve_public_target(current)
+            request = _pinned_request(client, "GET", current, target, proxy, headers=headers)
+            response = await client.send(request, stream=True)
+            try:
+                if response.is_redirect and "location" in response.headers:
+                    current = urljoin(current, response.headers["location"])
+                    continue
+                response.raise_for_status()
+                body = await _read_capped(response, max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise DownloadTooLargeError(f"The file is over {max_bytes} bytes.")
+                return body
+            finally:
+                await response.aclose()
+    raise UnsafeURLError(f"Too many redirects (more than {MAX_REDIRECTS}).")
+
+
 async def safe_get(
     url: str,
     *,
@@ -363,8 +436,7 @@ async def safe_get(
     Raises ``UnsafeURLError`` for blocked targets and ``httpx.HTTPError`` for transport errors.
     """
     current = url
-    # Behind an egress proxy the proxy performs the connection (and its own allowlisting), so
-    # the address cannot be pinned here; every hop is still vetted before it is requested.
+    # Every hop is vetted before it is requested.
     proxy = os.getenv(PROXY_ENV, "").strip() or None
     async with httpx.AsyncClient(
         timeout=timeout_seconds, follow_redirects=False, proxy=proxy
@@ -373,22 +445,7 @@ async def safe_get(
             if allow_host is not None and not allow_host(urlparse(current).hostname or ""):
                 raise UnsafeURLError("The URL leads to a host that is not allowed here.")
             target = await resolve_public_target(current)
-            parsed = urlparse(current)
-            if proxy:
-                request = client.build_request("GET", current, headers=headers)
-            else:
-                pinned = parsed._replace(
-                    netloc=f"[{target.address}]" if ":" in target.address else target.address
-                )
-                if parsed.port:
-                    pinned = pinned._replace(netloc=f"{pinned.netloc}:{parsed.port}")
-                request = client.build_request(
-                    "GET",
-                    pinned.geturl(),
-                    headers={**(headers or {}), "Host": parsed.netloc},
-                    # TLS must still verify the original hostname, not the pinned address.
-                    extensions={"sni_hostname": target.host},
-                )
+            request = _pinned_request(client, "GET", current, target, proxy, headers=headers)
             response = await client.send(request, stream=True)
             try:
                 if response.is_redirect and "location" in response.headers:
@@ -416,25 +473,12 @@ async def safe_post(
     """
     proxy = os.getenv(PROXY_ENV, "").strip() or None
     target = await resolve_public_target(url)
-    parsed = urlparse(url)
     async with httpx.AsyncClient(
         timeout=timeout_seconds, follow_redirects=False, proxy=proxy
     ) as client:
-        if proxy:
-            request = client.build_request("POST", url, content=content, headers=headers)
-        else:
-            pinned = parsed._replace(
-                netloc=f"[{target.address}]" if ":" in target.address else target.address
-            )
-            if parsed.port:
-                pinned = pinned._replace(netloc=f"{pinned.netloc}:{parsed.port}")
-            request = client.build_request(
-                "POST",
-                pinned.geturl(),
-                content=content,
-                headers={**(headers or {}), "Host": parsed.netloc},
-                extensions={"sni_hostname": target.host},
-            )
+        request = _pinned_request(
+            client, "POST", url, target, proxy, content=content, headers=headers
+        )
         response = await client.send(request, stream=True)
         try:
             return response.status_code, await _read_capped(response, max_bytes)

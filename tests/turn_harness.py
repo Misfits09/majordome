@@ -26,6 +26,7 @@ from api.turns.followup import SUGGESTION_SYSTEM_PROMPT
 from api.turns.runner import execute_turn_background
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
+from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.events import organization_channel
 from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk, current_model_scope
 from specifications.interfaces.session import SessionRecord
@@ -255,6 +256,8 @@ async def run_turn(
     harness: bool = False,
     on_orchestrator: Callable[[AsyncReActOrchestrator], None] | None = None,
     workspace_step: Any = None,
+    bus: AsyncIOEventBus | None = None,
+    overlay: TurnOverlay | None = None,
 ) -> TurnOutcome:
     """Run a web-cockpit style turn for ``org`` and return what happened.
 
@@ -263,7 +266,7 @@ async def run_turn(
     registers the platform's own tools on the turn's registry (the mission ``deliver`` tool).
     """
     session_id = f"session_{org}"
-    store, bus = store or InMemorySessionStore(), AsyncIOEventBus()
+    store, bus = store or InMemorySessionStore(), bus or AsyncIOEventBus()
     driver = driver or FakeSandboxDriver()
     model = model or ScriptedModel(
         script=script or [],
@@ -313,6 +316,7 @@ async def run_turn(
             synthetic_prompt=synthetic_prompt,
             author_user_id=author,
             workspace_step=workspace_step,
+            overlay=overlay,
         )
         events, _ = bus.replay_since(session_id, 0)
         record = await store.get_session(session_id)

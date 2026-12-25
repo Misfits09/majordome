@@ -85,7 +85,9 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
 
     # -- a turn a Slack request starts -------------------------------------------------------
 
-    async def _hold_if_busy(self, view: TurnView, prompt: str, author_user_id: str) -> bool:
+    async def _hold_if_busy(
+        self, view: TurnView, prompt: str, author_user_id: str, overlay: TurnOverlay
+    ) -> bool:
         """Hand a message sent while its session works to the running turn; whether it was.
 
         The turn takes it at its next step, so the thread gets one answer that already accounts
@@ -101,13 +103,17 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
                 prompt=prompt,
                 author_user_id=author_user_id,
                 message_id=view.message_id,
+                overlay=overlay,
             )
         except Exception as err:
             logger.warning("Could not hand a Slack message to %s: %s", view.session_id, err)
             return False
-        if held:
+        if isinstance(held, str):
+            await self._safely_update_status(view.status_fn, "")
+            await view.say_fn(text=held, thread_ts=view.thread_ts)
+        elif held:
             await self._safely_update_status(view.status_fn, STEERED_STATUS)
-        return held
+        return bool(held)
 
     async def _run_shared_turn(
         self,
@@ -216,6 +222,11 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
         """Whether a Slack request waits for a turn of ``session_id`` to be shown."""
         return any(r.view.session_id == session_id for r in self._registrations.values())
 
+    def _awaiting_requesters(self, session_id: str) -> set[str | None]:
+        """Who made the Slack requests that wait for a turn of ``session_id``, or run as it."""
+        views = [r.view for r in self._registrations.values() if r.view.session_id == session_id]
+        return {view.requester_slack_id for view in views}
+
     async def _deliver(
         self, event: SessionEvent, view: TurnView | None, session_id: str, org_id: str
     ) -> TurnView | None:
@@ -267,9 +278,8 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
         thread_ts = str(metadata.get("slack_thread_ts") or "")
         if not channel_id or not thread_ts:
             return None
-        requester = (
-            str(metadata.get("slack_turn_requester") or metadata.get("slack_user_id") or "") or None
-        )
+        # Whose request this turn is, not who last wrote in the thread: they alone answer it.
+        requester = await self._asker_of(record) if record is not None else None
         private = None
         if metadata.get("slack_private"):
             request = metadata.get("slack_last_request")
@@ -297,7 +307,10 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
             session_id=session_id,
             channel_id=private.dm_channel_id if private else channel_id,
             thread_ts=private.dm_thread_ts if private else thread_ts,
-            requester_slack_id=private.slack_user_id if private else requester,
+            # In a private thread's direct messages nobody else sees the buttons.
+            requester_slack_id=requester
+            if private is None or requester == private.slack_user_id
+            else None,
             say_fn=self._private_thread_say(private) if private else in_thread,
             status_fn=None,
             outcome=TurnOutcome(),

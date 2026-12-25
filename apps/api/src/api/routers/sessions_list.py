@@ -29,6 +29,7 @@ from api.services.session_support import _to_response
 from api.services.session_updates import publish_session_update
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.session import (
+    FORKED_FROM_KEY,
     SessionCursor,
     SessionListView,
     SessionStoreProtocol,
@@ -61,7 +62,7 @@ class SessionFlagsRequest(BaseModel):
 
 def _forked_from(record: Any) -> dict[str, Any] | None:
     metadata = record.metadata if isinstance(record.metadata, dict) else {}
-    value = metadata.get("forked_from")
+    value = metadata.get(FORKED_FROM_KEY)
     return value if isinstance(value, dict) else None
 
 

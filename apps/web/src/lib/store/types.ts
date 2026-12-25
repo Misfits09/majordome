@@ -271,6 +271,8 @@ export interface PendingMessage {
   content: string;
   /** "steer": taken by the running turn at its next step; "queue": run after it. */
   delivery: "steer" | "queue";
+  /** Why it waits for a turn of its own instead of joining the running one. */
+  reason?: string;
   /** Names of the files sent with it, shown in the tray until a turn takes it. */
   attachments?: string[];
 }

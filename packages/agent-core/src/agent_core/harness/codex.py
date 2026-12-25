@@ -65,6 +65,8 @@ class CodexAdapter(CliAdapter):
             'model_provider = "openai"',
             'cli_auth_credentials_store = "ephemeral"',
             f"approval_policy = {json.dumps(self._approval_policy)}",
+            # Codex searches without asking, so the gate never sees it.
+            *(['web_search = "disabled"'] if "WebSearch" in launch.disallowed_cli_tools else []),
             "",
             "[shell_environment_policy]",
             'inherit = "core"',

@@ -23,12 +23,13 @@ from api.services import chat_links
 from api.services.audit import AuditService
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.store import InMemorySessionStore
-from api.turns.tasks import resume_claimed_turn
+from api.turns.tasks import resume_claimed_turn, run_guarded_turn, start_turn_on_session
 from chat_bridges import ChatBridge
 from chat_bridges.teams import TeamsPlatform
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.chat import IncomingChatMessage
+from specifications.interfaces.events import EventType
 from tests.turn_harness import ScriptedModel
 
 
@@ -48,6 +49,9 @@ class _Platform:
         return None
 
     def admits_guest(self, message: IncomingChatMessage) -> bool:
+        return True
+
+    async def is_public(self, conversation_id: str) -> bool:
         return True
 
     def permalink(self, message: IncomingChatMessage) -> str | None:
@@ -136,6 +140,29 @@ async def test_stop_cancels_what_a_paused_session_would_resume(chat: _Chat) -> N
     assert not any("I carried on." in p for p in chat.platform.posts.values())
 
 
+async def test_the_last_asker_stops_what_an_event_started(chat: _Chat) -> None:
+    """A guest opened the thread, so the event's turn is not the member's who asked last."""
+    code, _ = await chat_links.issue_code(None, chat.org, "member-ada")
+    await chat_links.link_with_code(None, chat.org, "mattermost", "ada", "ada", code)
+    chat.model.final_text = "Pushed."
+    await chat.says("hello", user="bob")
+    await chat.says("ship it")
+    (session,) = await chat.core.session_store.list_sessions(chat.org)
+    chat.model.steps = [("call", "wait_for", {"target": "time", "identifier": "2"})]
+    chat.model.final_text = "I carried on."
+    app: Any = SimpleNamespace(state=SimpleNamespace(**vars(chat.core)))
+    await start_turn_on_session(app, chat.org, session.session_id, "CI failed.")
+    await chat.posted("Paused")
+
+    await chat.says("stop", user="eve")
+    assert any("nothing running" in p for p in chat.platform.posts.values()), "not hers to stop"
+    await chat.says("stop")
+    await chat.posted("I will not carry on")
+    await asyncio.sleep(2.2)
+
+    assert not any("I carried on." in p for p in chat.platform.posts.values())
+
+
 @pytest.mark.parametrize("asker", ["linked", "guest"])
 async def test_work_resumed_after_a_restart_keeps_the_rights_of_who_asked(
     chat: _Chat, asker: str
@@ -148,7 +175,7 @@ async def test_work_resumed_after_a_restart_keeps_the_rights_of_who_asked(
     chat.model.final_text = "Looked at it."
     await chat.says("ship it")
     (session,) = await chat.core.session_store.list_sessions(chat.org)
-    chat.model.steps = [("call", "git_push", {"branch": "feat/x", "title": "X"})]
+    chat.model.steps = [("call", "git_push", {"branch": "feat/x"})]
     chat.model.final_text = "Carried on."
 
     app: Any = SimpleNamespace(state=SimpleNamespace(**vars(chat.core)))
@@ -205,6 +232,84 @@ async def test_an_approval_in_the_thread_is_audited_with_who_gave_it(
     assert [(r["approved"], r["approved_by"], r["risk_level"]) for r in recorded] == [
         (True, "mattermost:ada", "high")
     ]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_web_members_approval_is_not_the_last_chat_requesters(
+    chat: _Chat, linked: bool
+) -> None:
+    """Eve asked in the thread; Ada carries on from the web app and her turn needs a yes."""
+    if linked:
+        code, _ = await chat_links.issue_code(None, chat.org, "member-ada")
+        await chat_links.link_with_code(None, chat.org, "mattermost", "ada", "ada", code)
+    chat.model.final_text = "Looked at it."
+    await chat.says("look", user="eve")
+    (session,) = await chat.core.session_store.list_sessions(chat.org)
+    asked = {"action_type": "deploy", "description": "To production", "risk_level": "high"}
+    chat.model.steps = [("call", "request_approval", asked)]
+    chat.model.final_text = "Carried on."
+
+    turn = asyncio.create_task(
+        run_guarded_turn(
+            session_id=session.session_id,
+            prompt="deploy",
+            orchestrator=chat.core.orchestrator,
+            event_bus=chat.core.event_bus,
+            driver=chat.core.sandbox_driver,
+            registry=chat.core.tool_registry,
+            store=chat.core.session_store,
+            author_user_id="member-ada",
+        )
+    )
+    await chat.posted("Approval needed" if linked else "in the Majordome session")
+    await asyncio.wait_for(chat.says("approve", user="eve"), 5)
+    await asyncio.sleep(0.2)
+    assert not turn.done(), "Eve does not approve what Ada asked"
+    if linked:
+        await asyncio.wait_for(chat.says("approve", user="ada"), 5)
+    else:
+        assert not any("Reply **approve**" in p for p in chat.platform.posts.values())
+        await chat.core.orchestrator.cancel_turn(session.session_id)
+    await asyncio.wait_for(turn, 5)
+
+
+async def test_a_guests_message_during_a_members_turn_is_answered_under_the_guests_limits(
+    chat: _Chat,
+) -> None:
+    chat.model.final_text = "Looked at it."
+    await chat.says("look", user="eve")
+    (session,) = await chat.core.session_store.list_sessions(chat.org)
+    asked = {"question": "Which region?", "options": ["EU", "US"]}
+    push = ("call", "git_push", {"branch": "feat/x"})
+    chat.model.steps = [("call", "ask_question", asked), ("text", "Ada is done."), push]
+    chat.model.final_text = "Carried on."
+    turn = asyncio.create_task(
+        run_guarded_turn(
+            session_id=session.session_id,
+            prompt="tidy up",
+            orchestrator=chat.core.orchestrator,
+            event_bus=chat.core.event_bus,
+            driver=chat.core.sandbox_driver,
+            registry=chat.core.tool_registry,
+            store=chat.core.session_store,
+            author_user_id="member-ada",
+        )
+    )
+    await chat.posted("This work waits for a question")
+
+    await chat.says("now push your branch", user="eve")
+    await chat.posted("may do more than you may here")
+    await chat.core.orchestrator.cancel_turn(session.session_id)
+    await asyncio.wait_for(turn, 5)
+    chat.model.step_index = 2
+    await chat.posted("Carried on.")
+
+    pushes = [
+        str(e.payload.get("result") or e.payload.get("output"))
+        for e in chat.core.event_bus.replay_since(session.session_id, 0)[0]
+        if e.event_type is EventType.TOOL_COMPLETED and e.payload.get("name") == "git_push"
+    ]
+    assert pushes and all("not permitted" in p or "not available" in p for p in pushes), pushes
 
 
 def test_teams_keeps_where_to_answer_for_a_later_process() -> None:

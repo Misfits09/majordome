@@ -78,6 +78,7 @@ data:
   MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES: {{ .subscriptionsInSandboxes | default false | quote }}
   MAJORDOME_HARNESS_DISABLED_KINDS: {{ join "," (.disabledKinds | default list) | quote }}
   MAJORDOME_HARNESS_IDLE_SECONDS: {{ .idleSeconds | default 600 | quote }}
+  MAJORDOME_HARNESS_MCP_PEER_CHECK: {{ ne .mcpPeerCheck false | quote }}
   {{- end }}
   # Sandboxes clone and fetch through the API's read-only git gateway (they hold no GitHub
   # credential); restricted sandboxes are given a NetworkPolicy rule for these pods and port.
@@ -118,6 +119,7 @@ data:
   NEXT_PUBLIC_API_URL: {{ printf "http://%s/api" .Values.global.domain | quote }}
   NEXT_PUBLIC_WS_URL: {{ printf "ws://%s/ws" .Values.global.domain | quote }}
   BACKEND_URL: {{ printf "http://%s-backend:%d" (include "majordome.fullname" .) (.Values.backend.service.port | default 8000 | int) | quote }}
+  MAJORDOME_CHAT_LINK_ACCESS: {{ (.Values.security).chatLinkAccess | default "public" | quote }}
   {{- if .Values.backend.slack }}
   SLACK_THREAD_CONTEXT_LIMIT: {{ .Values.backend.slack.threadContextLimit | default 20 | quote }}
   SLACK_THREAD_CONTEXT_MAX_CHARS: {{ .Values.backend.slack.threadContextMaxChars | default 6000 | quote }}

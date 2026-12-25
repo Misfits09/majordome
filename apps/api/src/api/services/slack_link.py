@@ -165,12 +165,16 @@ async def ensure_slack_guest(
     return guest_id
 
 
+def chat_guest_id(platform: str, tenant_id: str, user_id: str) -> str:
+    return f"{platform}:{tenant_id or 'default'}:{user_id}"[:64]
+
+
 async def ensure_chat_guest(
     db_mgr: Any, org_id: str, platform: str, tenant_id: str, user_id: str, name: str
 ) -> str:
     """The guest member behind a Teams or Mattermost user, created on first contact: a
     ``viewer`` with no password and no credentials, like a Slack guest."""
-    guest_id = f"{platform}:{tenant_id or 'default'}:{user_id}"[:64]
+    guest_id = chat_guest_id(platform, tenant_id, user_id)
     if not _has_database(db_mgr):
         return guest_id
     async with db_mgr.session(tenant_org_id=org_id) as session:

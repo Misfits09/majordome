@@ -206,7 +206,9 @@ async def links_of_member(db_mgr: Any, org_id: str, member_id: str) -> list[Chat
         query = select(ChatLinkModel).where(
             ChatLinkModel.org_id == org_id, ChatLinkModel.member_id == member_id
         )
-        return [_link(row) for row in (await session.execute(query)).scalars()]
+        rows = (await session.execute(query)).scalars().all()
+        role = await role_in(session, member_id, org_id) if rows else None
+        return [_link(row, can_write([role] if role else [])) for row in rows]
 
 
 async def unlink(db_mgr: Any, org_id: str, member_id: str, platform: str) -> bool:

@@ -61,6 +61,9 @@ class _Bus:
     async def publish(self, event: Any) -> None:
         self.events.append(event)
 
+    def replay_since(self, session_id: str, last_seq: int) -> tuple[list[Any], bool]:
+        return list(self.events), True
+
 
 async def _decide(
     choice: plan_approval.PlanDecisionInput, *, owner: bool = True, waiting: bool = True

@@ -34,14 +34,22 @@ from api.routers.sessions_list import (
     session_list_item,
 )
 from api.services.artifacts import get_artifact_store
-from api.services.sandbox_network import APPLIED_NETWORK_KEY
+from api.services.opened_repositories import OPENED_REPOSITORIES_KEY
+from api.services.repository_skills import REPOSITORY_SKILLS_KEY
+from api.services.sandbox_network import NETWORK_ACCESS_KEY
+from api.services.session_env import AGENT_ENV_KEY
+from api.services.session_support import ACTIVE_REPOSITORY_KEY
+from api.services.tool_loading import GUIDANCE_READ_KEY, LOADED_TOOLS_KEY, SKILLS_READ_KEY
+from api.turns.prompt import PROJECT_INSTRUCTIONS_KEY
 from api.turns.provisioning import fork_workspace_spec
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
-    OWNING_TEAM_KEY,
+    FORKED_FROM_KEY,
     RESTRICTED_KEY,
+    SESSION_REASONING_EFFORT_KEY,
     SessionArtifact,
     SessionRecord,
+    SessionSource,
     SessionStoreProtocol,
     restriction_of,
 )
@@ -94,6 +102,38 @@ def truncate_history(history: list[Any], up_to_turn: int | None) -> list[Any]:
     return copied
 
 
+# The only metadata a fork takes from its parent: how the person set the session up and where the
+# work stands. Everything else binds a session to a thread, a mission, a run, people or compute,
+# and a key added later stays behind until it is listed here.
+FORK_METADATA_KEYS = frozenset(
+    {
+        "agent_id",
+        "inference_mode",
+        "selected_model",
+        "permission_mode",
+        SESSION_REASONING_EFFORT_KEY,
+        "title_source",
+        "checklist",
+        "plan_md",
+        "progress_md",
+        "git_repo",
+        "github_repo",
+        ACTIVE_REPOSITORY_KEY,
+        OPENED_REPOSITORIES_KEY,
+        AGENT_ENV_KEY,
+        LOADED_TOOLS_KEY,
+        GUIDANCE_READ_KEY,
+        SKILLS_READ_KEY,
+        REPOSITORY_SKILLS_KEY,
+        PROJECT_INSTRUCTIONS_KEY,
+        # A mission's limit on the network holds for the copy of its workspace too.
+        NETWORK_ACCESS_KEY,
+    }
+)
+# What describes the conversation as it ended: true of a fork that takes all of it.
+FORK_WHOLE_CONVERSATION_KEYS = frozenset({"active_context", "suggested_followup"})
+
+
 @router.post("/sessions/{session_id}/fork", response_model=SessionListItem)
 async def fork_session(
     session_id: str,
@@ -112,30 +152,14 @@ async def fork_session(
     _check_session_access(parent, user_id, roles, require_write=True)
 
     child_id = f"session_{uuid.uuid4().hex[:10]}"
-    excluded_metadata_keys = {
-        "public_link",
-        "public_link_token",
-        "slack_channel_id",
-        "slack_thread_ts",
-        "slack_user_id",
-        "slack_message_ts",
-        "sandbox_id",
-        # It describes the parent's running sandbox, not the fork's.
-        APPLIED_NETWORK_KEY,
-        "turn_lease_holder",
-        "turn_lease_expires",
-        "processes_reported",
-        "active_wait",
-        # The fork is its author's own session, not the team's.
-        OWNING_TEAM_KEY,
-    }
     raw_meta = dict(parent.metadata) if isinstance(parent.metadata, dict) else {}
-    metadata: dict[str, Any] = {
-        k: v for k, v in raw_meta.items() if k not in excluded_metadata_keys
-    }
+    kept = FORK_METADATA_KEYS
+    if req.up_to_turn is None:
+        kept |= FORK_WHOLE_CONVERSATION_KEYS
+    metadata: dict[str, Any] = {k: v for k, v in raw_meta.items() if k in kept}
     # Provenance is rewritten, never inherited: a fork of a fork points at its direct
     # parent, and sharing/collaboration never silently carries over to the new owner.
-    metadata["forked_from"] = {"session_id": parent.session_id, "turn": req.up_to_turn}
+    metadata[FORKED_FROM_KEY] = {"session_id": parent.session_id, "turn": req.up_to_turn}
     metadata["is_shared"] = False
     metadata["collaborators"] = []
     if restriction_of(raw_meta) is not None:
@@ -147,7 +171,8 @@ async def fork_session(
         tenant_org_id=parent.tenant_org_id,
         tenant_user_id=user_id or parent.tenant_user_id,
         title=req.title or f"{parent.title} (fork)",
-        source=parent.source,
+        # Whoever forks does it here: the fork answers no thread, mission or trigger.
+        source=SessionSource.WEB_UI,
         sandbox_status=SandboxStatus.NON_EXISTENT,
         container_image=parent.container_image,
         git_repo=parent.git_repo,
@@ -344,6 +369,8 @@ async def rewind_session(
             if isinstance(record.metadata, dict):
                 record.metadata.pop("plan_md", None)
                 record.metadata.pop("progress_md", None)
+                # The database keeps the checklist in the metadata only.
+                record.metadata["checklist"] = []
             record.checklist = []
 
         updated = await store.mutate_session(session_id, session.tenant_org_id, _mutate)

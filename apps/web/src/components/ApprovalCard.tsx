@@ -7,6 +7,7 @@ import type { ApprovalRememberScope, ApprovalRequestInfo } from "../types/missio
 import { InlineDiff } from "./InlineDiff";
 import { PLAN_APPROVAL_ACTION, PlanCard } from "./PlanCard";
 import { Field, Input } from "./ui/Field";
+import { useAuth } from "./AuthProvider";
 
 interface ApprovalCardProps {
   approval: ApprovalRequestInfo;
@@ -42,7 +43,9 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
   const riskClass = RISK_STYLES[approval.risk_level] || RISK_STYLES.medium;
   const critical = approval.risk_level === "critical";
   const [confirmation, setConfirmation] = useState("");
-  const confirmed = !critical || confirmation.trim().toLowerCase() === CONFIRM_WORD;
+  const viewer = useAuth().user?.user_id;
+  const notTheirs = approval.approver_user_id !== undefined && approval.approver_user_id !== viewer;
+  const confirmed = !notTheirs && (!critical || confirmation.trim().toLowerCase() === CONFIRM_WORD);
 
   // Enter approves and Escape denies only while focus is inside the card: a key pressed
   // anywhere else on the page (the composer, the sidebar, a dialog) must never answer a gate.
@@ -105,7 +108,13 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
         )
       )}
 
-      {critical && (
+      {notTheirs && (
+        <p className="mt-2 text-xs text-foreground" data-testid="approval-not-yours">
+          This runs or publishes as another member, so only they can approve it. You can still deny it.
+        </p>
+      )}
+
+      {critical && !notTheirs && (
         <Field label={`This cannot be undone. Type "${CONFIRM_WORD}" to allow it`} className="mt-3">
           {(control) => (
             <Input
@@ -134,6 +143,7 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
           {!critical && <kbd className="rounded bg-white/20 px-1 text-[11px] font-mono">Enter</kbd>}
         </button>
         {!critical &&
+          !notTheirs &&
           (approval.remember_options ?? []).map((scope) => (
             <button
               key={scope}

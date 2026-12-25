@@ -38,6 +38,8 @@ _DISPATCH, _HEARTBEAT, _IDENTIFY, _RESUME, _RECONNECT, _INVALID = 0, 1, 2, 6, 7,
 _THREAD_TYPES = frozenset({10, 11, 12})
 # "A thread has already been created for this message".
 _THREAD_EXISTS = 160004
+_PRIVATE_THREAD = 12
+_VIEW_CHANNEL = 1 << 10
 # Close codes after which trying again cannot help: bad token, intents or shard.
 _FATAL_CLOSES = frozenset({4004, 4010, 4011, 4012, 4013, 4014})
 
@@ -118,6 +120,32 @@ class DiscordPlatform:
             self._opened.clear()
         self._opened.add(thread_id)
         self._parents[thread_id] = parent
+
+    async def is_public(self, conversation_id: str) -> bool:
+        """A server channel that @everyone may view."""
+        try:
+            channel = await self._read(f"/channels/{conversation_id}")
+            if channel.get("type") == _PRIVATE_THREAD:
+                return False
+            if channel.get("type") in _THREAD_TYPES:
+                channel = await self._read(f"/channels/{channel['parent_id']}")
+            guild_id = str(channel.get("guild_id") or "")
+            if not guild_id:
+                return False
+            # The @everyone role and its overwrite both carry the server's id.
+            roles = await self._read(f"/guilds/{guild_id}/roles")
+            allowed = next(int(r["permissions"]) for r in roles if str(r["id"]) == guild_id)
+            for rule in channel.get("permission_overwrites") or []:
+                if str(rule.get("id")) == guild_id:
+                    allowed &= ~int(rule.get("deny") or 0)
+                    allowed |= int(rule.get("allow") or 0)
+            return bool(allowed & _VIEW_CHANNEL)
+        except (httpx.HTTPError, ValueError, KeyError, StopIteration) as err:
+            logger.warning("Could not read the channel %s: %s", conversation_id, type(err).__name__)
+            return False
+
+    async def _read(self, path: str) -> Any:
+        return (await self._request("GET", path)).raise_for_status().json()
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
         channel = await self._thread(conversation_id, thread_id) if thread_id else conversation_id

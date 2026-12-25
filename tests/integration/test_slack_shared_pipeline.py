@@ -15,21 +15,25 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.tools import github_client
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
 from api.services.metrics import build_backpressure
 from api.services.settings import save_org_config
 from api.services.transcript import InMemoryTranscriptStore
 from api.store import InMemorySessionStore
+from api.turns import callbacks as turn_callbacks
+from api.turns.limits import TURN_LIMITS_KEY, last_limits, strictest
 from api.turns.tasks import run_guarded_turn
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.policy import SlackOrgPolicy
 
-from specifications.interfaces.agent import TurnOverlay
-from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk
+from specifications.interfaces.agent import PUBLISHING_TOOLS, GithubAccess, TurnOverlay
+from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol, StreamChunk
 from specifications.interfaces.session import SessionSource
 
 THREAD = ("C1", "1.0")
@@ -153,10 +157,12 @@ def _queue_in(stack: Stack) -> Any:
     """The platform's hold for messages sent while a turn runs (steering), on the stack's stores."""
     from api.services.queued_messages import hold_for_running_turn
 
-    async def hold(*, session_id: str, prompt: str, author_user_id: str, message_id: str) -> bool:
+    async def hold(
+        *, session_id: str, prompt: str, author_user_id: str, message_id: str, overlay: Any
+    ) -> str | bool:
         record = await stack.store.get_session(session_id)
         assert record is not None
-        return await hold_for_running_turn(
+        held = await hold_for_running_turn(
             session_store=stack.store,
             orchestrator=stack.orchestrator,
             event_bus=stack.bus,
@@ -167,7 +173,9 @@ def _queue_in(stack: Stack) -> Any:
             delivery="steer",
             message_id=message_id,
             author_user_id=author_user_id,
+            overlay=overlay,
         )
+        return (held.reason or True) if held is not None else False
 
     return hold
 
@@ -296,6 +304,234 @@ async def test_only_the_requester_may_approve_and_a_stranger_is_refused() -> Non
     assert action_id not in stack.assistant._gate_owners
 
 
+def _use_real_callbacks(stack: Stack) -> None:
+    """Who people are, and what their clicks do, as the platform wires it; a recorded Web API."""
+    from api.bootstrap.slack import _SlackCallbacks
+
+    client = AsyncMock()
+    client.chat_postMessage = stack.say
+    stack.assistant.app = MagicMock(client=client)
+    stack.assistant._slack_api_ready = True
+    core: Any = SimpleNamespace(
+        session_store=stack.store,
+        orchestrator=stack.orchestrator,
+        event_bus=stack.bus,
+        db_manager=None,
+        gateway=stack.model,
+    )
+    callbacks = _SlackCallbacks(core)
+    stack.assistant.resolve_user_fn = callbacks.resolve_user
+    stack.assistant.guest_user_fn = callbacks.guest_user
+    stack.assistant._slack_user_fn = callbacks.slack_user_of
+    stack.assistant._answer_approval_fn = callbacks.answer_approval
+
+
+async def _member_works_in_the_web_app(
+    monkeypatch: pytest.MonkeyPatch, *, linked: bool, gate: tuple[str, dict[str, Any]]
+) -> tuple[Stack, asyncio.Task[None]]:
+    """A guest (U1) asked in the thread; then a member (U2 in Slack, when linked) carries on from
+    the web app, and their turn asks for something. The real Slack callbacks answer it."""
+    from api.bootstrap import slack as slack_bootstrap
+
+    async def find_member(_db: Any, slack_user: str, *_: Any) -> tuple[str, str] | None:
+        return ("member-ada", "default_org") if linked and slack_user == "U2" else None
+
+    async def slack_user(_db: Any, _org: str, member: str) -> str | None:
+        return "U2" if linked and member == "member-ada" else None
+
+    monkeypatch.setattr(slack_bootstrap, "find_member", find_member)
+    monkeypatch.setattr(slack_bootstrap, "linked_slack_user", slack_user)
+    model = ScriptedModel()
+    stack = Stack(model)
+    _use_real_callbacks(stack)
+    await stack.send(user="U1")
+    stack.assistant._start_delivery({"default_org"})
+    await asyncio.sleep(0)
+    model.script = [gate]
+    turn = asyncio.create_task(
+        run_guarded_turn(
+            session_id=SESSION_ID,
+            prompt="carry on",
+            orchestrator=stack.orchestrator,
+            event_bus=stack.bus,
+            driver=None,
+            registry=stack.registry,
+            store=stack.store,
+            author_user_id="member-ada",
+            concurrency_gate=stack.gate,
+            session_locks=stack.locks,
+        )
+    )
+    return stack, turn
+
+
+DEPLOY = (
+    "request_approval",
+    {"action_type": "deploy", "description": "ship it", "risk_level": "high"},
+)
+
+
+@pytest.mark.parametrize("forgotten", [False, True], ids=["same_process", "another_replica"])
+async def test_a_web_members_approval_is_theirs_not_the_last_slack_requesters(
+    monkeypatch: pytest.MonkeyPatch, forgotten: bool
+) -> None:
+    stack, turn = await _member_works_in_the_web_app(monkeypatch, linked=True, gate=DEPLOY)
+    await _wait_for(lambda: "approve_action" in stack.posted())
+    action_id = next(iter(stack.assistant._gate_owners))
+    if forgotten:
+        stack.assistant._gate_owners.clear()
+    reply = AsyncMock()
+
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U1"), reply, approved=True)
+    assert "only the person who asked" in reply.call_args.kwargs["text"].lower()
+    assert not turn.done(), "the guest who asked before does not approve the member's work"
+
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U2"), reply, approved=True)
+    await asyncio.wait_for(turn, 5)
+    stack.assistant._stop_delivery()
+
+
+@pytest.mark.parametrize("forgotten", [False, True], ids=["same_process", "another_replica"])
+async def test_a_member_known_by_their_email_answers_and_stops_their_own_work(
+    monkeypatch: pytest.MonkeyPatch, forgotten: bool
+) -> None:
+    """Ada never connected her Slack account: the organization matches her by e-mail address, for
+    her clicks as for her messages. What a pull request then starts is hers to stop too."""
+    from api.bootstrap import slack as slack_bootstrap
+
+    async def find_member(
+        _db: Any, _user: str, org: str, email: str | None = None
+    ) -> tuple[str, str] | None:
+        return ("member-ada", org) if email == "ada@example.com" else None
+
+    async def profile(user: str) -> dict[str, Any]:
+        return {"profile": {"email": "ada@example.com" if user == "U2" else "eve@example.com"}}
+
+    monkeypatch.setattr(slack_bootstrap, "find_member", find_member)
+    stack = Stack(
+        ScriptedModel(script=[("git_push", {"branch": "feat/x"})]),
+        SlackOrgPolicy(auto_link_by_verified_email=True),
+    )
+    stack.assistant._fetch_slack_user = profile  # type: ignore[method-assign]
+    _use_real_callbacks(stack)
+    stack.assistant._stop_session_fn = AsyncMock(return_value=0)
+
+    async def says_stop(user: str) -> None:
+        message = {"user": user, "channel": THREAD[0], "thread_ts": THREAD[1], "text": "stop"}
+        await stack.assistant._stop_from_message({**message, "team": "T1"}, addressed=True)
+
+    async def stop(user: str) -> str:
+        return await stack.assistant._stop_text(
+            {"channel_id": THREAD[0], "user_id": user, "team_id": "T1"}
+        )
+
+    turn = stack.send(user="U2")
+    await _wait_for(lambda: "approve_action" in stack.posted())
+    action_id = next(iter(stack.assistant._gate_owners))
+    if forgotten:
+        stack.assistant._gate_owners.clear()
+    reply = AsyncMock()
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U1"), reply, approved=True)
+    assert "only the person who asked" in reply.call_args.kwargs["text"].lower()
+    assert "nothing running" in await stop("U1")
+    assert not turn.done()
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U2"), reply, approved=True)
+    assert "Approved" in str(reply.call_args)
+    await asyncio.wait_for(turn, 5)
+
+    stack.assistant._start_delivery({"default_org"})
+    await asyncio.sleep(0)
+    stack.model.script.append(DEPLOY)  # the push has had its result
+    event_turn = asyncio.create_task(
+        run_guarded_turn(
+            session_id=SESSION_ID,
+            prompt="CI finished.",
+            orchestrator=stack.orchestrator,
+            event_bus=stack.bus,
+            driver=None,
+            registry=stack.registry,
+            store=stack.store,
+            concurrency_gate=stack.gate,
+            session_locks=stack.locks,
+            overlay=TurnOverlay(),
+        )
+    )
+    try:
+        await _wait_for(lambda: "in Majordome" in stack.posted())
+        await says_stop("U1")
+        assert not event_turn.done(), "not hers to stop"
+        await says_stop("U2")
+        await asyncio.wait_for(event_turn, 5)
+    finally:
+        stack.assistant._stop_delivery()
+
+
+@pytest.mark.parametrize(
+    "gate", [DEPLOY, ("ask_question", {"question": "Which?", "options": ["a", "b"]})]
+)
+async def test_what_a_member_unknown_to_slack_is_asked_has_no_buttons(
+    monkeypatch: pytest.MonkeyPatch, gate: tuple[str, dict[str, Any]]
+) -> None:
+    stack, turn = await _member_works_in_the_web_app(monkeypatch, linked=False, gate=gate)
+    try:
+        await _wait_for(lambda: "in Majordome" in stack.posted())
+        assert "action_id" not in stack.posted(), "a notice, nothing to click"
+        events, _ = stack.bus.replay_since(SESSION_ID, 0)
+        gate_id = next(
+            str(e.payload.get("action_id") or e.payload.get("question_id"))
+            for e in events
+            if e.event_type.value in ("approval_required", "decision_required")
+        )
+        reply = AsyncMock()
+        await stack.assistant._resolve_approval(_gate_body(gate_id, "U1"), reply, approved=True)
+        await stack.assistant._resolve_question(_gate_body(f"{gate_id}:a", "U1"), reply, reply)
+        assert reply.await_count == 2
+        assert all("Only the person who asked" in c.kwargs["text"] for c in reply.call_args_list)
+        assert not turn.done()
+        # Nor may the guest stop it.
+        assert "nothing running" in await stack.assistant._stop_text(
+            {"channel_id": THREAD[0], "user_id": "U1", "team_id": "T1"}
+        )
+    finally:
+        await stack.orchestrator.cancel_turn(SESSION_ID)
+        await asyncio.wait_for(turn, 5)
+        stack.assistant._stop_delivery()
+
+
+async def test_a_guests_message_during_a_members_web_turn_gets_a_turn_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The member's turn may publish and the guest may not: the thread says the message waits,
+    the member's turn never reads it, and what then answers it cannot publish."""
+    stack, turn = await _member_works_in_the_web_app(monkeypatch, linked=False, gate=DEPLOY)
+    stack.assistant._hold_message_fn = _queue_in(stack)
+    await _wait_for(lambda: "in Majordome" in stack.posted())
+
+    await asyncio.wait_for(stack.send("<@UBOT> now push your branch", user="U1"), 5)
+    assert "may do more than you may here" in stack.posted()
+    assert "git_push" in {t.name for t in stack.model.agent_requests()[-1].tools}
+    events, _ = stack.bus.replay_since(SESSION_ID, 0)
+    action_id = next(e.payload["action_id"] for e in events if "action_id" in e.payload)
+    stack.model.script = [DEPLOY, ("git_push", {"branch": "feat/x"})]
+    await stack.orchestrator.submit_human_approval(SESSION_ID, action_id, approved=False)
+    await asyncio.wait_for(turn, 5)
+
+    def guests_turn() -> list[Any]:
+        return [
+            r
+            for r in stack.model.agent_requests()[1:]
+            if any("now push your branch" in (m.content or "") for m in r.messages)
+        ]
+
+    await _wait_for(lambda: bool(guests_turn()))
+    for request in guests_turn():
+        assert "git_push" not in {t.name for t in request.tools}
+        assert "Slack thread" in "".join(
+            m.content or "" for m in request.messages if m.role == "system"
+        )
+    stack.assistant._stop_delivery()
+
+
 @pytest.mark.asyncio
 async def test_only_the_requester_may_answer_a_question() -> None:
     model = ScriptedModel(
@@ -406,6 +642,239 @@ async def test_a_linked_members_own_request_is_not_held_to_the_anonymous_blockli
     assert publishing <= await _tools_for_dm(linked=True, restrict=False)
     assert not publishing & await _tools_for_dm(linked=True, restrict=True)
     assert not publishing & await _tools_for_dm(linked=False, restrict=False)
+
+
+OPEN_A_PULL_REQUEST = (
+    "github_api",
+    {
+        "method": "POST",
+        "path": "/repos/acme/app/pulls",
+        "body": {"title": "t", "head": "x", "base": "main"},
+    },
+)
+
+
+def _record_github(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """What reaches GitHub, with the organization's App installed on every repository."""
+    sent: list[tuple[str, str]] = []
+
+    async def write_access(*_: Any, **__: Any) -> GithubAccess:
+        return GithubAccess("ghs_app")
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"number": 1})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(turn_callbacks, "github_write_access", write_access)
+    monkeypatch.setattr(
+        github_client.httpx,
+        "AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(receive), **kwargs),
+    )
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("channel", "linked", "restrict", "opens"),
+    [
+        ("C1", False, False, False),
+        ("D1", False, False, False),
+        ("C1", True, True, False),
+        ("D1", True, True, False),
+        ("D1", True, False, True),
+    ],
+    ids=["guest", "guest's DM", "restricted member", "restricted member's DM", "member's DM"],
+)
+async def test_who_may_not_publish_opens_no_pull_request_through_the_github_api_either(
+    monkeypatch: pytest.MonkeyPatch, channel: str, linked: bool, restrict: bool, opens: bool
+) -> None:
+    sent = _record_github(monkeypatch)
+    model = ScriptedModel(script=[OPEN_A_PULL_REQUEST])
+    stack = Stack(model, SlackOrgPolicy(restrict_linked_members=restrict))
+
+    async def resolve(*_: Any) -> tuple[str, str] | None:
+        return ("member-alice", "default_org") if linked else None
+
+    stack.assistant.resolve_user_fn = resolve  # type: ignore[assignment]
+    await stack.assistant.process_incoming_request(
+        channel_id=channel,
+        thread_ts="1.0",
+        raw_text="open the pull request",
+        say_fn=stack.say,
+        user_id="U1",
+        channel_type="im" if channel == "D1" else "channel",
+        team_id="T1",
+    )
+    assert sent == ([("POST", "/repos/acme/app/pulls")] if opens else [])
+    if not opens:
+        assert "may only read it" in stack.posted(), "and the agent is told why"
+
+
+async def test_a_pull_request_through_the_github_api_waits_for_its_member_in_a_shared_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As one through ``git_open_pr`` does, whatever the tool; reading asks nobody."""
+    sent = _record_github(monkeypatch)
+    read = ("github_api", {"path": "/repos/acme/app/pulls"})
+    stack = Stack(ScriptedModel(script=[read, OPEN_A_PULL_REQUEST]))
+
+    async def resolve(user: str, *_: Any) -> tuple[str, str] | None:
+        return ("member-alice", "default_org") if user == "U1" else None
+
+    stack.assistant.resolve_user_fn = resolve  # type: ignore[assignment]
+    turn = stack.send("<@UBOT> open the pull request", user="U1")
+    await _wait_for(lambda: turn.done() or "approve_action" in stack.posted())
+    assert [method for method, _ in sent if method != "GET"] == []
+    (action_id,) = stack.assistant._gate_owners
+    reply = AsyncMock()
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U2"), reply, approved=True)
+    assert not turn.done()
+    await stack.assistant._resolve_approval(_gate_body(action_id, "U1"), reply, approved=True)
+    await asyncio.wait_for(turn, 5)
+    assert sent[-1] == ("POST", "/repos/acme/app/pulls")
+
+
+@pytest.mark.parametrize("blocked", ["", "bash_exec"], ids=["default", "operator's own list"])
+@pytest.mark.parametrize("channel", ["C1", "C2", "D1"])
+async def test_a_guests_turn_and_the_same_rebuilt_from_its_session_have_the_same_limits(
+    monkeypatch: pytest.MonkeyPatch, channel: str, blocked: str
+) -> None:
+    """Only C1 has rules of its own: an agent, and two tools of which the organization allows
+    one. The deployment's blocklist adds to what a guest may not do, and takes nothing away."""
+    if blocked:
+        monkeypatch.setenv("SLACK_BLOCKED_TOOLS", blocked)
+    policy = {
+        "allowed_tools": ["file_read", "bash_exec", "git_push"],
+        "channel_profiles": {
+            "C1": {"allowed_tools": ["file_read", "web_search"], "agent_persona": "persona-c1"}
+        },
+    }
+    org = "org_same_limits"
+    await save_org_config(None, org, "slack", policy, [])
+    stack = Stack(ScriptedModel(), SlackOrgPolicy.from_settings(policy))
+    stack.assistant.settings.slack_default_org_id = org
+    if blocked:
+        stack.assistant.settings.slack_blocked_tools = blocked
+    await stack.assistant.process_incoming_request(
+        channel_id=channel,
+        thread_ts="1.0",
+        raw_text="look",
+        say_fn=stack.say,
+        user_id="U1",
+        channel_type="im" if channel == "D1" else "channel",
+        team_id="T1",
+    )
+    record = await stack.store.get_session(f"slack_{channel}_1_0")
+    assert record is not None and record.tenant_org_id == org
+    live, rebuilt = last_limits(record), await strictest(None, record)
+    assert live is not None and live.overlay is not None and rebuilt is not None
+
+    def limits(overlay: TurnOverlay) -> dict[str, Any]:
+        wording = ("stable_suffix", "enabled_toolsets")
+        return {k: v for k, v in overlay.stored().items() if k not in wording}
+
+    assert limits(live.overlay) == limits(rebuilt)
+    assert rebuilt.forge_writes is False and rebuilt.denied_tools >= PUBLISHING_TOOLS
+    assert ("bash_exec" in rebuilt.denied_tools) is bool(blocked)
+    assert (rebuilt.allowed_tools == {"file_read"}) is (channel == "C1")
+
+
+async def test_a_message_whose_channel_rules_cannot_be_read_gets_no_tool_they_may_forbid() -> None:
+    stack = Stack(ScriptedModel())
+
+    async def unreadable(_org: str) -> SlackOrgPolicy:
+        raise ConnectionError("settings are down")
+
+    stack.assistant._resolve_slack_policy_fn = unreadable
+    await stack.send()
+
+    record = await stack.store.get_session(SESSION_ID)
+    limits = last_limits(record) if record is not None else None
+    assert limits is not None and limits.overlay is not None
+    assert limits.overlay.allowed_tools == frozenset()
+    offered = {t.name for r in stack.model.requests for t in r.tools or ()}
+    assert not offered & {"bash_exec", "file_read", "web_search"}
+
+
+async def _before_the_upgrade(stack: Stack, **metadata: Any) -> None:
+    """The thread's session as an earlier release left it, seen by a server that just started."""
+
+    def older(record: Any) -> None:
+        record.metadata.pop(TURN_LIMITS_KEY, None)
+        record.metadata.update(metadata)
+
+    await stack.store.mutate_session(SESSION_ID, "default_org", older)
+    stack.assistant._gate_owners.clear()
+    stack.assistant._active_turns.clear()
+
+
+async def test_a_question_from_before_the_upgrade_is_its_requesters_to_answer() -> None:
+    stack = Stack(ScriptedModel())
+    _use_real_callbacks(stack)
+    await stack.send(user="U1")
+    await _before_the_upgrade(stack)
+    stack.assistant._answer_stored_question_fn = AsyncMock(return_value="They chose safe: go on.")
+    stack.model.script = [("git_push", {"branch": "feat/x"}), OPEN_A_PULL_REQUEST]
+    reply = AsyncMock()
+
+    await stack.assistant._resolve_question(_gate_body("q1:safe", "U2"), reply, stack.say)
+    assert "only the person who asked" in reply.call_args.kwargs["text"].lower()
+    await stack.assistant._resolve_question(
+        {**_gate_body("q1:safe", "U1"), "team": {"id": "T1"}}, reply, stack.say
+    )
+    assert "picking the work back up" in reply.call_args.kwargs["text"]
+    await asyncio.gather(*stack.assistant._background)
+
+    # Whoever may answer, the work that follows is a guest's.
+    results = [m.content for m in stack.model.agent_requests()[-1].messages if m.role == "tool"]
+    assert len(results) == 2 and "may only read it" in str(results[1])
+    record = await stack.store.get_session(SESSION_ID)
+    limits = last_limits(record) if record is not None else None
+    assert limits is not None and limits.overlay is not None
+    assert (limits.author, limits.overlay.forge_writes) == ("slack:T1:U1", False)
+
+
+@pytest.mark.parametrize("since", ["nobody", "a member", "the requester"])
+async def test_a_wait_from_before_the_upgrade_is_its_requesters_to_stop(
+    monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """Unless a member went on from the web app since: the wait is then theirs."""
+    from api.bootstrap import slack as slack_bootstrap
+
+    async def find_member(_db: Any, user: str, *_: Any) -> tuple[str, str] | None:
+        known = {"U1": "member-uma", "U3": "member-ada"}
+        return (known[user], "default_org") if user in known else None
+
+    async def slack_user(_db: Any, _org: str, member: str) -> str | None:
+        return {"member-uma": "U1", "member-ada": "U3"}.get(member)
+
+    monkeypatch.setattr(slack_bootstrap, "find_member", find_member)
+    monkeypatch.setattr(slack_bootstrap, "linked_slack_user", slack_user)
+    stack = Stack(ScriptedModel())
+    _use_real_callbacks(stack)
+    await stack.send(user="U1")
+    writer = {"a member": "member-ada", "the requester": "member-uma"}.get(since)
+    if writer is not None:
+        await stack.store.mutate_session(
+            SESSION_ID,
+            "default_org",
+            lambda r: r.conversation_history.append(
+                ChatMessage(role="user", content="carry on", author_user_id=writer)
+            ),
+        )
+    await _before_the_upgrade(stack)
+    stopped = AsyncMock(return_value=1)
+    stack.assistant._stop_session_fn = stopped
+
+    async def says_stop(user: str) -> None:
+        message = {"user": user, "channel": THREAD[0], "thread_ts": THREAD[1], "text": "stop"}
+        await stack.assistant._stop_from_message({**message, "team": "T1"}, addressed=True)
+
+    await says_stop("U2")
+    stopped.assert_not_awaited()
+    await says_stop("U1")
+    assert stopped.await_count == (0 if since == "a member" else 1)
 
 
 @pytest.mark.asyncio

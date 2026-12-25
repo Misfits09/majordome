@@ -436,13 +436,14 @@ export class MissionWebSocket {
     try {
       const res = await fetch(`/v1/sessions/${sessionId}/queued-messages`, { headers });
       if (!res.ok) return;
-      const pending: { message_id: string; delivery: string; content: string }[] = await res.json();
+      const pending: { message_id: string; delivery: string; content: string; reason?: string | null }[] = await res.json();
       const store = useMissionStore.getState();
       if (store.session?.session_id !== sessionId) return;
       const held = pending.map((m) => ({
         messageId: m.message_id,
         content: m.content,
         delivery: m.delivery === "queue" ? ("queue" as const) : ("steer" as const),
+        reason: m.reason ?? undefined,
       }));
       // A message sent from this tab while the list was in flight is not in it yet: keep it.
       const heldIds = new Set(held.map((m) => m.messageId));
@@ -972,6 +973,7 @@ export class MissionWebSocket {
           options: payload.options || [],
           is_multi_select: payload.is_multi_select || false,
           default_recommended_option: payload.default_recommended_option,
+          answerer_user_id: typeof payload.answerer_user_id === "string" ? payload.answerer_user_id : undefined,
           subagent_role: payload.subagent_role,
         };
         store.setActiveDecision(question);
@@ -997,6 +999,7 @@ export class MissionWebSocket {
           diff: typeof payload.diff === "string" ? payload.diff : undefined,
           repository: typeof payload.repository === "string" ? payload.repository : undefined,
           remember_options: remember,
+          approver_user_id: typeof payload.approver_user_id === "string" ? payload.approver_user_id : undefined,
           subagent_role: payload.subagent_role,
         });
         break;
@@ -1150,6 +1153,7 @@ export class MissionWebSocket {
             messageId: payload.message_id,
             content: payload.content,
             delivery: payload.delivery === "queue" ? "queue" : "steer",
+            reason: typeof payload.reason === "string" ? payload.reason : undefined,
           });
         }
         break;

@@ -107,6 +107,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       DEFAULT_SANDBOX_DRIVER: docker
+      # Security defaults and their switches back (doc/install/configuration.md).
+      MAJORDOME_HARNESS_MCP_PEER_CHECK: ${MAJORDOME_HARNESS_MCP_PEER_CHECK:-true}
+      MAJORDOME_CHAT_LINK_ACCESS: ${MAJORDOME_CHAT_LINK_ACCESS:-public}
       MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.18.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       MCP_RUNNER_URL: http://mcp-runner:8100

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import shlex
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from majordome_runner.credentials import HOME
@@ -49,7 +50,7 @@ class NativeHost:
     async def write_file(self, session_id: str, path: str, content: str, executable: bool) -> None:
         # Files name sandbox paths too (the MCP command in mcp.json): map them as well.
         local = self.local(session_id, content)
-        await asyncio.to_thread(_write, Path(self.local(session_id, path)), local, executable)
+        await asyncio.to_thread(_write_in_workspace, session_id, path, local, executable)
 
     async def exec(
         self, session_id: str, command: str, workdir: str, limit_seconds: int
@@ -137,12 +138,8 @@ class ContainerHost:
             raise RuntimeError(f"Could not fetch the harness tools: {filled['stderr'][-500:]}")
 
     async def write_file(self, session_id: str, path: str, content: str, executable: bool) -> None:
-        if path.startswith(SANDBOX_WORKSPACE + "/"):
-            # The workspace is this machine's folder: write it directly.
-            target = session_dir(session_id) / "workspace" / path[len(SANDBOX_WORKSPACE) + 1 :]
-            await asyncio.to_thread(_write, target, content, executable)
-            return
-        raise RuntimeError(f"The runner writes only under {SANDBOX_WORKSPACE}: {path}")
+        # The workspace is this machine's folder: write it directly.
+        await asyncio.to_thread(_write_in_workspace, session_id, path, content, executable)
 
     async def exec(
         self, session_id: str, command: str, workdir: str, limit_seconds: int
@@ -181,11 +178,55 @@ def _make_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _write(target: Path, content: str, executable: bool) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
-    if executable:
-        target.chmod(0o755)
+def _write_in_workspace(session_id: str, path: str, content: str, executable: bool) -> None:
+    """Write the sandbox path ``path`` into the session's folder, never outside it.
+
+    What runs in the session can write that folder, so a link or a ``..`` there must not make
+    this process, which runs as the member, write elsewhere. Each folder is opened from the one
+    above it without following links, and the file is a new one renamed over the name: what
+    stood there (a link, a pipe, a hard link) is replaced, never written through.
+    """
+    relative = PurePosixPath(path)
+    if not relative.is_relative_to(SANDBOX_WORKSPACE) or ".." in relative.parts:
+        raise RuntimeError(f"The runner writes only under {SANDBOX_WORKSPACE}: {path}")
+    *folders, name = relative.relative_to(SANDBOX_WORKSPACE).parts
+    root = session_dir(session_id) / "workspace"
+    _make_dir(root)
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for folder in folders:
+            directory = _enter(directory, folder, path)
+        _replace(directory, name, content.encode(), 0o755 if executable else 0o644)
+    finally:
+        os.close(directory)
+
+
+def _enter(directory: int, folder: str, path: str) -> int:
+    """The folder's descriptor, created when missing; ``directory`` is closed."""
+    try:
+        os.mkdir(folder, dir_fd=directory)
+    except FileExistsError:
+        pass
+    try:
+        inner = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    except OSError as err:
+        raise RuntimeError(f"Refused to write {path}: '{folder}' is not a plain folder.") from err
+    os.close(directory)
+    return inner
+
+
+def _replace(directory: int, name: str, data: bytes, mode: int) -> None:
+    temporary = f".{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, mode, dir_fd=directory)
+    try:
+        with open(descriptor, "wb") as handle:
+            handle.write(data)
+            os.fchmod(handle.fileno(), mode)
+        os.rename(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(temporary, dir_fd=directory)
+        raise
 
 
 def native_tools_dir() -> Path:

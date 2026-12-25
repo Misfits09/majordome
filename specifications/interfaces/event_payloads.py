@@ -116,6 +116,8 @@ class DecisionRequiredPayload(TypedDict):
     options: NotRequired[list[str]]
     is_multi_select: NotRequired[bool]
     default_recommended_option: NotRequired[str | None]
+    # The one member who may answer: the turn runs on their own runner or subscription.
+    answerer_user_id: NotRequired[str]
     # A question a subagent asked: which child, and its role.
     subagent_id: NotRequired[str]
     subagent_role: NotRequired[str]
@@ -141,6 +143,9 @@ class ApprovalRequiredPayload(TypedDict):
     repository: NotRequired[str]
     # How the person may remember a "yes": "session", "repository" (empty when none applies).
     remember_options: NotRequired[list[str]]
+    # The one member whose yes counts: the call publishes in their name, or the turn runs on
+    # their own runner or subscription.
+    approver_user_id: NotRequired[str]
     # An approval a subagent needs: which child, and its role.
     subagent_id: NotRequired[str]
     subagent_role: NotRequired[str]
@@ -186,6 +191,8 @@ class MessagePendingPayload(TypedDict):
     delivery: str
     content: str
     author_user_id: str | None
+    # Why a message meant for the running turn waits for one of its own.
+    reason: NotRequired[str]
 
 
 class MessageCancelledPayload(TypedDict):

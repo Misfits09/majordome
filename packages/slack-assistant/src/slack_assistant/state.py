@@ -27,13 +27,13 @@ from specifications.interfaces.agent import AgentOrchestratorProtocol
 from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-from specifications.interfaces.session import SessionStoreProtocol
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 if TYPE_CHECKING:
     from slack_assistant.private_threads import PrivateThread
 
 RunTurnFn = Callable[..., Awaitable[None]]
-HoldMessageFn = Callable[..., Awaitable[bool]]
+HoldMessageFn = Callable[..., Awaitable[str | bool]]
 # The classifier's decision for a message, or None when it could not decide (the router's
 # fallback applies).
 ClassifyFn = Callable[[ClassifyRequest], Awaitable[RouteDecision | None]]
@@ -88,7 +88,9 @@ class SlackAssistantState:
         Callable[[str, str, list[str], str | None], Awaitable[str | None]] | None
     )
     _clear_stored_question_fn: Callable[[str, str], Awaitable[None]] | None
-    _answer_approval_fn: Callable[[str, str, bool, str, str], Awaitable[None]] | None
+    _answer_approval_fn: Callable[[str, str, bool, str, str, str | None], Awaitable[None]] | None
+    # (organization, member or guest id) -> who that is in Slack, None for nobody there.
+    _slack_user_fn: Callable[[str, str], Awaitable[str | None]] | None
 
     _gate_owners: dict[str, tuple[str, str | None]]
     _background: set[asyncio.Task[Any]]
@@ -118,6 +120,20 @@ class SlackAssistantState:
     _watchdog: asyncio.Task[None] | None
 
     # Implemented by SlackAssistant itself; declared so the mixins can call them.
+    async def _session_record(self, session_id: str) -> SessionRecord | None:
+        raise NotImplementedError
+
+    async def _asker_of(self, record: SessionRecord) -> str | None:
+        raise NotImplementedError
+
+    async def _linked_member(
+        self, slack_user_id: str, org_id: str, org_policy: SlackOrgPolicy
+    ) -> tuple[str, str] | None:
+        raise NotImplementedError
+
+    def _awaiting_requesters(self, session_id: str) -> set[str | None]:
+        raise NotImplementedError
+
     def _bind_tenant(self, org_id: str) -> None:
         raise NotImplementedError
 
@@ -151,6 +167,9 @@ class SlackAssistantState:
 
     # Implemented by the read access mixin; declared so the entrypoints can call it.
     async def _channel_info(self, channel: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def _is_public_channel(self, channel: str) -> bool:
         raise NotImplementedError
 
     async def _resolve_slack_user_name(self, user_id: str) -> str:

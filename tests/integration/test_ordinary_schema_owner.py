@@ -5,6 +5,7 @@ a row."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -17,11 +18,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from api.auth.access import _check_session_access
 from api.bootstrap.persistence import open_persistence
 from api.db.maintenance import MaintenanceAccessError, maintenance_problem
 from api.db.models import Base
 from api.db.session import DatabaseSessionManager
+from api.db.store import PostgresSessionStore
 from api.services.missions import MissionStore
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
@@ -366,3 +370,77 @@ async def test_the_documented_backup_command_dumps_every_row(make_database: Make
     )
     assert dumped.returncode == 0, dumped.stderr
     assert "s-dumped" in dumped.stdout
+
+
+def _said(author: str, content: str, role: str = "user") -> dict[str, str]:
+    return {"role": role, "content": content, "author_user_id": author}
+
+
+@pytest.mark.asyncio
+async def test_linked_members_keep_the_chat_threads_they_wrote_in(
+    make_database: MakeDatabase,
+) -> None:
+    """A private channel's thread, owned by the guest who began it, stays open to the members who
+    asked in it before the upgrade; to nobody the session does not prove was there."""
+    db = await make_database(True)
+    await db.alembic("upgrade", "088_queued_message_limits")
+    guest = "teams:t1:g"
+    for org in ("o1", "o2"):
+        await db.seed("organizations", id=org, name=org, slug=org, settings={})
+    for user in (guest, "ada", "bob", "web", "unlinked", "reader"):
+        await db.seed("users", id=user, org_id="o1", email=f"{user}@o.test", name=user)
+    await db.seed("users", id="other", org_id="o2", email="other@o.test", name="other")
+    for user, org, platform in (
+        ("ada", "o1", "teams"),
+        ("bob", "o1", "teams"),
+        ("web", "o1", "teams"),
+        ("reader", "o1", "discord"),
+        ("other", "o2", "teams"),
+    ):
+        await db.seed(
+            "chat_links", org_id=org, platform=platform, chat_user_id=user, member_id=user
+        )
+    history = [
+        _said(guest, "[Speaker: G] look"),
+        _said("ada", "[Speaker: Ada] fix it"),
+        _said("ada", "[Speaker: Ada] and test it"),
+        _said("web", "written from the web app"),
+        _said("unlinked", "[Speaker: U] hello"),
+        _said("reader", "[Speaker: R] known on another platform"),
+        _said("other", "[Speaker: O] of another organization"),
+        _said("bob", "[Speaker: Bob] quoted", role="assistant"),
+    ]
+    thread = {"chat_platform": "teams", "chat_direct": False, "link_access": True}
+    sessions: dict[str, tuple[str, dict[str, Any]]] = {
+        "thread": ("chat", {**thread, "collaborators": ["shared-with"]}),
+        "direct": ("chat", {**thread, "chat_direct": True}),
+        "fork": ("chat", {**thread, "forked_from": {"session_id": "thread"}}),
+        "web": ("web_ui", thread),
+    }
+    for name, (source, metadata) in sessions.items():
+        await db.seed(
+            "sessions", id=name, org_id="o1", user_id=guest, title=name, source=source,
+            updated_at=6, conversation_history=history, metadata_json=metadata,
+        )  # fmt: skip
+
+    await db.alembic("upgrade", "head")
+
+    app = DatabaseSessionManager(db.app_url)
+    store = PostgresSessionStore(app)
+
+    async def may_open(name: str) -> set[str]:
+        record = await store.get_session(name, "o1")
+        assert record is not None and record.updated_at == 6
+        allowed = set()
+        for user in ("ada", "bob", "web", "unlinked", "reader", "other", "shared-with"):
+            with contextlib.suppress(HTTPException):
+                _check_session_access(record, user, ["developer"])
+                allowed.add(user)
+        return allowed
+
+    try:
+        assert await may_open("thread") == {"ada", "shared-with"}
+        for untouched in ("direct", "fork", "web"):
+            assert await may_open(untouched) == set(), untouched
+    finally:
+        await app.close()

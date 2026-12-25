@@ -174,3 +174,24 @@ async def test_codex_calls_are_judged_whole_by_the_organizations_hooks(
         "id": 9,
         "result": {"decision": "decline"},
     }
+
+
+@pytest.mark.parametrize(
+    "listed, runs",
+    [
+        (["file_read"], set()),
+        (["bash_exec"], {"bash_exec", "process_stop", "cli:newBuiltIn"}),
+        (["file_edit"], {"apply_patch"}),
+    ],
+)
+async def test_a_tool_list_holds_for_what_codex_asks(listed: list[str], runs: set[str]) -> None:
+    """Codex has no switch to turn its own tools off: the platform's answer is the only gate."""
+    turn = Turn("bypass")
+    ctx = current_execution_ctx.get()
+    assert ctx is not None
+    ctx.allowed_tools = frozenset(listed)
+    asked = ("bash_exec", "process_stop", "cli:newBuiltIn", "apply_patch")
+
+    answers = {name: await turn.registry.gate_call(name, {"command": "ls"}) for name in asked}
+
+    assert {name for name, refusal in answers.items() if refusal is None} == runs

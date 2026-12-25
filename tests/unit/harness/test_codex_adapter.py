@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import tomllib
 
+import pytest
 from agent_core.harness.codex import CodexAdapter
 from harness_sink import RecordingSink, launch
 
@@ -153,3 +155,13 @@ def test_the_config_keeps_credentials_out_of_files_and_commands() -> None:
     assert "ignore_default_excludes = false" in config
     assert "[mcp_servers.majordome]" in config
     assert adapter.secret_fd_env() is None
+
+
+@pytest.mark.parametrize("denied", [(), ("WebSearch",)])
+def test_codex_does_not_search_the_web_for_an_agent_that_may_not(denied: tuple[str, ...]) -> None:
+    fields = {"kind": "codex", "model": "gpt-5.5-codex", "disallowed_cli_tools": denied}
+    adapter = CodexAdapter(launch(**fields), RecordingSink())
+
+    config = tomllib.loads(adapter.config_files(["/x/majordome-harness", "mcp"])[0].content)
+
+    assert (config.get("web_search") == "disabled") == bool(denied)

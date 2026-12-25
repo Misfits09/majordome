@@ -13,9 +13,11 @@ When your operator has connected one of them, you can ask the agent from it. Eac
 | Mattermost | Mention the bot (`@<bot>`), message it directly, or reply in a thread where it already works. |
 | Discord | Mention the bot in a channel: it opens a thread on your message. In the thread, mention it again or use *Reply* on one of its messages. Or message it directly. |
 
-The bot posts **Working on it…** and updates that message with the step it is on, then replaces it with the answer and a link to the session. A message sent while it works is taken into account at its next step.
+**Who can open the session.** Every member of your organization can read the session of a thread in a public channel from its link: a Mattermost public channel, or a Discord channel everyone may view. Anywhere else (a private channel, a group message, a private thread, any Teams conversation), only the linked members who wrote in the thread can open it, and whoever they share it with. A direct message is yours alone.
 
-**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. The result is then posted below your reply. When something needs your approval, reply **approve** or **reject**. Only the person who asked can answer, and the answer still counts if the server restarted in between.
+The bot posts **Working on it…** and updates that message with the step it is on, then replaces it with the answer and a link to the session. A message sent while it works is taken into account at its next step, unless the work is someone else's that you may not steer: the bot then says so and your message gets a turn of its own.
+
+**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. The result is then posted below your reply. When something needs your approval, reply **approve** (or **yes**) or **reject** (or **no**), as the whole message: a question or a sentence that merely starts with one of these words decides nothing. A call too long for the message is shown cut, with a link to read it all. Only the person who asked can answer (when they asked in the web app and have no linked account here, the thread shows a link instead), and the answer still counts if the server restarted in between.
 
 **Work that continues later.** When the agent pauses for CI, a review or a timer, its message says so, and what it does next is posted in the same thread. So is anything else that moves the work on, such as a reviewer's comment on its pull request.
 
@@ -45,6 +47,8 @@ Once linked:
 * Approvals are typed, and files are not read or attached. [Slack](/use/slack) has buttons, files, several bots and a private mode.
 
 ## For operators
+
+**After an upgrade from 0.18 or earlier**, a thread of a private channel is open only to those who took part. Members who had asked something in it while linked keep it; someone whose account is no longer linked, or who only read it, opens it again by writing in the thread, or when its session is shared with them.
 
 Each platform works for one organization of the deployment (`CHAT_BRIDGE_ORG_ID`); Slack has bots per organization. See the [configuration reference](/install/configuration#microsoft-teams-mattermost-and-discord).
 

@@ -514,7 +514,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
               <li
                 key={message.messageId}
                 data-testid={`pending-message-${message.delivery}`}
-                className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs"
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs"
               >
                 <span className="shrink-0 font-medium text-foreground">
                   {message.delivery === "queue" ? "Queued · after this turn" : "Steer · delivered at the next step"}
@@ -537,6 +537,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
+                {message.reason && <p className="basis-full text-muted-foreground">{message.reason}</p>}
               </li>
             ))}
           </ul>

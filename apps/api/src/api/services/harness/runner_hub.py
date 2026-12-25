@@ -29,6 +29,9 @@ from specifications.interfaces.sandbox import ExecResult, ProcessChannel
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 120.0
+# The cluster control message that tells every replica a runner was removed.
+RUNNER_REMOVED = "runner_removed"
+REMOVED_REASON = "This runner was removed from your account."
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -55,6 +58,9 @@ class RunnerConnection:
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._jobs: dict[str, _Job] = {}
         self.closed = False
+        self._gone = "The runner disconnected."
+        # Set once the runner was removed: the replica then closes its socket.
+        self.removed = asyncio.Event()
 
     async def request(
         self, message: dict[str, Any], wait_seconds: float = REQUEST_TIMEOUT_SECONDS
@@ -75,6 +81,8 @@ class RunnerConnection:
 
     async def receive(self, message: dict[str, Any]) -> None:
         """Route one message from the runner."""
+        if self.closed:
+            return
         op = message.get("op")
         if op in ("ok", "error", "exec.result"):
             future = self._pending.get(str(message.get("id") or ""))
@@ -93,13 +101,23 @@ class RunnerConnection:
             await job.queue.put(("", b""))
 
     def close(self) -> None:
+        if self.closed:
+            return
         self.closed = True
         for future in self._pending.values():
             if not future.done():
-                future.set_exception(RunnerGoneError("The runner disconnected."))
+                future.set_exception(RunnerGoneError(self._gone))
         for job in self._jobs.values():
             job.open = False
+            # Read by the turn as the reason its program ended.
+            job.queue.put_nowait(("stderr", self._gone.encode()))
             job.queue.put_nowait(("", b""))
+
+    def remove(self) -> None:
+        """The runner was removed: end its jobs now; nothing more goes to it or comes from it."""
+        self._gone = REMOVED_REASON
+        self.close()
+        self.removed.set()
 
     async def open_job(
         self, session_id: str, argv: list[str], env: dict[str, str], workdir: str
@@ -228,6 +246,27 @@ class RunnerHub:
         if self._connections.get(connection.runner_id) is connection:
             self._connections.pop(connection.runner_id, None)
         connection.close()
+
+    def remove(self, runner_id: str) -> None:
+        """Disconnect a removed runner, when this replica holds its socket."""
+        connection = self._connections.pop(runner_id, None)
+        if connection is not None:
+            connection.remove()
+
+    async def remove_everywhere(self, runner_id: str, bus: object) -> None:
+        """Disconnect a removed runner on whichever replica holds it."""
+        self.remove(runner_id)
+        publish = getattr(bus, "publish_control", None)
+        if publish is not None:
+            await publish(RUNNER_REMOVED, {"runner_id": runner_id})
+
+    def follow(self, bus: Any) -> None:
+        """Act on the removals other replicas announce on the cluster bus."""
+
+        async def removed(body: dict[str, Any]) -> None:
+            self.remove(str(body.get("runner_id") or ""))
+
+        bus.on_control(RUNNER_REMOVED, removed)
 
     def host_for(self, runner_id: str, image: str = "", tools_image: str = "") -> RunnerHost | None:
         connection = self._connections.get(runner_id)

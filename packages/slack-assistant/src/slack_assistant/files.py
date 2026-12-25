@@ -15,7 +15,11 @@ from typing import Any
 from agent_core.context import current_execution_ctx
 
 from slack_assistant.access import SlackReadAccessMixin, _data
-from slack_assistant.file_ingestion import SlackHttpFileDownloader, SlackUploadedFile
+from slack_assistant.file_ingestion import (
+    SlackHttpFileDownloader,
+    is_external,
+    uploaded_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,17 +85,12 @@ class SlackFilesMixin(SlackReadAccessMixin):
             return "Error: this agent runs without a workspace, so a file cannot be saved."
         token = getattr(client, "token", None) or self.settings.slack_bot_token
         downloader = SlackHttpFileDownloader(
-            token, self.settings.slack_file_download_timeout_seconds
+            token, self.settings.slack_file_download_timeout_seconds, MAX_READ_FILE_BYTES
         )
         try:
             content = await downloader.download(
-                SlackUploadedFile(
-                    file_id=str(file.get("id") or file_id),
-                    name=name,
-                    mime=mime or "application/octet-stream",
-                    size=int(file.get("size") or 0),
-                    url_private=str(file.get("url_private") or ""),
-                    url_private_download=file.get("url_private_download"),
+                uploaded_file(
+                    file, str(file.get("id") or file_id), name, str(file.get("url_private") or "")
                 )
             )
             stored = self._ingest_attachment_fn(
@@ -120,7 +119,7 @@ class SlackFilesMixin(SlackReadAccessMixin):
 
     async def _file_problem(self, file: dict[str, Any]) -> str | None:
         """Why the file may not be read here, or ``None``."""
-        if not file.get("url_private"):
+        if not file.get("url_private") or is_external(file):
             return "Error: this file has no downloadable content (external or deleted)."
         if int(file.get("size") or 0) > MAX_READ_FILE_BYTES:
             return f"Error: the file is {_size(int(file['size']))}; at most {_size(MAX_READ_FILE_BYTES)}."

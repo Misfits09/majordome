@@ -159,6 +159,8 @@ export interface DecisionQuestion {
   options: string[];
   is_multi_select: boolean;
   default_recommended_option?: string | null;
+  /** The one member who may answer, when the turn runs on their own runner or subscription. */
+  answerer_user_id?: string;
   /** Set when a subagent asks: its role. */
   subagent_role?: string;
 }
@@ -177,6 +179,8 @@ export interface ApprovalRequestInfo {
   diff?: string;
   repository?: string;
   remember_options?: ApprovalRememberScope[];
+  /** The one member who may approve: the call publishes in their name or runs on their runner. */
+  approver_user_id?: string;
   /** Set when a subagent needs the approval: its role. */
   subagent_role?: string;
 }

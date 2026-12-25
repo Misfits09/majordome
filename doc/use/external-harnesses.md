@@ -61,13 +61,17 @@ A **runner** runs your Claude Code and Codex turns on your own computer or VM, w
 
 By default each session runs in a local container (Docker or Podman) from the same sandbox image as in the cloud, with the session's files under `~/.majordome-runner/sessions/`. `--native` runs jobs directly on your machine with your permissions, only where your organization allows it. Codex on a runner uses your own `codex login`.
 
+**Only your own messages run on your runner.** In a session you share, others can read the work, but what they write is never given to it: a message sent while your turn runs waits for a turn of its own, on their runner, and the composer says why. Only you can answer the questions it asks and approve what it wants to run; others can deny. The transcript your runner receives leaves out what they wrote and the answers to it, and so does the context of a Slack thread.
+
+**Keep it up to date.** Upgrading Majordome does not update a runner that is already installed. When yours lacks a security fix, its row says **Update this runner** and shows the command: stop the runner, run it, and start the runner again. A session's container made before the update keeps its old tools: remove it (`docker ps -a --filter name=majordome-runner-`, then `docker rm -f <name>`) and the next turn makes a new one; the session's files are kept.
+
 A turn needs your runner online when it starts; the runner's row shows **online** while it is connected.
 
 On a runner the work happens on your machine, so the session's **Changes** and **Git** tabs (which read a cloud sandbox) stay empty, and the agent publishes with git on your machine instead of Majordome's `git_push` and `git_open_pr` (in a container, only what you mount or configure there can push). With several API replicas, a turn finds your runner only on the replica it is connected to.
 
 ## What is different from Majordome's own loop
 
-The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. Through Majordome it also gets:
+The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. The agent's tool list and the Slack channel's apply to them: without `bash_exec` there is no shell, without `file_edit` no edits (Codex can still run its own read-only commands, such as `ls` and `cat`). Through Majordome it also gets:
 
 * the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, `ask_question` and `request_approval`, artifacts, change proposals and mission deliveries;
 * **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
@@ -89,7 +93,7 @@ The error card says what to fix:
 | --- | --- |
 | *The agent's harness has no sign-in or key it may use* | No subscription connected or accepted, a token the provider refused, a shared session on a subscription, or no API key the agent may use. |
 | *A usage limit of the subscription was reached* | Your plan's window is spent; the card says when it resets. |
-| *The agent's harness could not run* | Your runner is offline, or the program could not start in the sandbox. |
+| *The agent's harness could not run* | Your runner is offline (your messages run on your own runner only, never on a colleague's), or the program could not start in the sandbox. |
 | *The harness used a model this organization does not allow* | The turn was stopped; choose an allowed model in the agent's Runtime. |
 
 An agent may also be set to run Majordome's own loop instead when its harness cannot run.

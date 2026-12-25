@@ -14,7 +14,6 @@ import pytest
 from api.events import AsyncIOEventBus
 from api.services.pending_gates import pending_gates
 from chat_bridges.bridge import (
-    PUBLISH_TOOLS,
     BridgeCallbacks,
     ChatBridge,
     PendingGate,
@@ -25,6 +24,7 @@ from chat_bridges.discord import DiscordPlatform
 from chat_bridges.mattermost import MattermostPlatform
 from chat_bridges.teams import TeamsAuthError, TeamsPlatform, service_url_allowed
 
+from specifications.interfaces.agent import PUBLISHING_TOOLS
 from specifications.interfaces.chat import ChatMember, IncomingChatMessage
 from specifications.interfaces.events import EventType, SessionEvent
 
@@ -46,6 +46,9 @@ class _Platform:
         return None
 
     def admits_guest(self, message: IncomingChatMessage) -> bool:
+        return True
+
+    async def is_public(self, conversation_id: str) -> bool:
         return True
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
@@ -77,18 +80,17 @@ def _bridge(script: Any, **overrides: Any) -> tuple[ChatBridge, _Platform, dict[
     async def answer(session_id: str, gate: str, options: list[str], text: str | None) -> None:
         seen["answers"].append((gate, options, text))
 
-    async def ensure(session_id: str, owner: str, title: str, metadata: dict[str, Any]) -> str:
+    async def ensure(
+        session_id: str, owner: str, title: str, metadata: dict[str, Any], member: str | None
+    ) -> str:
         return owner
 
-    async def note(session_id: str, user: str) -> None:
-        seen["requester"] = user
-
-    async def pending(session_id: str) -> PendingGate | None:
+    async def pending(session_id: str, message: IncomingChatMessage) -> PendingGate | None:
         """What the platform reads from the session's events, on any replica."""
         found = pending_gates(bus.replay_since(session_id, 0)[0])
-        if found.approval is None:
+        if found.approval is None or message.user_id != "u1":
             return None
-        return PendingGate("approval", found.approval["action_id"], seen["requester"])
+        return PendingGate("approval", found.approval["action_id"])
 
     fields: dict[str, Any] = {
         "guest": AsyncMock(return_value="mattermost:t:u1"),
@@ -97,8 +99,8 @@ def _bridge(script: Any, **overrides: Any) -> tuple[ChatBridge, _Platform, dict[
         "discard_code": AsyncMock(),
         "unlink": AsyncMock(),
         "direct_session": AsyncMock(return_value="direct"),
-        "note_requester": note,
         "pending_gate": pending,
+        "asked_here": AsyncMock(return_value=True),
         "stop_turn": AsyncMock(return_value=False),
         "ensure_session": ensure,
         "run_turn": run_turn,
@@ -141,7 +143,7 @@ async def test_a_turn_runs_as_the_guest_without_publishing_and_its_answer_replac
         and "majordome.example/chat/" in platform.edits[-1]
     )
     assert seen["turn"]["author_user_id"] == "mattermost:t:u1"
-    assert seen["turn"]["overlay"].denied_tools == PUBLISH_TOOLS
+    assert seen["turn"]["overlay"].denied_tools == PUBLISHING_TOOLS
     assert seen["turn"]["prompt"].startswith("[Speaker: Ada]")
 
 
@@ -272,9 +274,9 @@ async def _finished(bus: AsyncIOEventBus, session_id: str) -> None:
 @pytest.mark.parametrize(
     ("member", "direct", "denied", "gated", "publishes_as"),
     [
-        (None, False, PUBLISH_TOOLS, frozenset(), None),
-        (ChatMember("ada", may_publish=False), False, PUBLISH_TOOLS, frozenset(), None),
-        (ChatMember("ada"), False, frozenset(), PUBLISH_TOOLS, "ada"),
+        (None, False, PUBLISHING_TOOLS, frozenset(), None),
+        (ChatMember("ada", may_publish=False), False, PUBLISHING_TOOLS, frozenset(), None),
+        (ChatMember("ada"), False, frozenset(), PUBLISHING_TOOLS, "ada"),
         (ChatMember("ada"), True, frozenset(), frozenset(), None),
     ],
     ids=["guest", "read-only member", "member in a channel", "member's own chat"],
@@ -362,3 +364,53 @@ async def test_a_discord_thread_is_named_after_the_request_and_says_how_to_answe
     assert opened.endswith("/messages/77/threads")
     assert thread["name"].startswith("fix the flaky test x") and len(thread["name"]) == 80
     assert "*Reply*" in post["content"] and "mention me" in post["content"]
+
+
+async def test_only_a_message_that_is_nothing_but_a_decision_decides() -> None:
+    long_call = "git push origin " + "x" * 600
+    asked, done = asyncio.Event(), asyncio.Event()
+
+    async def script(bus: AsyncIOEventBus, session_id: str) -> None:
+        await _publish(
+            bus,
+            session_id,
+            EventType.APPROVAL_REQUIRED,
+            {
+                "action_id": "a1",
+                "action_type": "git_push",
+                "command_or_path": long_call,
+                "risk_level": "high",
+            },
+        )
+        asked.set()
+        await done.wait()
+        await _publish(bus, session_id, EventType.STATUS_CHANGED, {"final": True})
+
+    bridge, platform, seen = _bridge(script, hold_message=AsyncMock(return_value=True))
+    bridge._admit = lambda user_id: True  # type: ignore[method-assign]
+    bridge.callbacks.hold_message.side_effect = [False, *[True] * 20]  # type: ignore[attr-defined]
+    task = asyncio.create_task(bridge.handle(_message()))
+    await asked.wait()
+    for _ in range(50):
+        if any("Approval needed" in r for r in platform.replies):
+            break
+        await asyncio.sleep(0.001)
+
+    for text in (
+        "ok but what does this push exactly?",
+        "yes?",
+        "ok, wait, don't",
+        "ok",
+        "no problem, go ahead",
+        "approve it if the tests pass",
+    ):
+        await bridge.handle(_message(text))
+    assert seen["approvals"] == []
+    await bridge.handle(_message(" Approve. "))
+    done.set()
+    await task
+
+    assert seen["approvals"] == [("a1", True)]
+    shown = next(r for r in platform.replies if "Approval needed" in r)
+    assert f"of {len(long_call)} characters" in shown
+    assert f"https://majordome.example/chat/{bridge.session_id_of(_message())}" in shown

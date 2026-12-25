@@ -478,3 +478,15 @@ class LLMGatewayProtocol(ABC):
     ) -> None:
         """Records token accounting and cost tracking in PostgreSQL."""
         pass
+
+
+# How chat platforms name each message's speaker for the agent: "[Speaker: Ada (<@U1>)] text".
+SPEAKER_PREFIX = "[Speaker:"
+
+
+def author_of(message: ChatMessage, owner: str) -> str | None:
+    """Who wrote ``message``: stored without an author (older history, the session's first
+    prompt), it is the owner's, unless a chat platform named its speaker."""
+    if message.author_user_id:
+        return message.author_user_id
+    return None if (message.content or "").lstrip().startswith(SPEAKER_PREFIX) else owner or None

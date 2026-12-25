@@ -121,6 +121,8 @@ class Runner:
             "claude": bool(shutil.which("claude")) or isinstance(self.host, ContainerHost),
             "codex": bool(shutil.which("codex")) or isinstance(self.host, ContainerHost),
             "claude_signed_in": token_for("claude") is not None,
+            # The platform asks the owner of a runner that does not say so to update it.
+            "confined_writes": True,
         }
 
     async def run_forever(self) -> None:

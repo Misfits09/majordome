@@ -504,7 +504,7 @@ class _Downloads:
 
     fetched: ClassVar[list[tuple[str, str]]] = []
 
-    def __init__(self, token: str, timeout_seconds: float) -> None:
+    def __init__(self, token: str, timeout_seconds: float, max_bytes: int) -> None:
         self.token = token
 
     async def download(self, file: Any) -> bytes:

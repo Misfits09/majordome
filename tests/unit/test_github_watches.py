@@ -470,15 +470,16 @@ async def test_the_agents_reply_that_comes_back_after_its_turn_does_not_wake_it(
     assert await hears("And odd numbers?"), "the same account, typed by the person"
 
 
-def test_a_turn_nobody_asked_for_keeps_a_chat_guests_limits() -> None:
-    def owned_by(user: str) -> Any:
-        return tasks.owner_overlay(
-            SessionRecord(session_id="s", tenant_org_id=ORG, tenant_user_id=user, title="t")
+async def test_a_turn_nobody_asked_for_keeps_a_chat_guests_limits() -> None:
+    async def owned_by(user: str) -> Any:
+        return await tasks.owner_overlay(
+            None,
+            SessionRecord(session_id="s", tenant_org_id=ORG, tenant_user_id=user, title="t"),
         )
 
-    guest = owned_by("teams:t:someone")
+    guest = await owned_by("teams:t:someone")
     assert guest is not None and "git_push" in guest.denied_tools and not guest.forge_writes
-    assert owned_by("member-ada") is None
+    assert await owned_by("member-ada") is None
 
 
 @pytest.mark.setting("github.pull_request_wake")
