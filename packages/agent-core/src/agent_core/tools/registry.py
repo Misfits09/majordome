@@ -4,6 +4,7 @@ import difflib
 import json
 import logging
 import posixpath
+import re
 import shlex
 from collections.abc import Awaitable, Callable, Iterable
 from fnmatch import fnmatch
@@ -88,6 +89,14 @@ class SandboxDisabledError(RuntimeError):
 
 # What a hook's variable may hold: Linux refuses to start a command with one near 128 KiB.
 MAX_HOOK_VALUE_BYTES = 100_000
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _hook_json(arguments: dict[str, Any]) -> str:
+    """The arguments as a hook reads them: characters as they are, so its size is theirs. A lone
+    surrogate has no bytes of its own and stays escaped."""
+    text = json.dumps(arguments, default=str, ensure_ascii=False)
+    return _SURROGATE.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
 
 
 class ToolRegistry:
@@ -866,11 +875,12 @@ class ToolRegistry:
         env = {
             "MAJORDOME_HOOK_EVENT": event,
             "MAJORDOME_TOOL_NAME": name,
-            "MAJORDOME_TOOL_ARGS": json.dumps(arguments, default=str),
+            "MAJORDOME_TOOL_ARGS": _hook_json(arguments),
         }
         if result is not None:
-            env["MAJORDOME_TOOL_RESULT"] = result.replace("\0", "")
-        size = max(len(value.encode(errors="replace")) for value in env.values())
+            clean = result.replace("\0", "")
+            env["MAJORDOME_TOOL_RESULT"] = clean.encode(errors="replace").decode()
+        size = max(len(value.encode()) for value in env.values())
         if size > MAX_HOOK_VALUE_BYTES:
             what = "arguments" if result is None else "arguments or result"
             return (

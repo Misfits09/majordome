@@ -97,6 +97,26 @@ async def test_a_call_too_large_to_be_checked_whole_is_refused_and_says_why() ->
     assert not turn.ran("echo zzz")
 
 
+@pytest.mark.parametrize("letter", ["é", "漢"])
+async def test_a_call_is_measured_by_the_bytes_of_its_characters(letter: str) -> None:
+    turn = Turn("auto", HookSpec("pre_tool", "file_write", READS_JSON))
+    content = letter * 17_000
+
+    out = await turn.registry.call_tool("file_write", {"path": "a.txt", "content": content})
+
+    assert "Blocked" not in out
+    assert await turn.driver.read_file("s", "/workspace/a.txt") == content
+
+
+async def test_a_lone_surrogate_still_reaches_the_hook() -> None:
+    turn = Turn("auto", HookSpec("pre_tool", "bash_exec", NO_DESTROY))
+
+    refused = await turn.registry.gate_call("bash_exec", {"command": "terraform destroy \ud800"})
+    accepted = await turn.registry.gate_call("bash_exec", {"command": "echo \ud800"})
+
+    assert refused is not None and refused.endswith("exited 1: no") and accepted is None
+
+
 @pytest.mark.parametrize("mode", ["ask", "auto_edit", "auto", "bypass"])
 @pytest.mark.parametrize("resumed", [False, True])
 async def test_codex_asks_the_platform_in_every_mode_that_can_write(
