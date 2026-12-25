@@ -161,6 +161,12 @@ FORBIDDEN = [
     ("PUT", "/repos/o/r/actions/permissions"),
     ("PUT", "/repos/o/r/environments/production"),
     ("PUT", "/repos/o/r%2Fissues/x"),
+    ("PUT", "/repos/o/r/branches/feature/rename/protection"),
+    ("PUT", "/repos/o/r/branches/feature%2Frename/protection"),
+    ("DELETE", "/repos/o/r/branches/rename/rename/protection"),
+    ("PATCH", "/repos/o/r/code-scanning/default-setup"),
+    ("PUT", "/repos/o/r/pages"),
+    ("GET", "/apps/x/installations"),
     ("POST", "/repos/o/r/hooks\n"),
     ("POST", "/repos/o/r/ho\toks"),
 ]
@@ -176,6 +182,27 @@ async def test_a_forbidden_endpoint_is_not_reached_by_another_spelling(
 
     # A trailing newline is only whitespace around the path: the call is still the refused one.
     assert turn.sent == [] and out.startswith("Error:")
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("POST", "/repos/o/r/branches/feature/x/rename"),
+        ("POST", "/repos/o/r/pages/builds"),
+        ("POST", "/repos/o/r/generate"),
+        ("PATCH", "/repos/o/r/secret-scanning/alerts/2"),
+        ("GET", "/installation/repositories"),
+        ("GET", "/apps/some-app"),
+    ],
+)
+async def test_an_ordinary_call_outside_the_usual_resources_still_works(
+    session: Any, method: str, path: str
+) -> None:
+    turn = session("bypass")
+
+    await turn.github_api(method=method, path=path)
+
+    assert [sent for _, sent, _, _ in turn.sent] == [path]
 
 
 async def test_an_ordinary_escape_is_sent_in_the_spelling_that_was_judged(session: Any) -> None:
@@ -197,6 +224,10 @@ SAME_EFFECT = [
     {"method": "POST", "path": "/repos/acme/app/merge-upstream", "body": {"branch": "main"}},
     {"method": "PATCH", "path": "/repos/acme/app/git/refs/heads/main", "body": {"force": True}},
     {"method": "PATCH", "path": "/repos/acme/app/git/refs/heads/main", "body": {"force": "true"}},
+    {"method": "PATCH", "path": "/repos/acme/app/git/refs/heads/main", "body": {"sha": "abc"}},
+    {"method": "PATCH", "path": "/repos/acme/app/code-scanning/alerts/1", "body": {}},
+    {"method": "PATCH", "path": "/repos/acme/app/dependabot/alerts/1", "body": {}},
+    {"method": "POST", "path": "/repos/acme/app/generate", "body": {"name": "copy"}},
     {"method": "DELETE", "path": "/repos/acme/app/git/refs/heads/x"},
     {"graphql": f"mutation {{ {MERGE} }}", "repository": "acme/app"},
     {"graphql": f"mutation {{ done: {MERGE} }}", "repository": "acme/app"},

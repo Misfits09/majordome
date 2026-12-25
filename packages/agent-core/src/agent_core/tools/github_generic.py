@@ -41,10 +41,16 @@ _API_FAMILIES = frozenset(
 _REPO = r"/repos/[^/]+/[^/]+"
 # What a change may touch inside a repository; anything else is its settings.
 _WRITABLE = re.compile(
-    rf"^{_REPO}/(actions/(artifacts|caches|jobs|runs|workflows)|branches/.+/rename|check-runs|"
+    rf"^{_REPO}/(actions/(artifacts|caches|jobs|runs|workflows)|branches/.+/rename$|check-runs|"
     r"check-suites|comments|commits|contents|deployments|dispatches|forks|git|issues|labels|"
     r"merge-upstream|merges|milestones|notifications|pulls|releases|statuses|subscription)(/|$)",
     re.IGNORECASE,
+)
+# Reads and single changes outside those families and resources that are safe to make.
+_ALSO_READABLE = re.compile(r"^/(installation/repositories|apps/[^/]+)$", re.IGNORECASE)
+_ALSO_WRITABLE = (
+    ("PATCH", re.compile(rf"^{_REPO}/(code-scanning|dependabot|secret-scanning)/alerts/\d+$")),
+    ("POST", re.compile(rf"^{_REPO}/(pages/builds|generate)$")),
 )
 # Refused for every method: reading them is already more than an agent needs.
 _ALWAYS_DENIED = [
@@ -79,6 +85,8 @@ def refusal(call: GithubCall) -> str | None:
         return _graphql_refusal(call)
     path = call.decoded
     family = path.split("/")[1]
+    if call.is_read and _ALSO_READABLE.match(path):
+        return None
     if (family and family.lower() not in _API_FAMILIES) or any(
         re.search(p, path, re.IGNORECASE) for p in _ALWAYS_DENIED
     ):
@@ -88,9 +96,15 @@ def refusal(call: GithubCall) -> str | None:
     if family.lower() != "repos":
         return "github_api changes only repository resources (/repos/owner/name/...)."
     # Read on the decoded and on the sent spelling: an encoded slash must not move a resource.
-    if not (_WRITABLE.match(path) and _WRITABLE.match(call.path)):
+    if not (_writable(call.method, path) and _writable(call.method, call.path)):
         return _NO_CHANGE
     return None
+
+
+def _writable(method: str, path: str) -> bool:
+    return bool(_WRITABLE.match(path)) or any(
+        method == verb and pattern.match(path) for verb, pattern in _ALSO_WRITABLE
+    )
 
 
 def _graphql_refusal(call: GraphqlCall) -> str | None:

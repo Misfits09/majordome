@@ -194,17 +194,31 @@ def _install_state(client: TestClient, headers: dict[str, str] = ADMIN) -> str:
     return str(sent.headers["location"].split("state=", 1)[1])
 
 
-def _with_access(monkeypatch: pytest.MonkeyPatch, listed: dict[str, list[int]]) -> None:
-    """GitHub as the member's check sees it: the installations each user token can reach. The
-    authorization code ``c-<name>`` is exchanged for that person's token ``ghu_<name>``."""
+def _with_access(
+    monkeypatch: pytest.MonkeyPatch,
+    listed: dict[str, list[int]],
+    roles: dict[str, str] | None = None,
+    account: str = "Organization",
+) -> None:
+    """GitHub as the check sees it: the installations each user token can reach, and the
+    person's role in the organization they are on (``admin`` unless ``roles`` says otherwise).
+    The authorization code ``c-<name>`` is exchanged for that person's token ``ghu_<name>``."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/login/oauth/access_token":
             code = parse_qs(request.content.decode())["code"][0]
             return httpx.Response(200, json={"access_token": f"ghu_{code.removeprefix('c-')}"})
         token = request.headers["authorization"].removeprefix("Bearer ")
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 5 if token == "ghu_owner" else 6})
+        if request.url.path.startswith("/user/memberships/orgs/"):
+            role = (roles or {}).get(token, "admin")
+            return httpx.Response(200, json={"state": "active", "role": role})
         assert request.url.path == "/user/installations"
-        return httpx.Response(200, json={"installations": [{"id": i} for i in listed[token]]})
+        holder = {"type": account, "login": "victim-corp", "id": 5}
+        return httpx.Response(
+            200, json={"installations": [{"id": i, "account": holder} for i in listed[token]]}
+        )
 
     real = httpx.AsyncClient
     monkeypatch.setattr(
@@ -217,8 +231,9 @@ def _with_access(monkeypatch: pytest.MonkeyPatch, listed: dict[str, list[int]]) 
     monkeypatch.setattr(credentials, "_in_memory_credentials", {})
 
 
-def test_an_installation_is_mapped_only_by_someone_with_access_to_it(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("account", ["Organization", "User"])
+def test_an_installation_is_mapped_only_by_an_owner_of_its_account(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, account: str
 ) -> None:
     monkeypatch.setattr(installations, "_memory", {})
     engine = GitEngine(
@@ -228,7 +243,14 @@ def test_an_installation_is_mapped_only_by_someone_with_access_to_it(
     )
     engine.get_installation_account = AsyncMock(return_value="victim-corp")  # type: ignore[method-assign]
     app.state.git_engine = engine
-    _with_access(monkeypatch, {"ghu_mallory": [7], "ghu_owner": [424242]})
+    # The outside collaborator can read one repository, so GitHub lists the installation for
+    # them too.
+    _with_access(
+        monkeypatch,
+        {"ghu_mallory": [7], "ghu_collaborator": [424242], "ghu_owner": [424242]},
+        roles={"ghu_collaborator": "member"},
+        account=account,
+    )
     state = _install_state(client)
 
     def finish(installation_id: int, code: str) -> str:
@@ -243,13 +265,16 @@ def test_an_installation_is_mapped_only_by_someone_with_access_to_it(
         listing = client.get("/v1/admin/github/installations", headers=ADMIN).json()
         return list(listing["installations"])
 
-    # Typed into the address, with no linked account and with an account that cannot see it.
+    # Typed into the address: no linked account, one that cannot see it, one that only reads.
     typed = f"/v1/github/setup?installation_id=424242&state={state}"
     refused = client.get(typed, headers=ADMIN)
     assert refused.status_code == 403 and "Link your GitHub account" in refused.json()["detail"]
     assert "installation_error" in finish(424242, "c-mallory")
+    assert "installation_error" in finish(424242, "c-collaborator")
     asyncio.run(
-        credentials.store_user_credential(None, "gh_admin", "gh_org", "github", "ghu_mallory", {})
+        credentials.store_user_credential(
+            None, "gh_admin", "gh_org", "github", "ghu_collaborator", {}
+        )
     )
     assert client.get(typed, headers=ADMIN).status_code == 403
     assert mapped() == []

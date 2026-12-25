@@ -124,7 +124,7 @@ async def map_installation(
     Setup URL, or, when the App asks for user authorization during installation, to its OAuth
     callback URL (which hands the request over). The state must verify and name this same
     administrator, GitHub must confirm the installation, and the administrator's own GitHub
-    account must have access to it (``code`` from that redirect, else their linked account),
+    account must own the account it is on (``code`` from that redirect, else their linked one),
     before it is mapped: an installation id is a plain number anyone can put in the address.
     """
     try:
@@ -171,7 +171,7 @@ async def _require_access(
     installation_id: int,
     code: str | None,
 ) -> None:
-    """Refuse unless GitHub lists the installation for the administrator's own account."""
+    """Refuse unless the administrator's own GitHub account owns the installation's account."""
     token = await exchange_github_code(code) if code else None
     token = token or await linked_github_token(db_mgr, user_id, org_id)
     if not token:
@@ -181,9 +181,13 @@ async def _require_access(
             "installation can be checked, then start again.",
             installation_id,
         )
-    if not await engine.user_has_installation(token, installation_id):
+    if not await engine.user_owns_installation(token, installation_id):
         raise _refused(
-            403, "Your GitHub account has no access to that installation.", installation_id
+            403,
+            "Your GitHub account does not own that installation's account: it must be that user, "
+            "or an owner of that organization (checking an owner needs the App's organization "
+            "permission Members: Read-only).",
+            installation_id,
         )
 
 

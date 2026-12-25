@@ -33,7 +33,7 @@ from agent_core.permissions import (
     touches_workspace,
 )
 from agent_core.standing import put_skill_in_effect
-from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of
+from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of, with_companions
 from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
 from agent_core.tools.forge import FORGE_TOOLS
@@ -691,7 +691,7 @@ class ToolRegistry:
             return True
         return (
             ctx.allowed_tools is not None
-            and name not in ctx.allowed_tools
+            and name not in with_companions(ctx.allowed_tools)
             and name not in ESSENTIAL_TOOLS
             and not self.granted(name)
         )

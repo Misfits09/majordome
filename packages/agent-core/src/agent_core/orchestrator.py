@@ -75,7 +75,13 @@ from agent_core.subagent_roles import with_role_enum
 from agent_core.subagent_scope import gate_identity
 from agent_core.subagents import SubagentRunner
 from agent_core.summarizer import model_summarizer
-from agent_core.tool_loading import ALWAYS_LOADED, ESSENTIAL_TOOLS, catalogue, deferred_names
+from agent_core.tool_loading import (
+    ALWAYS_LOADED,
+    ESSENTIAL_TOOLS,
+    catalogue,
+    deferred_names,
+    with_companions,
+)
 from agent_core.tool_slot import human_wait
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.switches import switched_off_tools
@@ -1448,7 +1454,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         ]
         if whitelisted_tools is None or "*" in whitelisted_tools:
             return all_tools
-        listed = set(whitelisted_tools)
+        listed = with_companions(whitelisted_tools)
         allowed = [tool for tool in all_tools if tool.name in listed]
         loading = ctx.policy.tool_loading if ctx is not None else None
         needed = {"load_guidance"}  # already out of ``all_tools`` for a turn without guidance

@@ -35,13 +35,20 @@ REPOSITORY_NAME = re.compile(r"^(?!\.\.?/)[A-Za-z0-9_.-]+/(?!\.\.?$)[A-Za-z0-9_.
 
 _REPO = r"^/repos/[^/]+/[^/]+"
 # Calls that cannot be taken back: a person approves them in every mode but bypass.
-_MERGE_PATHS = (
+_CRITICAL_PATHS = (
     ("PUT", re.compile(rf"{_REPO}/pulls/[^/]+/merge$", re.IGNORECASE)),
     ("POST", re.compile(rf"{_REPO}/(merges|merge-upstream)$", re.IGNORECASE)),
+    # The body names the new repository's owner and visibility: it can publish the template.
+    ("POST", re.compile(rf"{_REPO}/generate$", re.IGNORECASE)),
 )
 _REFS_PATH = re.compile(rf"{_REPO}/git/refs(/|$)", re.IGNORECASE)
+# Dismissing a security alert hides a vulnerability: a person decides.
+_ALERT_PATH = re.compile(
+    rf"{_REPO}/(code-scanning|dependabot|secret-scanning)/alerts/\d+$", re.IGNORECASE
+)
 _CRITICAL_MUTATION = re.compile(
-    r"^(delete|merge|transfer)|^(enablePullRequestAutoMerge|enqueuePullRequest|updateRefs?)$",
+    r"^(delete|merge|transfer)|^(enablePullRequestAutoMerge|enqueuePullRequest|updateRefs?"
+    r"|dismissRepositoryVulnerabilityAlert|cloneTemplateRepository)$",
     re.IGNORECASE,
 )
 # Kept as they are in a path segment; everything else is percent-encoded.
@@ -89,7 +96,7 @@ def read_call(arguments: Mapping[str, Any]) -> GithubCall:
     if method not in READ_METHODS | WRITE_METHODS:
         raise GithubError("method is one of GET, POST, PATCH, PUT, DELETE.")
     path, decoded = canonical_path(str(arguments.get("path") or ""))
-    return RestCall(method, path, decoded, _rest_critical(method, decoded, arguments.get("body")))
+    return RestCall(method, path, decoded, _rest_critical(method, decoded))
 
 
 def canonical_path(raw: str) -> tuple[str, str]:
@@ -122,13 +129,15 @@ def _has_forbidden(text: str) -> bool:
     return any(c in "#\\" or unicodedata.category(c).startswith("C") for c in text)
 
 
-def _rest_critical(method: str, path: str, body: Any) -> bool:
+def _rest_critical(method: str, path: str) -> bool:
     if method == "DELETE":
         return True
-    if any(method == verb and pattern.search(path) for verb, pattern in _MERGE_PATHS):
+    if any(method == verb and pattern.search(path) for verb, pattern in _CRITICAL_PATHS):
         return True
-    forced = isinstance(body, Mapping) and body.get("force") not in (None, False)
-    return method not in READ_METHODS and forced and bool(_REFS_PATH.search(path))
+    # Moving a branch merges by fast-forward, forced or not, as the ``updateRef`` mutation does.
+    if method == "PATCH" and _REFS_PATH.search(path):
+        return True
+    return method == "PATCH" and bool(_ALERT_PATH.search(path))
 
 
 def _graphql(query: str, repository: str) -> GraphqlCall:
