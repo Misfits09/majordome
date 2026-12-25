@@ -1,6 +1,6 @@
 """Organization memories an agent writes wait for an administrator's approval.
 
-Revision ID: 090_org_memory_approval
+Revision ID: 085_org_memory_approval
 Revises: 084_live_mission_runs
 Create Date: 2026-12-25 00:00:00.000000
 
@@ -14,7 +14,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "090_org_memory_approval"
+revision: str = "085_org_memory_approval"
 down_revision: str | None = "084_live_mission_runs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
