@@ -652,6 +652,9 @@ class TurnCallbacks:
     # Scrub secrets/sensitive data from tool execution results before they reach
     # conversation history, events, or the model. Returns (scrubbed_text, count).
     redact_tool_output: Callable[[str], tuple[str, int]] | None = None
+    # The secrets no ordinary text holds (the session's secret values, credential formats):
+    # for the model's own prose, which the pattern rules above must not rewrite.
+    redact_prose: Callable[[str], str] | None = None
     # Persist completed subagent execution transcripts to durable storage
     subagent_transcript_persister: Callable[[SubagentTranscriptRecord], Awaitable[None]] | None = (
         None

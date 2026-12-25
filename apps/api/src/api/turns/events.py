@@ -11,12 +11,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from agent_core.argument_redaction import redact_arguments
+from agent_core.argument_redaction import redact_arguments, redact_value
+from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.tools.git_tools import parse_pull_request_url
 
 from api.services import outbound_webhooks
-from api.services.approval_rules import allowed_scopes, offered_options
+from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
 from api.services.metrics import record_tool_call
 from api.services.mission_records import RUN_ID_KEY, note_pull_request
 from api.services.queued_messages import QueuedMessageStore
@@ -25,6 +26,7 @@ from api.services.turn_trace import record_running_tool_call
 from api.turns.attention import update_attention
 from api.turns.context import TurnContext
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
+from api.turns.held_stream import HeldStream
 from api.turns.subagent_callbacks import child_step
 from specifications.interfaces.agent import AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
@@ -36,6 +38,13 @@ logger = logging.getLogger(__name__)
 Handler = Callable[[AgentEvent], Awaitable[None]]
 
 
+def _command_of(approval: dict[str, Any]) -> str | None:
+    arguments = approval.get("arguments")
+    return rememberable_command(
+        str(approval.get("tool") or ""), arguments if isinstance(arguments, dict) else {}
+    )
+
+
 def _parse_arguments(raw: Any) -> Any:
     """Tool arguments arrive as a JSON string; a malformed one becomes an empty object."""
     if not isinstance(raw, str):
@@ -45,6 +54,22 @@ def _parse_arguments(raw: Any) -> Any:
     except Exception:
         return {}
 
+
+# Events that say the model's own text is over, so what was held of it can go. Anything else
+# (a background child's step, say) can arrive between two chunks of one secret.
+_ENDS_TEXT = frozenset(
+    {
+        "tool_call",
+        "approval_required",
+        "interactive_question",
+        "status",
+        "answer",
+        "model_usage",
+        "context_compacted",
+        "post_failure_synthesis",
+        "user_steer",
+    }
+)
 
 # Tools whose success means commits left the sandbox: each publication is audited on its own.
 PUBLISHING_TOOLS = frozenset({"git_push", "git_open_pr"})
@@ -166,6 +191,10 @@ class TurnEventHandlers:
     def __init__(self, ctx: TurnContext) -> None:
         self.ctx = ctx
         self._coalescer = TokenCoalescer(self._publish_streamed)
+        # Streamed text passes through these, so nothing kept or published holds a secret.
+        self._streams = {
+            kind: HeldStream(ctx.redactor) for kind in (EventType.TOKEN, EventType.REASONING_TOKEN)
+        }
         # Characters streamed into the turn's text and reasoning that no published event holds
         # yet; changed only inside the coalescer's publish lock, so a snapshot taken there is exact.
         self._unpublished: dict[EventType, int] = {EventType.TOKEN: 0, EventType.REASONING_TOKEN: 0}
@@ -213,6 +242,8 @@ class TurnEventHandlers:
             state.open_decision = None  # the turn moved on, so the question was answered
             if self._awaiting and event.event_type != "approval_required":
                 await self._mark_awaiting(None)
+        if event.event_type in _ENDS_TEXT and event.payload.get("role") != "subagent":
+            await self._release_streams()
         if event.event_type != "thought":
             await self._coalescer.flush()
         handler = self._handlers.get(event.event_type)
@@ -259,6 +290,7 @@ class TurnEventHandlers:
             self._step_text_parts.clear()
 
     async def flush(self) -> None:
+        await self._release_streams()
         await self._coalescer.flush()
         self._commit_step_text()
 
@@ -269,6 +301,25 @@ class TurnEventHandlers:
 
     # -- helpers ------------------------------------------------------------------------
 
+    async def _stream(self, event_type: EventType, text: str) -> None:
+        if not text:
+            return
+        if event_type is EventType.REASONING_TOKEN:
+            self.ctx.state.reasoning_parts.append(text)
+        else:
+            self._step_text_parts.append(text)
+        self._unpublished[event_type] += len(text)
+        await self._coalescer.add(event_type, text)
+
+    async def _release_streams(self) -> None:
+        for event_type, stream in self._streams.items():
+            await self._stream(event_type, stream.release())
+
+    def _scrubbed(self, value: Any) -> Any:
+        """``value`` with the secrets the model may have written out taken from its strings."""
+        redactor = self.ctx.redactor
+        return redactor.scrub_value(value) if redactor else value
+
     async def _publish(self, event_type: EventType, payload: dict[str, Any]) -> None:
         await self.ctx.req.event_bus.publish(
             SessionEvent(session_id=self.ctx.session_id, event_type=event_type, payload=payload)
@@ -276,7 +327,7 @@ class TurnEventHandlers:
 
     def _forward(self, event_type: EventType) -> Handler:
         async def forward(event: AgentEvent) -> None:
-            await self._publish(event_type, event.payload)
+            await self._publish(event_type, self._scrubbed(event.payload))
 
         return forward
 
@@ -285,7 +336,7 @@ class TurnEventHandlers:
     async def _child_step(self, event: AgentEvent) -> None:
         """A subagent's own step: shown nested under the delegation, never one of the turn's."""
         if (mapped := child_step(event)) is not None:
-            await self._publish(*mapped)
+            await self._publish(mapped[0], self._scrubbed(mapped[1]))
 
     async def _context_compacted(self, event: AgentEvent) -> None:
         self.ctx.trace.record_compaction(event.payload)
@@ -308,16 +359,14 @@ class TurnEventHandlers:
     async def _thought(self, event: AgentEvent) -> None:
         state = self.ctx.state
         delta = str(event.payload.get("delta") or "")
-        is_reasoning = bool(event.payload.get("is_reasoning", False))
-        if not is_reasoning:
-            if state.first_token_at is None and delta:
-                state.first_token_at = time.monotonic()
-            self._step_text_parts.append(delta)
-        else:
-            state.reasoning_parts.append(delta)
-        event_type = EventType.REASONING_TOKEN if is_reasoning else EventType.TOKEN
-        self._unpublished[event_type] += len(delta)
-        await self._coalescer.add(event_type, delta)
+        event_type, other = EventType.TOKEN, EventType.REASONING_TOKEN
+        if event.payload.get("is_reasoning", False):
+            event_type, other = other, event_type
+        elif state.first_token_at is None and delta:
+            state.first_token_at = time.monotonic()
+        # The other text is over: what it held comes first.
+        await self._stream(other, self._streams[other].release())
+        await self._stream(event_type, self._streams[event_type].add(delta))
         await asyncio.sleep(0)
 
     def _take_step_preface(self, call_id: str) -> str:
@@ -458,20 +507,23 @@ class TurnEventHandlers:
         )
 
     async def _file_diff(self, event: AgentEvent) -> None:
-        self.ctx.trace.record_file_diff(event.payload)
-        await self._publish(EventType.FILE_DIFF, event.payload)
+        # A diff's context lines show what the file holds, secrets the model never saw included.
+        payload = self._scrubbed(event.payload)
+        self.ctx.trace.record_file_diff(payload)
+        await self._publish(EventType.FILE_DIFF, payload)
 
     async def _interactive_question(self, event: AgentEvent) -> None:
         ctx = self.ctx
-        ctx.state.open_decision = dict(event.payload)
+        question = self._scrubbed(event.payload)
+        ctx.state.open_decision = dict(question)
         if ctx.req.db_mgr is not None:
             await _remember_pending_decision(ctx.req.db_mgr, ctx.trace, ctx.state.open_decision)
-        await self._publish(EventType.DECISION_REQUIRED, event.payload)
+        await self._publish(EventType.DECISION_REQUIRED, question)
         await self._mark_awaiting("question")
         timeout = ctx.governance.question_timeout_seconds
         if timeout and event.payload.get("question_id"):
             timer = asyncio.create_task(
-                self._close_unanswered_question(event.payload, after_seconds=timeout)
+                self._close_unanswered_question(question, after_seconds=timeout)
             )
             self._question_timers.add(timer)
             timer.add_done_callback(self._question_timers.discard)
@@ -513,9 +565,24 @@ class TurnEventHandlers:
         )
         await _forget_pending_decisions(ctx.req.db_mgr, ctx.session_id, ctx.session.tenant_org_id)
 
+    def _shown_approval(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """An approval request as it is published and stored: the call runs from the model's own
+        arguments, never from these."""
+        redactor = self.ctx.redactor
+        if redactor is None:
+            return payload
+        shown = dict(payload)
+        for field in ("command_or_path", "arguments"):
+            if field in shown:
+                shown[field] = redact_value(shown[field], redactor.redact_text)
+        if "diff" in shown:
+            shown["diff"] = redactor.scrub(str(shown["diff"]))
+        return shown
+
     async def _approval_required(self, event: AgentEvent) -> None:
         ctx = self.ctx
-        ctx.trace.record_approval_request(event.payload)
+        shown = self._shown_approval(event.payload)
+        ctx.trace.record_approval_request(shown)
         # Per-org approval policy. The default keeps the human gate; an
         # org can auto-approve or deny named risk levels, and the decision is enforced here on
         # the server, never by prompting the model.
@@ -538,12 +605,15 @@ class TurnEventHandlers:
         # organization's policy already did; `remember_options` how a "yes" may be remembered.
         remember = offered_options(
             await allowed_scopes(ctx.req.db_mgr, ctx.session.tenant_org_id),
-            event.payload,
+            shown,
             decision,
         )
+        if _command_of(shown) != _command_of(event.payload):
+            # A rule saved from a redacted command would never match the real one.
+            remember = [scope for scope in remember if scope != REPOSITORY]
         await self._publish(
             EventType.APPROVAL_REQUIRED,
-            {**event.payload, "policy_decision": decision, "remember_options": remember},
+            {**shown, "policy_decision": decision, "remember_options": remember},
         )
         if decision in ("auto_approve", "deny"):
             await self._answer_by_policy(event, decision, risk_level, action_type)
@@ -571,7 +641,8 @@ class TurnEventHandlers:
         )
 
     async def _plan_updated(self, event: AgentEvent) -> None:
-        tasks = event.payload.get("tasks", [])
+        payload = self._scrubbed(event.payload)
+        tasks = payload.get("tasks", [])
 
         def keep_checklist(record: SessionRecord) -> None:
             record.checklist = tasks
@@ -581,7 +652,7 @@ class TurnEventHandlers:
         await self.ctx.req.store.mutate_session(
             self.ctx.session_id, self.ctx.session.tenant_org_id, keep_checklist
         )
-        await self._publish(EventType.PLAN_UPDATED, event.payload)
+        await self._publish(EventType.PLAN_UPDATED, payload)
 
     async def _publish_streamed(self, event_type: EventType, payload: dict[str, Any]) -> None:
         await self._publish(event_type, payload)

@@ -258,6 +258,11 @@ class TurnRunner:
             except Exception:
                 pass
 
+        # Written by the model, or by a command that may have pasted a secret into them.
+        if ctx.redactor:
+            found_plan = found_plan and ctx.redactor.scrub(found_plan)
+            found_prog = found_prog and ctx.redactor.scrub(found_prog)
+
         def update_metadata(rec: SessionRecord) -> None:
             if not isinstance(rec.metadata, dict):
                 rec.metadata = {}

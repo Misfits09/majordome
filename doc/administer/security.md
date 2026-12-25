@@ -164,7 +164,7 @@ Applied to tool output and arguments **before** they enter the trace, the persis
 terminal log, and to any value written through the memory service:
 
 * the exact values of the session's **secret variables** (sandbox types) are always removed,
-  from tool output, tool arguments, subagent reports, artifacts and the stored answer, even with
+  from tool output, tool arguments, file diffs, the agent's text, reasoning and checklist, subagent reports, artifacts and the stored answer, even with
   redaction switched off. Values under 6 characters are left alone. To let the agent read a
   value, store it as a plain variable instead;
 * built-in secret patterns are active whenever redaction is enabled: known token formats
@@ -173,8 +173,10 @@ terminal log, and to any value written through the memory service:
   literals in dotenv, JSON and URL shapes. Pattern matching is **best effort**: it misses
   secrets with no recognisable shape, so it is no reason to put a credential where the agent
   can read it;
-* tool arguments are redacted in every event, trace and stored message; the command itself runs
-  as the agent wrote it;
+* tool arguments are redacted in every event, approval request, trace and stored message; the
+  command itself runs as the agent wrote it;
+* what the agent writes itself (text, reasoning, checklist, working plan, file diffs) loses
+  secret values and known token formats only, so its code is not rewritten;
 * PII patterns and org-supplied regexes (`redaction_patterns`) are **off by default** and
   org-tunable, because a false positive silently destroys legitimate content;
 * the replacement marker and a count are always recorded (`redacted`/`redaction_count` on

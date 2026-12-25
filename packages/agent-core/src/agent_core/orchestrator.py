@@ -19,7 +19,11 @@ from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import merge_reasoning_blocks
 from llm_gateway.tokens import estimated_usage, request_tokens
 
-from agent_core.argument_redaction import redacted_calls
+from agent_core.argument_redaction import (
+    Redact,
+    redacted_for_checkpoint,
+    redacted_for_storage,
+)
 from agent_core.checklist import (
     merge_verified_answers,
     stale_notice,
@@ -594,11 +598,12 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         pending = conversation.take_pending()
         if not pending:
             return
-        ctx = current_execution_ctx.get()
-        redact = ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
+        redact, redact_prose = self._redactions()
         try:
             await self.transcript_store.append(
-                session_id, org_id, [redacted_calls(message, redact) for message in pending]
+                session_id,
+                org_id,
+                [redacted_for_storage(message, redact, redact_prose) for message in pending],
             )
         except Exception:
             logger.exception("Transcript flush failed for session %s", session_id)
@@ -1388,6 +1393,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             return [*seed_messages, *conversation]
         return messages
 
+    @staticmethod
+    def _redactions() -> tuple[Redact | None, Redact | None]:
+        """How this turn redacts what it stores: tool arguments, and the model's prose."""
+        ctx = current_execution_ctx.get()
+        callbacks = ctx.callbacks if ctx else None
+        if callbacks is None:
+            return None, None
+        return callbacks.redact_tool_output, callbacks.redact_prose
+
     async def _record_and_emit_compaction(self, run: _TurnRun, result: Any) -> None:
         boundary_seq = 0
         if self.transcript_store is not None:
@@ -1399,14 +1413,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
         if self.compaction_store is not None:
             try:
+                redact, redact_prose = self._redactions()
+                summary = getattr(result, "summary", None)
+                if summary and redact_prose is not None:
+                    summary = redact_prose(summary)
                 checkpoint = CompactionCheckpoint(
                     id=f"cmp_{uuid.uuid4().hex[:24]}",
                     session_id=run.session_id,
                     org_id=run.org_id,
                     boundary_seq=boundary_seq,
-                    summary=getattr(result, "summary", None),
+                    summary=summary,
                     summary_status=getattr(result, "summary_status", "") or "legacy",
-                    compacted_messages=getattr(result, "compacted_prefix", []),
+                    compacted_messages=[
+                        redacted_for_checkpoint(message, redact, redact_prose)
+                        for message in getattr(result, "compacted_prefix", [])
+                    ],
                     tokens_before=getattr(result, "tokens_before", 0),
                     tokens_after=getattr(result, "tokens_after", 0),
                     created_at=int(time.time()),

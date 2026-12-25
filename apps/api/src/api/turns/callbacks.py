@@ -416,6 +416,7 @@ async def build_turn_callbacks(
         redact_tool_output=ctx.redactor.redact_text
         if getattr(ctx, "redactor", None) is not None
         else None,
+        redact_prose=ctx.redactor.scrub if getattr(ctx, "redactor", None) is not None else None,
         **_harness_callbacks(ctx),
     )
 

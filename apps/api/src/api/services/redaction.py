@@ -14,8 +14,9 @@ Two kinds of removal exist:
   dotenv, JSON and URL shapes) are active whenever redaction is enabled, because leaking a
   credential is never benign. PII patterns and org regexes are disabled by default.
 
-Source code passes through here too, so a generic shape only matches a literal value that looks
-random, never a name, a type or a call.
+Source code passes through here too, so a generic shape (a value given away by the name beside
+it) only matches a literal that looks like a secret, never a name, a type or a call. The model's
+own prose gets :meth:`Redactor.scrub`, which leaves the generic shapes out altogether.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_core.argument_redaction import redact_value
 from config_engine.crypto import CredentialCipher
 
 logger = logging.getLogger(__name__)
@@ -57,11 +59,26 @@ _MIN_SECRET_LINE_CHARS = 20
 EXACT_VALUE_LABEL = "secret_variable"
 
 
+_CODE_CHARS = frozenset("()[]{}<>$ ")
+# ``settings.db_password``, ``OPENAI_API_KEY_V2``, ``api_key_v2``, ``https://…``: what code and
+# configuration write where a secret would go.
+_REFERENCE = re.compile(
+    r"[A-Za-z_]\w*+(?:\.[A-Za-z_]\w*+)++"
+    # Short segments only: ``dop_v1_<64 hex>`` is a token, not a name.
+    r"|[A-Z0-9]{1,20}+(?:_[A-Z0-9]{1,20}+)++"
+    r"|[a-z]{1,20}+(?:_[a-z0-9]{1,20}+)++"
+    r"|[a-z][a-z0-9+.-]*+://\S*"
+)
+# ``X-CSRF-Token-v2``: a header, key or sample name, made of words and short numbers.
+_WORD = r"(?>[A-Z]?[a-z]+\d{0,2}|[A-Z]+\d{0,2}|\d{1,4})"
+_WORD_NAME = re.compile(rf"{_WORD}(?:[-_.]{_WORD})++")
+
+
 def _looks_random(value: str) -> bool:
     """Whether a literal reads as a generated secret rather than a name, a type or a sample."""
-    if len(value) < 8 or any(c in value for c in "()[]{}<>$ ") or "..." in value:
+    if len(value) < 8 or _CODE_CHARS & set(value) or "..." in value:
         return False
-    if re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+", value):  # settings.db_password
+    if _REFERENCE.fullmatch(value) or _WORD_NAME.fullmatch(value):
         return False
     classes = sum(bool(re.search(c, value)) for c in (r"[a-z]", r"[A-Z]", r"\d", r"[^\w.\-/]"))
     return classes >= 3 or (classes >= 2 and len(value) >= 16 and any(c.isdigit() for c in value))
@@ -73,6 +90,15 @@ def _looks_like_password(value: str) -> bool:
     return _looks_random(value) or (len(value) >= 8 and mixed and not set("${}<>") & set(value))
 
 
+def _assigns_a_literal(assignment: str) -> bool:
+    """Whether what follows ``password =`` is a secret written out, not code that yields one."""
+    value = re.split(r"[:=]", assignment, maxsplit=1)[1].strip().strip("\"'`,;\\")
+    if len(value) < 6 or _CODE_CHARS & set(value) or _REFERENCE.fullmatch(value):
+        return False
+    letters_and_digits = re.search(r"\d", value) and re.search(r"[A-Za-z]", value)
+    return bool(letters_and_digits) or (value.isdigit() and len(value) >= 8) or _looks_random(value)
+
+
 @dataclass(frozen=True)
 class _Rule:
     label: str
@@ -80,12 +106,19 @@ class _Rule:
     # The group holding the secret (the whole match by default), and the test it must pass.
     part: str | int = 0
     accepts: Callable[[str], bool] | None = None
+    # Also applied to prose: the match is a credential by its own format.
+    prose: bool = True
 
 
+# A private key whose END line has not arrived: header, body and part of the closing line only.
+_OPEN_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]*+(?:-----)?[A-Za-z0-9+/=\s\\]*+(?:-{1,5}(?:E|EN|END[A-Z ]*+-{0,4})?)?"
+)
+MAX_HELD_CHARS = 16_000
 _KEY_WORDS = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
 _PEM_GAP = r"(?:\s|\\[rn])"
 # What file and search tools put before each line.
-_LINE_NUMBER = r"(?:\d+[\t:|]\s*)?"
+_LINE_NUMBER = r"(?:\d+[\t:|]\s*|-(?!----))?"
 
 # Built-in secret detectors: well-known credential prefixes and the usual shapes a credential is
 # written in. Not exhaustive, and documented as such; an organisation can add its own patterns.
@@ -134,6 +167,8 @@ _SECRET_RULES: tuple[_Rule, ...] = (
             r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)"
             r"\s*[:=]\s*\S+"
         ),
+        accepts=_assigns_a_literal,
+        prose=False,
     ),
     # ``DB_PASSWORD=…`` as dotenv files, ``env`` and manifests write it: the name is kept.
     _Rule(
@@ -145,6 +180,7 @@ _SECRET_RULES: tuple[_Rule, ...] = (
         ),
         "value",
         _looks_random,
+        prose=False,
     ),
     # ``"password": "…"``, quotes escaped or not.
     _Rule(
@@ -155,6 +191,7 @@ _SECRET_RULES: tuple[_Rule, ...] = (
         ),
         "value",
         _looks_random,
+        prose=False,
     ),
     _Rule(
         "url_password",
@@ -260,7 +297,7 @@ class Redactor:
         self._policy = policy or RedactionPolicy()
         rules = list(_SECRET_RULES)
         if self._policy.pii_enabled:
-            rules.extend(_Rule(label, pattern) for label, pattern in _PII_PATTERNS)
+            rules.extend(_Rule(label, pattern, prose=False) for label, pattern in _PII_PATTERNS)
         rules.extend(_compile_extra(self._policy.extra_patterns))
         self._rules = tuple(rules)
         self._values = _exact_forms(values)
@@ -274,8 +311,42 @@ class Redactor:
         self._values = _exact_forms((*self._values, *values))
 
     def hide(self, text: str) -> str:
-        """``text`` without the secret values alone: for prose no pattern should rewrite."""
+        """``text`` without the secret values alone: for content no pattern should rewrite."""
         return self._hide_values(text, [])
+
+    def scrub(self, text: str) -> str:
+        """``text`` without the secret values and recognised credentials: what the model wrote
+        itself (prose, diffs), where a generic shape would rewrite its code."""
+        redacted = self._hide_values(text, [])
+        if self._policy.enabled:
+            for rule in self._rules:
+                if rule.prose:
+                    redacted = _apply(rule, redacted, [])
+        return redacted
+
+    def scrub_value(self, value: Any) -> Any:
+        """``value`` (decoded JSON) with every string in it scrubbed."""
+        return redact_value(value, self.scrub)
+
+    def settled(self, text: str) -> int:
+        """How much of a text still being streamed can be scrubbed now: what follows may be the
+        start of a secret that the next chunk finishes."""
+        cut = len(text)
+        for value in self._values:
+            cut = min(cut, _begun(text, value))
+        if self._policy.enabled:
+            cut = min(cut, _open_credential(text))
+        # Never split what is already whole.
+        spans = [m.span() for v in self._values for m in re.finditer(re.escape(v), text)]
+        if self._policy.enabled:
+            spans += [
+                m.span() for rule in self._rules if rule.prose for m in rule.pattern.finditer(text)
+            ]
+        for start, end in sorted(spans, reverse=True):
+            if start < cut < end:
+                cut = start
+        # Something that long with no end in sight is not a credential: let it through.
+        return len(text) if len(text) - cut > MAX_HELD_CHARS else cut
 
     def _hide_values(self, text: str, found: list[str]) -> str:
         marker = REDACTION_MARKER.format(label=EXACT_VALUE_LABEL)
@@ -306,6 +377,30 @@ class Redactor:
         """Adapter matching the ``(text, count)`` redactor hook the memory service takes."""
         result = self.redact(text)
         return result.text, result.count
+
+
+def _begun(text: str, value: str) -> int:
+    """Where ``text`` ends with the first characters of ``value``, else its length."""
+    start = text.find(value[0], max(0, len(text) - len(value) + 1))
+    while start != -1:
+        if value.startswith(text[start:]):
+            return start
+        start = text.find(value[0], start + 1)
+    return len(text)
+
+
+def _open_credential(text: str) -> int:
+    """Where a credential that may still be growing starts: the last run of token characters
+    (with the ``Bearer`` before it), or a private key block with no end yet."""
+    cut = len(text)
+    while cut and "!" <= text[cut - 1] <= "~":
+        cut -= 1
+    if bearer := re.search(r"(?i)\bbearer\s+$", text[max(0, cut - 20) : cut]):
+        cut -= len(bearer.group(0))
+    begin = text.rfind("-----BEGIN ")
+    if begin != -1 and _OPEN_KEY_BLOCK.fullmatch(text, begin):
+        cut = min(cut, begin)
+    return cut
 
 
 def _apply(rule: _Rule, text: str, found: list[str]) -> str:

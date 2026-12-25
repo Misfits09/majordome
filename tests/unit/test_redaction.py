@@ -16,6 +16,7 @@ from api.services.redaction import (
     Redactor,
     fingerprint,
 )
+from api.turns.held_stream import HeldStream
 
 
 def test_secret_patterns_are_redacted_and_counted() -> None:
@@ -186,6 +187,14 @@ ORDINARY_CODE = [
     "postgresql+asyncpg://majordome_app:majordome_app@127.0.0.1:55432/majordome",
     'url = f"https://{user}:{token}@github.com/{slug}"',
     'if line.startswith("-----BEGIN PRIVATE KEY"):\n    return parse_block_of_the_key(line)',
+    "user.password = form.password",
+    "if not password: raise ValueError",
+    "def login(user: str, password: str) -> None:",
+    "secret = get_secret()\npassword == expected_password",
+    'TOKEN="Bearer-Token-1"',
+    'CSRF_TOKEN: "X-CSRF-Token-v2"',
+    '{"api_key": "OPENAI_API_KEY_V2", "token": "https://a.b/Oauth2/token"}',
+    "api_key: OPENAI_API_KEY_V2",
 ]
 
 
@@ -194,10 +203,42 @@ def test_ordinary_source_code_comes_back_unchanged(code: str) -> None:
     assert Redactor().redact(code).text == code
 
 
+@pytest.mark.parametrize(
+    "token",
+    [
+        "dop_v1_" + "0123456789abcdef" * 4,
+        "shpat_" + "0123456789abcdef" * 2,
+    ],
+)
+def test_a_token_written_like_an_identifier_is_still_redacted(token: str) -> None:
+    assert token not in Redactor().redact(f"SHOP_ACCESS_TOKEN={token}").text
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 40])
+def test_a_secret_streamed_in_pieces_never_comes_out(size: int) -> None:
+    redactor = Redactor(values=["blue heron over the marsh"])
+    github = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    text = (
+        f"The phrase is blue heron over the marsh, the token {github} and the header "
+        f"Bearer {'a1b2c3d4' * 4}.\n{_PEM}\nDone: user.password = form.password"
+    )
+    stream = HeldStream(redactor)
+
+    pieces = [stream.add(text[i : i + size]) for i in range(0, len(text), size)]
+    out = "".join(pieces) + stream.release()
+
+    assert out == redactor.scrub(text)
+    for secret in ("heron", github[4:12], "a1b2c3d4", _PEM_BODY[0][:12], _PEM_BODY[1][:12]):
+        assert not any(secret in piece for piece in pieces), secret
+    assert out.endswith("Done: user.password = form.password")
+
+
 def test_one_huge_output_is_redacted_in_reasonable_time() -> None:
     hostile = ("A_" * 100_000) + ("a." * 100_000) + ('"token' * 20_000) + ("eyJ" * 20_000)
+    hostile += "A1-" * 100_000 + "!"
     started = time.monotonic()
 
     Redactor().redact(hostile + "-----BEGIN PRIVATE KEY-----" + "\n" * 50_000)
+    Redactor().settled(hostile + "-----BEGIN " + "A " * 100_000 + "!")
 
     assert time.monotonic() - started < 5

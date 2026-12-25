@@ -1,11 +1,14 @@
-"""A tool call's arguments as they may be published and stored: redacted, and still JSON.
+"""A tool call's arguments and a message's prose as they may be published and stored.
 
-The call itself always runs from what the model sent; every record of it takes this form.
+The call itself always runs from what the model sent; every record of it takes these forms.
+Arguments are redacted value by value once decoded, never as JSON text, where an escaped line
+break would glue a secret to the next line and hide it from every rule.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -14,21 +17,59 @@ from specifications.interfaces.llm import ChatMessage
 
 Redact = Callable[[str], Any]
 
+# Names that alone say their value is a secret, whatever it looks like.
+_SECRET_NAME = re.compile(
+    r"(?i)password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+)
+
 
 def redact_arguments(raw: str, redact: Redact | None) -> str:
-    """``raw`` (the call's JSON arguments) without its secrets."""
+    """``raw`` (the call's JSON arguments) without its secrets, unchanged when it holds none."""
     if redact is None or not isinstance(raw, str):
         return raw
-    cleaned = _text(redact(raw))
-    if cleaned == raw or _parsed(cleaned) is not None or (parsed := _parsed(raw)) is None:
-        return cleaned
-    # A pattern ran past the end of a string: redact value by value to keep the structure.
-    return json.dumps(_walk(parsed, redact))
+    parsed = _parsed(raw)
+    if not isinstance(parsed, dict | list):
+        return _text(redact(raw))
+    cleaned = redact_value(parsed, redact)
+    return raw if cleaned == parsed else json.dumps(cleaned, ensure_ascii=False)
 
 
-def redacted_calls(message: ChatMessage, redact: Redact | None) -> ChatMessage:
-    """``message`` with the arguments of the calls it makes redacted, for storage."""
-    if redact is None or message.role != "assistant" or not message.tool_calls:
+def redact_value(value: Any, redact: Redact, key: str = "") -> Any:
+    """``value`` (decoded JSON) with every string in it redacted."""
+    if isinstance(value, dict):
+        return {name: redact_value(item, redact, str(name)) for name, item in value.items()}
+    if isinstance(value, list):
+        return [redact_value(item, redact, key) for item in value]
+    if not isinstance(value, str):
+        return value
+    cleaned = _text(redact(value))
+    # A value that only its name gives away: ``{"password": "…"}``.
+    if cleaned == value and _SECRET_NAME.search(key):
+        pair = json.dumps({key: value})
+        if _text(redact(pair)) != pair:
+            return "[REDACTED:argument]"
+    return cleaned
+
+
+def redacted_for_storage(
+    message: ChatMessage, redact: Redact | None, redact_prose: Redact | None
+) -> ChatMessage:
+    """An assistant ``message`` as the transcript keeps it: the arguments of its calls redacted,
+    and its prose stripped of the secrets no ordinary text holds.
+
+    Signed reasoning blocks are left as they are: the provider refuses a rewritten one.
+    """
+    if message.role != "assistant":
+        return message
+    if redact_prose is not None:
+        message = replace(
+            message,
+            content=_text(redact_prose(message.content)) if message.content else message.content,
+            reasoning=_text(redact_prose(message.reasoning))
+            if message.reasoning
+            else message.reasoning,
+        )
+    if redact is None or not message.tool_calls:
         return message
     calls = []
     for call in message.tool_calls:
@@ -40,6 +81,17 @@ def redacted_calls(message: ChatMessage, redact: Redact | None) -> ChatMessage:
     return replace(message, tool_calls=calls)
 
 
+def redacted_for_checkpoint(
+    message: ChatMessage, redact: Redact | None, redact_prose: Redact | None
+) -> ChatMessage:
+    """``message`` as a compaction checkpoint keeps it. A checkpoint also holds the summary of
+    earlier steps, under another role, so every message's content is stripped."""
+    message = redacted_for_storage(message, redact, redact_prose)
+    if redact_prose is None or message.role == "assistant" or not message.content:
+        return message
+    return replace(message, content=_text(redact_prose(message.content)))
+
+
 def _text(result: Any) -> str:
     return str(result[0] if isinstance(result, tuple) else result)
 
@@ -49,18 +101,3 @@ def _parsed(text: str) -> Any:
         return json.loads(text)
     except (json.JSONDecodeError, RecursionError):
         return None
-
-
-def _walk(value: Any, redact: Redact, key: str = "") -> Any:
-    if isinstance(value, dict):
-        return {name: _walk(item, redact, str(name)) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, redact, key) for item in value]
-    if not isinstance(value, str):
-        return value
-    cleaned = _text(redact(value))
-    # A value that only its name gives away: ``{"password": "…"}``.
-    pair = json.dumps({key: value})
-    if key and cleaned == value and _text(redact(pair)) != pair:
-        return "[REDACTED:argument]"
-    return cleaned

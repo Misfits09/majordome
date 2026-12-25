@@ -17,7 +17,12 @@ SESSION = "s_snapshot"
 
 def _handlers() -> tuple[TurnEventHandlers, AsyncIOEventBus]:
     bus = AsyncIOEventBus()
-    ctx = SimpleNamespace(state=TurnState(), req=SimpleNamespace(event_bus=bus), session_id=SESSION)
+    ctx = SimpleNamespace(
+        state=TurnState(),
+        req=SimpleNamespace(event_bus=bus),
+        session_id=SESSION,
+        redactor=None,
+    )
     return TurnEventHandlers(ctx), bus  # type: ignore[arg-type]
 
 

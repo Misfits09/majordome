@@ -6,6 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from api.services.redaction import Redactor
 from api.turns.context import TurnContext, TurnRequest, TurnState
 from api.turns.events import TokenCoalescer, TurnEventHandlers
 
@@ -102,8 +103,7 @@ async def test_turn_event_handlers_flushes_before_non_token_events() -> None:
     ctx.trace = MagicMock()
     ctx.audit = MagicMock()
     ctx.audit.record_tool_call = AsyncMock()
-    ctx.redactor = MagicMock()
-    ctx.redactor.redact = MagicMock(return_value=None)
+    ctx.redactor = Redactor()
     ctx.req = MagicMock(spec=TurnRequest)
     ctx.req.event_bus = event_bus
     ctx.req.db_mgr = None
