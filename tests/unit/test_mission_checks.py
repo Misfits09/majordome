@@ -526,14 +526,20 @@ async def test_a_pull_request_that_cannot_be_checked_out_fails_every_pre_check()
     assert not any("make lint" in c for _, c in driver.exec_calls)
 
 
-async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
+async def test_the_agent_reads_the_pre_checks_before_its_first_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tests.turn_harness import run_turn
 
     driver = FakeSandboxDriver()
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     driver.script_command("git clone", ExecResult(0, "BASE_SHA=base000\n", "", 1))
     driver.script_command("./rules.sh", ExecResult(1, "rule 4: no public bucket\n", "", 1))
-    gate = _gate(id="mission_g", pre_checks=(PreCheck("rules", "./rules.sh"),))
+    gate = _gate(
+        id="mission_g",
+        pre_checks=(PreCheck("rules", "./rules.sh"),),
+        git_repos=("acme/rules",),
+    )
     await RunStore(None).create(
         MissionRun(
             id="run_p",
@@ -545,6 +551,14 @@ async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
         {},
     )
     store = _Store()
+    opened: list[set[tuple[str, str]]] = []
+    create = store.create_session
+
+    async def created(record: Any) -> None:
+        opened.append(set(opened_repositories(record, {})))
+        await create(record)
+
+    monkeypatch.setattr(store, "create_session", created)
     app = SimpleNamespace(
         state=SimpleNamespace(db_manager=None, session_store=store, sandbox_driver=driver)
     )
@@ -570,6 +584,8 @@ async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
     assert ran_in == {"run_p_checks"}, "never the sandbox the agent reviews in"
     assert await driver.get_status("run_p_checks") == SandboxStatus.DESTROYED
     assert store.records == {}
+    # A pre-check may clone what the mission lists, private repositories included.
+    assert opened == [{("github", "acme/app"), ("github", "acme/rules")}]
     assert pre_check_step(SimpleNamespace(), gate, _event(source="api", number=0), "r") is None
 
 

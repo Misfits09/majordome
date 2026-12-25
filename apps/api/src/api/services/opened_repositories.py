@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 
+from specifications.interfaces.automation import Mission, TriggerEvent
 from specifications.interfaces.session import SessionRecord
 
 OPENED_REPOSITORIES_KEY = "git_repositories"
@@ -18,6 +19,16 @@ MAX_OPENED_REPOSITORIES = 100
 def opened_entries(repositories: Iterable[str], ref: str | None = None) -> list[list[str]]:
     """The metadata value for ``repositories``: each with the ref it was opened at."""
     return [[repository, ref or ""] for repository in repositories if repository]
+
+
+def run_repositories(mission: Mission, event: TriggerEvent) -> tuple[str, ...]:
+    """The repositories a mission's run works in: the event's own first, then the mission's (a
+    review reads them too: the rules it checks against may live in another repository). One on a
+    forge besides GitHub goes by its address: a bare ``group/app`` means GitHub."""
+    own = event.repository_url or event.repository
+    if not own:
+        return mission.git_repos
+    return (own, *(r for r in mission.git_repos if r.lower() != own.lower()))
 
 
 def remember_opened(repository: str, ref: str | None = None) -> Callable[[SessionRecord], None]:

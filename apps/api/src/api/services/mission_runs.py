@@ -52,6 +52,7 @@ from api.services.opened_repositories import (
     OPENED_REPOSITORIES_KEY,
     opened_entries,
     remember_opened,
+    run_repositories,
 )
 from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
@@ -288,16 +289,6 @@ def outcome_instructions(mission: Mission) -> str:
     return "\n".join(lines)
 
 
-def _repositories(mission: Mission, event: TriggerEvent) -> tuple[str, ...]:
-    """The event's own repository first, then the mission's (a review reads them too: the rules
-    it checks against may live in another repository). One on a forge besides GitHub goes by its
-    address: a bare ``group/app`` means GitHub."""
-    own = event.repository_url or event.repository
-    if not own:
-        return mission.git_repos
-    return (own, *(r for r in mission.git_repos if r.lower() != own.lower()))
-
-
 def prompt_for(
     mission: Mission,
     event: TriggerEvent,
@@ -318,7 +309,7 @@ def prompt_for(
     parts.append(outcome_instructions(mission))
     prompt = "\n\n".join(part for part in parts if part)
     branch = event.branch or (mission.git_branch if mission.mode != "review" else "")
-    return with_repositories_hint(prompt, _repositories(mission, event), branch or None)
+    return with_repositories_hint(prompt, run_repositories(mission, event), branch or None)
 
 
 def _new_session(
@@ -343,7 +334,7 @@ def _new_session(
         restricted = {"readers": readers, "running": True}
         metadata.update({"is_shared": False, "shared_teams": [], RESTRICTED_KEY: restricted})
     schema = delivery_schema(mission.deliveries, run_id)
-    if repositories := _repositories(mission, event):
+    if repositories := run_repositories(mission, event):
         metadata[OPENED_REPOSITORIES_KEY] = opened_entries(repositories, event.branch)
     if schema is not None:
         metadata.update({SCHEMA_KEY: schema, "toolsets": [MISSION_TOOLSET]})
@@ -411,7 +402,7 @@ def _already_reviewed(mission: Mission, event: TriggerEvent, metadata: dict[str,
 
 def _open_repositories(mission: Mission, event: TriggerEvent) -> Callable[[SessionRecord], None]:
     """Open this run's repositories to the session's git, beside those it already has."""
-    changes = [remember_opened(r, event.branch) for r in _repositories(mission, event)]
+    changes = [remember_opened(r, event.branch) for r in run_repositories(mission, event)]
 
     def apply(record: SessionRecord) -> None:
         for change in changes:

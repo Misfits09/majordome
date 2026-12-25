@@ -29,7 +29,11 @@ from fastapi import FastAPI
 
 from api.services.mission_checks import PRE_CHECKS_KEY, checks_commit
 from api.services.mission_records import RunStore
-from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_entries
+from api.services.opened_repositories import (
+    OPENED_REPOSITORIES_KEY,
+    opened_entries,
+    run_repositories,
+)
 from api.services.session_purge import purge_session
 from specifications.interfaces.automation import (
     MAX_PRE_CHECK_OUTPUT_CHARS,
@@ -65,8 +69,7 @@ def pre_check_step(
         ensure_sandbox: Callable[[str], Awaitable[None]],
         session_id: str,
     ) -> str:
-        checked = event.repository_url or event.repository
-        async with _own_sandbox(app, mission, session_id, run_id, checked) as sandbox_id:
+        async with _own_sandbox(app, mission, event, session_id, run_id) as sandbox_id:
             await ensure_sandbox(sandbox_id)
             results, base_sha = await run_pre_checks(driver, sandbox_id, checks, event)
         await RunStore(getattr(app.state, "db_manager", None)).note(
@@ -79,7 +82,7 @@ def pre_check_step(
 
 @asynccontextmanager
 async def _own_sandbox(
-    app: FastAPI, mission: Mission, session_id: str, run_id: str, repository: str
+    app: FastAPI, mission: Mission, event: TriggerEvent, session_id: str, run_id: str
 ) -> AsyncIterator[str]:
     """A session for the pre-checks alone, and its sandbox, both deleted at the end. A session
     and not a bare sandbox: the git gateway, the quota, the idle reaper and the workspace release
@@ -96,7 +99,7 @@ async def _own_sandbox(
         source=SessionSource.SCHEDULED,
         sandbox_status=SandboxStatus.NON_EXISTENT,
         metadata={
-            OPENED_REPOSITORIES_KEY: opened_entries([repository]),
+            OPENED_REPOSITORIES_KEY: opened_entries(run_repositories(mission, event), event.branch),
             **({"sandbox_id": mission.sandbox_type} if mission.sandbox_type else {}),
         },
     )
