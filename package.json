@@ -17,7 +17,7 @@
     "docs:demo": "pnpm --filter web docs:demo && uv run --with pillow python scripts/make_demo_gif.py"
   },
   "devDependencies": {
-    "mintlify": "^4.3.167"
+    "mintlify": "^4.3.192"
   },
   "pnpm": {
     "overrides": {
