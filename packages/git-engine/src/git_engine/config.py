@@ -28,6 +28,9 @@ class GitEngineSettings:
     # or finds for a repository, without an organization's explicit mapping. Off by default -
     # with several organizations it would hand one the other's repository access.
     allow_unmapped_installations: bool = False
+    # Map an installation on GitHub's word that it exists, without checking that the
+    # administrator's own GitHub account has access to it. Only safe with one organization.
+    allow_unverified_installation_mapping: bool = False
     bot_author_name: str = "Majordome Bot"
     bot_author_email: str = "bot@majordome.internal"
     default_branch: str = "main"
@@ -67,6 +70,10 @@ class GitEngineSettings:
             github_app_slug=os.getenv("GITHUB_APP_SLUG") or None,
             allow_unmapped_installations=os.getenv(
                 "GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS", ""
+            ).lower()
+            in ("true", "1", "yes"),
+            allow_unverified_installation_mapping=os.getenv(
+                "GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING", ""
             ).lower()
             in ("true", "1", "yes"),
             bot_author_name=os.getenv("GIT_BOT_NAME", "Majordome Bot"),

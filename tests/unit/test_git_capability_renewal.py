@@ -12,7 +12,12 @@ import pytest
 from api.auth import git_gateway_token
 from api.services import git_gateway_config
 from api.services.git_credentials import GitCredentialBundle, inject_git_credentials_into_sandbox
-from api.services.git_gateway import EXPIRED_MESSAGE, GatewayRefusal, GitGateway
+from api.services.git_gateway import (
+    EXPIRED_MESSAGE,
+    NOT_OPENED_MESSAGE,
+    GatewayRefusal,
+    GitGateway,
+)
 from api.services.git_gateway_config import renew_gateway_config
 from api.store import InMemorySessionStore
 from git_engine.publish import PublishError, _Sandbox
@@ -136,6 +141,18 @@ async def test_a_refused_credential_is_not_reported_as_a_missing_branch() -> Non
         await sandbox.fetch_branch("master", required=False)
     fetches = [c for _, c in driver.exec_calls if "git fetch" in c]
     assert len(fetches) == 1, "a refusal is reported, not retried"
+
+
+@pytest.mark.asyncio
+async def test_a_repository_not_opened_yet_is_for_the_agent_to_open() -> None:
+    refusal = NOT_OPENED_MESSAGE.format(repository="acme/app")
+    sandbox, _ = _sandbox_refused_with(
+        f"remote: {refusal}\nfatal: unable to access: The requested URL returned error: 403"
+    )
+
+    with pytest.raises(PublishError, match="Open it with clone_repository") as refused:
+        await sandbox.fetch_branch("master", required=False)
+    assert "report it to the person" not in str(refused.value)
 
 
 @pytest.mark.asyncio

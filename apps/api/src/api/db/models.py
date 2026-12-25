@@ -1433,6 +1433,12 @@ class MemoryModel(Base):
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
     last_used_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # "pending" until an administrator approves it (organization memories an agent wrote).
+    status: Mapped[str] = mapped_column(
+        String(16), default="active", server_default="active", nullable=False
+    )
+    replaces_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    replaced_content: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SessionSummaryModel(Base):

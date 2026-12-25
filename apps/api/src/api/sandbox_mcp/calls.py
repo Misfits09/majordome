@@ -28,7 +28,7 @@ from api.services.git_gateway_config import renew_gateway_config
 from api.services.git_gateway_env import github_api_url_of
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.sandbox_catalogue import SandboxCatalogue, SandboxEntry
-from api.services.session_env import agent_env_of, apply_session_env
+from api.services.session_env import agent_env_of, apply_session_env, secret_values
 from api.services.session_git import session_git
 from api.services.session_support import active_repository_of
 from api.services.settings import effective_settings, load_org_config
@@ -219,7 +219,9 @@ async def _execution_context(
         publishes_as_member=git.policy.publishes_as_member,
         sandbox_settings=sandbox_settings,
     )
-    redactor = Redactor(RedactionPolicy.from_settings(governance_settings))
+    redactor = Redactor(
+        RedactionPolicy.from_settings(governance_settings), secret_values(sandbox_type)
+    )
     exec_ctx = ExecutionContext(
         session_id=record.session_id,
         event_queue=asyncio.Queue(),

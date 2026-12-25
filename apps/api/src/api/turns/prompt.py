@@ -380,9 +380,9 @@ def git_guidance(git_bundle: GitCredentialBundle | None, policy: GitPolicy) -> l
     lines = [
         "\n[Git and GitHub]",
         "- The sandbox holds no GitHub credential and needs none: `git clone` and `git fetch` "
-        f"of GitHub URLs work through the platform ({reach}). `git push` and the `gh` CLI do "
-        "not work here. Do not search the environment for tokens. If the platform refuses the "
-        'sandbox\'s credential (401/403, "expired git gateway credential"), say so and stop: '
+        f"work through the platform ({reach}; `clone_repository` opens private ones). `git push` "
+        "and the `gh` CLI do not work here. Do not search the environment for tokens. If the "
+        'platform answers "expired git gateway credential", say so and stop: '
         "never decode tokens, rewrite remotes (`insteadOf`) or fake one.",
         f"- Never commit to `{policy.default_branch}` or the repository's own default branch: "
         "create a branch (`git_branch`), commit "

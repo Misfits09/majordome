@@ -24,6 +24,7 @@ from api.services.github_read_access import github_read_access
 from api.services.github_watches import remember_pushed_head
 from api.services.github_write_access import github_write_access
 from api.services.mission_checks import checks_refusal_of
+from api.services.opened_repositories import remember_opened
 from api.services.process_tracker import ProcessTracker
 from api.services.repository_setups import RepositorySetupStore
 from api.services.repository_setups import prepare_folder as prepare_repository_folder
@@ -70,6 +71,7 @@ def model_free_callbacks(
         github_write_access=_github_write(scope),
         forge_access=forge_access_of(scope.git_bundle),
         repository_cloned=_repository_cloned(scope),
+        repository_opening=_repository_opening(scope),
         active_repository_chosen=_active_repository_chosen(scope),
         agent_env_changed=_agent_env_changed(scope),
         branch_published=_branch_published(scope),
@@ -132,6 +134,15 @@ def _github_write(scope: CallScope) -> Callable[[str], Awaitable[GithubAccess]]:
         )
 
     return access
+
+
+def _repository_opening(scope: CallScope) -> Callable[[str, str, str | None], Awaitable[None]]:
+    async def opening(session_id: str, repository: str, ref: str | None) -> None:
+        await scope.platform.store.mutate_session(
+            session_id, scope.org_id, remember_opened(repository, ref)
+        )
+
+    return opening
 
 
 def _repository_cloned(scope: CallScope) -> Callable[[str, str], Awaitable[str | None]]:

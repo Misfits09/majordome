@@ -22,6 +22,7 @@ from api.routers.git_gateway import router
 from api.services.git_gateway import GitGateway
 from api.services.git_gateway_config import INCLUDE_SETUP, write_gateway_config
 from api.services.git_gateway_env import gateway_endpoint
+from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_entries
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from sandbox_driver.docker_driver import DockerSandboxDriver
@@ -82,7 +83,14 @@ async def test_a_docker_sandbox_clones_a_private_repository_through_the_gateway(
     github, store = gateway
     session_id = f"gw-docker-{uuid.uuid4().hex[:8]}"
     await store.create_session(
-        SessionRecord(session_id=session_id, tenant_org_id=ORG, tenant_user_id=USER, title="t")
+        SessionRecord(
+            session_id=session_id,
+            tenant_org_id=ORG,
+            tenant_user_id=USER,
+            title="t",
+            # The repository the test clones is one the session opened.
+            metadata={OPENED_REPOSITORIES_KEY: opened_entries(["acme/widgets"])},
+        )
     )
     driver = DockerSandboxDriver(default_image=IMAGE)
     await driver.ensure_workspace(

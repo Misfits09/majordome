@@ -51,7 +51,7 @@ Open the right-hand panel for the session's inspector:
 | **Preview** | An app running in the sandbox, in a sandboxed frame. Open a port yourself or from the Processes tab. |
 | **Shell** | An interactive terminal in the same sandbox (when your organization allows it). |
 
-The header has two more: the **Turn Inspector** (every turn's tools, files, approvals and tokens) and the **Memory inspector** (what the agent remembered about you and your projects, which you can forget).
+The header has two more: the **Turn Inspector** (every turn's tools, files, approvals and tokens) and the **Memory inspector** (what the agent remembered about you and your projects, which you can forget, and the organization memories waiting for an administrator's approval).
 
 ## 4. Keep going, or undo
 

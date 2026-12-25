@@ -73,7 +73,7 @@ The vendor's program runs the turn, so it brings its own tools (shell, edits, se
 * **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
 * **publishing**: `git_push` and `git_open_pr` with your identity and the organization's signing (the sandbox holds no forge credential, so the program cannot push by itself);
 * **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request;
-* your **permission mode**: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass.
+* your **permission mode**: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass. Your organization's hooks run before the commands and edits it asks about, in every mode but Plan. Codex runs its own list of read-only commands (`ls`, `cat`, `grep`, `git status` and the like) without asking, so neither an approval nor a hook sees those. To be asked for nothing again, choose *No approvals* (Bypass), where your organization allows it.
 
 Not available in a harness turn: Majordome's own subagent roles and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes) are not offered: clone and publish with git on your machine.
 

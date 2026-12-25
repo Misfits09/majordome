@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import asdict
 from typing import Any, TypedDict
 
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
@@ -150,12 +151,28 @@ def _memories(ctx: TurnContext) -> Callable[[str], Awaitable[str]]:
     return subagent_memories
 
 
+def _transcript_persister(
+    ctx: TurnContext,
+) -> Callable[[SubagentTranscriptRecord], Awaitable[None]]:
+    """Stores a child's transcript without the secrets its task, prose or report may quote."""
+    store = get_subagent_transcript_store(ctx.req.db_mgr)
+
+    async def persist(record: SubagentTranscriptRecord) -> None:
+        if ctx.redactor:
+            record = SubagentTranscriptRecord(**ctx.redactor.scrub_value(asdict(record)))
+        await store.save_transcript(record)
+
+    return persist
+
+
 def _event_sink(ctx: TurnContext) -> Callable[[AgentEvent], Awaitable[None]]:
     async def sink(event: AgentEvent) -> None:
         mapped = session_event(event)
         if mapped is None:
             return
         event_type, payload = mapped
+        if ctx.redactor:
+            payload = ctx.redactor.scrub_value(payload)
         await ctx.req.event_bus.publish(
             SessionEvent(session_id=ctx.session_id, event_type=event_type, payload=payload)
         )
@@ -220,5 +237,5 @@ async def subagent_callbacks(ctx: TurnContext) -> SubagentCallbacks:
         subagent_sandbox_spec=_sandbox_spec(ctx),
         max_parallel_writers=await _writers(ctx),
         subagent_event_sink=_event_sink(ctx),
-        subagent_transcript_persister=get_subagent_transcript_store(db_mgr).save_transcript,
+        subagent_transcript_persister=_transcript_persister(ctx),
     )

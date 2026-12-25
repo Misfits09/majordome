@@ -25,6 +25,7 @@ from api.services.mission_pre_checks import pre_check_step, run_pre_checks
 from api.services.mission_records import RunStore
 from api.services.mission_runs import _for_this_run, _new_session, prompt_for, start_run
 from api.services.missions import MissionError, MissionStore, validate
+from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_repositories
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from git_engine.github_triggers import parse_github_trigger
 from sandbox_driver.exceptions import SandboxTimeoutError
@@ -525,14 +526,20 @@ async def test_a_pull_request_that_cannot_be_checked_out_fails_every_pre_check()
     assert not any("make lint" in c for _, c in driver.exec_calls)
 
 
-async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
+async def test_the_agent_reads_the_pre_checks_before_its_first_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tests.turn_harness import run_turn
 
     driver = FakeSandboxDriver()
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     driver.script_command("git clone", ExecResult(0, "BASE_SHA=base000\n", "", 1))
     driver.script_command("./rules.sh", ExecResult(1, "rule 4: no public bucket\n", "", 1))
-    gate = _gate(id="mission_g", pre_checks=(PreCheck("rules", "./rules.sh"),))
+    gate = _gate(
+        id="mission_g",
+        pre_checks=(PreCheck("rules", "./rules.sh"),),
+        git_repos=("acme/rules",),
+    )
     await RunStore(None).create(
         MissionRun(
             id="run_p",
@@ -544,6 +551,14 @@ async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
         {},
     )
     store = _Store()
+    opened: list[set[tuple[str, str]]] = []
+    create = store.create_session
+
+    async def created(record: Any) -> None:
+        opened.append(set(opened_repositories(record, {})))
+        await create(record)
+
+    monkeypatch.setattr(store, "create_session", created)
     app = SimpleNamespace(
         state=SimpleNamespace(db_manager=None, session_store=store, sandbox_driver=driver)
     )
@@ -569,6 +584,8 @@ async def test_the_agent_reads_the_pre_checks_before_its_first_step() -> None:
     assert ran_in == {"run_p_checks"}, "never the sandbox the agent reviews in"
     assert await driver.get_status("run_p_checks") == SandboxStatus.DESTROYED
     assert store.records == {}
+    # A pre-check may clone what the mission lists, private repositories included.
+    assert opened == [{("github", "acme/app"), ("github", "acme/rules")}]
     assert pre_check_step(SimpleNamespace(), gate, _event(source="api", number=0), "r") is None
 
 
@@ -672,6 +689,41 @@ def test_the_api_keeps_a_gate_missions_check_review_pre_checks_and_topics() -> N
         assert "not a GitHub topic" in client.post("/v1/missions", json=topic, headers=owner).text
         too_many = {**body, "pre_checks": [{"name": f"c{i}", "command": "true"} for i in range(6)]}
         assert client.post("/v1/missions", json=too_many, headers=owner).status_code == 422
+
+
+def test_a_missions_session_starts_with_its_repositories_open_to_git() -> None:
+    record = _new_session("s1", _gate(git_repos=("acme/rules",)), _event(), "u1", "run1")
+
+    assert set(opened_repositories(record, {})) == {
+        ("github", "acme/app"),
+        ("github", "acme/rules"),
+    }
+
+
+async def test_a_follow_up_opens_the_repositories_before_it_pulls(
+    monkeypatch: pytest.MonkeyPatch, github: list[Any]
+) -> None:
+    app, mission, _, _ = await _started(monkeypatch, _gate(git_repos=("acme/rules",)))
+    ((session_id, record),) = app.state.session_store.records.items()
+    # As a session created before git was limited to opened repositories.
+    del record.metadata[OPENED_REPOSITORIES_KEY]
+    open_at_pull: list[set[tuple[str, str]]] = []
+
+    class Driver(FakeSandboxDriver):
+        async def exec_command(self, *args: Any, **kwargs: Any) -> Any:
+            if "git pull" in str(args):
+                open_at_pull.append(set(opened_repositories(record, {})))
+            return await super().exec_command(*args, **kwargs)
+
+    app.state.sandbox_driver = driver = Driver()
+    driver.script_command("rev-parse", ExecResult(0, "/workspace/app\n", "", 0))
+    await driver.start_sandbox(session_id)
+    record.metadata["active_repository"] = "/workspace/app"
+
+    outcome = await start_run(app, mission, _event(head_sha="head222"))
+
+    assert outcome.status == "resumed"
+    assert open_at_pull == [{("github", "acme/app"), ("github", "acme/rules")}]
 
 
 def test_a_new_run_takes_the_missions_agent_and_mode_as_they_are_now() -> None:

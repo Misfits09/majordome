@@ -19,6 +19,11 @@ from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import merge_reasoning_blocks
 from llm_gateway.tokens import estimated_usage, request_tokens
 
+from agent_core.argument_redaction import (
+    Redact,
+    redacted_for_checkpoint,
+    redacted_for_storage,
+)
 from agent_core.checklist import (
     merge_verified_answers,
     stale_notice,
@@ -74,7 +79,13 @@ from agent_core.subagent_roles import with_role_enum
 from agent_core.subagent_scope import gate_identity
 from agent_core.subagents import SubagentRunner
 from agent_core.summarizer import model_summarizer
-from agent_core.tool_loading import ALWAYS_LOADED, ESSENTIAL_TOOLS, catalogue, deferred_names
+from agent_core.tool_loading import (
+    ALWAYS_LOADED,
+    ESSENTIAL_TOOLS,
+    catalogue,
+    deferred_names,
+    with_companions,
+)
 from agent_core.tool_slot import human_wait
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.switches import switched_off_tools
@@ -587,8 +598,13 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         pending = conversation.take_pending()
         if not pending:
             return
+        redact, redact_prose = self._redactions()
         try:
-            await self.transcript_store.append(session_id, org_id, pending)
+            await self.transcript_store.append(
+                session_id,
+                org_id,
+                [redacted_for_storage(message, redact, redact_prose) for message in pending],
+            )
         except Exception:
             logger.exception("Transcript flush failed for session %s", session_id)
             conversation.restore_pending(pending)
@@ -1377,6 +1393,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             return [*seed_messages, *conversation]
         return messages
 
+    @staticmethod
+    def _redactions() -> tuple[Redact | None, Redact | None]:
+        """How this turn redacts what it stores: tool arguments, and the model's prose."""
+        ctx = current_execution_ctx.get()
+        callbacks = ctx.callbacks if ctx else None
+        if callbacks is None:
+            return None, None
+        return callbacks.redact_tool_output, callbacks.redact_prose
+
     async def _record_and_emit_compaction(self, run: _TurnRun, result: Any) -> None:
         boundary_seq = 0
         if self.transcript_store is not None:
@@ -1388,14 +1413,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
         if self.compaction_store is not None:
             try:
+                redact, redact_prose = self._redactions()
+                summary = getattr(result, "summary", None)
+                if summary and redact_prose is not None:
+                    summary = redact_prose(summary)
                 checkpoint = CompactionCheckpoint(
                     id=f"cmp_{uuid.uuid4().hex[:24]}",
                     session_id=run.session_id,
                     org_id=run.org_id,
                     boundary_seq=boundary_seq,
-                    summary=getattr(result, "summary", None),
+                    summary=summary,
                     summary_status=getattr(result, "summary_status", "") or "legacy",
-                    compacted_messages=getattr(result, "compacted_prefix", []),
+                    compacted_messages=[
+                        redacted_for_checkpoint(message, redact, redact_prose)
+                        for message in getattr(result, "compacted_prefix", [])
+                    ],
                     tokens_before=getattr(result, "tokens_before", 0),
                     tokens_after=getattr(result, "tokens_after", 0),
                     created_at=int(time.time()),
@@ -1443,7 +1475,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         ]
         if whitelisted_tools is None or "*" in whitelisted_tools:
             return all_tools
-        listed = set(whitelisted_tools)
+        listed = with_companions(whitelisted_tools)
         allowed = [tool for tool in all_tools if tool.name in listed]
         loading = ctx.policy.tool_loading if ctx is not None else None
         needed = {"load_guidance"}  # already out of ``all_tools`` for a turn without guidance

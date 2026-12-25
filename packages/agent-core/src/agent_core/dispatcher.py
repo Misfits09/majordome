@@ -17,6 +17,7 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
+from agent_core.argument_redaction import redact_arguments
 from agent_core.context import current_execution_ctx
 from agent_core.repeats import repeat_note
 from agent_core.skill_blocks import is_skill_text
@@ -215,14 +216,12 @@ class ToolDispatcher:
         tool_name = tc.get("name") or "unknown"
         raw_args = tc.get("arguments") or "{}"
 
-        redacted_args = raw_args
         ctx = current_execution_ctx.get()
         redactor = self.redactor or (
             ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
         )
-        if redactor is not None and isinstance(raw_args, str):
-            res = redactor(raw_args)
-            redacted_args = res[0] if isinstance(res, tuple) else str(res)
+        # Every event carries these: the call itself runs from ``raw_args``, never from one.
+        redacted_args = redact_arguments(raw_args, redactor)
 
         await event_queue.put(
             AgentEvent(
@@ -314,7 +313,7 @@ class ToolDispatcher:
         payload: dict[str, Any] = {
             "id": call_id,
             "name": tool_name,
-            "arguments": raw_args,
+            "arguments": redacted_args,
             "result": output,
             "status": status,
             "duration_ms": duration_ms,

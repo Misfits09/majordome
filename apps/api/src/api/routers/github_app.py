@@ -22,6 +22,7 @@ from api.auth.access import _require_admin
 from api.auth.identity import resolve_identity
 from api.auth.roles import is_admin, with_live_roles
 from api.services.audit import AuditService
+from api.services.git_credentials import exchange_github_code, linked_github_token
 from api.services.github_installations import (
     bind_installation,
     install_url,
@@ -114,13 +115,17 @@ async def _caller(request: Request) -> tuple[str, str, list[str]]:
     return live.org_id, live.user_id, list(live.roles)
 
 
-async def map_installation(request: Request, installation_id: int, state: str) -> RedirectResponse:
+async def map_installation(
+    request: Request, installation_id: int, state: str, code: str | None = None
+) -> RedirectResponse:
     """Map ``installation_id`` to the organization the signed ``state`` names.
 
     GitHub sends the administrator back here after an install or a configuration change: to the
     Setup URL, or, when the App asks for user authorization during installation, to its OAuth
     callback URL (which hands the request over). The state must verify and name this same
-    administrator, and GitHub must confirm the installation, before it is mapped.
+    administrator, GitHub must confirm the installation, and the administrator's own GitHub
+    account must own the account it is on (``code`` from that redirect, else their linked one),
+    before it is mapped: an installation id is a plain number anyone can put in the address.
     """
     try:
         org_id, user_id, roles = await _caller(request)
@@ -137,10 +142,13 @@ async def map_installation(request: Request, installation_id: int, state: str) -
         or not is_admin(roles)
     ):
         raise _refused(403, "This install link was not issued to you.", installation_id)
-    login = await _installation_account(_engine(request), installation_id)
-    if login is None:
+    engine = _engine(request)
+    login = await _installation_account(engine, installation_id)
+    if engine is None or login is None:
         raise _refused(400, "GitHub does not know that installation.", installation_id)
     db_mgr = getattr(request.app.state, "db_manager", None)
+    if not engine.settings.allow_unverified_installation_mapping:
+        await _require_access(engine, db_mgr, org_id, user_id, installation_id, code)
     try:
         await bind_installation(db_mgr, installation_id, org_id, login, user_id)
     except ValueError as err:
@@ -153,6 +161,34 @@ async def map_installation(request: Request, installation_id: int, state: str) -
         metadata={"provider": "github_app", "installation_id": installation_id},
     )
     return RedirectResponse("/settings/org/git?installation=connected", status_code=303)
+
+
+async def _require_access(
+    engine: GitEngine,
+    db_mgr: Any,
+    org_id: str,
+    user_id: str,
+    installation_id: int,
+    code: str | None,
+) -> None:
+    """Refuse unless the administrator's own GitHub account owns the installation's account."""
+    token = await exchange_github_code(code) if code else None
+    token = token or await linked_github_token(db_mgr, user_id, org_id)
+    if not token:
+        raise _refused(
+            403,
+            "Link your GitHub account (Settings > Git identity) so that your access to this "
+            "installation can be checked, then start again.",
+            installation_id,
+        )
+    if not await engine.user_owns_installation(token, installation_id):
+        raise _refused(
+            403,
+            "Your GitHub account does not own that installation's account: it must be that user, "
+            "or an owner of that organization (checking an owner needs the App's organization "
+            "permission Members: Read-only).",
+            installation_id,
+        )
 
 
 def _refused(status: int, reason: str, installation_id: int) -> HTTPException:

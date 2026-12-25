@@ -61,6 +61,10 @@ _CREDENTIAL_FAILURE_MARKERS = (
 )
 
 
+# The gateway's answer for a repository the session has not opened; the agent can do that itself.
+_NOT_OPENED_MARKER = "is not open in this session"
+
+
 def _is_credential_failure(output: str) -> bool:
     lowered = output.lower()
     return any(marker in lowered for marker in _CREDENTIAL_FAILURE_MARKERS)
@@ -152,6 +156,12 @@ class _Sandbox:
         result = await self.run(command)
         # The platform renews the sandbox's gateway capability well before its hour ends and the
         # gateway still serves a spent one during a turn, so a refusal is not a passing expiry.
+        if result.exit_code != 0 and _NOT_OPENED_MARKER in result.stderr + result.stdout:
+            raise PublishError(
+                "This repository is not open in this session, so its remote could not be read. "
+                "Open it with clone_repository (the existing clone and its commits are kept), "
+                "then publish again."
+            )
         if result.exit_code != 0 and _is_credential_failure(result.stderr + result.stdout):
             raise PublishError(
                 "The sandbox's git credential for the platform was refused "

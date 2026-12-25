@@ -4,6 +4,7 @@ import difflib
 import json
 import logging
 import posixpath
+import re
 import shlex
 from collections.abc import Awaitable, Callable, Iterable
 from fnmatch import fnmatch
@@ -33,8 +34,8 @@ from agent_core.permissions import (
     touches_workspace,
 )
 from agent_core.standing import put_skill_in_effect
-from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of
-from agent_core.tools import git_tools, memory_tools
+from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of, with_companions
+from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.gate_repository import repository_of_folder
@@ -84,6 +85,18 @@ SANDBOX_FREE_TOOLS = SANDBOX_FREE_FILE_TOOLS | frozenset(
 
 class SandboxDisabledError(RuntimeError):
     """A tool needed a sandbox in a turn whose agent runs without one."""
+
+
+# What a hook's variable may hold: Linux refuses to start a command with one near 128 KiB.
+MAX_HOOK_VALUE_BYTES = 100_000
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _hook_json(arguments: dict[str, Any]) -> str:
+    """The arguments as a hook reads them: characters as they are, so its size is theirs. A lone
+    surrogate has no bytes of its own and stays escaped."""
+    text = json.dumps(arguments, default=str, ensure_ascii=False)
+    return _SURROGATE.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
 
 
 class ToolRegistry:
@@ -549,6 +562,8 @@ class ToolRegistry:
         """
         ctx = current_execution_ctx.get()
         # Before any gate: a person is never asked to approve a call that is refused anyway.
+        if name == "github_api" and (reason := github_generic.refusal_of(arguments)):
+            return f"Error: {reason}"
         if ctx is not None and not ctx.policy.git.forge_writes and changes_forge(name, arguments):
             return (
                 f"Refused: '{name}' changes the forge, and this session may only read it (the "
@@ -612,6 +627,9 @@ class ToolRegistry:
         Starts the sandbox only for a call that would start it anyway; remembered per folder
         for the turn, since a folder's ``origin`` does not change under a running turn.
         """
+        if name == "github_api" and (named := github_generic.call_repository(arguments)):
+            # The repository the call writes to, not the one the sandbox happens to be in.
+            return named
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
         if ctx is None or target is None or not ctx.active_repository:
@@ -682,7 +700,7 @@ class ToolRegistry:
             return True
         return (
             ctx.allowed_tools is not None
-            and name not in ctx.allowed_tools
+            and name not in with_companions(ctx.allowed_tools)
             and name not in ESSENTIAL_TOOLS
             and not self.granted(name)
         )
@@ -843,6 +861,7 @@ class ToolRegistry:
 
         The tool name and arguments reach the command through its environment, never spliced
         into the command line, so a model-chosen argument cannot alter what a hook executes.
+        A hook judges the whole call or the call fails: it is never given a cut one.
         """
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
@@ -856,10 +875,19 @@ class ToolRegistry:
         env = {
             "MAJORDOME_HOOK_EVENT": event,
             "MAJORDOME_TOOL_NAME": name,
-            "MAJORDOME_TOOL_ARGS": json.dumps(arguments, default=str)[:4000],
+            "MAJORDOME_TOOL_ARGS": _hook_json(arguments),
         }
         if result is not None:
-            env["MAJORDOME_TOOL_RESULT"] = result[:4000]
+            clean = result.replace("\0", "")
+            env["MAJORDOME_TOOL_RESULT"] = clean.encode(errors="replace").decode()
+        size = max(len(value.encode()) for value in env.values())
+        if size > MAX_HOOK_VALUE_BYTES:
+            what = "arguments" if result is None else "arguments or result"
+            return (
+                f"hook '{hooks[0].command}' cannot check this call whole: its {what} take "
+                f"{size} bytes, over the {MAX_HOOK_VALUE_BYTES} a hook can be given. Split it "
+                "into smaller calls."
+            )
         for hook in hooks:
             try:
                 outcome = await driver.exec_command(

@@ -25,7 +25,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from agent_core.context import current_execution_ctx
@@ -47,6 +47,10 @@ logger = logging.getLogger(__name__)
 # Memory scopes and kinds are a closed vocabulary from the spec; anything else is rejected
 # so a typo cannot silently create an unreachable row.
 MEMORY_SCOPES: tuple[str, ...] = ("user", "org", "session")
+ACTIVE = "active"
+PENDING = "pending"
+# Proposals waiting at once: an agent cannot bury the reviewer under them.
+MAX_PENDING_MEMORIES = 100
 MEMORY_KINDS: tuple[str, ...] = ("fact", "preference", "decision", "convention")
 
 # Hard ceilings. Invariant 9 (bounded memory) applies to both the vector search and the
@@ -156,13 +160,17 @@ class MemoryRecord:
     created_at: int
     last_used_at: int | None
     similarity: float | None = None
+    # "pending": an organization memory an agent wrote, which nobody recalls until approved.
+    status: str = ACTIVE
+    replaces_id: str | None = None
+    replaced_content: str | None = None
 
 
 @dataclass
 class RememberOutcome:
     """Result of a write: what happened and why (never raised for expected refusals)."""
 
-    status: str  # "created" | "updated" | "blocked"
+    status: str  # "created" | "updated" | "proposed" | "unchanged" | "blocked"
     record: MemoryRecord | None = None
     reason: str | None = None
     redactions: int = 0
@@ -280,7 +288,8 @@ class MemoryService:
         source_session_id: str | None = None,
         confidence: float = 1.0,
     ) -> RememberOutcome:
-        """Persist one memory, refusing secrets and updating near-duplicates in place."""
+        """Persist one memory, refusing secrets and updating near-duplicates in place. An
+        organization memory is only proposed: it reaches everyone, so a person approves it."""
         cleaned = (content or "").strip()
         if not cleaned:
             return RememberOutcome(status="blocked", reason="memory content is empty")
@@ -301,13 +310,6 @@ class MemoryService:
 
         vector = await self._embed(cleaned)
 
-        existing = await self._find_nearest(org_id, user_id, scope, vector)
-        if existing is not None:
-            similarity = existing.similarity or 0.0
-            if similarity >= self._policy.dedupe_similarity:
-                merged = await self._update_existing(existing, cleaned, kind, vector, confidence)
-                return RememberOutcome(status="updated", record=merged, redactions=redactions)
-
         record = MemoryRecord(
             id=f"mem_{uuid.uuid4().hex[:16]}",
             org_id=org_id,
@@ -320,8 +322,89 @@ class MemoryService:
             created_at=int(time.time()),
             last_used_at=None,
         )
+        existing = await self._find_nearest(org_id, user_id, scope, vector)
+        if scope == "org":
+            return await self._propose(record, vector, existing, redactions)
+        if existing is not None:
+            similarity = existing.similarity or 0.0
+            if similarity >= self._policy.dedupe_similarity:
+                merged = await self._update_existing(existing, cleaned, kind, vector, confidence)
+                return RememberOutcome(status="updated", record=merged, redactions=redactions)
+
         await self._insert(record, vector)
         return RememberOutcome(status="created", record=record, redactions=redactions)
+
+    async def _propose(
+        self,
+        record: MemoryRecord,
+        vector: list[float],
+        nearest: MemoryRecord | None,
+        redactions: int,
+    ) -> RememberOutcome:
+        """Store ``record`` for approval. A proposal is never edited afterwards, so what a
+        person approves is what they read."""
+        if nearest is not None and (nearest.similarity or 0.0) >= self._policy.dedupe_similarity:
+            if nearest.content == record.content:
+                return RememberOutcome(status="unchanged", record=nearest, redactions=redactions)
+            record.replaces_id = nearest.id
+        waiting = await self.list_pending(record.org_id, None)
+        if same := next((p for p in waiting if p.content == record.content), None):
+            return RememberOutcome(status="proposed", record=same, redactions=redactions)
+        if len(waiting) >= MAX_PENDING_MEMORIES:
+            return RememberOutcome(
+                status="blocked", reason="too many organization memories already await approval"
+            )
+        record.status = PENDING
+        await self._insert(record, vector)
+        return RememberOutcome(status="proposed", record=record, redactions=redactions)
+
+    async def list_pending(self, org_id: str, author: str | None) -> list[MemoryRecord]:
+        """Memories awaiting approval, oldest first: every one, or ``author``'s own. Each
+        names in ``replaced_content`` the text approving it would replace."""
+        if self._db is None:
+            rows = [r for r in self._memory.values() if r.org_id == org_id]
+            current = {r.id: r.content for r in rows if r.status == ACTIVE}
+            waiting = sorted(
+                (r for r in rows if r.status == PENDING and author in (None, r.user_id)),
+                key=lambda r: r.created_at,
+            )[:MAX_PENDING_MEMORIES]
+            return [replace(r, replaced_content=current.get(r.replaces_id or "")) for r in waiting]
+        stmt = select(MemoryModel).where(
+            MemoryModel.org_id == org_id, MemoryModel.status == PENDING
+        )
+        if author is not None:
+            stmt = stmt.where(MemoryModel.user_id == author)
+        stmt = stmt.order_by(MemoryModel.created_at).limit(MAX_PENDING_MEMORIES)
+        async with self._db.session(tenant_org_id=org_id) as session:
+            records = [self._to_record(m) for m in (await session.execute(stmt)).scalars().all()]
+            for record in records:
+                if record.replaces_id:
+                    target = await session.get(MemoryModel, record.replaces_id)
+                    record.replaced_content = target.content if target is not None else None
+        return records
+
+    async def approve(self, *, org_id: str, memory_id: str) -> MemoryRecord | None:
+        """Make a pending memory part of the organization's, in place of the one it replaces,
+        whose text it keeps. The caller has checked who approves."""
+        if self._db is None:
+            record = self._memory.get(memory_id)
+            if record is None or record.org_id != org_id or record.status != PENDING:
+                return None
+            if target := self._memory.pop(record.replaces_id or "", None):
+                record.replaced_content = target.content
+            record.status = ACTIVE
+            return record
+        async with self._db.session(tenant_org_id=org_id) as session:
+            model = await session.get(MemoryModel, memory_id, with_for_update=True)
+            if model is None or model.org_id != org_id or model.status != PENDING:
+                return None
+            if model.replaces_id:
+                replaced = await session.get(MemoryModel, model.replaces_id, with_for_update=True)
+                if replaced is not None and replaced.status == ACTIVE:
+                    model.replaced_content = replaced.content
+                    await session.delete(replaced)
+            model.status = ACTIVE
+            return self._to_record(model)
 
     async def _update_existing(
         self,
@@ -367,6 +450,8 @@ class MemoryService:
                     confidence=record.confidence,
                     created_at=record.created_at,
                     last_used_at=record.last_used_at,
+                    status=record.status,
+                    replaces_id=record.replaces_id,
                 )
             )
 
@@ -421,6 +506,7 @@ class MemoryService:
                 r
                 for r in self._memory.values()
                 if r.org_id == org_id
+                and r.status == ACTIVE
                 and self._visible(r, user_id)
                 and (scope is None or r.scope == scope)
             ]
@@ -432,17 +518,24 @@ class MemoryService:
             result = await session.execute(stmt)
             return [self._to_record(model) for model in result.scalars().all()]
 
-    async def forget(self, *, org_id: str, user_id: str | None, memory_id: str) -> bool:
-        """Delete one visible memory; returns whether a row was removed."""
+    async def forget(
+        self, *, org_id: str, user_id: str | None, memory_id: str, approver: bool = False
+    ) -> bool:
+        """Delete one visible memory; returns whether a row was removed. A pending one is
+        rejected this way, by its author or an ``approver`` only."""
         if self._db is None:
             record = self._memory.get(memory_id)
             if record is None or record.org_id != org_id or not self._visible(record, user_id):
+                return False
+            if record.status == PENDING and not (approver or record.user_id == user_id):
                 return False
             self._memory.pop(memory_id, None)
             return True
         async with self._db.session(tenant_org_id=org_id) as session:
             model = await session.get(MemoryModel, memory_id)
             if model is None or not self._model_visible(model, user_id):
+                return False
+            if model.status == PENDING and not (approver or model.user_id == user_id):
                 return False
             await session.execute(delete(MemoryModel).where(MemoryModel.id == memory_id))
             return True
@@ -495,7 +588,7 @@ class MemoryService:
     # -- SQL search ------------------------------------------------------------
 
     def _visible_query(self, org_id: str, user_id: str | None, scope: str | None) -> Any:
-        stmt = select(MemoryModel).where(MemoryModel.org_id == org_id)
+        stmt = select(MemoryModel).where(MemoryModel.org_id == org_id, MemoryModel.status == ACTIVE)
         if user_id is not None:
             # Own user/session memories, or any org-scoped memory.
             stmt = stmt.where((MemoryModel.user_id == user_id) | (MemoryModel.scope == "org"))
@@ -516,6 +609,7 @@ class MemoryService:
                 r
                 for r in self._memory.values()
                 if r.org_id == org_id
+                and r.status == ACTIVE
                 and self._visible(r, user_id)
                 and (scope is None or r.scope == scope)
             ]
@@ -581,19 +675,7 @@ class MemoryService:
 
     @staticmethod
     def _clone_with_similarity(record: MemoryRecord, similarity: float) -> MemoryRecord:
-        return MemoryRecord(
-            id=record.id,
-            org_id=record.org_id,
-            user_id=record.user_id,
-            scope=record.scope,
-            kind=record.kind,
-            content=record.content,
-            confidence=record.confidence,
-            source_session_id=record.source_session_id,
-            created_at=record.created_at,
-            last_used_at=record.last_used_at,
-            similarity=similarity,
-        )
+        return replace(record, similarity=similarity)
 
     @staticmethod
     def _to_record(model: MemoryModel, similarity: float | None = None) -> MemoryRecord:
@@ -609,6 +691,9 @@ class MemoryService:
             created_at=model.created_at,
             last_used_at=model.last_used_at,
             similarity=similarity,
+            status=model.status,
+            replaces_id=model.replaces_id,
+            replaced_content=model.replaced_content,
         )
 
 
@@ -677,6 +762,11 @@ def make_memory_callbacks(
         )
         if outcome.status == "blocked":
             return f"Memory not stored: {outcome.reason}."
+        if outcome.status == "proposed":
+            return (
+                f"Memory proposed for the organization ({kind}): nobody recalls it, you "
+                "included, until an administrator approves it in the memory inspector."
+            )
         return f"Memory {outcome.status} ({kind}/{scope})."
 
     async def recall(query: str, scope: str | None = None, limit: int = 5) -> str:

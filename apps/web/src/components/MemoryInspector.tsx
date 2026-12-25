@@ -13,11 +13,14 @@ interface Memory {
   source_session_id: string | null;
   created_at: number;
   last_used_at: number | null;
+  replaced_content?: string | null;
 }
 
 interface MemoryListResponse {
   memories: Memory[];
   total: number;
+  pending?: Memory[];
+  can_approve?: boolean;
 }
 
 const SCOPE_STYLES: Record<string, string> = {
@@ -45,6 +48,8 @@ export const MemoryInspector: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState<string | null>(null);
+  const [pending, setPending] = useState<Memory[]>([]);
+  const [canApprove, setCanApprove] = useState(false);
 
   const loadMemories = useCallback(async () => {
     setIsLoading(true);
@@ -55,6 +60,7 @@ export const MemoryInspector: React.FC = () => {
       });
       if (!res.ok) {
         setMemories([]);
+        setPending([]);
         setError(
           res.status === 503
             ? "Long-term memory requires the PostgreSQL-backed session store."
@@ -64,8 +70,11 @@ export const MemoryInspector: React.FC = () => {
       }
       const data = (await res.json()) as MemoryListResponse;
       setMemories(Array.isArray(data.memories) ? data.memories : []);
+      setPending(data.pending ?? []);
+      setCanApprove(Boolean(data.can_approve));
     } catch {
       setMemories([]);
+      setPending([]);
       setError("Could not reach the memory API.");
     } finally {
       setIsLoading(false);
@@ -82,6 +91,7 @@ export const MemoryInspector: React.FC = () => {
       const res = await fetch(`/v1/memories/${memoryId}`, { method: "DELETE" });
       if (res.ok) {
         setMemories((current) => current.filter((memory) => memory.memory_id !== memoryId));
+        setPending((current) => current.filter((memory) => memory.memory_id !== memoryId));
       } else {
         setError(`Failed to forget memory (HTTP ${res.status}).`);
       }
@@ -91,6 +101,22 @@ export const MemoryInspector: React.FC = () => {
       setForgetting(null);
     }
   }, []);
+
+  const approve = useCallback(
+    async (memoryId: string) => {
+      setForgetting(memoryId);
+      try {
+        const res = await fetch(`/v1/memories/${memoryId}/approve`, { method: "POST" });
+        if (res.ok) await loadMemories();
+        else setError(`Failed to approve memory (HTTP ${res.status}).`);
+      } catch {
+        setError("Could not reach the memory API.");
+      } finally {
+        setForgetting(null);
+      }
+    },
+    [loadMemories]
+  );
 
   return (
     <>
@@ -140,7 +166,61 @@ export const MemoryInspector: React.FC = () => {
               <p className="text-xs text-neutral-500 font-mono">Loading memories…</p>
             )}
             {error && <p className="text-xs text-amber-300 font-sans">{error}</p>}
-            {!isLoading && !error && memories.length === 0 && (
+            {pending.length > 0 && (
+              <section aria-label="Awaiting approval" className="space-y-2.5">
+                <h2 className="text-[11px] font-mono uppercase tracking-wide text-neutral-500">
+                  Awaiting approval for the organization
+                </h2>
+                <ul className="space-y-2.5">
+                  {pending.map((memory) => (
+                    <li
+                      key={memory.memory_id}
+                      data-testid="memory-pending"
+                      className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 space-y-2"
+                    >
+                      <p className="text-[12px] text-foreground font-sans leading-relaxed break-words">
+                        {memory.content}
+                      </p>
+                      {memory.replaced_content && (
+                        <p className="text-[11px] text-neutral-500 font-sans break-words">
+                          Replaces: <span className="line-through">{memory.replaced_content}</span>
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-neutral-500">
+                        {memory.source_session_id ? (
+                          <a className="underline" href={`/chat/${memory.source_session_id}`}>
+                            Source session
+                          </a>
+                        ) : (
+                          <span>Source session deleted</span>
+                        )}
+                        <span className="flex items-center gap-2">
+                          {canApprove && (
+                            <button
+                              type="button"
+                              disabled={forgetting === memory.memory_id}
+                              onClick={() => void approve(memory.memory_id)}
+                              className="px-2 py-1 rounded-md border border-surface-border text-foreground hover:bg-surface-elevated cursor-pointer disabled:opacity-50"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={forgetting === memory.memory_id}
+                            onClick={() => void forget(memory.memory_id)}
+                            className="px-2 py-1 rounded-md border border-surface-border text-foreground hover:bg-surface-elevated cursor-pointer disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {!isLoading && !error && memories.length === 0 && pending.length === 0 && (
               <p className="text-xs text-neutral-500 font-mono">
                 No long-term memories stored yet.
               </p>

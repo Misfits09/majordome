@@ -7,12 +7,16 @@ the pipeline cannot quietly corrupt ordinary tool output.
 
 from __future__ import annotations
 
+import time
+
+import pytest
 from api.services.redaction import (
     REDACTION_MARKER,
     RedactionPolicy,
     Redactor,
     fingerprint,
 )
+from api.turns.held_stream import HeldStream
 
 
 def test_secret_patterns_are_redacted_and_counted() -> None:
@@ -123,3 +127,179 @@ def test_policy_from_settings_defaults_are_safe() -> None:
     assert configured.enabled is False
     assert configured.pii_enabled is True
     assert configured.extra_patterns == ("TENANT-[0-9]+", "BUILD-[0-9]+")
+
+
+# Built from pieces so that no scanner takes this file for a leak.
+_ROUTER = "sk-or-" + "v1-9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+_PEM_BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj", "AgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4ofp"]
+_PEM = "\n".join(
+    [
+        "-----BEGIN RSA " + "PRIVATE KEY-----",
+        *_PEM_BODY,
+        "q1w2==",
+        "-----END RSA " + "PRIVATE KEY-----",
+    ]
+)
+_AWS = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+_RANDOM = "q7Lk2-Warehouse-93ab"
+_BASE64 = "q7Lk2Zp9/Xv4+Tn8RbW1cYd6HsJ0mKfAe3GuQiVoBg="
+_HEX = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+SHAPES = {
+    "dotenv": (f"DB_PASSWORD={_RANDOM}", _RANDOM),
+    "quoted dotenv": (f'export OPENAI_API_KEY="{_RANDOM}"', _RANDOM),
+    "yaml manifest": (f"  REDIS_AUTH_TOKEN: {_RANDOM}", _RANDOM),
+    "aws environment": (f"AWS_SECRET_ACCESS_KEY={_AWS}", _AWS),
+    "aws profile": (f"aws_secret_access_key = {_AWS}", _AWS),
+    "json": (f'{{"password": "{_RANDOM}"}}', _RANDOM),
+    "escaped json": (f'{{\\"client_secret\\": \\"{_RANDOM}\\"}}', _RANDOM),
+    "pem": (_PEM, _PEM_BODY[1]),
+    "numbered pem": (
+        "\n".join(f"{n}\t{line}" for n, line in enumerate(_PEM.split("\n"), 1)),
+        _PEM_BODY[1],
+    ),
+    "cut pem": (_PEM.rsplit("\n", 2)[0], _PEM_BODY[1]),
+    "openrouter": (_ROUTER, _ROUTER),
+    "gitlab": ("glpat-" + "x1Y2z3A4b5C6d7E8f9G0", "x1Y2z3A4b5C6d7E8f9G0"),
+    "google": ("AIza" + "SyA-1234567890abcdefghijklmnopqrstu", "1234567890abcdefghij"),
+    "stripe": ("sk_" + "live_4eC39HqLyjWZpL7dK2mN", "4eC39HqLyjWZpL7dK2mN"),
+    "url": ("postgres://app:s3cr3tpass@db.internal:5432/x", "s3cr3tpass"),
+    "jwt key": (f"JWT_KEY={_BASE64}", _BASE64),
+    "master key": (f"ENCRYPTION_MASTER_KEY={_BASE64}", _BASE64),
+    "yaml secret key": (f"  secret_key: {_HEX}", _HEX),
+    "secret starting with a slash": (f"DB_PASSWORD=/{_BASE64}", _BASE64),
+}
+
+
+@pytest.mark.parametrize("name", SHAPES)
+def test_the_usual_shapes_of_a_secret_are_removed(name: str) -> None:
+    text, secret = SHAPES[name]
+
+    result = Redactor().redact(f"output:\n{text}\ndone")
+
+    assert secret not in result.text and result.count >= 1
+    assert result.text.startswith("output:\n") and result.text.endswith("\ndone")
+
+
+# (text, the secret in it): passwords people and generators write, code characters included.
+LITERALS = [
+    ("password=Pa$$w0rd123", "Pa$$w0rd123"),
+    ('password: "Tr0ub4dor$3x"', "Tr0ub4dor$3x"),
+    ("client_secret=GQj8Q~a.bcDEF123{456}", "GQj8Q~a.bcDEF123{456}"),
+    ("password=P4ss(word<9", "P4ss(word<9"),
+    ("password=ab[12]cd!X", "ab[12]cd!X"),
+    ("  password: P4ss(word)9!", "P4ss(word)9!"),
+    ("password=-Ab%s9{4}x", "-Ab%s9{4}x"),
+    ("password=Pa'ss1word", "Pa'ss1word"),
+    ("password=my_pass_2024", "my_pass_2024"),
+    ("password: my_pass_2024", "my_pass_2024"),
+    ("password=correcthorsebattery", "correcthorsebattery"),
+    ("app.ini:3:password=correcthorsebattery", "correcthorsebattery"),
+    ("mysql --password=correcthorsebattery -u app", "correcthorsebattery"),
+    ('connect(user="a", password="hunter2$x")', "hunter2$x"),
+    ("user=bob, password=hunter2, host=db", "hunter2"),
+    ("MYSQL_ROOT_PASSWORD=rootpass123", "rootpass123"),
+    ("DB_PASSWORD: hunter2hunter2", "hunter2hunter2"),
+    ("db_password=Xy7kQ9mZpL3x", "Xy7kQ9mZpL3x"),
+    ('{"password": "Sup3r$ecret!"}', "Sup3r$ecret!"),
+    ('{"password": "rootpass123"}', "rootpass123"),
+    ("postgres://app:Pa$$w0rd(1)@db/x", "Pa$$w0rd(1)"),
+]
+
+
+@pytest.mark.parametrize("text, secret", LITERALS)
+def test_a_password_written_out_is_removed_and_nothing_around_it(text: str, secret: str) -> None:
+    before, after = text.split(secret)
+
+    result = Redactor().redact(f"output:\n{text}\ndone").text
+
+    assert result.startswith(f"output:\n{before}[REDACTED:"), result
+    assert result.endswith(f"]{after}\ndone"), result
+
+
+ORDINARY_CODE = [
+    "connect(password=password1)",
+    'password=hash("x1y2z3")',
+    "password=args[0]",
+    "password=$PASSWORD1\npassword=${PASS_1:-x}\npassword=$(vault read x1)",
+    'secret = f"cap-{uuid.uuid4().hex}"',
+    'password: "Enter 8 characters"\npassword: "<your-password1>"',
+    "url: postgres://app:${DB_PASSWORD:-postgres_1x}@db",
+    "secret: Optional[Str1]\npassword?: string;",
+    "if password==expected1: new_password = newPassword2",
+    "connect(\n    user=name,\n    password=credentials\n)",
+    'NEXTAUTH_SECRET="generate-a-strong-32-char-secret"',
+    '{"password": "^[A-Z0-9]{8,}$"}',
+    "password = cfg2->password",
+    'DB_PASSWORD = os.environ["DB_PASSWORD"]',
+    "DB_PASSWORD=$PASSWORD_FROM_VAULT",
+    "API_TOKEN=settings.api_token_v2",
+    "MAX_OUTPUT_TOKENS=16000000",
+    "REFRESH_TOKEN: Final[str] = load()",
+    'const headers = { "access_token": response.accessToken };',
+    '{"password": "string", "token": "{{ token }}", "secret": "my-app-secret"}',
+    '{"api_key": "OPENAI_API_KEY", "token_type": "Bearer"}',
+    "postgresql+asyncpg://majordome_app:majordome_app@127.0.0.1:55432/majordome",
+    'url = f"https://{user}:{token}@github.com/{slug}"',
+    'if line.startswith("-----BEGIN PRIVATE KEY"):\n    return parse_block_of_the_key(line)',
+    "user.password = form.password",
+    "if not password: raise ValueError",
+    "def login(user: str, password: str) -> None:",
+    "secret = get_secret()\npassword == expected_password",
+    'TOKEN="Bearer-Token-1"',
+    'CSRF_TOKEN: "X-CSRF-Token-v2"',
+    '{"api_key": "OPENAI_API_KEY_V2", "token": "https://a.b/Oauth2/token"}',
+    "api_key: OPENAI_API_KEY_V2",
+    '{"resetPassword": "/api/v1/reset-password"}',
+    '{"password": "#/components/schemas/Password"}',
+    '{"secret": "projects/123/secrets/foo"}',
+    'TOKEN: "/oauth2/v2.0/token"',
+    "password=/run/secrets/db_password_v2",
+    "JWT_KEY=settings.jwt_key\nsecret_key: openrouter-api-key\nmaster_key=load_key()",
+]
+
+
+@pytest.mark.parametrize("code", ORDINARY_CODE)
+def test_ordinary_source_code_comes_back_unchanged(code: str) -> None:
+    assert Redactor().redact(code).text == code
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "dop_v1_" + "0123456789abcdef" * 4,
+        "shpat_" + "0123456789abcdef" * 2,
+    ],
+)
+def test_a_token_written_like_an_identifier_is_still_redacted(token: str) -> None:
+    assert token not in Redactor().redact(f"SHOP_ACCESS_TOKEN={token}").text
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 40])
+def test_a_secret_streamed_in_pieces_never_comes_out(size: int) -> None:
+    redactor = Redactor(values=["blue heron over the marsh"])
+    github = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    text = (
+        f"The phrase is blue heron over the marsh, the token {github} and the header "
+        f"Bearer {'a1b2c3d4' * 4}.\n{_PEM}\nDone: user.password = form.password"
+    )
+    stream = HeldStream(redactor)
+
+    pieces = [stream.add(text[i : i + size]) for i in range(0, len(text), size)]
+    out = "".join(pieces) + stream.release()
+
+    assert out == redactor.scrub(text)
+    for secret in ("heron", github[4:12], "a1b2c3d4", _PEM_BODY[0][:12], _PEM_BODY[1][:12]):
+        assert not any(secret in piece for piece in pieces), secret
+    assert out.endswith("Done: user.password = form.password")
+
+
+def test_one_huge_output_is_redacted_in_reasonable_time() -> None:
+    hostile = ("A_" * 100_000) + ("a." * 100_000) + ('"token' * 20_000) + ("eyJ" * 20_000)
+    hostile += "A1-" * 100_000 + "!"
+    started = time.monotonic()
+
+    Redactor().redact(hostile + "-----BEGIN PRIVATE KEY-----" + "\n" * 50_000)
+    Redactor().settled(hostile + "-----BEGIN " + "A " * 100_000 + "!")
+
+    assert time.monotonic() - started < 5

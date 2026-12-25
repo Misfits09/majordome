@@ -73,6 +73,9 @@ async def record_answer(ctx: TurnContext) -> str:
     state, req = ctx.state, ctx.req
     streamed = "".join(state.assistant_parts).strip()
     content = state.final_answer if state.final_answer is not None else streamed
+    # An external agent reads its own command output unfiltered: what it quotes is filtered
+    # here. No generic pattern, so an answer's code is never rewritten.
+    content = ctx.redactor.scrub(content) if ctx.redactor else content
     if state.orchestrator_error:
         failure: Exception = (
             ModelExecutionError(state.orchestrator_error, state.orchestrator_refusal)
@@ -92,6 +95,7 @@ async def record_answer(ctx: TurnContext) -> str:
         state.turn_error = failure
     # What came before each call is saved with that call; the answer keeps what followed.
     reasoning = "".join(state.reasoning_parts[state.reasoning_attached :]).strip()
+    reasoning = ctx.redactor.scrub(reasoning) if ctx.redactor else reasoning
 
     ctx_stats = await _extract_turn_context_stats(ctx, ctx.session.conversation_history)
 

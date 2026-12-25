@@ -51,7 +51,8 @@ export const SandboxEnvEditor: React.FC<SandboxEnvEditorProps> = ({ rows, onChan
       <legend className="px-1 text-xs font-medium text-foreground">Environment variables</legend>
       <p className="text-[12px] text-neutral-500 dark:text-neutral-400">
         Set for every command of this type&apos;s sessions, for example <code>GOPRIVATE</code>. A secret is stored
-        encrypted, never shown again and never given to the model; the agent only learns its name.
+        encrypted, never shown again, and its exact value is removed from what the agent reads and records.
+        Commands still have it, so the agent can use it or send it elsewhere.
       </p>
       {rows.map((row, index) => (
         <div key={index} data-testid="sandbox-env-row" className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_1.4fr_auto_auto]">

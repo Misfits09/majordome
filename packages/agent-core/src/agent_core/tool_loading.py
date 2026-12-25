@@ -30,6 +30,17 @@ ESSENTIAL_TOOLS = ALWAYS_LOADED | frozenset({"exit_plan_mode", "deliver"})
 MCP_PREFIX = "mcp__"
 
 
+def with_companions(listed: Iterable[str]) -> frozenset[str]:
+    """A tool list with what its tools cannot work without.
+
+    A shell clones a private repository only once ``clone_repository`` opened it, and the
+    refusal says to call it, so a list that grants the shell grants that tool too. Not an
+    essential tool: a blocklist can still take it away.
+    """
+    names = frozenset(listed)
+    return names | {"clone_repository"} if "bash_exec" in names else names
+
+
 def is_active(name: str, patterns: Iterable[str]) -> bool:
     return name in ALWAYS_LOADED or any(fnmatchcase(name, p) for p in patterns)
 

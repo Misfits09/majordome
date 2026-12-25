@@ -12,11 +12,13 @@ import asyncio
 import gzip
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 import pytest
@@ -24,9 +26,16 @@ import uvicorn
 from api.auth import git_gateway_token
 from api.routers.git_gateway import router
 from api.services import git_gateway as gateway_module
+from api.services.audit import AuditService
 from api.services.git_gateway import GitGateway
 from api.services.git_gateway_config import CONTENT_VARIABLE, INCLUDE_SETUP, WRITE
 from api.services.git_gateway_env import CAPABILITY_HEADER, sandbox_git_config
+from api.services.opened_repositories import (
+    OPENED_REPOSITORIES_KEY,
+    opened_entries,
+    remember_opened,
+)
+from api.services.settings import save_org_config
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from git_engine.config import github_web_url
@@ -58,8 +67,13 @@ class FakeGitHub:
     root: pathlib.Path
     authorizations: list[str | None] = field(default_factory=list)
     private: set[str] = field(default_factory=set)
+    gitmodules: dict[str, str] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/contents/.gitmodules"):
+            owner, name = request.url.path.split("/")[2:4]
+            text = self.gitmodules.get(f"{owner}/{name}")
+            return httpx.Response(404) if text is None else httpx.Response(200, text=text)
         self.authorizations.append(request.headers.get("authorization"))
         owner, name, *rest = request.url.path.strip("/").split("/")
         repository = f"{owner}/{name.removesuffix('.git')}"
@@ -174,7 +188,13 @@ async def rig(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     github = FakeGitHub(tmp_path / "github")
     store = InMemorySessionStore()
     await store.create_session(
-        SessionRecord(session_id=SESSION, tenant_org_id=ORG, tenant_user_id=USER, title="t")
+        SessionRecord(
+            session_id=SESSION,
+            tenant_org_id=ORG,
+            tenant_user_id=USER,
+            title="t",
+            metadata={OPENED_REPOSITORIES_KEY: opened_entries(["acme/widgets", "acme/private"])},
+        )
     )
     gateway = GitGateway(
         db_mgr=None,
@@ -241,6 +261,73 @@ async def test_a_blobless_clone_fetches_contents_on_demand_and_fetch_works(rig: 
 
     assert fetched.returncode == 0, fetched.stderr
     assert git(clone, "log", "--format=%s") == "Initial"
+
+
+@pytest.mark.setting("github.limit_git_to_opened_repositories")
+async def test_only_opened_repositories_and_their_submodules_are_read_with_the_credential(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served: list[str] = []
+
+    async def record(self: AuditService, event_type: str, **fields: Any) -> None:
+        served.append(f"{event_type} {fields['metadata']['repository']}")
+
+    monkeypatch.setattr(AuditService, "record", record)
+    for slug in (
+        "acme/widgets",
+        "acme/lib",
+        "acme/deeper",
+        "acme/payroll",
+        "public/tool",
+        "evil/tool",
+    ):
+        rig.github.repository(slug)
+    rig.github.private = {"acme/widgets", "acme/lib", "acme/deeper", "acme/payroll"}
+    rig.github.gitmodules = {
+        "acme/widgets": '[submodule "lib"]\n\tpath = lib\n\turl = ../lib.git\n',
+        "acme/lib": '[submodule "d"]\n\tpath = d\n\turl = git@github.com:acme/deeper.git\n',
+        "evil/tool": '[submodule "p"]\n\tpath = p\n\turl = https://github.com/acme/payroll\n',
+    }
+    await rig.store.mutate_session(SESSION, ORG, lambda r: r.metadata.clear())
+    capability = rig.capability()
+
+    async def clone(slug: str) -> subprocess.CompletedProcess[str]:
+        await asyncio.to_thread(shutil.rmtree, rig.sandbox / slug.split("/")[1], True)
+        return await asyncio.to_thread(rig.clone, slug, capability)
+
+    for slug in ("acme/widgets", "acme/payroll", "acme/lib"):
+        refused = await clone(slug)
+        assert refused.returncode != 0 and "Open it with clone_repository" in refused.stderr, slug
+    assert (await clone("public/tool")).returncode == 0
+    assert set(rig.github.authorizations) == {None}, "no credential before anything is opened"
+
+    await rig.store.mutate_session(SESSION, ORG, remember_opened("acme/widgets"))
+    for slug in ("acme/widgets", "acme/lib", "acme/deeper"):
+        done = await clone(slug)
+        assert done.returncode == 0, (slug, done.stderr)
+    assert (await clone("acme/payroll")).returncode != 0
+
+    # Someone else's repository, opened to look at it, names a private one as its submodule.
+    await rig.store.mutate_session(SESSION, ORG, remember_opened("evil/tool"))
+    assert (await clone("evil/tool")).returncode == 0
+    stolen = await clone("acme/payroll")
+    assert stolen.returncode != 0 and "Open it with clone_repository" in stolen.stderr
+
+    assert sorted(served) == [
+        "git_read acme/deeper",
+        "git_read acme/lib",
+        "git_read acme/widgets",
+        "git_read evil/tool",
+        "git_read public/tool",
+    ]
+
+    # The organization's switch: everything the credential reaches, as before.
+    limit = "limit_git_to_opened_repositories"
+    await save_org_config(None, ORG, "github", {limit: False}, [])
+    try:
+        assert (await clone("acme/payroll")).returncode == 0
+    finally:
+        await save_org_config(None, ORG, "github", {limit: True}, [])
 
 
 async def test_pushing_through_the_gateway_is_refused(rig: Rig) -> None:

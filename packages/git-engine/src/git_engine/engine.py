@@ -9,6 +9,7 @@ import shlex
 import time
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -36,6 +37,9 @@ from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
 
+# A person with access to more than a thousand installations of one App is not expected.
+MAX_INSTALLATION_PAGES = 10
+
 # GitHub `author_association` values that imply write access to the repository.
 _TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
@@ -53,6 +57,34 @@ def pick_installation(installations: Sequence[tuple[int, str]], repo: str | None
         if owner and login.lower() == owner:
             return installation_id
     return installations[0][0] if len(installations) == 1 else None
+
+
+async def _github_json(
+    client: httpx.AsyncClient, url: str, params: dict[str, int] | None = None
+) -> dict[str, Any] | None:
+    res = await client.get(url, params=params)
+    if res.status_code != 200:
+        logger.warning("GitHub answered %s for %s: %s", res.status_code, url, res.text[:200])
+        return None
+    body = res.json()
+    return body if isinstance(body, dict) else None
+
+
+async def _listed_account(
+    client: httpx.AsyncClient, api: str, installation_id: int
+) -> dict[str, Any] | None:
+    """The account of ``installation_id`` among those the client's user token reaches."""
+    for page in range(1, MAX_INSTALLATION_PAGES + 1):
+        body = await _github_json(
+            client, f"{api}/user/installations", {"per_page": 100, "page": page}
+        )
+        listed = (body or {}).get("installations") or []
+        for item in listed:
+            if int(item.get("id") or 0) == installation_id:
+                return item.get("account") or None
+        if len(listed) < 100:
+            break
+    return None
 
 
 class GitEngine(GitEngineProtocol):
@@ -285,6 +317,35 @@ class GitEngine(GitEngineProtocol):
             return None
         login = (res.json().get("account") or {}).get("login")
         return str(login) if login else None
+
+    async def user_owns_installation(self, user_token: str, installation_id: int) -> bool:
+        """Whether ``user_token``'s person owns the account ``installation_id`` is on: that user
+        account, or an organization they are an owner of.
+
+        ``GET /user/installations`` also lists an installation for anyone who can merely read one
+        of its repositories, so being listed is only where the check starts.
+        """
+        headers = {
+            "Authorization": f"Bearer {user_token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        api = self.settings.github_api_url.rstrip("/")
+        async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
+            account = await _listed_account(client, api, installation_id)
+            if account is None:
+                return False
+            if account.get("type") == "User":
+                me = await _github_json(client, f"{api}/user")
+                return me is not None and me.get("id") == account.get("id") is not None
+            membership = await _github_json(
+                client, f"{api}/user/memberships/orgs/{quote(str(account.get('login')), safe='')}"
+            )
+        return (
+            membership is not None
+            and membership.get("state") == "active"
+            and membership.get("role") == "admin"
+        )
 
     async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
         """Publish the working branch: a push, or GitHub-signed commits created through the API.

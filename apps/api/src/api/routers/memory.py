@@ -4,7 +4,8 @@ The cockpit memory inspector needs to *view* what the agent has deliberately sto
 *forget* an entry. Memory is a durability feature, so without PostgreSQL there is nothing
 to inspect: the route returns 503 rather than an empty 200 that would read as "no memories".
 Reads and deletes are tenant-scoped by the service, which opens its session under the RLS
-context, so one organisation can never see or delete another's memories.
+context, so one organisation can never see or delete another's memories. An organization memory
+an agent wrote waits here until an administrator approves or rejects it.
 """
 
 from __future__ import annotations
@@ -12,9 +13,10 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from api.auth.access import _get_request_identity
-from api.auth.roles import can_write
+from api.auth.access import _get_request_identity, _require_admin
+from api.auth.roles import can_write, is_admin
 from api.db.session import DatabaseSessionManager
+from api.services.audit import AuditService
 from api.services.memory import MEMORY_SCOPES, MemoryRecord, MemoryService
 
 router = APIRouter(prefix="/v1", tags=["Memory"])
@@ -35,13 +37,23 @@ class MemoryResponse(BaseModel):
     last_used_at: int | None = Field(
         default=None, description="Last recall time, epoch seconds (drives decay ranking)"
     )
+    replaced_content: str | None = Field(
+        default=None,
+        description="The text this memory replaced, or would replace once approved",
+    )
 
 
 class MemoryListResponse(BaseModel):
-    """A user's visible memories, newest first."""
+    """A user's visible memories, newest first, and the proposals awaiting approval."""
 
     memories: list[MemoryResponse] = Field(default_factory=list, description="Visible memories")
     total: int = Field(..., description="Number of memories returned")
+    pending: list[MemoryResponse] = Field(
+        default_factory=list,
+        description="Organization memories nobody recalls until approved: every one for an "
+        "administrator, else the caller's own",
+    )
+    can_approve: bool = Field(default=False, description="Whether the caller may approve them")
 
 
 class ForgetResponse(BaseModel):
@@ -61,6 +73,7 @@ def _to_response(record: MemoryRecord) -> MemoryResponse:
         source_session_id=record.source_session_id,
         created_at=record.created_at,
         last_used_at=record.last_used_at,
+        replaced_content=record.replaced_content,
     )
 
 
@@ -87,18 +100,47 @@ async def list_memories(
             status_code=422,
             detail=f"Unknown scope '{scope}'. Expected one of: {', '.join(MEMORY_SCOPES)}.",
         )
-    org_id, user_id, _roles = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
     service = _require_service(request)
     records = await service.list_memories(org_id=org_id, user_id=user_id, scope=scope, limit=limit)
+    admin = is_admin(roles)
+    pending = (
+        await service.list_pending(org_id, None if admin else user_id)
+        if scope in (None, "org")
+        else []
+    )
     return MemoryListResponse(
         memories=[_to_response(record) for record in records],
         total=len(records),
+        pending=[_to_response(record) for record in pending],
+        can_approve=admin,
     )
+
+
+@router.post("/memories/{memory_id}/approve", response_model=MemoryResponse)
+async def approve_memory(memory_id: str, request: Request) -> MemoryResponse:
+    """Approve a proposed organization memory (administrators): everyone's agents may then
+    recall it. It takes the place of the memory it replaces, whose text it keeps."""
+    org_id, user_id, _roles = _require_admin(request)
+    record = await _require_service(request).approve(org_id=org_id, memory_id=memory_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="No memory awaits approval under this id")
+    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+        "approval_decision",
+        org_id=org_id,
+        actor_user_id=user_id,
+        session_id=record.source_session_id,
+        approved_by=user_id,
+        result_summary="organization memory approved",
+        metadata={"memory_id": record.id},
+    )
+    return _to_response(record)
 
 
 @router.delete("/memories/{memory_id}", response_model=ForgetResponse)
 async def forget_memory(memory_id: str, request: Request) -> ForgetResponse:
-    """Delete one memory the caller can see (the inspector's "forget" action)."""
+    """Delete one memory the caller can see (the inspector's "forget" action), or reject a
+    pending one (an administrator, or its author)."""
     org_id, user_id, roles = _get_request_identity(request)
     if not can_write(roles):
         raise HTTPException(
@@ -106,7 +148,9 @@ async def forget_memory(memory_id: str, request: Request) -> ForgetResponse:
             detail="Forbidden: viewers cannot forget memories",
         )
     service = _require_service(request)
-    forgotten = await service.forget(org_id=org_id, user_id=user_id, memory_id=memory_id)
+    forgotten = await service.forget(
+        org_id=org_id, user_id=user_id, memory_id=memory_id, approver=is_admin(roles)
+    )
     if not forgotten:
         raise HTTPException(status_code=404, detail="Memory not found")
     return ForgetResponse(forgotten=True, memory_id=memory_id)

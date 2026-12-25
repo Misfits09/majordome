@@ -138,6 +138,9 @@ data:
   {{- if .Values.github.appSlug }}
   GITHUB_APP_SLUG: {{ .Values.github.appSlug | quote }}
   {{- end }}
+  {{- if .Values.github.allowUnverifiedInstallationMapping }}
+  GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING: "true"
+  {{- end }}
   {{- if .Values.github.allowUnmappedInstallations }}
   GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS: "true"
   {{- end }}

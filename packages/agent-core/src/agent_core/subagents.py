@@ -25,6 +25,7 @@ from llm_gateway.reasoning import merge_reasoning_blocks
 from llm_gateway.tokens import estimated_usage
 
 from agent_core import subagent_worktree as isolation
+from agent_core.argument_redaction import redact_arguments
 from agent_core.context import ContextManager, ExecutionContext, current_execution_ctx
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.leaked_calls import (
@@ -1092,12 +1093,10 @@ class _SubagentExecution:
     # --- tool calls -------------------------------------------------------------------------
 
     def _redact(self, raw: str) -> str:
+        """A child's call arguments as they are published and stored."""
         ctx = current_execution_ctx.get()
         redactor = ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
-        if redactor is None:
-            return raw
-        result = redactor(raw)
-        return result[0] if isinstance(result, tuple) else str(result)
+        return redact_arguments(raw, redactor)
 
     async def _run_tool_calls(self, generation: _Generation) -> None:
         calls = list(generation.tool_calls.values())

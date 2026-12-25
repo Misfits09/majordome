@@ -111,6 +111,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `pull_request_review_bots` | Organization | list | empty | Review bots the agent answers, by account name (coderabbitai[bot]). A bot is not a member of the repository, so without this its reviews never start a turn. What it writes is given to the agent as information, not instructions. |
 | `app_token_permissions` | Organization; operator default `GITHUB_APP_DEFAULT_PERMISSIONS` | dict | `{'contents': 'read', 'pull_requests': 'read', 'checks': 'read', 'actions': 'read', 'statuses': 'read', 'issues': 'read'}` | Permissions requested for the GitHub App token the sandbox receives. Always lowered to read: add reads such as actions, checks or statuses to let the agent follow CI; writing goes through git_push with a token that never enters the sandbox. |
 | `app_token_target_repositories` | Organization | str | `all` | Repositories the GitHub App acts on for the agent, reading and changing: "all" or a comma-separated list of owner/name. Elsewhere the member's linked account is used. A bare name (deprecated) matches that repository under every owner. |
+| `limit_git_to_opened_repositories` | Organization | bool | `True` | The sandbox's git reads with the GitHub App's or the member's credential only the repositories the session opened (clone_repository, a mission's own) and their submodules of the same owner; any other is fetched anonymously. Off: everything the credential reaches. |
 
 ## MCP policy (`mcp`)
 
@@ -143,7 +144,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
-| `hooks` | Organization | dict | `{}` | Commands run in the sandbox around tool calls: \{pre_tool: [\{match, command\}], post_tool: [...]\}. A failing pre_tool command blocks the call (a policy gate); a failing post_tool command is reported to the agent. match is a tool-name pattern. |
+| `hooks` | Organization | dict | `{}` | Commands run in the sandbox around tool calls: \{pre_tool: [\{match, command\}], post_tool: [...]\}. A failing pre_tool command blocks the call (a policy gate); a failing post_tool command is reported to the agent. match is a tool-name pattern. A hook is given the whole call (MAJORDOME_TOOL_ARGS, MAJORDOME_TOOL_RESULT); one over 100,000 bytes is refused rather than checked in part. |
 | `auto_resume_turns` | Organization | bool | `True` | Resume a turn automatically when the server running it restarted mid-task (the agent is told it was interrupted and continues from the saved conversation). |
 | `approval_policy` | Organization | dict | `{}` | Risk levels to auto-approve or deny: \{auto_approve: [...], deny: [...]\}. |
 | `remembered_approvals` | Organization | `session_and_repository` / `session` / `off` | `session_and_repository` | Whether members may answer an approval once for good: session_and_repository ("Allow for this session" and "Always for this command in this repository"), session (only the first) or off. Never applies to irreversible actions, to risk levels the approval policy denies or auto-approves, or while the permission mode is locked. Switching it off stops existing rules from applying. |

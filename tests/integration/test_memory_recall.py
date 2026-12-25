@@ -101,7 +101,11 @@ async def test_cross_session_recall_returns_memory_and_is_tenant_scoped(
         scope="org",
         source_session_id=session_a,
     )
-    assert outcome.status == "created"
+    assert outcome.status == "proposed" and outcome.record is not None
+    assert await service.recall(org_id=org_a, user_id=user_a, query=fact) == []
+    # Another organisation cannot approve it: row-level security hides the row.
+    assert await service.approve(org_id=org_b, memory_id=outcome.record.id) is None
+    assert await service.approve(org_id=org_a, memory_id=outcome.record.id) is not None
 
     # A later, unrelated session recalls it (recall is not scoped to the source session).
     recalled = await service.recall(org_id=org_a, user_id=user_a, query=fact)
@@ -252,3 +256,47 @@ async def test_memory_endpoints_list_and_forget(
             headers={**headers, "X-User-Role": "readonly"},
         )
         assert readonly.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_only_an_administrator_approves_an_organization_memory(
+    admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    org_id, user_id, session_id = f"org_p_{suffix}", f"user_p_{suffix}", f"sess_p_{suffix}"
+    await _seed_tenant(admin_manager, org_id, user_id, session_id)
+    service = MemoryService(app_manager, embedder=_deterministic_embedder())
+    content = "Every service ships a health endpoint."
+    outcome = await service.remember(
+        org_id=org_id,
+        user_id=user_id,
+        content=content,
+        scope="org",
+        source_session_id=session_id,
+    )
+    assert outcome.record is not None
+    app.state.db_manager = app_manager
+    if not any(getattr(route, "path", "") == "/v1/memories" for route in app.routes):
+        app.include_router(memory_router)
+
+    def headers(user: str, role: str) -> dict[str, str]:
+        return {"X-Tenant-Org-Id": org_id, "X-Tenant-User-Id": user, "X-User-Role": role}
+
+    approve = f"/v1/memories/{outcome.record.id}/approve"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        colleague = (await client.get("/v1/memories", headers=headers("c", "developer"))).json()
+        assert colleague["pending"] == [] and colleague["memories"] == []
+        rejected = await client.delete(
+            f"/v1/memories/{outcome.record.id}", headers=headers("c", "developer")
+        )
+        assert rejected.status_code == 404
+        assert (
+            await client.post(approve, headers=headers(user_id, "developer"))
+        ).status_code == 403
+
+        waiting = (await client.get("/v1/memories", headers=headers("boss", "admin"))).json()
+        assert waiting["can_approve"] and waiting["pending"][0]["source_session_id"] == session_id
+        assert (await client.post(approve, headers=headers("boss", "admin"))).status_code == 200
+
+        after = (await client.get("/v1/memories", headers=headers("c", "developer"))).json()
+        assert [m["content"] for m in after["memories"]] == [content]

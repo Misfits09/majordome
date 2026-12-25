@@ -197,6 +197,35 @@ async def refresh_github_user_token(
         )
 
 
+async def linked_github_token(
+    db_mgr: DatabaseSessionManager | None, user_id: str, org_id: str
+) -> str | None:
+    """The member's linked GitHub token, renewed if it is about to expire."""
+    credential = await get_user_credential(db_mgr, user_id, "github", org_id=org_id)
+    if not (credential and credential.secret):
+        return None
+    return (await refresh_github_user_token(db_mgr, credential)).secret
+
+
+async def exchange_github_code(code: str) -> str | None:
+    """The user token for the authorization ``code`` GitHub sent back, or ``None``."""
+    client_id, client_secret = os.getenv("GITHUB_CLIENT_ID"), os.getenv("GITHUB_CLIENT_SECRET")
+    if not (client_id and client_secret):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=TOKEN_CHECK_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={"client_id": client_id, "client_secret": client_secret, "code": code},
+            )
+        token = response.json().get("access_token")
+    except (httpx.HTTPError, ValueError) as err:
+        logger.warning("Could not exchange the GitHub authorization code: %s", err)
+        return None
+    return token if isinstance(token, str) and token else None
+
+
 def _allowed_repositories(raw: object) -> list[str] | None:
     """The organization's allowlist as lower-case ``owner/name`` (or legacy bare ``name``)
     entries; ``None`` means every installed repository."""

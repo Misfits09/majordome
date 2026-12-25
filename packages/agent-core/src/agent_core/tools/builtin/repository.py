@@ -64,8 +64,21 @@ def _register_clone(registry: ToolRegistry) -> None:
             return "Error: Sandbox not initialized for clone_repository"
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
+        recorded = registry._turn_callback("repository_opening")
+
+        async def opening(opened: str, ref: str | None) -> None:
+            if recorded:
+                await recorded(session_id, opened, ref)
+
         outcome = await repository_tools.clone_into_workspace(
-            driver, session_id, repository, branch, directory, depth, registry.forge_of
+            driver,
+            session_id,
+            repository,
+            branch,
+            directory,
+            depth,
+            registry.forge_of,
+            opening,
         )
         message = outcome.message
         if outcome.folder:

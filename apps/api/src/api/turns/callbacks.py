@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any, TypedDict
 
 from agent_core.context import current_execution_ctx
@@ -34,6 +35,7 @@ from api.services.harness.launch import (
 from api.services.knowledge import search_knowledge
 from api.services.memory import MemoryService, configured_embedding_model
 from api.services.mission_checks import checks_refusal_of
+from api.services.opened_repositories import remember_opened
 from api.services.plan_approval import plan_decision_reader
 from api.services.process_tracker import ProcessTracker
 from api.services.proposals import BoundProposals
@@ -88,11 +90,14 @@ def _make_artifact_callbacks(
     art_store: ArtifactStoreProtocol,
     event_bus: Any,
     session_id: str,
+    hide: Callable[[str], str] = str,
 ) -> tuple[
     Callable[[SessionArtifact], Awaitable[SessionArtifact]],
     Callable[[str, str, str, str], Awaitable[SessionArtifact | None]],
 ]:
     async def _create(artifact: SessionArtifact) -> SessionArtifact:
+        # An artifact may be filled from a sandbox file: no secret variable's value goes in.
+        artifact = replace(artifact, content=hide(artifact.content))
         saved = await art_store.create_artifact(artifact)
         if event_bus:
             await event_bus.publish(
@@ -117,7 +122,7 @@ def _make_artifact_callbacks(
         target_session_id: str, artifact_id: str, target_org: str, content: str
     ) -> SessionArtifact | None:
         updated = await art_store.update_artifact(
-            target_session_id, artifact_id, target_org, content
+            target_session_id, artifact_id, target_org, hide(content)
         )
         if updated and event_bus:
             await event_bus.publish(
@@ -367,7 +372,10 @@ async def build_turn_callbacks(
     )
     art_store = get_artifact_store(db_mgr)
     _create_artifact, _update_artifact = _make_artifact_callbacks(
-        art_store, event_bus, ctx.session_id
+        art_store,
+        event_bus,
+        ctx.session_id,
+        ctx.redactor.hide if getattr(ctx, "redactor", None) is not None else str,
     )
     session_files = await turn_session_files(db_mgr, ctx.session_id, session.tenant_org_id)
     agent_sessions = _agent_sessions(ctx)
@@ -408,6 +416,7 @@ async def build_turn_callbacks(
         redact_tool_output=ctx.redactor.redact_text
         if getattr(ctx, "redactor", None) is not None
         else None,
+        redact_prose=ctx.redactor.scrub if getattr(ctx, "redactor", None) is not None else None,
         **_harness_callbacks(ctx),
     )
 
@@ -426,6 +435,7 @@ def _harness_callbacks(ctx: TurnContext) -> dict[str, Any]:
 
 class _SessionRecordCallbacks(TypedDict):
     repository_cloned: Callable[[str, str], Awaitable[str | None]] | None
+    repository_opening: Callable[[str, str, str | None], Awaitable[None]]
     active_repository_chosen: Callable[[str, str], Awaitable[None]] | None
     tools_loaded: Callable[[str, list[str]], Awaitable[None]]
     guidance_read: Callable[[str, dict[str, str]], Awaitable[None]]
@@ -467,6 +477,9 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
             pass
         return "\n\n".join(notes) if notes else None
 
+    async def repository_opening(target_session_id: str, repository: str, ref: str | None) -> None:
+        await store.mutate_session(target_session_id, org, remember_opened(repository, ref))
+
     async def active_repository_chosen(target_session_id: str, folder: str) -> None:
         await choose_active_repository(store, target_session_id, org, folder)
 
@@ -496,6 +509,7 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
 
     return _SessionRecordCallbacks(
         repository_cloned=repository_cloned if driver else None,
+        repository_opening=repository_opening,
         active_repository_chosen=active_repository_chosen if driver else None,
         tools_loaded=tools_loaded,
         guidance_read=guidance_read,

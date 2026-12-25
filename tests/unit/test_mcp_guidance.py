@@ -24,6 +24,7 @@ from agent_core.guidance import (
     server_guidance,
     trigger_of,
 )
+from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tool_loading import ESSENTIAL_TOOLS
 from agent_core.tools.registry import ToolRegistry
 from api.services.mcp_turn import McpTurnTools
@@ -32,7 +33,7 @@ from api.turns import runner
 
 from specifications.interfaces.agent import McpGuidance, ServerGuidance
 from specifications.interfaces.llm import ToolDefinition
-from tests.turn_harness import run_turn
+from tests.turn_harness import ScriptedModel, run_turn
 
 SEARCH = "mcp__signoz__search_logs"
 AGGREGATE = "mcp__signoz__aggregate_logs"
@@ -381,6 +382,34 @@ def test_no_tool_list_takes_an_essential_tool_away(name: str) -> None:
         assert registry._scope_tool_blocked("bash_exec") is True, "the list still holds"
     finally:
         current_execution_ctx.reset(token)
+
+
+def test_a_shell_can_open_the_repositories_it_has_to_clone() -> None:
+    """A private ``git clone`` is refused until ``clone_repository`` opened the repository, so a
+    list granting the shell grants that tool; a blocklist still takes it away."""
+    orchestrator = AsyncReActOrchestrator(gateway=ScriptedModel(), registry=ToolRegistry())
+    registry = orchestrator._registry
+
+    def offered(listed: list[str], denied: frozenset[str] = frozenset()) -> bool:
+        ctx = ExecutionContext(
+            session_id="s",
+            event_queue=None,  # type: ignore[arg-type]
+            parent_model="m",
+            allowed_tools=frozenset(listed),
+            denied_tools=denied,
+        )
+        token = current_execution_ctx.set(ctx)
+        try:
+            sent = {tool.name for tool in orchestrator._allowed_tools(listed)}
+            blocked = registry.blocked_for_turn("clone_repository")
+        finally:
+            current_execution_ctx.reset(token)
+        assert blocked is ("clone_repository" not in sent)
+        return not blocked
+
+    assert offered(["bash_exec"]) is True
+    assert offered(["file_read"]) is False
+    assert offered(["bash_exec"], frozenset({"clone_repository"})) is False
 
 
 async def test_an_agent_list_without_load_guidance_still_reads_the_guidance() -> None:

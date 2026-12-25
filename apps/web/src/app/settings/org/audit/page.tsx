@@ -34,6 +34,7 @@ const EVENT_TYPES = [
   "credential_change",
   "settings_change",
   "git_publish",
+  "git_read",
 ];
 
 export default function AuditLogPage() {

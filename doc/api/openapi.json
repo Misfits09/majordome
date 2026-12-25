@@ -5672,14 +5672,28 @@
         "type": "object"
       },
       "MemoryListResponse": {
-        "description": "A user's visible memories, newest first.",
+        "description": "A user's visible memories, newest first, and the proposals awaiting approval.",
         "properties": {
+          "can_approve": {
+            "default": false,
+            "description": "Whether the caller may approve them",
+            "title": "Can Approve",
+            "type": "boolean"
+          },
           "memories": {
             "description": "Visible memories",
             "items": {
               "$ref": "#/components/schemas/MemoryResponse"
             },
             "title": "Memories",
+            "type": "array"
+          },
+          "pending": {
+            "description": "Organization memories nobody recalls until approved: every one for an administrator, else the caller's own",
+            "items": {
+              "$ref": "#/components/schemas/MemoryResponse"
+            },
+            "title": "Pending",
             "type": "array"
           },
           "total": {
@@ -5733,6 +5747,18 @@
             "description": "Memory identifier",
             "title": "Memory Id",
             "type": "string"
+          },
+          "replaced_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The text this memory replaced, or would replace once approved",
+            "title": "Replaced Content"
           },
           "scope": {
             "description": "'user', 'org' or 'session'",
@@ -18589,7 +18615,7 @@
     },
     "/v1/memories/{memory_id}": {
       "delete": {
-        "description": "Delete one memory the caller can see (the inspector's \"forget\" action).",
+        "description": "Delete one memory the caller can see (the inspector's \"forget\" action), or reject a\npending one (an administrator, or its author).",
         "operationId": "forget_memory_v1_memories__memory_id__delete",
         "parameters": [
           {
@@ -18625,6 +18651,49 @@
           }
         },
         "summary": "Forget Memory",
+        "tags": [
+          "Memory"
+        ]
+      }
+    },
+    "/v1/memories/{memory_id}/approve": {
+      "post": {
+        "description": "Approve a proposed organization memory (administrators): everyone's agents may then\nrecall it. It takes the place of the memory it replaces, whose text it keeps.",
+        "operationId": "approve_memory_v1_memories__memory_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "title": "Memory Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Memory",
         "tags": [
           "Memory"
         ]

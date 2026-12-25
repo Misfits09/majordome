@@ -263,6 +263,9 @@ github:
   # Legacy single-organization behaviour: let the App mint tokens for an installation no
   # organization has mapped. Leave false when more than one organization shares the platform.
   allowUnmappedInstallations: false
+  # Map an installation without checking that the administrator's own GitHub account has access
+  # to it. Leave false when more than one organization shares the platform.
+  allowUnverifiedInstallationMapping: false
   privateKey: ""
   webhookSecret: ""
   # External Secret reference for GitHub credentials

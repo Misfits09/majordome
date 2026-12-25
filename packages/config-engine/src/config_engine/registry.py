@@ -947,6 +947,18 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "comma-separated list of owner/name. Elsewhere the member's linked account is used. "
             "A bare name (deprecated) matches that repository under every owner.",
         ),
+        _spec(
+            "limit_git_to_opened_repositories",
+            "bool",
+            True,
+            "org",
+            "apps/api/src/api/services/git_gateway.py",
+            "The sandbox's git reads with the GitHub App's or the member's credential only the "
+            "repositories the session opened (clone_repository, a mission's own) and their "
+            "submodules of the same owner; any other is fetched anonymously. Off: everything the "
+            "credential reaches.",
+            label="Limit sandbox git to opened repositories",
+        ),
     ),
     "mcp": (
         _spec(
@@ -1136,7 +1148,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             _TURN,
             "Commands run in the sandbox around tool calls: {pre_tool: [{match, command}], "
             "post_tool: [...]}. A failing pre_tool command blocks the call (a policy gate); a "
-            "failing post_tool command is reported to the agent. match is a tool-name pattern.",
+            "failing post_tool command is reported to the agent. match is a tool-name pattern. A "
+            "hook is given the whole call (MAJORDOME_TOOL_ARGS, MAJORDOME_TOOL_RESULT); one over "
+            "100,000 bytes is refused rather than checked in part.",
         ),
         _spec(
             "auto_resume_turns",

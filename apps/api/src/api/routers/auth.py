@@ -616,7 +616,7 @@ async def oauth_callback(
     """
     origin = _get_origin(request)
     if provider == "github" and installation_id is not None and is_install_state(state):
-        return await _installation_redirect(request, origin, installation_id, str(state))
+        return await _installation_redirect(request, origin, installation_id, str(state), code)
     failure_path = "/settings/user/git" if provider == "github" else "/login"
 
     if error or not code or not state:
@@ -653,10 +653,10 @@ async def oauth_callback(
 
 
 async def _installation_redirect(
-    request: Request, origin: str, installation_id: int, state: str
+    request: Request, origin: str, installation_id: int, state: str, code: str | None
 ) -> Response:
     try:
-        return await map_installation(request, installation_id, state)
+        return await map_installation(request, installation_id, state, code)
     except HTTPException as err:
         detail = urllib.parse.quote(str(err.detail))
         return RedirectResponse(f"{origin}/settings/org/git?installation_error={detail}")
