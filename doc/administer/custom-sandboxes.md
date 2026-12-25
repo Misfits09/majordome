@@ -67,7 +67,7 @@ Installed dependencies also persist in a session's workspace across restarts, so
 
 On a sandbox entry, **Environment variables** are given to every command of its sessions: shell commands, tests, builds and background processes. For example `GOPRIVATE=github.com/acme/*` makes Go fetch private modules directly.
 
-Tick **Secret** for a credential: it is stored encrypted and never shown again, and its exact value is removed from what the model reads and from the session's record. The agent's commands still have it and can use or send it, so this is no protection against an agent following hostile instructions (see [environment variables](/administer/sandboxes)). Members do not see a sandbox type's variables. The agent can add its own for a session with `env_set`.
+Tick **Secret** for a credential: it is stored encrypted and never shown again, and its exact value is removed from what the platform's own agent reads and from the session's record (a Claude Code or Codex agent reads its commands' output directly, values included). The agent's commands still have it and can use or send it, so this is no protection against an agent following hostile instructions (see [environment variables](/administer/sandboxes)). Members do not see a sandbox type's variables. The agent can add its own for a session with `env_set`.
 
 ## Step 3: repository setup
 

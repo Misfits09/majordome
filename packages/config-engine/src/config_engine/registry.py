@@ -955,7 +955,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "apps/api/src/api/services/git_gateway.py",
             "The sandbox's git reads with the GitHub App's or the member's credential only the "
             "repositories the session opened (clone_repository, a mission's own) and their "
-            "submodules; any other is fetched anonymously. Off: everything the credential reaches.",
+            "submodules of the same owner; any other is fetched anonymously. Off: everything the "
+            "credential reaches.",
             label="Limit sandbox git to opened repositories",
         ),
     ),

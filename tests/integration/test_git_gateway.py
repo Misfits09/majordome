@@ -273,12 +273,20 @@ async def test_only_opened_repositories_and_their_submodules_are_read_with_the_c
         served.append(f"{event_type} {fields['metadata']['repository']}")
 
     monkeypatch.setattr(AuditService, "record", record)
-    for slug in ("acme/widgets", "acme/lib", "acme/deeper", "acme/payroll", "public/tool"):
+    for slug in (
+        "acme/widgets",
+        "acme/lib",
+        "acme/deeper",
+        "acme/payroll",
+        "public/tool",
+        "evil/tool",
+    ):
         rig.github.repository(slug)
     rig.github.private = {"acme/widgets", "acme/lib", "acme/deeper", "acme/payroll"}
     rig.github.gitmodules = {
         "acme/widgets": '[submodule "lib"]\n\tpath = lib\n\turl = ../lib.git\n',
         "acme/lib": '[submodule "d"]\n\tpath = d\n\turl = git@github.com:acme/deeper.git\n',
+        "evil/tool": '[submodule "p"]\n\tpath = p\n\turl = https://github.com/acme/payroll\n',
     }
     await rig.store.mutate_session(SESSION, ORG, lambda r: r.metadata.clear())
     capability = rig.capability()
@@ -299,10 +307,17 @@ async def test_only_opened_repositories_and_their_submodules_are_read_with_the_c
         assert done.returncode == 0, (slug, done.stderr)
     assert (await clone("acme/payroll")).returncode != 0
 
+    # Someone else's repository, opened to look at it, names a private one as its submodule.
+    await rig.store.mutate_session(SESSION, ORG, remember_opened("evil/tool"))
+    assert (await clone("evil/tool")).returncode == 0
+    stolen = await clone("acme/payroll")
+    assert stolen.returncode != 0 and "Open it with clone_repository" in stolen.stderr
+
     assert sorted(served) == [
         "git_read acme/deeper",
         "git_read acme/lib",
         "git_read acme/widgets",
+        "git_read evil/tool",
         "git_read public/tool",
     ]
 

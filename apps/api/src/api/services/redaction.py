@@ -59,7 +59,6 @@ _MIN_SECRET_LINE_CHARS = 20
 EXACT_VALUE_LABEL = "secret_variable"
 
 
-_CODE_CHARS = frozenset("()[]{}<>$ ")
 # ``settings.db_password``, ``OPENAI_API_KEY_V2``, ``api_key_v2``, ``https://…``: what code and
 # configuration write where a secret would go.
 _REFERENCE = re.compile(
@@ -72,11 +71,30 @@ _REFERENCE = re.compile(
 # ``X-CSRF-Token-v2``: a header, key or sample name, made of words and short numbers.
 _WORD = r"(?>[A-Z]?[a-z]+\d{0,2}|[A-Z]+\d{0,2}|\d{1,4})"
 _WORD_NAME = re.compile(rf"{_WORD}(?:[-_.]{_WORD})++")
+# ``my_pass_2024``: a year or a longer number ends passwords, hardly ever names.
+_NUMBERED = re.compile(r"[a-z]\w*_\d{4,}")
+# ``userToken1``: a variable in the usual spelling of JavaScript and Java.
+_CAMEL_NAME = re.compile(r"[A-Za-z][a-z]+(?:[A-Z][a-z]+)*+\d{0,2}")
+_SECRET_WORD = re.compile(r"(?i)passw|secret|token|key")
+
+# What is filled in when the text is used: ``$NAME``, ``${NAME}``, ``$(command)``, ``{{ name }}``,
+# ``{name}``, ``<your-password>``, ``%(name)s``; and the pattern a secret must match.
+_TEMPLATE = re.compile(
+    r"^\$(?:[A-Za-z_]\w*$|[{(])|\$\{\w[^{}]*\}|\$\([^()]*\)|^\{\{|^\{[A-Za-z_][^{}]*\}|\{0?\}"
+    r"|^<[^<>]*>?$|%\(\w+\)s|\.\.\.|\[(?:A-Z|a-z|0-9)|\[REDACTED:"
+)
+# ``load(…``, ``args[0``, ``Final[str``, ``user->password``, ``[first, …``: code that yields a value.
+_EXPRESSION = re.compile(r"[!*&+-]*(?:[(\[{<]|[A-Za-z_][\w.]*(?:\?\.|->|::|[(\[{<\"'`]))")
+# ``P4ss(word)9``: no code goes on with a letter right after a bracket it closed.
+_NOT_AN_EXPRESSION = re.compile(r"[A-Za-z_][^)\]}]*[)\]}][\w$@#~^]")
+# What may precede a setting on its line: a listing's file name and number, ``export``.
+_LINE_LEAD = re.compile(r"(?:[^\s:]+:)?(?: *\d+[\t:|] ?)?[+-]?(?:export )?")
+MAX_LINE_LEAD_CHARS = 200
 
 
 def _looks_random(value: str) -> bool:
     """Whether a literal reads as a generated secret rather than a name, a type or a sample."""
-    if len(value) < 8 or _CODE_CHARS & set(value) or "..." in value:
+    if len(value) < 8 or " " in value:
         return False
     if _REFERENCE.fullmatch(value) or _WORD_NAME.fullmatch(value):
         return False
@@ -84,19 +102,78 @@ def _looks_random(value: str) -> bool:
     return classes >= 3 or (classes >= 2 and len(value) >= 16 and any(c.isdigit() for c in value))
 
 
-def _looks_like_password(value: str) -> bool:
-    """A password inside a URL: the position already says what it is."""
-    mixed = bool(re.search(r"\d", value)) and bool(re.search(r"[A-Za-z]", value))
-    return _looks_random(value) or (len(value) >= 8 and mixed and not set("${}<>") & set(value))
+def _mixed(value: str) -> bool:
+    return bool(re.search(r"\d", value)) and bool(re.search(r"[A-Za-z]", value))
 
 
-def _assigns_a_literal(assignment: str) -> bool:
-    """Whether what follows ``password =`` is a secret written out, not code that yields one."""
-    value = re.split(r"[:=]", assignment, maxsplit=1)[1].strip().strip("\"'`,;\\")
-    if len(value) < 6 or _CODE_CHARS & set(value) or _REFERENCE.fullmatch(value):
+def _is_code(match: re.Match[str], *, setting: bool = False) -> bool:
+    """Whether the value is computed or filled in later. Characters such as ``$`` or ``(`` are not
+    enough to tell: generated passwords are full of them."""
+    value = match["value"]
+    if _TEMPLATE.search(value):
+        return True
+    if match["quote"] or _NOT_AN_EXPRESSION.match(value) or not _EXPRESSION.match(value):
         return False
-    letters_and_digits = re.search(r"\d", value) and re.search(r"[A-Za-z]", value)
-    return bool(letters_and_digits) or (value.isdigit() and len(value) >= 8) or _looks_random(value)
+    # ``password=P4ss(word`` is a setting; an expression closes its brackets or goes on in quotes.
+    return not setting or value[-1] in ")]}>" or match.string[match.end() :][:1] in ("'", '"')
+
+
+def _is_setting(match: re.Match[str]) -> bool:
+    """``name=value`` alone on its line, or a ``--name=value`` option: configuration, whose value
+    is written out, where the same words inside a call would name a variable."""
+    if match["quote"] or match["sep"] != "=":
+        return False
+    if match["name"].startswith("--"):
+        return True
+    text, start = match.string, match.start()
+    before = text[max(0, start - MAX_LINE_LEAD_CHARS) : start]
+    _, newline, lead = before.rpartition("\n")
+    if not newline and len(before) == MAX_LINE_LEAD_CHARS:
+        return False
+    return text[match.end() :][:1] in ("", "\n", "\r") and bool(_LINE_LEAD.fullmatch(lead))
+
+
+def _assigns_a_literal(match: re.Match[str]) -> bool:
+    """Whether what follows ``password =`` is a secret written out, not code that yields one."""
+    # A sentence is judged on its first word: a label or a message is not a secret.
+    value = match["value"].split(" ", 1)[0]
+    setting = _is_setting(match)
+    prefixed = bool(match["prefix"].strip("-"))
+    if len(value) < 6 or _is_code(match, setting=setting):
+        return False
+    if not _NUMBERED.fullmatch(value):
+        # ``NEXTAUTH_SECRET=generate-32-chars``: longer names also hold samples and names.
+        if _REFERENCE.fullmatch(value) or (prefixed and _WORD_NAME.fullmatch(value)):
+            return False
+    if setting and not prefixed and len(value) >= 8 and not _SECRET_WORD.search(value):
+        return True
+    if not setting and not match["quote"]:
+        if value.isidentifier() and match.string[match.end() :][:1] == ")":
+            return _looks_random(value) and not _CAMEL_NAME.fullmatch(value)
+        # ``new_password = newPassword2``
+        if prefixed and _CAMEL_NAME.fullmatch(value):
+            return False
+    return _mixed(value) or (value.isdigit() and len(value) >= 8) or _looks_random(value)
+
+
+def _is_secret_value(match: re.Match[str]) -> bool:
+    """A value named by a dotenv, manifest or JSON key: a password by its key alone, anything
+    else (tokens and keys also count and point at things) only when it looks generated."""
+    value = match["value"]
+    if _is_code(match):
+        return False
+    if _looks_random(value):
+        return True
+    named = "passw" in match["name"].lower() and len(value) >= 8 and " " not in value
+    return named and _mixed(value) and not _REFERENCE.fullmatch(value)
+
+
+def _is_url_password(match: re.Match[str]) -> bool:
+    """A password inside a URL: the position already says what it is."""
+    value = match["value"]
+    if _TEMPLATE.search(value) or set("{}<>") & set(value):
+        return False
+    return _looks_random(value) or (len(value) >= 8 and _mixed(value))
 
 
 @dataclass(frozen=True)
@@ -105,7 +182,7 @@ class _Rule:
     pattern: re.Pattern[str]
     # The group holding the secret (the whole match by default), and the test it must pass.
     part: str | int = 0
-    accepts: Callable[[str], bool] | None = None
+    accepts: Callable[[re.Match[str]], bool] | None = None
     # Also applied to prose: the match is a credential by its own format.
     prose: bool = True
 
@@ -119,6 +196,18 @@ _KEY_WORDS = r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|privat
 _PEM_GAP = r"(?:\s|\\[rn])"
 # What file and search tools put before each line.
 _LINE_NUMBER = r"(?:\d+[\t:|]\s*|-(?!----))?"
+
+# A value in quotes (escaped or not), to its closing quote or the end of the line.
+_TO_QUOTE = r"(?:(?!(?P=quote))(?:\\.|[^\n\\]))++"
+_QUOTED_VALUE = rf"(?P<quote>\\?[\"'`])(?P<value>{_TO_QUOTE})"
+# The same, or a bare value: up to a space or a quote, without the brackets and punctuation of
+# the code around it (``connect(password=x)``), but with a pair of brackets of its own.
+_VALUE = (
+    r"(?:[rRbBuU]{1,2}(?=[\"']))?"
+    rf"(?P<quote>\\?[\"'`])?(?P<value>(?(quote){_TO_QUOTE}"
+    r"|(?:[^\s\"'`\\()\[\]{},;]|\([^\s\"'`()]*\)|\[[^\s\"'`\[\]]*\]|\{[^\s\"'`{}]*\}|[(\[{]"
+    r"|[)\]},;](?![)\]},;]{0,8}(?:[\s\"'`\\]|$))|[\"'`](?=[\w$!@#%&])|\\(?![nrt\"'`]))++))"
+)
 
 # Built-in secret detectors: well-known credential prefixes and the usual shapes a credential is
 # written in. Not exhaustive, and documented as such; an organisation can add its own patterns.
@@ -161,36 +250,38 @@ _SECRET_RULES: tuple[_Rule, ...] = (
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     ),
+    # ``db_password = …``, ``--password=…``, ``clientSecret: "…"``: the name is kept.
     _Rule(
         "assignment",
         re.compile(
-            r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret)"
-            r"\s*[:=]\s*\S+"
+            r"(?i)(?<![\w-])(?P<name>(?P<prefix>[\w-]*)"
+            r"(?:password|passwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret))"
+            rf"(?P<sep>\s*(?::=|=(?![=>])|:(?![=+?-]))\s*){_VALUE}"
         ),
-        accepts=_assigns_a_literal,
+        "value",
+        _assigns_a_literal,
         prose=False,
     ),
-    # ``DB_PASSWORD=…`` as dotenv files, ``env`` and manifests write it: the name is kept.
+    # ``DB_PASSWORD=…`` as dotenv files, ``env`` and manifests write it.
     _Rule(
         "env_secret",
         re.compile(
-            r"(?<![A-Z0-9_])[A-Z0-9_]*"
-            r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY)"
-            r"(?:=|:[ \t]+)[\"']?(?P<value>[^\s\"'\\]+)"
+            r"(?<![A-Z0-9_])(?P<name>[A-Z0-9_]*"
+            r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY))"
+            rf"(?:=|:[ \t]+){_VALUE}"
         ),
         "value",
-        _looks_random,
+        _is_secret_value,
         prose=False,
     ),
     # ``"password": "…"``, quotes escaped or not.
     _Rule(
         "quoted_secret",
         re.compile(
-            rf"(?i)[\"'][A-Za-z0-9_.-]*{_KEY_WORDS}\\?[\"']\s*:\s*\\?[\"']"
-            r"(?P<value>[^\"'\n\\]+)(?=\\?[\"'])"
+            rf"(?i)[\"'](?P<name>[A-Za-z0-9_.-]*{_KEY_WORDS})\\?[\"']\s*:\s*{_QUOTED_VALUE}"
         ),
         "value",
-        _looks_random,
+        _is_secret_value,
         prose=False,
     ),
     _Rule(
@@ -199,7 +290,7 @@ _SECRET_RULES: tuple[_Rule, ...] = (
             r"(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*://[^/\s:@'\"]*:(?P<value>[^/\s@'\"]+)(?=@)"
         ),
         "value",
-        _looks_like_password,
+        _is_url_password,
     ),
     _Rule("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{20,}")),
 )
@@ -408,7 +499,7 @@ def _apply(rule: _Rule, text: str, found: list[str]) -> str:
 
     def replace(match: re.Match[str]) -> str:
         value = match.group(rule.part)
-        if rule.accepts is not None and not rule.accepts(value):
+        if rule.accepts is not None and not rule.accepts(match):
             return match.group(0)
         found.append(value)
         whole, start = match.group(0), match.start()

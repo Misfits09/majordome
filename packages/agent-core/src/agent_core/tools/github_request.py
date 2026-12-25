@@ -40,6 +40,8 @@ _CRITICAL_PATHS = (
     ("POST", re.compile(rf"{_REPO}/(merges|merge-upstream)$", re.IGNORECASE)),
     # The body names the new repository's owner and visibility: it can publish the template.
     ("POST", re.compile(rf"{_REPO}/generate$", re.IGNORECASE)),
+    # A new analysis or dependency list closes the alerts it no longer holds.
+    ("POST", re.compile(rf"{_REPO}/(code-scanning/sarifs|dependency-graph/snapshots)$", re.I)),
 )
 _REFS_PATH = re.compile(rf"{_REPO}/git/refs(/|$)", re.IGNORECASE)
 # Dismissing a security alert hides a vulnerability: a person decides.
@@ -51,6 +53,9 @@ _CRITICAL_MUTATION = re.compile(
     r"|dismissRepositoryVulnerabilityAlert|cloneTemplateRepository)$",
     re.IGNORECASE,
 )
+# Repository resources whose addresses hold a name people choose (a file, a label, a branch): an
+# escaped ``#`` is part of it.
+_NAMED = frozenset({"branches", "commits", "compare", "contents", "git", "issues", "labels"})
 # Kept as they are in a path segment; everything else is percent-encoded.
 _SEGMENT_SAFE = "!$&'()*+,;=:@"
 
@@ -103,7 +108,8 @@ def canonical_path(raw: str) -> tuple[str, str]:
     """(the path to send, the same path decoded), or a refusal for anything ambiguous."""
     refused = GithubError(
         "Give a plain REST path relative to the API, e.g. /repos/owner/name/issues: no '#', "
-        "'..' or '.' segments, and percent-encoding only for characters such as spaces."
+        "'..' or '.' segments, and percent-encoding only for characters such as spaces (or a "
+        "'#' in the name of a file, label or branch: %23)."
     )
     path = raw.strip().split("?", 1)[0]
     if not path.startswith("/") or "://" in path or _has_forbidden(path):
@@ -113,10 +119,14 @@ def canonical_path(raw: str) -> tuple[str, str]:
         return "/", "/"
     sent: list[str] = []
     decoded: list[str] = []
-    for segment in path[1:].split("/"):
+    segments = path[1:].split("/")
+    named = segments[0].lower() == "repos" and segments[3:4] and segments[3].lower() in _NAMED
+    for position, segment in enumerate(segments):
         text = unquote(segment)
+        # ``labels/C%23``: sent escaped again, so nothing after it is cut off.
+        judged = text.replace("#", "") if named and position > 3 else text
         # A second layer of encoding, a fragment or a query hidden behind an escape.
-        if _has_forbidden(text) or any(c in text for c in "%?\ufffd"):
+        if _has_forbidden(judged) or any(c in text for c in "%?\ufffd"):
             raise refused
         if any(part in ("", ".", "..") for part in text.split("/")):
             raise refused

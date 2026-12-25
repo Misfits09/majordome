@@ -25,7 +25,7 @@ from api.services.mission_pre_checks import pre_check_step, run_pre_checks
 from api.services.mission_records import RunStore
 from api.services.mission_runs import _for_this_run, _new_session, prompt_for, start_run
 from api.services.missions import MissionError, MissionStore, validate
-from api.services.opened_repositories import opened_repositories
+from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_repositories
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from git_engine.github_triggers import parse_github_trigger
 from sandbox_driver.exceptions import SandboxTimeoutError
@@ -682,6 +682,32 @@ def test_a_missions_session_starts_with_its_repositories_open_to_git() -> None:
         ("github", "acme/app"),
         ("github", "acme/rules"),
     }
+
+
+async def test_a_follow_up_opens_the_repositories_before_it_pulls(
+    monkeypatch: pytest.MonkeyPatch, github: list[Any]
+) -> None:
+    app, mission, _, _ = await _started(monkeypatch, _gate(git_repos=("acme/rules",)))
+    ((session_id, record),) = app.state.session_store.records.items()
+    # As a session created before git was limited to opened repositories.
+    del record.metadata[OPENED_REPOSITORIES_KEY]
+    open_at_pull: list[set[tuple[str, str]]] = []
+
+    class Driver(FakeSandboxDriver):
+        async def exec_command(self, *args: Any, **kwargs: Any) -> Any:
+            if "git pull" in str(args):
+                open_at_pull.append(set(opened_repositories(record, {})))
+            return await super().exec_command(*args, **kwargs)
+
+    app.state.sandbox_driver = driver = Driver()
+    driver.script_command("rev-parse", ExecResult(0, "/workspace/app\n", "", 0))
+    await driver.start_sandbox(session_id)
+    record.metadata["active_repository"] = "/workspace/app"
+
+    outcome = await start_run(app, mission, _event(head_sha="head222"))
+
+    assert outcome.status == "resumed"
+    assert open_at_pull == [{("github", "acme/app"), ("github", "acme/rules")}]
 
 
 def test_a_new_run_takes_the_missions_agent_and_mode_as_they_are_now() -> None:

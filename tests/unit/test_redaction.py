@@ -175,7 +175,56 @@ def test_the_usual_shapes_of_a_secret_are_removed(name: str) -> None:
     assert result.text.startswith("output:\n") and result.text.endswith("\ndone")
 
 
+# (text, the secret in it): passwords people and generators write, code characters included.
+LITERALS = [
+    ("password=Pa$$w0rd123", "Pa$$w0rd123"),
+    ('password: "Tr0ub4dor$3x"', "Tr0ub4dor$3x"),
+    ("client_secret=GQj8Q~a.bcDEF123{456}", "GQj8Q~a.bcDEF123{456}"),
+    ("password=P4ss(word<9", "P4ss(word<9"),
+    ("password=ab[12]cd!X", "ab[12]cd!X"),
+    ("  password: P4ss(word)9!", "P4ss(word)9!"),
+    ("password=-Ab%s9{4}x", "-Ab%s9{4}x"),
+    ("password=Pa'ss1word", "Pa'ss1word"),
+    ("password=my_pass_2024", "my_pass_2024"),
+    ("password: my_pass_2024", "my_pass_2024"),
+    ("password=correcthorsebattery", "correcthorsebattery"),
+    ("app.ini:3:password=correcthorsebattery", "correcthorsebattery"),
+    ("mysql --password=correcthorsebattery -u app", "correcthorsebattery"),
+    ('connect(user="a", password="hunter2$x")', "hunter2$x"),
+    ("user=bob, password=hunter2, host=db", "hunter2"),
+    ("MYSQL_ROOT_PASSWORD=rootpass123", "rootpass123"),
+    ("DB_PASSWORD: hunter2hunter2", "hunter2hunter2"),
+    ("db_password=Xy7kQ9mZpL3x", "Xy7kQ9mZpL3x"),
+    ('{"password": "Sup3r$ecret!"}', "Sup3r$ecret!"),
+    ('{"password": "rootpass123"}', "rootpass123"),
+    ("postgres://app:Pa$$w0rd(1)@db/x", "Pa$$w0rd(1)"),
+]
+
+
+@pytest.mark.parametrize("text, secret", LITERALS)
+def test_a_password_written_out_is_removed_and_nothing_around_it(text: str, secret: str) -> None:
+    before, after = text.split(secret)
+
+    result = Redactor().redact(f"output:\n{text}\ndone").text
+
+    assert result.startswith(f"output:\n{before}[REDACTED:"), result
+    assert result.endswith(f"]{after}\ndone"), result
+
+
 ORDINARY_CODE = [
+    "connect(password=password1)",
+    'password=hash("x1y2z3")',
+    "password=args[0]",
+    "password=$PASSWORD1\npassword=${PASS_1:-x}\npassword=$(vault read x1)",
+    'secret = f"cap-{uuid.uuid4().hex}"',
+    'password: "Enter 8 characters"\npassword: "<your-password1>"',
+    "url: postgres://app:${DB_PASSWORD:-postgres_1x}@db",
+    "secret: Optional[Str1]\npassword?: string;",
+    "if password==expected1: new_password = newPassword2",
+    "connect(\n    user=name,\n    password=credentials\n)",
+    'NEXTAUTH_SECRET="generate-a-strong-32-char-secret"',
+    '{"password": "^[A-Z0-9]{8,}$"}',
+    "password = cfg2->password",
     'DB_PASSWORD = os.environ["DB_PASSWORD"]',
     "DB_PASSWORD=$PASSWORD_FROM_VAULT",
     "API_TOKEN=settings.api_token_v2",

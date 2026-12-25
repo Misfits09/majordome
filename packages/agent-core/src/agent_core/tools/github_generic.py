@@ -50,7 +50,12 @@ _WRITABLE = re.compile(
 _ALSO_READABLE = re.compile(r"^/(installation/repositories|apps/[^/]+)$", re.IGNORECASE)
 _ALSO_WRITABLE = (
     ("PATCH", re.compile(rf"^{_REPO}/(code-scanning|dependabot|secret-scanning)/alerts/\d+$")),
-    ("POST", re.compile(rf"^{_REPO}/(pages/builds|generate)$")),
+    (
+        "POST",
+        re.compile(
+            rf"^{_REPO}/(pages/builds|generate|code-scanning/sarifs|dependency-graph/snapshots)$"
+        ),
+    ),
 )
 # Refused for every method: reading them is already more than an agent needs.
 _ALWAYS_DENIED = [

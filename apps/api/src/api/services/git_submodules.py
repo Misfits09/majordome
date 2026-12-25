@@ -1,6 +1,8 @@
 """Which repositories an opened one includes as submodules.
 
-``.gitmodules`` is read from the forge, not from the sandbox, where anything could write it.
+``.gitmodules`` is read from the forge, not from the sandbox, where anything could write it. It
+still says what its author wants: a repository only vouches for its own owner's, or opening a
+stranger's public one would hand out any private repository it names.
 """
 
 from __future__ import annotations
@@ -40,13 +42,19 @@ def _split(url: str) -> tuple[str, str]:
     return parts.hostname or "", parts.path
 
 
+def _owner(path: str) -> str:
+    """The account, or on GitLab the top-level group, a repository belongs to."""
+    return path.split("/", 1)[0].lower()
+
+
 async def is_submodule(
     wanted: str,
     parents: Iterable[tuple[str, set[str]]],
     web_url: str,
     read: Callable[[str, str], Awaitable[str]],
 ) -> bool:
-    """Whether ``wanted`` is reached from ``parents`` (path and refs) through submodules.
+    """Whether ``wanted`` is reached from ``parents`` (path and refs) through submodules of the
+    same owner.
 
     ``read(path, ref)`` returns that repository's ``.gitmodules``, "" without one; ref "" is
     the default branch.
@@ -58,9 +66,11 @@ async def is_submodule(
             text = (await read(path, ref))[:MAX_GITMODULES_CHARS]
             for url in _URL_LINE.findall(text):
                 child = resolve_submodule(path, url.strip(), web_url)
+                if child is None or _owner(child) != _owner(path):
+                    continue
                 if child == wanted:
                     return True
-                if child and child not in seen and depth + 1 < MAX_SUBMODULE_DEPTH:
+                if child not in seen and depth + 1 < MAX_SUBMODULE_DEPTH:
                     if len(seen) < MAX_REPOSITORIES_READ:
                         seen.add(child)
                         queue.append((child, {""}, depth + 1))

@@ -19,6 +19,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
@@ -47,7 +48,11 @@ from api.services.mission_records import (
 )
 from api.services.mission_settling import run_turn_ended
 from api.services.missions import MissionStore, service_member_id
-from api.services.opened_repositories import OPENED_REPOSITORIES_KEY, opened_entries
+from api.services.opened_repositories import (
+    OPENED_REPOSITORIES_KEY,
+    opened_entries,
+    remember_opened,
+)
 from api.services.repository_hint import with_repositories_hint
 from api.services.session_support import active_repository_of
 from api.turns.tasks import start_turn
@@ -404,6 +409,17 @@ def _already_reviewed(mission: Mission, event: TriggerEvent, metadata: dict[str,
     )
 
 
+def _open_repositories(mission: Mission, event: TriggerEvent) -> Callable[[SessionRecord], None]:
+    """Open this run's repositories to the session's git, beside those it already has."""
+    changes = [remember_opened(r, event.branch) for r in _repositories(mission, event)]
+
+    def apply(record: SessionRecord) -> None:
+        for change in changes:
+            change(record)
+
+    return apply
+
+
 def _for_this_run(mission: Mission, event: TriggerEvent, run_id: str) -> Any:
     """Point an existing session at this run (its schema and its run id)."""
     schema = delivery_schema(mission.deliveries, run_id)
@@ -491,6 +507,10 @@ async def start_run(
                 _new_session(session_id, mission, event, owner, run_id)
             )
         else:
+            # Before the sync: a session older than the git limit has none recorded.
+            await state.session_store.mutate_session(
+                session_id, mission.org_id, _open_repositories(mission, event)
+            )
             await sync_active_repository(getattr(state, "sandbox_driver", None), existing)
             await state.session_store.mutate_session(
                 session_id, mission.org_id, _for_this_run(mission, event, run_id)
