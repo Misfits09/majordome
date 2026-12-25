@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 # Ensure python path includes apps/api/src and packages
 sys.path.insert(0, os.path.abspath("apps/api/src"))
 
+from api.db.maintenance import full_access_for_migrations
 from api.db.models import Base
 
 config = context.config
@@ -48,6 +49,16 @@ def run_migrations_offline() -> None:
 MIGRATION_LOCK_KEY = 727_274_001
 
 
+def _moves_the_schema() -> bool:
+    """Whether this run applies or reverts a migration, rather than find nothing to do."""
+    try:
+        target = context.get_revision_argument()
+    except KeyError:  # `alembic current` and the like have no target
+        return False
+    targets = {target} if isinstance(target, str) else set(target or ())
+    return targets != set(context.get_context().get_current_heads())
+
+
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     is_postgres = connection.dialect.name == "postgresql"
@@ -56,7 +67,11 @@ def do_run_migrations(connection: Connection) -> None:
         connection.commit()
     try:
         with context.begin_transaction():
-            context.run_migrations()
+            if is_postgres:
+                with full_access_for_migrations(connection, required=_moves_the_schema()):
+                    context.run_migrations()
+            else:
+                context.run_migrations()
     finally:
         if is_postgres:
             connection.execute(text(f"SELECT pg_advisory_unlock({MIGRATION_LOCK_KEY})"))

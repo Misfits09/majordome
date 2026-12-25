@@ -19,6 +19,16 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
+from api.db.sealed import (
+    caller_values,
+    keys,
+    mcp_auth,
+    mcp_member_tokens,
+    sandbox_env,
+    sealed,
+    whole,
+)
+
 
 class Base(DeclarativeBase):
     """Base declarative class for all Majordome database entities."""
@@ -240,7 +250,7 @@ class ProviderCredentialModel(Base):
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     # ``api_key`` today; ``oauth`` and ``subscription`` logins fit the same row later.
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="api_key")
-    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False, info=sealed(whole))
     key_fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
     # Self-hosted or proxied endpoints (Ollama, vLLM, an OpenAI-compatible gateway).
     api_base: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -538,9 +548,11 @@ class UserCredentialModel(Base):
         String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False, info=sealed(whole))
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), default=dict
+        JSON().with_variant(JSONB, "postgresql"),
+        default=dict,
+        info=sealed(keys("refresh_token_enc")),
     )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
@@ -767,7 +779,7 @@ class McpServerEntityModel(Base):
     guidance: Mapped[str] = mapped_column(Text, default="")
     auth_type: Mapped[str] = mapped_column(String(50), default="none")
     encrypted_auth: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), default=dict
+        JSON().with_variant(JSONB, "postgresql"), default=dict, info=sealed(mcp_auth)
     )
     tools: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
@@ -798,7 +810,10 @@ class McpMemberTokenModel(Base):
         String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
     tokens: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+        info=sealed(mcp_member_tokens),
     )
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
@@ -1498,8 +1513,8 @@ class SlackBotModel(Base):
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    bot_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
-    app_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bot_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True, info=sealed(whole))
+    app_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True, info=sealed(whole))
     bot_token_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     app_token_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Discovered with auth.test when the tokens are saved.
@@ -1530,7 +1545,9 @@ class SlackBotModel(Base):
     # The Slack app's OAuth client, for members connecting their own Slack accounts; the
     # secret is sealed like the tokens and leaves only as a fingerprint.
     oauth_client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(
+        Text, nullable=True, info=sealed(whole)
+    )
     oauth_client_secret_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -1619,7 +1636,10 @@ class MissionModel(Base):
     )
     # Sealed secrets: {"inbound": ..., "webhook": ...} (CredentialCipher), never returned.
     secrets: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+        info=sealed(keys("inbound", "webhook")),
     )
     webhook_fingerprint: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     agent_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -1761,7 +1781,10 @@ class MissionRunCredentialModel(Base):
     )
     # {server id: {"endpoint": ..., "values": {name: sealed}}}
     sealed: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+        info=sealed(caller_values),
     )
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
@@ -1885,7 +1908,10 @@ class SandboxCatalogueModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     # [{name, value, secret}]; a secret's value is sealed with the credential cipher.
     env: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=list,
+        info=sealed(sandbox_env),
     )
 
 
@@ -2233,7 +2259,7 @@ class OutboundWebhookModel(Base):
     )
     url: Mapped[str] = mapped_column(Text, nullable=False)
     events: Mapped[list[str]] = mapped_column(default=list, nullable=False)
-    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False, info=sealed(whole))
     secret_fingerprint: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     description: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

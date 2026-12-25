@@ -117,6 +117,12 @@ backend:
     # CIDR ranges of the ingress and load balancers in front of the API (comma separated): only
     # their X-Forwarded-For is believed. Needed by a mission webhook restricted to IP ranges.
     MAJORDOME_TRUSTED_PROXIES: ""
+    # At start, seal again with the master key what releases up to 0.18 sealed with another one.
+    # "false" leaves those values as they are, so that you can go back to 0.18.
+    MAJORDOME_RESEAL_AT_START: "true"
+    # "true" starts the API although its maintenance connection (ADMIN_DATABASE_URL) cannot see
+    # every organization's rows: schedules, turn recovery, retention and Slack bots then do nothing.
+    MAJORDOME_ALLOW_LIMITED_MAINTENANCE: "false"
 
   migrations:
     # Run `alembic upgrade head` in an init container before each rollout. Disable only if your
@@ -136,6 +142,11 @@ backend:
     # External Secret reference for master key
     existingSecret: ""
     existingSecretKey: "ENCRYPTION_MASTER_KEY"
+    # Retired master keys (comma separated), so that what they sealed stays readable during a
+    # rotation. Remove them once scripts/rotate_master_key.py has sealed everything again.
+    previousKeys: ""
+    # With existingSecret: the key of that Secret that holds the retired keys (empty: none).
+    existingSecretPreviousKeysKey: ""
   slack:
     # Slack bots and their tokens are configured in the cockpit (Settings -> Slack); these values
     # are the operator's limits for every bot. Slack Bolt uses outbound Socket Mode only.

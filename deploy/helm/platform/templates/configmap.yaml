@@ -154,6 +154,12 @@ data:
   MAJORDOME_WEB_FETCH_PROXY: {{ .Values.search.fetchProxy | quote }}
   {{- end }}
   {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_RESEAL_AT_START" }}
+  MAJORDOME_RESEAL_AT_START: {{ .Values.backend.env.MAJORDOME_RESEAL_AT_START | quote }}
+  {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_ALLOW_LIMITED_MAINTENANCE" }}
+  MAJORDOME_ALLOW_LIMITED_MAINTENANCE: {{ .Values.backend.env.MAJORDOME_ALLOW_LIMITED_MAINTENANCE | quote }}
+  {{- end }}
   {{- if hasKey .Values.backend.env "MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS" }}
   MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS: {{ .Values.backend.env.MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS | quote }}
   {{- end }}

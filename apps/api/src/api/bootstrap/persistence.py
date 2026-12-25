@@ -10,10 +10,12 @@ from sqlalchemy.dialects.postgresql import insert
 from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import bootstrap_initial_admin
 from api.bootstrap.runtime import cluster_bus_enabled
+from api.db.maintenance import check_maintenance_access
 from api.db.models import OrganizationModel, UserModel
 from api.db.schema import assert_schema_current
 from api.db.session import DatabaseSessionManager
 from api.db.store import PostgresSessionStore
+from api.services.resealing import reseal_at_start
 from api.services.turn_trace import LEASE_TTL_SECONDS, recover_interrupted_turns
 from api.store import InMemorySessionStore
 from specifications.interfaces.session import SessionStoreProtocol
@@ -48,7 +50,7 @@ async def open_persistence(database_url: str | None) -> Persistence:
         await bootstrap_initial_admin(manager)
         store = PostgresSessionStore(manager)
         logger.info("PostgresSessionStore initialized successfully.")
-        await _recover_interrupted_turns(os.getenv("ADMIN_DATABASE_URL") or database_url)
+        await _run_startup_maintenance(database_url)
     except Exception as db_err:
         if is_production():
             # Falling back to memory in production would silently lose every session on
@@ -98,15 +100,17 @@ async def _seed_default_identity(manager: DatabaseSessionManager) -> None:
             )
 
 
-async def _recover_interrupted_turns(recovery_url: str) -> None:
-    """Surface turns whose process died mid-flight as ``interrupted``.
+async def _run_startup_maintenance(database_url: str) -> None:
+    """What start-up does across organizations, on the schema-owner connection.
 
-    The cockpit can then offer a retry instead of silently losing the turn. RLS is FORCEd
-    and keyed on the tenant, so the cross-tenant sweep needs the schema-owner connection
-    (ADMIN_DATABASE_URL), exactly as migrations do.
+    Turns whose process died mid-flight become ``interrupted``: the cockpit can offer a retry
+    instead of silently losing them.
     """
-    recovery_manager = DatabaseSessionManager(recovery_url)
+    recovery_manager = DatabaseSessionManager.for_maintenance(database_url)
     try:
+        async with recovery_manager.session() as session:
+            await check_maintenance_access(session, required=is_production())
+        await reseal_at_start(recovery_manager)
         # One replica: every `running` trace is a dead process's. Several: only turns whose
         # owner stopped heartbeating, so a joining replica leaves peers' turns be.
         await recover_interrupted_turns(

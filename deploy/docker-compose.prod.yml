@@ -93,6 +93,12 @@ services:
       DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/majordome
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY (openssl rand -hex 32)}
+      # Retired master keys (comma separated), readable until rotate_master_key.py has run.
+      ENCRYPTION_PREVIOUS_KEYS: ${ENCRYPTION_PREVIOUS_KEYS:-}
+      # Only for values that a release up to 0.18 sealed with a key of your own.
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
+      MAJORDOME_RESEAL_AT_START: ${MAJORDOME_RESEAL_AT_START:-true}
+      MAJORDOME_ALLOW_LIMITED_MAINTENANCE: ${MAJORDOME_ALLOW_LIMITED_MAINTENANCE:-false}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET, at least 32 characters (openssl rand -hex 32)}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}

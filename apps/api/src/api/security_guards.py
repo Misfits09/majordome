@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from config_engine.crypto import is_published_key
 from config_engine.environment import env_value
 
 from api.auth.identity import is_production
@@ -33,8 +34,12 @@ def production_config_problems() -> list[str]:
     elif len(session_secret) < MIN_SECRET_LENGTH:
         problems.append(f"SESSION_SECRET must be at least {MIN_SECRET_LENGTH} characters")
 
-    if not env_value("ENCRYPTION_MASTER_KEY"):
-        problems.append("ENCRYPTION_MASTER_KEY must be set; credentials cannot use a default key")
+    master_key = env_value("ENCRYPTION_MASTER_KEY")
+    if not master_key or is_published_key(master_key):
+        problems.append(
+            "ENCRYPTION_MASTER_KEY must be set to a key of your own; credentials cannot use a "
+            "default or published key"
+        )
 
     for flag in ("DEV_AUTH_BYPASS", "MAJORDOME_DEV_LOGIN", "ALLOW_DEV_LOGIN"):
         if _flag(flag):
