@@ -156,7 +156,7 @@ def test_a_member_who_lost_their_role_loses_it_on_the_open_socket_too(
     monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
     started: list[str] = []
     monkeypatch.setattr(
-        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["session_id"])
     )
     admin = {**HEADERS, "X-Tenant-User-Id": "root", "X-User-Role": "admin"}
 
@@ -181,4 +181,5 @@ def test_a_member_who_lost_their_role_loses_it_on_the_open_socket_too(
             answer = ws.receive_json()
 
     assert answer["type"] == "error" and "viewers" in answer["detail"]
-    assert started == []
+    # The application also resumes, as it starts, a turn an earlier test left unfinished.
+    assert session_id not in started
