@@ -30,6 +30,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+from api.services.bounded_http import bound_answers
 from specifications.interfaces.agent import ServerGuidance
 from specifications.interfaces.live import CALLER_SLUG
 from specifications.interfaces.llm import ToolDefinition
@@ -237,9 +238,9 @@ def connect_remote(target: McpServerTarget) -> AbstractAsyncContextManager[Clien
         )
     http_client = pin_public(
         httpx2.AsyncClient(
-            headers=target.headers,
+            headers={**target.headers, "Accept-Encoding": "identity"},
             timeout=CALL_TIMEOUT_SECONDS,
-            event_hooks={"response": [_raise_when_refused]},
+            event_hooks={"response": [bound_answers("GET", "POST"), _raise_when_refused]},
         )
     )
     return Client(streamable_http_client(target.url, http_client=http_client))
@@ -251,7 +252,11 @@ def _sse_http_client(
     auth: httpx2.Auth | None = None,
 ) -> httpx2.AsyncClient:
     """The SDK's own SSE client, connecting only to addresses checked as it connects."""
-    return pin_public(create_mcp_http_client(headers, timeout, auth))
+    client = pin_public(create_mcp_http_client(headers=headers, timeout=timeout, auth=auth))
+    client.headers["accept-encoding"] = "identity"
+    # This transport streams on its GET only: it reads what a posted message answers whole.
+    client.event_hooks = {"response": [bound_answers("GET")]}
+    return client
 
 
 async def _raise_when_refused(response: httpx2.Response) -> None:

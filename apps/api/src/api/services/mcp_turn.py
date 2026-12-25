@@ -451,7 +451,7 @@ async def _mcp_tools_for_turn(
     rows = await _rows_with_member_tokens(db_mgr, org_id, user_id, rows, needs_sign_in)
     rows = await _rows_with_member_env(db_mgr, org_id, user_id, rows)
     rows = _with_caller_values(rows, given or {}, run_id)
-    runner = runner_config()
+    runner = runner_config(org_id)
     targets = build_mcp_targets(
         rows,
         cipher=_cipher,

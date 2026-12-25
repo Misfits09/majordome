@@ -86,7 +86,6 @@ class StoredCredential:
     quota: Mapping[str, Any] | None = None
     # ``{"status": "rejected", "error", "at", "alerted_at"}`` once the provider refused it.
     health: Mapping[str, Any] | None = None
-    internal_endpoint_allowed: bool = False
 
     @property
     def owner(self) -> Literal["org", "team", "user"]:
@@ -100,6 +99,24 @@ class _Row:
 
     stored: StoredCredential
     encrypted: str
+    api_base_set_by: str | None = None
+
+
+EndpointAuthor = Literal["admin", "member"]
+
+
+class EndpointChangeNeedsKeyError(ValueError):
+    """The endpoint would change while the stored key stayed."""
+
+
+def _endpoint(api_base: str | None) -> str:
+    return (api_base or "").strip().rstrip("/")
+
+
+def _trusted_endpoint(owner_kind: str, set_by: str | None) -> bool:
+    """Only an organization administrator may name an internal endpoint. Keys stored before
+    the author was recorded are trusted when they are the organization's."""
+    return set_by == "admin" or (set_by is None and owner_kind == "org")
 
 
 @dataclass(frozen=True)
@@ -112,7 +129,10 @@ class CredentialChanges:
     restricted_to_agents: bool | None = None
     shared_with_org_agents: tuple[str, ...] | None = None
     clear_api_base: bool = False
-    internal_endpoint_allowed: bool | None = None
+    # A change of endpoint needs the key entered again; it replaces the stored one.
+    api_key: str | None = None
+    # Who names a new ``api_base``: an organization administrator, or a member or team.
+    api_base_set_by: EndpointAuthor | None = None
 
 
 @dataclass(frozen=True)
@@ -128,15 +148,7 @@ class NewCredential:
     kind: str = "api_key"
     shared_with_org_agents: tuple[str, ...] = field(default_factory=tuple)
     team_id: str | None = None
-    internal_endpoint_allowed: bool = False
-
-
-def _public_only(api_base: str | None, owner_kind: str, internal_allowed: bool) -> bool:
-    """Whether a key's endpoint must be public: every member's, and a team's unless an
-    organization administrator named it."""
-    if not api_base or owner_kind == "org":
-        return False
-    return owner_kind == "member" or not internal_allowed
+    api_base_set_by: EndpointAuthor | None = None
 
 
 def _owner_kind(value: str) -> OwnerKind:
@@ -165,7 +177,6 @@ def _stored(row: ProviderCredentialModel) -> StoredCredential:
         terms_ack=dict(row.terms_ack) if isinstance(row.terms_ack, dict) else None,
         quota=dict(row.quota) if isinstance(row.quota, dict) else None,
         health=dict(row.health) if isinstance(row.health, dict) else None,
-        internal_endpoint_allowed=bool(row.api_base_internal_allowed),
     )
 
 
@@ -176,10 +187,6 @@ def _apply(stored: StoredCredential, changes: CredentialChanges, now: int) -> St
         api_base=None
         if changes.clear_api_base
         else (changes.api_base if changes.api_base is not None else stored.api_base),
-        # A new address is allowed to be internal only if whoever names it may say so.
-        internal_endpoint_allowed=stored.internal_endpoint_allowed
-        if changes.api_base is None
-        else bool(changes.internal_endpoint_allowed),
         default_for_provider=stored.default_for_provider
         if changes.default_for_provider is None
         else changes.default_for_provider,
@@ -191,6 +198,13 @@ def _apply(stored: StoredCredential, changes: CredentialChanges, now: int) -> St
         else changes.shared_with_org_agents,
         updated_at=now,
     )
+
+
+def _require_key_for_new_endpoint(
+    before: StoredCredential, after: StoredCredential, changes: CredentialChanges
+) -> None:
+    if _endpoint(before.api_base) != _endpoint(after.api_base) and changes.api_key is None:
+        raise EndpointChangeNeedsKeyError("Enter the API key again to change the endpoint.")
 
 
 class ModelCredentialStore:
@@ -217,7 +231,6 @@ class ModelCredentialStore:
             kind=new.kind,
             fingerprint=CredentialCipher.fingerprint(new.api_key),
             api_base=new.api_base,
-            internal_endpoint_allowed=new.internal_endpoint_allowed,
             default_for_provider=new.default_for_provider and not new.restricted_to_agents,
             restricted_to_agents=new.restricted_to_agents,
             shared_with_org_agents=new.shared_with_org_agents,
@@ -228,7 +241,7 @@ class ModelCredentialStore:
         if stored.default_for_provider:
             await self._clear_default(org_id, stored)
         if self._db is None:
-            self._memory[stored.id] = _Row(stored, encrypted)
+            self._memory[stored.id] = _Row(stored, encrypted, new.api_base_set_by)
             if stored.team_id:
                 note_memory_owned(org_id, stored.team_id, "credentials", 1)
             return stored
@@ -246,7 +259,7 @@ class ModelCredentialStore:
                     encrypted_secret=encrypted,
                     key_fingerprint=stored.fingerprint,
                     api_base=stored.api_base,
-                    api_base_internal_allowed=stored.internal_endpoint_allowed,
+                    api_base_set_by=new.api_base_set_by,
                     default_for_provider=stored.default_for_provider,
                     restricted_to_agents=stored.restricted_to_agents,
                     shared_with_org_agents=list(stored.shared_with_org_agents),
@@ -312,27 +325,50 @@ class ModelCredentialStore:
     async def update(
         self, org_id: str, credential_id: str, changes: CredentialChanges
     ) -> StoredCredential | None:
+        """Apply ``changes``; raises :class:`EndpointChangeNeedsKeyError` for a new endpoint
+        without a key (the stored one must never be sent somewhere it was not entered for)."""
         now = int(time.time())
         self._forget(org_id, credential_id)
         if self._db is None:
             row = self._memory.get(credential_id)
             if row is None or row.stored.org_id != org_id:
                 return None
-            row.stored = _apply(row.stored, changes, now)
-            updated = row.stored
+            updated = _apply(row.stored, changes, now)
+            _require_key_for_new_endpoint(row.stored, updated, changes)
+            if changes.api_key is not None:
+                row.encrypted = self._cipher.encrypt(changes.api_key)
+                updated = replace(
+                    updated, fingerprint=CredentialCipher.fingerprint(changes.api_key)
+                )
+            if changes.api_base is not None:
+                row.api_base_set_by = changes.api_base_set_by
+            row.stored = updated
         else:
             async with self._db.session(tenant_org_id=org_id) as session:
-                found = await session.get(ProviderCredentialModel, credential_id)
+                # Locked: the endpoint compared is the one replaced.
+                found = await session.get(
+                    ProviderCredentialModel, credential_id, with_for_update=True
+                )
                 if found is None or found.org_id != org_id:
                     return None
-                updated = _apply(_stored(found), changes, now)
+                before = _stored(found)
+                updated = _apply(before, changes, now)
+                _require_key_for_new_endpoint(before, updated, changes)
+                if changes.api_key is not None:
+                    updated = replace(
+                        updated, fingerprint=CredentialCipher.fingerprint(changes.api_key)
+                    )
+                    found.encrypted_secret = self._cipher.encrypt(changes.api_key)
+                    found.key_fingerprint = updated.fingerprint
+                if changes.api_base is not None:
+                    found.api_base_set_by = changes.api_base_set_by
                 found.label = updated.label
                 found.api_base = updated.api_base
-                found.api_base_internal_allowed = updated.internal_endpoint_allowed
                 found.default_for_provider = updated.default_for_provider
                 found.restricted_to_agents = updated.restricted_to_agents
                 found.shared_with_org_agents = list(updated.shared_with_org_agents)
                 found.updated_at = now
+            self._forget(org_id, credential_id)
         if changes.default_for_provider:
             await self._clear_default(org_id, updated)
         return updated
@@ -474,10 +510,8 @@ class ModelCredentialStore:
                     provider=row.stored.provider,
                     api_key=self._cipher.decrypt(row.encrypted),
                     api_base=row.stored.api_base,
-                    public_endpoint_only=_public_only(
-                        row.stored.api_base,
-                        row.stored.owner_kind,
-                        row.stored.internal_endpoint_allowed,
+                    public_endpoint_only=not _trusted_endpoint(
+                        row.stored.owner_kind, row.api_base_set_by
                     ),
                 )
         else:
@@ -488,8 +522,8 @@ class ModelCredentialStore:
                         provider=found.provider,
                         api_key=self._cipher.decrypt(found.encrypted_secret),
                         api_base=found.api_base,
-                        public_endpoint_only=_public_only(
-                            found.api_base, found.owner_kind, found.api_base_internal_allowed
+                        public_endpoint_only=not _trusted_endpoint(
+                            found.owner_kind, found.api_base_set_by
                         ),
                     )
         self._cache[cache_key] = (time.monotonic(), credentials)

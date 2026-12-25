@@ -382,15 +382,46 @@ async def resolve_session_git_credentials(
     tokens: dict[str, str] = {}
     actors: dict[str, str] = {}
     for kind in FORGE_KINDS:
-        own = await get_user_credential(db_mgr, user_id, kind, org_id=org_id)
         forge = git_engine.forges.get(kind) if git_engine is not None else None
-        if own is not None and own.secret:
-            tokens[kind] = own.secret
-            actors[kind] = f"@{own.metadata.get('username') or user_id}"
-        elif shared := deployment_forge_token(forge, org_id):
-            tokens[kind] = shared
-            actors[kind] = f"the deployment's {FORGE_LABELS[kind]} token"
+        token, actor = await forge_access(db_mgr, forge, kind, user_id, org_id)
+        if token:
+            tokens[kind], actors[kind] = token, actor
     return replace(bundle, forge_tokens=tokens, forge_actors=actors)
+
+
+async def forge_access(
+    db_mgr: DatabaseSessionManager | None,
+    forge: ForgeApiProtocol | None,
+    kind: str,
+    user_id: str,
+    org_id: str,
+) -> tuple[str, str]:
+    """The token ``user_id`` acts with on a forge besides GitHub, and whose it is: their own,
+    else the deployment's; ``("", "")`` without one."""
+    own = await get_user_credential(db_mgr, user_id, kind, org_id=org_id)
+    if own is not None and own.secret:
+        return own.secret, f"@{own.metadata.get('username') or user_id}"
+    if shared := deployment_forge_token(forge, org_id):
+        return shared, f"the deployment's {FORGE_LABELS[kind]} token"
+    return "", ""
+
+
+async def author_may_develop(
+    db_mgr: DatabaseSessionManager | None,
+    git_engine: GitEngine | None,
+    author_id: str,
+    repository: str,
+    kind: str,
+    user_id: str,
+    org_id: str,
+) -> bool:
+    """Whether the forge confirms that ``author_id`` may write to ``repository``,
+    asked with the token a run of ``user_id`` would act with."""
+    forge = git_engine.forges.get(kind) if git_engine is not None else None
+    if forge is None:
+        return False
+    token, _ = await forge_access(db_mgr, forge, kind, user_id, org_id)
+    return await forge.may_develop(repository, author_id, token)
 
 
 def deployment_forge_token(forge: ForgeApiProtocol | None, org_id: str) -> str:

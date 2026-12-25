@@ -178,6 +178,42 @@ def _member_endpoint(model: str, credentials: BYOKCredentials | None) -> str | N
     return None
 
 
+# Said of a request too large, for the providers whose wording LiteLLM does not map.
+_TOO_LONG = re.compile(
+    r"context_length_exceeded|maximum context length|context window|prompt is too long"
+    r"|exceed context limit|exceeds the maximum number of tokens|input is too long",
+    re.IGNORECASE,
+)
+
+
+def _window_exceeded(error: Exception, request: ModelRequest) -> bool:
+    """Whether the model found the request too large. A member's endpoint's own words are not
+    shown (``_shown_error``), so they are read here."""
+    if isinstance(error, litellm.exceptions.ContextWindowExceededError):
+        return True
+    return (
+        isinstance(error, litellm.exceptions.BadRequestError)
+        and _member_endpoint(request.model, request.credentials) is not None
+        and _TOO_LONG.search(str(error)) is not None
+    )
+
+
+def _shown_error(error: Exception, request: ModelRequest) -> str:
+    """What a failed call tells the person: not what a member's own endpoint answered, which an
+    egress proxy could have fetched from another service."""
+    if isinstance(error, DataGovernanceError) or not _member_endpoint(
+        request.model, request.credentials
+    ):
+        return str(error)
+    # The kind and the status stay: whether to try again is decided on them.
+    status = getattr(error, "status_code", None)
+    kind = type(error).__name__ + (f", HTTP {status}" if status else "")
+    return (
+        f"The custom endpoint could not be used ({kind}): it refused the request, or it cannot be "
+        "reached at a public address."
+    )
+
+
 async def _read_guarded(stream: Any, hold: HoldGuard) -> AsyncIterator[Any]:
     """``stream`` read under the guard: LiteLLM connects to some providers (Gemini, the text
     completions) only at the first read. Never held across a ``yield``, where it would apply to
@@ -522,14 +558,13 @@ class LiteLLMGateway(LLMGatewayProtocol):
         if request.reasoning_effort is not None:
             options["reasoning_effort"] = request.reasoning_effort
 
-        # Provider resilience is delegated to LiteLLM (num_retries + fallbacks)
-        # rather than reimplemented here.
+        # Retries stay with LiteLLM; a change of model never does. Its ``fallbacks`` reuse the
+        # first provider's key, address and parameters, and pass no data rule: each model is a
+        # call of its own (``agent_core.retry_policy``).
         if request.max_retries is not None:
             options["num_retries"] = request.max_retries
         elif self._max_retries is not None:
             options["num_retries"] = self._max_retries
-        if request.fallback_models:
-            options["fallbacks"] = list(request.fallback_models)
 
         if request.response_schema is not None:
             # Constrained decoding: LiteLLM translates this into the provider-native
@@ -546,7 +581,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
         return options
 
     @staticmethod
-    def _provider_error_chunks(model: str, error: Exception) -> list[StreamChunk]:
+    def _provider_error_chunks(model: str, error: Exception, detail: str = "") -> list[StreamChunk]:
         """A failure the person can act on, as an error: never as the model's answer.
 
         Reported as model output it was stored as the reply, titled the session and taught the
@@ -565,7 +600,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 f"{provider} refused the credentials: add or fix the provider key in Settings > "
                 f"Models{deployment_key}."
             )
-        return [StreamChunk(is_finished=True, finish_reason="error", error=f"{hint} ({error})")]
+        return [
+            StreamChunk(
+                is_finished=True, finish_reason="error", error=f"{hint} ({detail or error})"
+            )
+        ]
 
     @staticmethod
     def _get_val(obj: Any, key: str, default: Any = None) -> Any:
@@ -701,7 +740,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
             litellm.exceptions.AuthenticationError,
             litellm.exceptions.NotFoundError,
         ) as auth_err:
-            for error_chunk in self._provider_error_chunks(model, auth_err):
+            for error_chunk in self._provider_error_chunks(
+                model, auth_err, _shown_error(auth_err, request)
+            ):
                 yield error_chunk
             return
 
@@ -762,11 +803,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
     ) -> AsyncIterator[StreamChunk]:
         """Stream a completion.
 
-        Retries and provider fail-over are delegated to LiteLLM (``num_retries``,
-        ``fallbacks``), which implements backoff and retryable-error
-        classification. This wrapper only converts an exhausted/fatal failure into
-        a user-visible error chunk. LiteLLM does not retry after tokens have been
-        streamed, so partial output can never be duplicated.
+        Retries are delegated to LiteLLM (``num_retries``), which implements backoff and
+        retryable-error classification, and never retries after tokens have been
+        streamed, so partial output is not duplicated. Fail-over to
+        ``request.fallback_models`` is the caller's, one call per model. This wrapper only
+        converts an exhausted or fatal failure into a user-visible error chunk.
 
         It is also the single choke point for tenant policy: the spending caps are checked
         before any provider call is made, the member's or organization's own key is
@@ -820,12 +861,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
             failed = True
             # A failure is a failure, never model output: consumers raise on `error`. A request
             # too large for the window is named, so the caller can compact and retry.
-            reason = (
-                CONTEXT_WINDOW_EXCEEDED
-                if isinstance(err, litellm.exceptions.ContextWindowExceededError)
-                else "error"
+            reason = CONTEXT_WINDOW_EXCEEDED if _window_exceeded(err, request) else "error"
+            yield StreamChunk(
+                is_finished=True, finish_reason=reason, error=_shown_error(err, request)
             )
-            yield StreamChunk(is_finished=True, finish_reason=reason, error=str(err))
         finally:
             billed = 0.0
             if not failed or produced or usage:

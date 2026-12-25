@@ -66,6 +66,7 @@ SHAPES: dict[str, Any] = {
         {"name": "P", "value": "plain", "secret": False},
     ],
     "outbound_webhooks.secret_encrypted": "%s",
+    "webhook_secrets.encrypted_secret": "%s",
 }  # fmt: skip
 
 
@@ -116,11 +117,15 @@ PARENTS = ("organizations", "users", "mcp_servers", "missions")
 async def _store(owner: DatabaseSessionManager, suffix: str, sealed: str) -> None:
     """One row in every table that holds sealed values, each of its columns filled."""
     await _insert(owner, "users", {"id": f"rs_u{suffix}", "org_id": ORG, "email": suffix})
+    # For the tables that hold one row per organization.
+    await _insert(owner, "organizations", {"id": f"rs_{suffix}", "slug": f"rs_{suffix}"})
     links = {"user_id": f"rs_u{suffix}", "server_id": f"rs_{suffix}", "mission_id": f"rs_{suffix}"}
     tables = sealed_columns(Base.metadata)
     for table in sorted(tables, key=lambda t: t.name not in PARENTS):
         row: dict[str, Any] = {"org_id": ORG, "name": suffix, "provider": suffix}
         row |= {"id": f"rs_{suffix}", "run_id": f"rs_{suffix}", **links}
+        if [c.name for c in table.primary_key.columns] == ["org_id"]:
+            row["org_id"] = f"rs_{suffix}"
         row = {name: value for name, value in row.items() if name in table.columns}
         row |= {c.name: _filled(SHAPES[str(c)], sealed) for c in tables[table]}
         await _insert(owner, table.name, row)

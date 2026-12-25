@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import tracemalloc
 import uuid
 
 import httpx2
 import pytest
 from api.main import app
-from api.services.skill_import import SkillImportError, parse_skill_markdown
+from api.services.skill_import import (
+    MAX_SKILL_DESCRIPTION_CHARS,
+    SkillImportError,
+    parse_skill_markdown,
+)
 from api.services.skills_lookup import _memory_skill_files
 from fastapi.testclient import TestClient
 
@@ -248,3 +253,58 @@ def test_deleting_the_skill_deletes_its_files(client: TestClient) -> None:
 
     assert deleted.status_code == 200, deleted.text
     assert _memory_skill_files.get(org, {}).get(skill_id) is None
+
+
+def _expanding(levels: int) -> str:
+    """A front matter whose aliases multiply its description by ten per level."""
+    lines = ["a0: &a0 xxxxxxxxxx"]
+    for level in range(1, levels + 1):
+        refs = ",".join([f"*a{level - 1}"] * 10)
+        lines.append(f"a{level}: &a{level} [{refs}]")
+    lines += ["name: bomb", f"description: *a{levels}"]
+    return "---\n" + "\n".join(lines) + "\n---\nbody\n"
+
+
+@pytest.mark.parametrize("path", ["/v1/skills/parse", "/v1/skills/import"])
+def test_a_document_that_expands_is_refused_before_it_is_built(
+    client: TestClient, path: str
+) -> None:
+    tracemalloc.start()
+    try:
+        document = _expanding(9)
+        response = (
+            client.post(path, files={"file": ("SKILL.md", document)}, headers=MEMBER)
+            if path.endswith("parse")
+            else client.post(path, json={"markdown": document}, headers=MEMBER)
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert response.status_code == 422 and "aliases" in response.json()["detail"]
+    assert peak < 5_000_000, "nine levels would have built gigabytes"
+
+
+@pytest.mark.parametrize(
+    ("front_matter", "message"),
+    [
+        ("name: x\ndescription: [a, b]", "'description' must be text"),
+        ("name: {a: b}\ndescription: d", "'name' must be text"),
+        ("name: x\nwhen: 2020-13-45", "not valid YAML"),
+        ("name: x\ndeep: " + "[" * 5000, "not valid YAML"),
+        # Explicit tags and huge numbers fail in the conversion, not as YAML errors.
+        ("name: x\ndescription: !!bool foo", "not valid YAML"),
+        ('name: x\ndescription: !!int ""', "not valid YAML"),
+        ("name: x\nwhen: !!timestamp x", "not valid YAML"),
+        ("name: x\nscale: " + "1:" * 200 + "1.5", "not valid YAML"),
+    ],
+)
+def test_front_matter_that_cannot_be_read_as_text_is_refused_not_crashed(
+    front_matter: str, message: str
+) -> None:
+    with pytest.raises(SkillImportError, match=message):
+        parse_skill_markdown(f"---\n{front_matter}\n---\nbody\n")
+
+
+def test_a_long_description_is_cut() -> None:
+    document = f"---\nname: x\ndescription: {'d' * 60_000}\n---\nbody\n"
+    assert len(parse_skill_markdown(document).description) == MAX_SKILL_DESCRIPTION_CHARS

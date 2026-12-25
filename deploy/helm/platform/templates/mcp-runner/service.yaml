@@ -1,11 +1,13 @@
 {{- if .Values.mcpRunner.enabled }}
+{{- range (include "majordome.mcpRunnerInstances" . | fromJsonArray) }}
+---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "majordome.fullname" . }}-mcp-runner
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "majordome.fullname" $ }}-mcp-runner{{ .suffix }}
+  namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "majordome.labels" . | nindent 4 }}
+    {{- include "majordome.labels" $ | nindent 4 }}
     app.kubernetes.io/component: mcp-runner
 spec:
   type: ClusterIP
@@ -15,5 +17,7 @@ spec:
       targetPort: http
       protocol: TCP
   selector:
-    {{- include "majordome.mcpRunnerSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "majordome.name" $ }}-mcp-runner{{ .suffix }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+{{- end }}
 {{- end }}

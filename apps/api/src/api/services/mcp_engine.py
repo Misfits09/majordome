@@ -13,12 +13,13 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-import httpx
+import httpx2
 from agent_core.tools.safe_http import pin_public, resolve_public_target
 from config_engine.crypto import CredentialCipher
 from mcp_runner.client import ExitReport, RunnerError
 
 from api.auth import oauth_state
+from api.services.bounded_http import read_bounded
 from api.services.mcp_runner import connect_stdio, runner_config
 from api.services.mcp_runtime import (
     REMOTE_TRANSPORTS,
@@ -133,12 +134,14 @@ def take_oauth_state(state: str, cookie_value: str | None) -> dict[str, Any]:
 async def _post_token_request(token_url: str, payload: dict[str, str]) -> dict[str, Any]:
     """POST to a token endpoint after the SSRF check (members can configure these URLs)."""
     await resolve_public_target(token_url)
-    async with pin_public(httpx.AsyncClient(timeout=15.0)) as client:
-        resp = await client.post(
+    async with pin_public(httpx2.AsyncClient(timeout=15.0)) as client:
+        request = client.build_request(
+            "POST",
             token_url,
             data=payload,
             headers={"Accept": "application/json", "User-Agent": "Majordome-MCP/1.0"},
         )
+        resp = await read_bounded(client, request)
     if resp.status_code != 200:
         # The body can echo credentials; log the status only.
         logger.error("OAuth token request failed with status %d", resp.status_code)
@@ -269,7 +272,7 @@ async def _probe_command(
     """
     if not command_line.strip():
         return "error", [], "Empty command"
-    config = runner_config()
+    config = runner_config(org_id)
     if config is None:
         return (
             "offline",

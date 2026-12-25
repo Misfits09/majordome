@@ -1,4 +1,4 @@
-"""Unit tests for provider resilience (LiteLLM delegation) and prompt caching."""
+"""Unit tests for provider resilience (LiteLLM retries) and prompt caching."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ async def _drain(request: ModelRequest, gateway: LiteLLMGateway | None = None) -
 
 
 @pytest.mark.asyncio
-async def test_retries_and_fallbacks_delegated_to_litellm(
+async def test_retries_are_delegated_to_litellm_and_fail_over_is_not(
     capturing: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MAJORDOME_MODEL_MAX_RETRIES", "3")
@@ -65,7 +65,7 @@ async def test_retries_and_fallbacks_delegated_to_litellm(
     await _drain(request)
 
     assert capturing["num_retries"] == 3
-    assert capturing["fallbacks"] == ["openrouter/secondary"]
+    assert "fallbacks" not in capturing
 
 
 @pytest.mark.asyncio

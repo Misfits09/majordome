@@ -169,7 +169,7 @@ async def test_a_url_in_a_models_name_is_no_way_to_an_internal_service(
 ) -> None:
     model = "oobabooga/http://{}:" + str(internal.port)
 
-    assert "non-public" in await _call(model.format("127.0.0.1"))
+    assert "public address" in await _call(model.format("127.0.0.1"))
     assert await _call(model.format(HOST))
 
     assert internal.connections == 0 and len(rebinding) > 1
@@ -247,10 +247,12 @@ async def test_whose_endpoint_a_key_names_decides_whether_it_may_be_internal() -
     assert not await public_only("org")
     assert await public_only("member")
     assert await public_only("team"), "a team administrator, or a key from before this record"
-    assert not await public_only("team", internal_endpoint_allowed=True)
+    assert not await public_only("team", api_base_set_by="admin")
 
     team = (await store.list("org_pin", owner_kind="team", team_id="t"))[0]
-    changes = CredentialChanges(api_base="http://other.internal/v1")
+    changes = CredentialChanges(
+        api_base="http://other.internal/v1", api_key="sk-invented-again", api_base_set_by="member"
+    )
     await store.update("org_pin", team.id, changes)
     secret = await store.secret("org_pin", team.id)
     assert secret is not None and secret.public_endpoint_only, "a new address is vetted anew"

@@ -14,7 +14,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -228,6 +227,19 @@ class SessionModel(Base):
     user: Mapped["UserModel"] = relationship(back_populates="sessions")
 
 
+class WebhookSecretModel(Base):
+    """An organization's own webhook secret, sealed (``services/webhook_secrets.py``)."""
+
+    __tablename__ = "webhook_secrets"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False, info=sealed(whole))
+    fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class ProviderCredentialModel(Base):
     """A model provider credential with an identity: who owns it, which agents may use it.
 
@@ -255,10 +267,8 @@ class ProviderCredentialModel(Base):
     key_fingerprint: Mapped[str] = mapped_column(String(50), nullable=False)
     # Self-hosted or proxied endpoints (Ollama, vLLM, an OpenAI-compatible gateway).
     api_base: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    # Set when an organization administrator saved a team key's internal ``api_base``.
-    api_base_internal_allowed: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=false()
-    )
+    # "admin" or "member": who named ``api_base`` (only an administrator's may be internal).
+    api_base_set_by: Mapped[str | None] = mapped_column(String(8), nullable=True)
     default_for_provider: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Skipped by the default chain: used only by the agents bound to it.
     restricted_to_agents: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

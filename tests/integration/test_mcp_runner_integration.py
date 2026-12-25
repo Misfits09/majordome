@@ -341,6 +341,15 @@ async def test_an_edited_server_still_runs_with_the_secret_nobody_retyped(
     assert text is not None and "key=org-secret" in text and "grafana.example/v2" in text
 
 
+async def test_another_organization_cannot_probe_the_server(runner: str, api: AsyncClient) -> None:
+    created = (await api.post("/v1/mcp/servers", json=_server("Mine", []), headers=ADMIN)).json()
+
+    outsider = {**ADMIN, "X-Tenant-Org-Id": "other_org"}
+    probed = await api.post(f"/v1/mcp/servers/{created['id']}/probe", headers=outsider)
+
+    assert probed.status_code == 404
+
+
 async def test_editing_keeps_the_default_of_a_variable_members_may_override(
     runner: str, api: AsyncClient
 ) -> None:

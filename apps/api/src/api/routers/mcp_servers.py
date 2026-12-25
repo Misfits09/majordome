@@ -255,8 +255,8 @@ async def _with_member_connection_status(
 @router.get("/mcp/runner", response_model=McpRunnerStatus)
 async def mcp_runner_status(request: Request) -> McpRunnerStatus:
     """Whether command (stdio) MCP servers can run on this installation (the MCP runner pod)."""
-    _get_request_identity(request)
-    status = await runner_status()
+    org_id, _, _ = _get_request_identity(request)
+    status = await runner_status(org_id)
     return McpRunnerStatus(
         configured=status.configured, available=status.available, detail=status.detail
     )
@@ -1008,6 +1008,31 @@ async def delete_mcp_server(server_id: str, request: Request) -> dict[str, bool]
     raise HTTPException(status_code=404, detail="MCP server not found")
 
 
+async def _probe_held_server(
+    request: Request, server_id: str, org_id: str, user_id: str
+) -> McpServerResponseModel:
+    """Probe a server of the organization that this process holds in memory."""
+    record = _mcp_servers_store.get(server_id)
+    if record is None or record.get("org_id") != org_id:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    auth_data = await _with_member_account(
+        request, org_id, server_id, user_id, dict(record.get("encrypted_auth") or {})
+    )
+    status, tools, error = await probe_and_fetch_tools(
+        transport=record.get("transport", "stdio"),
+        endpoint_or_command=record.get("endpoint_or_command", ""),
+        headers=mcp_auth_headers(auth_data, _cipher),
+        auth_data=auth_data or None,
+        org_id=org_id,
+        install_command=auth_data.get("install_command"),
+    )
+    record["status"] = _probed_status(status, error, record.get("auth_type"), auth_data)
+    record["last_probed"] = _probe_timestamp()
+    if tools:
+        record["tools"] = tools
+    return _format_mcp_response(record)
+
+
 @router.post("/mcp/servers/{server_id}/probe", response_model=McpServerResponseModel)
 async def probe_mcp_server(server_id: str, request: Request) -> McpServerResponseModel:
     """Probe an MCP server and refresh its discovered tools.
@@ -1026,18 +1051,7 @@ async def probe_mcp_server(server_id: str, request: Request) -> McpServerRespons
             res = await session.execute(stmt)
             entity = res.scalar_one_or_none()
             if not entity:
-                if server_id in _mcp_servers_store:
-                    record = _mcp_servers_store[server_id]
-                    status, tools, _ = await probe_and_fetch_tools(
-                        transport=record.get("transport", "stdio"),
-                        endpoint_or_command=record.get("endpoint_or_command", ""),
-                    )
-                    record["status"] = status
-                    record["last_probed"] = _probe_timestamp()
-                    if tools:
-                        record["tools"] = tools
-                    return _format_mcp_response(record)
-                raise HTTPException(status_code=404, detail="MCP server not found")
+                return await _probe_held_server(request, server_id, org_id, user_id)
 
             auth_data = await _with_member_account(
                 request, org_id, server_id, user_id, dict(entity.encrypted_auth or {})
@@ -1059,19 +1073,4 @@ async def probe_mcp_server(server_id: str, request: Request) -> McpServerRespons
             await session.commit()
             return _format_mcp_response(entity)
 
-    if server_id not in _mcp_servers_store:
-        raise HTTPException(status_code=404, detail="MCP server not found")
-    record = _mcp_servers_store[server_id]
-    auth_data = await _with_member_account(
-        request, org_id, server_id, user_id, dict(record.get("encrypted_auth") or {})
-    )
-    status, tools, error = await probe_and_fetch_tools(
-        transport=record.get("transport", "stdio"),
-        endpoint_or_command=record.get("endpoint_or_command", ""),
-        auth_data=auth_data or None,
-    )
-    record["status"] = _probed_status(status, error, record.get("auth_type"), auth_data)
-    record["last_probed"] = _probe_timestamp()
-    if tools:
-        record["tools"] = tools
-    return _format_mcp_response(record)
+    return await _probe_held_server(request, server_id, org_id, user_id)

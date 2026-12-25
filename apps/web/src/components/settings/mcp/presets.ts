@@ -164,7 +164,7 @@ export const MCP_PRESETS: McpPreset[] = [
     transport: "stdio",
     endpoint: "npx -y @modelcontextprotocol/server-memory",
     auth: "none",
-    setup: "A simple knowledge-graph memory kept in the session's sandbox.",
+    setup: "A simple knowledge-graph memory, kept for your organization on the MCP runner.",
     docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
   },
   {

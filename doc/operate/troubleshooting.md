@@ -131,7 +131,9 @@ kubectl logs -f deployment/majordome-backend -n majordome
   2. **Token mismatch:** the backend and runner must share `MCP_RUNNER_TOKEN` (the chart wires both from one Secret). A wrong token closes the socket immediately.
   3. **NetworkPolicy:** the runner accepts connections only from backend pods; check the labels if you customised them, and that your CNI enforces policies.
   4. **A server starts and exits:** *Test & validate connection* shows the program's own error (a missing package, a bad variable). `npx`/`uvx` need egress to their registries: mirror them and set `npm_config_registry` / `UV_INDEX_URL` as server variables when the cluster is air-gapped.
-  5. **"The runner is at capacity":** raise `mcpRunner.maxProcesses` / `maxProcessesPerOrg` or its memory limit.
+  5. **"This MCP runner serves another organization":** each organization needs its own runner. **"Holds another organization's files":** the runner was assigned to a new organization and its volume not emptied. See [Command MCP servers](/administer/security) for both.
+  6. **"Files an earlier version shared between organizations":** mount an empty volume at `/cache`.
+  7. **"The runner is at capacity":** raise `mcpRunner.maxProcesses` / `maxProcessesPerOrg` or its memory limit.
 
 ### Scenario: The Agent Cannot Clone or Fetch a Repository
 * **Symptom:** `clone_repository` (or `git fetch` in the sandbox) fails with `Failed to connect to … /v1/git/…`, `Couldn't connect to server`, or `401`/`403` from the gateway.

@@ -6530,6 +6530,52 @@
         "title": "MyAccess",
         "type": "object"
       },
+      "NewWebhookSecret": {
+        "properties": {
+          "configured": {
+            "description": "Whether the organization has its own secret",
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "fingerprint": {
+            "default": "",
+            "description": "A preview of the secret, never the secret",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "paths": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Where each forge or tracker posts, after the deployment's address",
+            "title": "Paths",
+            "type": "object"
+          },
+          "secret": {
+            "description": "Shown once: give it to the forge or tracker",
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "paths",
+          "secret"
+        ],
+        "title": "NewWebhookSecret",
+        "type": "object"
+      },
       "OpenedRun": {
         "properties": {
           "connect_path": {
@@ -12676,6 +12722,20 @@
             ],
             "title": "Api Base"
           },
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key again: required to change or clear the endpoint",
+            "title": "Api Key"
+          },
           "clear_api_base": {
             "default": false,
             "title": "Clear Api Base",
@@ -13462,6 +13522,46 @@
         "title": "WebhookList",
         "type": "object"
       },
+      "WebhookSettings": {
+        "properties": {
+          "configured": {
+            "description": "Whether the organization has its own secret",
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "fingerprint": {
+            "default": "",
+            "description": "A preview of the secret, never the secret",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "paths": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Where each forge or tracker posts, after the deployment's address",
+            "title": "Paths",
+            "type": "object"
+          }
+        },
+        "required": [
+          "configured",
+          "paths"
+        ],
+        "title": "WebhookSettings",
+        "type": "object"
+      },
       "WebhookView": {
         "properties": {
           "description": {
@@ -13967,9 +14067,75 @@
         ]
       }
     },
+    "/api/v1/admin/webhook-secret": {
+      "delete": {
+        "description": "Remove the organization's webhook secret: its own addresses stop answering.",
+        "operationId": "delete_webhook_secret_api_v1_admin_webhook_secret_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Webhook Secret Api V1 Admin Webhook Secret Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Webhook Secret",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      },
+      "get": {
+        "description": "Whether the organization has its own webhook secret, and the addresses that use it.",
+        "operationId": "get_webhook_settings_api_v1_admin_webhook_secret_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Webhook Settings",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      },
+      "post": {
+        "description": "Make the organization's webhook secret, or replace it. It is returned once. From then on\nthe deployment's shared secrets no longer open this organization.",
+        "operationId": "create_webhook_secret_api_v1_admin_webhook_secret_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewWebhookSecret"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Webhook Secret",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      }
+    },
     "/api/v1/webhooks/bitbucket": {
       "post": {
-        "description": "Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,\ncomments, reviews and build results, for the sessions that follow a pull request and for the\nmissions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.",
+        "description": "Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/bitbucket/{org_id}``.",
         "operationId": "bitbucket_webhook_endpoint_api_v1_webhooks_bitbucket_post",
         "responses": {
           "200": {
@@ -13993,58 +14159,8 @@
     },
     "/api/v1/webhooks/github": {
       "post": {
-        "description": "Signed GitHub webhooks: reports for the sessions that follow a pull request, and events\nfor the organization's missions (issues, comments, pull requests, review comments, failed\nworkflow runs). Each delivery starts each mission's run once, whatever the number of\nreplicas.",
+        "description": "GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for\nthe sessions that follow a pull request, and events for the organization's missions\n(issues, comments, pull requests, review comments, failed workflow runs). The organization\nis the one the installation is mapped to, else the default. Each delivery starts each\nmission's run once, whatever the number of replicas.",
         "operationId": "github_webhook_endpoint_api_v1_webhooks_github_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "X-Hub-Signature-256",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Hub-Signature-256"
-            }
-          },
-          {
-            "in": "header",
-            "name": "X-GitHub-Event",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Github-Event"
-            }
-          },
-          {
-            "in": "header",
-            "name": "X-GitHub-Delivery",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Github-Delivery"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -14057,16 +14173,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "Github Webhook Endpoint",
@@ -14077,7 +14183,7 @@
     },
     "/api/v1/webhooks/gitlab": {
       "post": {
-        "description": "GitLab webhooks (``X-Gitlab-Token`` = ``GITLAB_WEBHOOK_SECRET``): merge requests,\npipelines and notes for the sessions that follow a merge request, and issues, merge\nrequests, notes and failed pipelines for the missions on ``gitlab_*`` events. The\norganization is ``?org=`` (as the operator connected the project), else the default.",
+        "description": "GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =\n``GITLAB_WEBHOOK_SECRET``). With several organizations, use\n``/webhooks/gitlab/{org_id}``.",
         "operationId": "gitlab_webhook_endpoint_api_v1_webhooks_gitlab_post",
         "responses": {
           "200": {
@@ -14101,7 +14207,7 @@
     },
     "/api/v1/webhooks/jira": {
       "post": {
-        "description": "Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issue`` events.",
+        "description": "Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,\nuse ``/webhooks/jira/{org_id}``.",
         "operationId": "jira_webhook_endpoint_api_v1_webhooks_jira_post",
         "responses": {
           "200": {
@@ -14125,7 +14231,7 @@
     },
     "/api/v1/webhooks/linear": {
       "post": {
-        "description": "Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.",
+        "description": "Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/linear/{org_id}``.",
         "operationId": "linear_webhook_endpoint_api_v1_webhooks_linear_post",
         "responses": {
           "200": {
@@ -14142,6 +14248,68 @@
           }
         },
         "summary": "Linear Webhook Endpoint",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      }
+    },
+    "/api/v1/webhooks/{kind}/{org_id}": {
+      "post": {
+        "description": "An organization's own webhook address: signed with its webhook secret\n(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira\nsign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into\n``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as\n``X-Gitlab-Token``.",
+        "operationId": "organization_webhook_endpoint_api_v1_webhooks__kind___org_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "github",
+                "gitlab",
+                "bitbucket",
+                "jira",
+                "linear"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Organization Webhook Endpoint Api V1 Webhooks  Kind   Org Id  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Organization Webhook Endpoint",
         "tags": [
           "GitHub Webhooks"
         ]
@@ -15972,6 +16140,72 @@
         "summary": "Reset Local Password",
         "tags": [
           "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/webhook-secret": {
+      "delete": {
+        "description": "Remove the organization's webhook secret: its own addresses stop answering.",
+        "operationId": "delete_webhook_secret_v1_admin_webhook_secret_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Webhook Secret V1 Admin Webhook Secret Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Webhook Secret",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      },
+      "get": {
+        "description": "Whether the organization has its own webhook secret, and the addresses that use it.",
+        "operationId": "get_webhook_settings_v1_admin_webhook_secret_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Webhook Settings",
+        "tags": [
+          "GitHub Webhooks"
+        ]
+      },
+      "post": {
+        "description": "Make the organization's webhook secret, or replace it. It is returned once. From then on\nthe deployment's shared secrets no longer open this organization.",
+        "operationId": "create_webhook_secret_v1_admin_webhook_secret_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewWebhookSecret"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Webhook Secret",
+        "tags": [
+          "GitHub Webhooks"
         ]
       }
     },
@@ -27105,7 +27339,7 @@
     },
     "/v1/webhooks/bitbucket": {
       "post": {
-        "description": "Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,\ncomments, reviews and build results, for the sessions that follow a pull request and for the\nmissions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.",
+        "description": "Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/bitbucket/{org_id}``.",
         "operationId": "bitbucket_webhook_endpoint_v1_webhooks_bitbucket_post",
         "responses": {
           "200": {
@@ -27129,58 +27363,8 @@
     },
     "/v1/webhooks/github": {
       "post": {
-        "description": "Signed GitHub webhooks: reports for the sessions that follow a pull request, and events\nfor the organization's missions (issues, comments, pull requests, review comments, failed\nworkflow runs). Each delivery starts each mission's run once, whatever the number of\nreplicas.",
+        "description": "GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for\nthe sessions that follow a pull request, and events for the organization's missions\n(issues, comments, pull requests, review comments, failed workflow runs). The organization\nis the one the installation is mapped to, else the default. Each delivery starts each\nmission's run once, whatever the number of replicas.",
         "operationId": "github_webhook_endpoint_v1_webhooks_github_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "X-Hub-Signature-256",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Hub-Signature-256"
-            }
-          },
-          {
-            "in": "header",
-            "name": "X-GitHub-Event",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Github-Event"
-            }
-          },
-          {
-            "in": "header",
-            "name": "X-GitHub-Delivery",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Github-Delivery"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -27193,16 +27377,6 @@
               }
             },
             "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "summary": "Github Webhook Endpoint",
@@ -27213,7 +27387,7 @@
     },
     "/v1/webhooks/gitlab": {
       "post": {
-        "description": "GitLab webhooks (``X-Gitlab-Token`` = ``GITLAB_WEBHOOK_SECRET``): merge requests,\npipelines and notes for the sessions that follow a merge request, and issues, merge\nrequests, notes and failed pipelines for the missions on ``gitlab_*`` events. The\norganization is ``?org=`` (as the operator connected the project), else the default.",
+        "description": "GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =\n``GITLAB_WEBHOOK_SECRET``). With several organizations, use\n``/webhooks/gitlab/{org_id}``.",
         "operationId": "gitlab_webhook_endpoint_v1_webhooks_gitlab_post",
         "responses": {
           "200": {
@@ -27237,7 +27411,7 @@
     },
     "/v1/webhooks/jira": {
       "post": {
-        "description": "Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issue`` events.",
+        "description": "Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,\nuse ``/webhooks/jira/{org_id}``.",
         "operationId": "jira_webhook_endpoint_v1_webhooks_jira_post",
         "responses": {
           "200": {
@@ -27261,7 +27435,7 @@
     },
     "/v1/webhooks/linear": {
       "post": {
-        "description": "Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.",
+        "description": "Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/linear/{org_id}``.",
         "operationId": "linear_webhook_endpoint_v1_webhooks_linear_post",
         "responses": {
           "200": {
@@ -27463,6 +27637,68 @@
         "summary": "Inbound Webhook",
         "tags": [
           "Missions"
+        ]
+      }
+    },
+    "/v1/webhooks/{kind}/{org_id}": {
+      "post": {
+        "description": "An organization's own webhook address: signed with its webhook secret\n(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira\nsign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into\n``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as\n``X-Gitlab-Token``.",
+        "operationId": "organization_webhook_endpoint_v1_webhooks__kind___org_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "github",
+                "gitlab",
+                "bitbucket",
+                "jira",
+                "linear"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Organization Webhook Endpoint V1 Webhooks  Kind   Org Id  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Organization Webhook Endpoint",
+        "tags": [
+          "GitHub Webhooks"
         ]
       }
     }

@@ -1,11 +1,13 @@
 {{- if .Values.mcpRunner.enabled }}
+{{- range (include "majordome.mcpRunnerInstances" . | fromJsonArray) }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "majordome.fullname" . }}-mcp-runner
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "majordome.fullname" $ }}-mcp-runner{{ .suffix }}
+  namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "majordome.labels" . | nindent 4 }}
+    {{- include "majordome.labels" $ | nindent 4 }}
     app.kubernetes.io/component: mcp-runner
 spec:
   replicas: 1
@@ -14,11 +16,17 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "majordome.mcpRunnerSelectorLabels" . | nindent 6 }}
+      app.kubernetes.io/name: {{ include "majordome.name" $ }}-mcp-runner{{ .suffix }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
   template:
     metadata:
+      {{- if .token }}
+      annotations:
+        checksum/token: {{ .token | sha256sum }}
+      {{- end }}
       labels:
-        {{- include "majordome.mcpRunnerSelectorLabels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ include "majordome.name" $ }}-mcp-runner{{ .suffix }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
         app.kubernetes.io/component: mcp-runner
     spec:
       automountServiceAccountToken: false
@@ -33,8 +41,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mcp-runner
-          image: "{{ .Values.mcpRunner.image.repository }}:{{ .Values.mcpRunner.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.mcpRunner.image.pullPolicy | default "IfNotPresent" }}
+          image: "{{ $.Values.mcpRunner.image.repository }}:{{ $.Values.mcpRunner.image.tag | default $.Chart.AppVersion }}"
+          imagePullPolicy: {{ $.Values.mcpRunner.image.pullPolicy | default "IfNotPresent" }}
           ports:
             - name: http
               containerPort: 8100
@@ -43,14 +51,18 @@ spec:
             - name: MCP_RUNNER_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "majordome.mcpRunnerSecretName" . }}
-                  key: {{ .Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN" }}
+                  name: {{ .secretName }}
+                  key: {{ .secretKey }}
+            - name: MCP_RUNNER_ORG_ID
+              value: {{ .org | quote }}
+            - name: MCP_RUNNER_SHARED
+              value: {{ $.Values.mcpRunner.shared | default false | quote }}
             - name: MCP_RUNNER_MAX_PROCESSES
-              value: {{ .Values.mcpRunner.maxProcesses | default 32 | quote }}
+              value: {{ $.Values.mcpRunner.maxProcesses | default 32 | quote }}
             - name: MCP_RUNNER_MAX_PROCESSES_PER_ORG
-              value: {{ .Values.mcpRunner.maxProcessesPerOrg | default 8 | quote }}
+              value: {{ $.Values.mcpRunner.maxProcessesPerOrg | default 8 | quote }}
             - name: MCP_RUNNER_MAX_LIFETIME_SECONDS
-              value: {{ .Values.mcpRunner.maxLifetimeSeconds | default 1800 | quote }}
+              value: {{ $.Values.mcpRunner.maxLifetimeSeconds | default 1800 | quote }}
           readinessProbe:
             httpGet:
               path: /health
@@ -71,20 +83,28 @@ spec:
             capabilities:
               drop: ["ALL"]
           resources:
-            {{- toYaml .Values.mcpRunner.resources | nindent 12 }}
+            {{- toYaml $.Values.mcpRunner.resources | nindent 12 }}
           volumeMounts:
+            # A sub-directory of the volume: what earlier versions kept at its root, shared by
+            # every organization, stays there and is never visible to a server.
             - name: cache
               mountPath: /cache
+              subPath: isolated
             - name: scratch
               mountPath: /tmp
       volumes:
         - name: cache
-          {{- if .Values.mcpRunner.persistence.enabled }}
+          {{- if $.Values.mcpRunner.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ .Values.mcpRunner.persistence.existingClaim | default (printf "%s-mcp-runner-cache" (include "majordome.fullname" .)) }}
+            {{- if .suffix }}
+            claimName: {{ include "majordome.fullname" $ }}-mcp-runner{{ .suffix }}-cache
+            {{- else }}
+            claimName: {{ $.Values.mcpRunner.persistence.existingClaim | default (printf "%s-mcp-runner-cache" (include "majordome.fullname" $)) }}
+            {{- end }}
           {{- else }}
           emptyDir: {}
           {{- end }}
         - name: scratch
           emptyDir: {}
+{{- end }}
 {{- end }}

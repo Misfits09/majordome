@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
 
 import pytest
 from agent_core.context import ContextManager, render_transcript
 from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.retry_policy import execute_stream_with_retry
 from agent_core.tools.registry import ToolRegistry
 from api.services.settings import save_org_config
 from sandbox_driver.fake_driver import FakeSandboxDriver
@@ -156,6 +158,37 @@ async def test_a_request_refused_as_too_large_is_compacted_and_retried_once() ->
     react = [r for r in model.requests if r.tools and r.tool_choice != "none"]
     assert "answer after compaction" in output
     assert len(react) == 2 and len(react[1].messages) <= 12, "one retry, on the compacted history"
+
+
+class _OverloadedThenOverflowingModel(_OverflowingModel):
+    """The chosen model is always overloaded, and the fail-over has the smaller window."""
+
+    async def chat_stream(self, request: ModelRequest) -> AsyncIterator[StreamChunk]:
+        if request.model != "acme/backup":
+            yield StreamChunk(is_finished=True, finish_reason="error", error="529 overloaded")
+            return
+        async for chunk in super().chat_stream(request):
+            yield chunk
+
+
+async def test_a_request_too_large_for_the_fail_over_is_compacted_and_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "agent_core.orchestrator.execute_stream_with_retry",
+        partial(execute_stream_with_retry, delays=()),
+    )
+    model = _OverloadedThenOverflowingModel(limit=12)
+    orchestrator = AsyncReActOrchestrator(
+        model, ToolRegistry(driver=FakeSandboxDriver(), session_id="s_over_failover")
+    )
+    orchestrator.fallback_models = ["acme/backup"]
+    history = orchestrator._session_histories.setdefault("s_over_failover", [])
+    history.append(ChatMessage(role="user", content="start"))
+    for index in range(10):
+        history += _write_call(index, 50)
+
+    assert "answer after compaction" in "".join(await _turn(orchestrator, "s_over_failover"))
 
 
 async def test_a_second_refusal_ends_the_turn_with_an_error() -> None:

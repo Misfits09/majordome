@@ -216,7 +216,7 @@ def test_start_frames_are_validated() -> None:
 
 
 def test_the_environment_is_built_from_scratch(tmp_path: pathlib.Path) -> None:
-    env = build_environment(_settings(tmp_path), tmp_path / "w", {"K": "v"})
+    env = build_environment(_settings(tmp_path).cache_dir, tmp_path / "w", {"K": "v"})
     assert env["K"] == "v" and env["npm_config_cache"].endswith("cache/npm")
     assert set(env) == {
         "PATH",
@@ -276,7 +276,8 @@ async def test_a_program_installed_by_the_script_is_on_the_servers_path(
         "o", "printf '#!/bin/sh\\necho from-installed-tool\\n' > mytool; chmod +x mytool"
     )
 
-    process = await ServerProcess.start("mytool", settings, tmp_path / "w", {}, [tools])
+    environment = build_environment(settings.cache_dir, tmp_path / "w", {}, [tools])
+    process = await ServerProcess.start("mytool", tmp_path / "w", environment)
     try:
         assert (await process.read_line()) == b"from-installed-tool\n"
     finally:
@@ -298,6 +299,6 @@ def test_programs_are_found_where_release_archives_put_them(tmp_path: pathlib.Pa
 
 def test_the_installed_directories_come_first_on_the_path(tmp_path: pathlib.Path) -> None:
     env = build_environment(
-        _settings(tmp_path), tmp_path / "w", {}, [tmp_path / "a", tmp_path / "b"]
+        _settings(tmp_path).cache_dir, tmp_path / "w", {}, [tmp_path / "a", tmp_path / "b"]
     )
     assert env["PATH"].startswith(f"{tmp_path / 'a'}:{tmp_path / 'b'}:/usr/local/bin")

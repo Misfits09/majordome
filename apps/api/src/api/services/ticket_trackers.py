@@ -34,8 +34,11 @@ class TrackerSignatureError(ValueError):
     """A tracker webhook without a valid signature (or with no secret configured)."""
 
 
-def _verify(secret_env: str, body: bytes, signature: str | None, *, prefix: str = "") -> None:
-    secret = os.getenv(secret_env, "")
+def _verify(
+    secret_env: str, body: bytes, signature: str | None, *, prefix: str = "", own: str | None = None
+) -> None:
+    """Against ``own`` (an organization's secret) when given, else the deployment's."""
+    secret = os.getenv(secret_env, "") if own is None else own
     if not secret:
         raise TrackerSignatureError(f"{secret_env} is not configured; the webhook is refused")
     expected = prefix + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -43,10 +46,12 @@ def _verify(secret_env: str, body: bytes, signature: str | None, *, prefix: str 
         raise TrackerSignatureError("Invalid webhook signature")
 
 
-def linear_event(body: bytes, headers: dict[str, str]) -> TriggerEvent | None:
+def linear_event(
+    body: bytes, headers: dict[str, str], secret: str | None = None
+) -> TriggerEvent | None:
     """A Linear issue created or labelled (``Linear-Signature``: hex HMAC-SHA256 of the body)."""
     lowered = {k.lower(): v for k, v in headers.items()}
-    _verify("LINEAR_WEBHOOK_SECRET", body, lowered.get("linear-signature"))
+    _verify("LINEAR_WEBHOOK_SECRET", body, lowered.get("linear-signature"), own=secret)
     payload = _json(body)
     data = payload.get("data") or {}
     if payload.get("type") != "Issue" or payload.get("action") not in ("create", "update"):
@@ -68,10 +73,18 @@ def linear_event(body: bytes, headers: dict[str, str]) -> TriggerEvent | None:
     )
 
 
-def jira_event(body: bytes, headers: dict[str, str]) -> TriggerEvent | None:
+def jira_event(
+    body: bytes, headers: dict[str, str], secret: str | None = None
+) -> TriggerEvent | None:
     """A Jira issue created or updated (``X-Hub-Signature: sha256=<hex>`` of the body)."""
     lowered = {k.lower(): v for k, v in headers.items()}
-    _verify("JIRA_WEBHOOK_SECRET", body, lowered.get("x-hub-signature"), prefix="sha256=")
+    _verify(
+        "JIRA_WEBHOOK_SECRET",
+        body,
+        lowered.get("x-hub-signature"),
+        prefix="sha256=",
+        own=secret,
+    )
     payload = _json(body)
     if payload.get("webhookEvent") not in ("jira:issue_created", "jira:issue_updated"):
         return None

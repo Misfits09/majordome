@@ -173,3 +173,43 @@ clusterDns has no such value, and a rule with an empty `to` allows every address
     cidr: 169.254.169.254/32
 {{- end -}}
 {{- end }}
+
+{{/*
+The MCP runners to render: the default one, then one per organization in mcpRunner.organizations
+(an id, or a map with the id and its token or Secret). A runner of its own has its own name label,
+so the default Service and policy never select it. `token` is set when the chart writes the Secret.
+Kept in .Values once computed: a generated token must be the same in every template of a render.
+*/}}
+{{- define "majordome.mcpRunnerInstances" -}}
+{{- if not (hasKey .Values.mcpRunner "renderedInstances") -}}
+{{- $default := dict "suffix" "" "org" (.Values.mcpRunner.organizationId | default "") -}}
+{{- $_ := set $default "secretName" (include "majordome.mcpRunnerSecretName" .) -}}
+{{- $_ := set $default "secretKey" (.Values.mcpRunner.existingSecretKey | default "MCP_RUNNER_TOKEN") -}}
+{{- $instances := list $default -}}
+{{- range .Values.mcpRunner.organizations -}}
+{{- $entry := ternary (dict "id" .) . (kindIs "string" .) -}}
+{{- $org := required "mcpRunner.organizations: every entry needs an id" $entry.id -}}
+{{- $suffix := printf "-%s" ($org | sha256sum | trunc 8) -}}
+{{- $name := printf "%s-mcp-runner%s" (include "majordome.fullname" $) $suffix -}}
+{{- $instance := dict "suffix" $suffix "org" $org "secretName" $name "secretKey" "MCP_RUNNER_TOKEN" -}}
+{{- if $entry.existingSecret -}}
+{{- $_ := set $instance "secretName" $entry.existingSecret -}}
+{{- $_ := set $instance "secretKey" ($entry.existingSecretKey | default "MCP_RUNNER_TOKEN") -}}
+{{- else -}}
+{{- $existing := lookup "v1" "Secret" $.Release.Namespace $name | default dict -}}
+{{- $kept := get ($existing.data | default dict) "MCP_RUNNER_TOKEN" | b64dec -}}
+{{- $_ := set $instance "token" ($entry.token | default $kept | default (randAlphaNum 48)) -}}
+{{- end -}}
+{{- $instances = append $instances $instance -}}
+{{- end -}}
+{{- $_ := set .Values.mcpRunner "renderedInstances" (toJson $instances) -}}
+{{- end -}}
+{{- .Values.mcpRunner.renderedInstances -}}
+{{- end }}
+
+{{/*
+Name of the backend's variable that holds the token of an organization's runner.
+*/}}
+{{- define "majordome.mcpRunnerTokenVariable" -}}
+MCP_RUNNER_TOKEN{{ .suffix | replace "-" "_" | upper }}
+{{- end }}

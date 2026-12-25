@@ -139,6 +139,10 @@ class GitHostProtocol(Protocol):
         """Raise ``ValueError`` unless the webhook is authentic (fails closed without a secret)."""
         ...
 
+    def with_webhook_secret(self, secret: str) -> GitHostProtocol:
+        """This forge, verifying webhooks with ``secret`` (an organization's own)."""
+        ...
+
     def trigger_event(self, raw_body: bytes, headers: dict[str, str]) -> TriggerEvent | None: ...
 
     def repo_event(self, raw_body: bytes, headers: dict[str, str]) -> RepoEvent | None: ...
@@ -154,6 +158,11 @@ class ForgeApiProtocol(GitHostProtocol, Protocol):
     @property
     def deployment_token(self) -> str:
         """The deployment's own token, for an organization allowed to use it; "" without one."""
+        ...
+
+    async def may_develop(self, repository: str, author_id: str, token: str) -> bool:
+        """Whether the forge says ``author_id`` may write to ``repository``; False when it does
+        not say, never an error."""
         ...
 
     async def whoami(self, token: str) -> str:

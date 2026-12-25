@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from fastapi import FastAPI
@@ -22,6 +23,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 
 from api.db.models import WebhookDeliveryModel
+from api.services.git_credentials import author_may_develop
 from api.services.github_installations import installation_org
 from api.services.mission_delays import start_or_delay
 from api.services.mission_delivery import mission_store
@@ -49,6 +51,11 @@ DELIVERY_RETENTION_SECONDS = 24 * 3600
 _claimed: dict[tuple[str, str, str], float] = {}
 
 
+def default_webhook_org() -> str:
+    """The organization of a delivery that names none."""
+    return os.getenv("MAJORDOME_WEBHOOK_ORG_ID") or "default_org"
+
+
 async def webhook_identity(
     app: FastAPI, sender_login: str, installation_id: int | None, forge: str = "github"
 ) -> tuple[str, str]:
@@ -57,7 +64,7 @@ async def webhook_identity(
     mapped = (
         await installation_org(db_mgr, installation_id) if installation_id is not None else None
     )
-    org_id: str = mapped or os.getenv("MAJORDOME_WEBHOOK_ORG_ID") or "default_org"
+    org_id: str = mapped or default_webhook_org()
     safe_login = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in sender_login)
     return org_id, f"{_FORGE_PREFIX.get(forge, forge)}_{safe_login}"
 
@@ -91,7 +98,30 @@ async def missions_for(app: FastAPI, org_id: str, event: TriggerEvent) -> list[M
     configured = await store.all_for(org_id)
     on_events = [m for m in configured if any(t.source not in OWN_SOURCES for t in m.triggers)]
     candidates = on_events or default_missions(org_id)
-    return [m for m in candidates if m.enabled and event_for(m, event) is not None]
+    # An author the payload says nothing about is asked for only once a mission would take it.
+    wanted = replace(event, trusted=True) if event.unverified_author else event
+    return [m for m in candidates if m.enabled and event_for(m, wanted) is not None]
+
+
+async def _confirmed_by_the_forge(
+    app: FastAPI, org_id: str, event: TriggerEvent, missions: list[Mission]
+) -> list[Mission]:
+    """The missions whose own access confirms that the event's author may write to the
+    repository; the forge not answering is a refusal."""
+    taking = []
+    for mission in missions:
+        member = mission.user_id if mission.scope == "user" else mission.run_as
+        if await author_may_develop(
+            getattr(app.state, "db_manager", None),
+            getattr(app.state, "git_engine", None),
+            event.unverified_author,
+            event.repository,
+            event.source.split("_", 1)[0],
+            member or "",
+            org_id,
+        ):
+            taking.append(mission)
+    return taking
 
 
 async def receive_trigger_event(
@@ -104,6 +134,9 @@ async def receive_trigger_event(
     org_id = org_id or mapped_org
     db_mgr = getattr(app.state, "db_manager", None)
     missions = await missions_for(app, org_id, event)
+    if missions and event.unverified_author:
+        missions = await _confirmed_by_the_forge(app, org_id, event, missions)
+        event = replace(event, trusted=True, unverified_author="")
     if not missions:
         return RunOutcome("ignored", reason="No mission of the organization takes this event")
     outcomes: list[RunOutcome] = []

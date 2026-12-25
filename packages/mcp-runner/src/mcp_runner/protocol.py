@@ -11,7 +11,7 @@ One WebSocket carries one MCP server process. Every frame is a JSON object with 
 
 The socket is authenticated with ``Authorization: Bearer <token>`` (a secret shared with the
 control plane); nothing else about the caller is trusted, so the control plane states the
-organization and the runner only uses it to bound concurrency and to separate scratch space.
+organization, and the runner refuses one it does not serve (``mcp_runner.tenancy``).
 """
 
 from __future__ import annotations
@@ -74,7 +74,16 @@ def validate_start(frame: Mapping[str, Any]) -> StartRequest:
         if not isinstance(value, str) or len(value) > MAX_ENV_VALUE_CHARS:
             raise InvalidStart(f"The value of '{name}' must be a string under 16 KB.")
     for label, identifier in (("org_id", org_id), ("server_id", server_id)):
-        if not isinstance(identifier, str) or not _IDENTIFIER.match(identifier):
+        # Both name a directory on the runner's volume: "." and ".." would leave it.
+        if (
+            not isinstance(identifier, str)
+            or not _IDENTIFIER.match(identifier)
+            or identifier
+            in (
+                ".",
+                "..",
+            )
+        ):
             raise InvalidStart(f"{label} is missing or malformed.")
     return StartRequest(
         command=command.strip(),

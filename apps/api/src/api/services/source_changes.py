@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from api.services.audit import AuditService
+from api.services.skill_import import SkillImportError, load_front_matter
 from api.services.skill_sources import link_and_source
 from api.services.skill_store import SkillContent, get_skill
 from api.services.source_access import source_access
@@ -34,13 +35,21 @@ class SkillChangeError(Exception):
         self.status_code, self.detail = status_code, detail
 
 
+def _front_matter_fields(block: str) -> object:
+    """The upstream document's fields; one the platform refuses to load is rewritten whole."""
+    try:
+        return load_front_matter(block)
+    except SkillImportError:
+        return {}
+
+
 def rewrite_document(document: str, current: SkillContent, wanted: SkillContent) -> str:
     """``document`` (a ``SKILL.md``) carrying ``wanted``; its front matter is kept as written
     when the name and description do not change (comments and key order survive)."""
     match = _FRONT_MATTER.match(document.lstrip("﻿"))
     head = match.group("head") if match else ""
     if (wanted.name, wanted.description) != (current.name, current.description) or not match:
-        meta = yaml.safe_load(match.group("yaml")) if match else {}
+        meta = _front_matter_fields(match.group("yaml")) if match else {}
         fields = dict(meta) if isinstance(meta, dict) else {}
         fields["name"], fields["description"] = wanted.name, wanted.description
         dumped = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, width=10_000)

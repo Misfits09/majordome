@@ -440,6 +440,9 @@ class TriggerEvent:
     installation_id: int | None = None
     # The author is trusted by the source (a repository insider): only then may it start work.
     trusted: bool = False
+    # The forge's id of an author whose access the payload does not say (GitLab): the event is
+    # not trusted until the forge's API confirms it.
+    unverified_author: str = ""
     # A comment that addresses the agent ("@majordome", "/agent", ...).
     mentions_agent: bool = False
     # How many times a run of this event was postponed because it could not start (a harness's

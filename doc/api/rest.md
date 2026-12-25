@@ -1221,95 +1221,153 @@ GitHub's post-install redirect: map the installation to the organization in ``st
 
 ## GitHub Webhooks
 
+### `GET /api/v1/admin/webhook-secret`
+
+Whether the organization has its own webhook secret, and the addresses that use it.
+
+**Responses:** `200`
+
+### `POST /api/v1/admin/webhook-secret`
+
+Make the organization's webhook secret, or replace it. It is returned once. From then on
+the deployment's shared secrets no longer open this organization.
+
+**Responses:** `200`
+
+### `DELETE /api/v1/admin/webhook-secret`
+
+Remove the organization's webhook secret: its own addresses stop answering.
+
+**Responses:** `200`
+
 ### `POST /api/v1/webhooks/bitbucket`
 
-Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
-comments, reviews and build results, for the sessions that follow a pull request and for the
-missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.
+Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several
+organizations, use ``/webhooks/bitbucket/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/github`
 
-Signed GitHub webhooks: reports for the sessions that follow a pull request, and events
-for the organization's missions (issues, comments, pull requests, review comments, failed
-workflow runs). Each delivery starts each mission's run once, whatever the number of
-replicas.
-
-**Parameters**
-
-| Name | In | Required | Type |
-| :--- | :--- | :--- | :--- |
-| X-Hub-Signature-256 | header | no | string |
-| X-GitHub-Event | header | no | string |
-| X-GitHub-Delivery | header | no | string |
+GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for
+the sessions that follow a pull request, and events for the organization's missions
+(issues, comments, pull requests, review comments, failed workflow runs). The organization
+is the one the installation is mapped to, else the default. Each delivery starts each
+mission's run once, whatever the number of replicas.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/gitlab`
 
-GitLab webhooks (``X-Gitlab-Token`` = ``GITLAB_WEBHOOK_SECRET``): merge requests,
-pipelines and notes for the sessions that follow a merge request, and issues, merge
-requests, notes and failed pipelines for the missions on ``gitlab_*`` events. The
-organization is ``?org=`` (as the operator connected the project), else the default.
+GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
+``GITLAB_WEBHOOK_SECRET``). With several organizations, use
+``/webhooks/gitlab/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/jira`
 
-Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issue`` events.
+Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,
+use ``/webhooks/jira/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/linear`
 
-Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.
+Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several
+organizations, use ``/webhooks/linear/{org_id}``.
 
 **Responses:** `200`
 
-### `POST /v1/webhooks/bitbucket`
+### `POST /api/v1/webhooks/{kind}/{org_id}`
 
-Bitbucket Cloud webhooks, signed with ``BITBUCKET_WEBHOOK_SECRET``: pull requests,
-comments, reviews and build results, for the sessions that follow a pull request and for the
-missions on ``bitbucket_*`` events. The organization is ``?org=``, else the default.
-
-**Responses:** `200`
-
-### `POST /v1/webhooks/github`
-
-Signed GitHub webhooks: reports for the sessions that follow a pull request, and events
-for the organization's missions (issues, comments, pull requests, review comments, failed
-workflow runs). Each delivery starts each mission's run once, whatever the number of
-replicas.
+An organization's own webhook address: signed with its webhook secret
+(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira
+sign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into
+``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as
+``X-Gitlab-Token``.
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
-| X-Hub-Signature-256 | header | no | string |
-| X-GitHub-Event | header | no | string |
-| X-GitHub-Delivery | header | no | string |
+| kind | path | yes | `github` / `gitlab` / `bitbucket` / `jira` / `linear` |
+| org_id | path | yes | string |
+
+**Responses:** `200`
+
+### `GET /v1/admin/webhook-secret`
+
+Whether the organization has its own webhook secret, and the addresses that use it.
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhook-secret`
+
+Make the organization's webhook secret, or replace it. It is returned once. From then on
+the deployment's shared secrets no longer open this organization.
+
+**Responses:** `200`
+
+### `DELETE /v1/admin/webhook-secret`
+
+Remove the organization's webhook secret: its own addresses stop answering.
+
+**Responses:** `200`
+
+### `POST /v1/webhooks/bitbucket`
+
+Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several
+organizations, use ``/webhooks/bitbucket/{org_id}``.
+
+**Responses:** `200`
+
+### `POST /v1/webhooks/github`
+
+GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for
+the sessions that follow a pull request, and events for the organization's missions
+(issues, comments, pull requests, review comments, failed workflow runs). The organization
+is the one the installation is mapped to, else the default. Each delivery starts each
+mission's run once, whatever the number of replicas.
 
 **Responses:** `200`
 
 ### `POST /v1/webhooks/gitlab`
 
-GitLab webhooks (``X-Gitlab-Token`` = ``GITLAB_WEBHOOK_SECRET``): merge requests,
-pipelines and notes for the sessions that follow a merge request, and issues, merge
-requests, notes and failed pipelines for the missions on ``gitlab_*`` events. The
-organization is ``?org=`` (as the operator connected the project), else the default.
+GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
+``GITLAB_WEBHOOK_SECRET``). With several organizations, use
+``/webhooks/gitlab/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /v1/webhooks/jira`
 
-Signed Jira issue webhooks (``JIRA_WEBHOOK_SECRET``) for missions on ``jira_issue`` events.
+Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,
+use ``/webhooks/jira/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /v1/webhooks/linear`
 
-Signed Linear issue webhooks (``LINEAR_WEBHOOK_SECRET``) for missions on ``linear_issue`` events.
+Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several
+organizations, use ``/webhooks/linear/{org_id}``.
+
+**Responses:** `200`
+
+### `POST /v1/webhooks/{kind}/{org_id}`
+
+An organization's own webhook address: signed with its webhook secret
+(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira
+sign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into
+``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as
+``X-Gitlab-Token``.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| kind | path | yes | `github` / `gitlab` / `bitbucket` / `jira` / `linear` |
+| org_id | path | yes | string |
 
 **Responses:** `200`
 
@@ -2032,6 +2090,7 @@ Update Org Credential
 | label | string | no |  |
 | api_base | string | no |  |
 | clear_api_base | boolean | no |  |
+| api_key | string | no | The key again: required to change or clear the endpoint |
 | default_for_provider | boolean | no |  |
 | restricted_to_agents | boolean | no |  |
 | shared_with_org_agents | list of string | no | Organization agents that may use this member credential |
@@ -2139,6 +2198,7 @@ Update Team Credential
 | label | string | no |  |
 | api_base | string | no |  |
 | clear_api_base | boolean | no |  |
+| api_key | string | no | The key again: required to change or clear the endpoint |
 | default_for_provider | boolean | no |  |
 | restricted_to_agents | boolean | no |  |
 | shared_with_org_agents | list of string | no | Organization agents that may use this member credential |
@@ -2217,6 +2277,7 @@ Rename, re-point, make default, or share with organization agents (the owner onl
 | label | string | no |  |
 | api_base | string | no |  |
 | clear_api_base | boolean | no |  |
+| api_key | string | no | The key again: required to change or clear the endpoint |
 | default_for_provider | boolean | no |  |
 | restricted_to_agents | boolean | no |  |
 | shared_with_org_agents | list of string | no | Organization agents that may use this member credential |

@@ -67,8 +67,15 @@ services:
     restart: unless-stopped
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-eval-mcp-runner-token-0123456789}
+      # A runner serves one organization: this one, or (empty) the first that uses it.
+      # Further organizations need their own runner (doc/administer/security.md).
+      MCP_RUNNER_ORG_ID: ${MCP_RUNNER_ORG_ID:-}
+      # true serves every organization from this runner, with no isolation between them.
+      MCP_RUNNER_SHARED: ${MCP_RUNNER_SHARED:-false}
     volumes:
-      - mcp_runner_cache:/cache
+      # A new volume name: what an earlier version kept in mcp_runner_cache was shared by every
+      # organization, so no server sees it again (it stays on disk).
+      - mcp_runner_data:/cache
     read_only: true
     tmpfs:
       - /tmp
@@ -76,11 +83,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
+    # No healthcheck: it would run as the servers' own user with the runner's token in its
+    # environment, where any server could read it.
 
   backend:
     build:
@@ -107,6 +111,10 @@ services:
       MAJORDOME_MODEL_STUB: ${MAJORDOME_MODEL_STUB:-}
       MCP_RUNNER_URL: http://mcp-runner:8100
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-eval-mcp-runner-token-0123456789}
+      # The other organizations' runners: {"<org id>":{"url":"...","token":"..."}}
+      MCP_RUNNERS: ${MCP_RUNNERS:-}
+      # true lets web fetches and members' own model endpoints reach internal addresses.
+      MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-false}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
       MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES:-}
       # Sandboxes never reach private or link-local addresses, the Docker host or each other.
@@ -117,12 +125,22 @@ services:
       MAJORDOME_EGRESS_PROXY_IMAGE: ${MAJORDOME_EGRESS_PROXY_IMAGE:-}
       # An image with python3 and iptables for the sandboxes' firewall; built once when unset.
       MAJORDOME_NETWORK_GATE_IMAGE: ${MAJORDOME_NETWORK_GATE_IMAGE:-}
-      # Let server-side requests (web_fetch, member-registered endpoints) reach private addresses.
-      MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING: ${GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG: ${MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG:-false}
+      MAJORDOME_WEBHOOK_ORG_ID: ${MAJORDOME_WEBHOOK_ORG_ID:-}
+      # The deployment's own GitLab and Bitbucket access, which team and organization missions use.
+      # It serves every organization unless FORGE_TOKENS_ORG_ID names one.
+      GITLAB_URL: ${GITLAB_URL:-}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
+      GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET:-}
+      BITBUCKET_TOKEN: ${BITBUCKET_TOKEN:-}
+      BITBUCKET_WEBHOOK_SECRET: ${BITBUCKET_WEBHOOK_SECRET:-}
+      FORGE_TOKENS_ORG_ID: ${FORGE_TOKENS_ORG_ID:-}
+      JIRA_WEBHOOK_SECRET: ${JIRA_WEBHOOK_SECRET:-}
+      LINEAR_WEBHOOK_SECRET: ${LINEAR_WEBHOOK_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       # The GitHub client links members' accounts; "true" also lets people sign in with GitHub.
@@ -152,7 +170,7 @@ services:
       postgres:
         condition: service_healthy
       mcp-runner:
-        condition: service_healthy
+        condition: service_started
       sandbox-image:
         condition: service_completed_successfully
     healthcheck:
@@ -182,7 +200,7 @@ services:
 
 volumes:
   postgres_data:
-  mcp_runner_cache:
+  mcp_runner_data:
 
 configs:
   caddyfile:

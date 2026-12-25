@@ -302,6 +302,8 @@ github:
 # GITLAB_WEBHOOK_SECRET, JIRA_API_TOKEN, JIRA_WEBHOOK_SECRET, LINEAR_API_KEY,
 # LINEAR_WEBHOOK_SECRET, TEAMS_APP_PASSWORD, MATTERMOST_BOT_TOKEN,
 # BITBUCKET_TOKEN, BITBUCKET_WEBHOOK_SECRET, DISCORD_BOT_TOKEN).
+# With several organizations, give each its own webhook secret (POST /v1/admin/webhook-secret):
+# the ones here then open the default organization only.
 integrations:
   existingSecret: ""
   # The organization Teams, Mattermost and Discord work for (empty: MAJORDOME_WEBHOOK_ORG_ID).
@@ -354,6 +356,20 @@ mcpRunner:
   existingSecretKey: "MCP_RUNNER_TOKEN"
   maxProcesses: 32 # servers running at once
   maxProcessesPerOrg: 8
+  # A runner serves one organization: its servers, files and environment are never another's.
+  # The runner above serves `organizationId`, or, when empty, the first organization that uses it.
+  organizationId: ""
+  # Further organizations: each gets a runner of its own (Deployment, Service, volume and token).
+  # An entry is an id, whose token is generated and kept across upgrades, or a map naming the
+  # token, which rendering without the cluster (Argo CD, `helm template`) needs:
+  #   - id: globex_com
+  #     token: ""           # letters and digits, different for every runner
+  #     existingSecret: ""  # or a Secret you manage
+  #     existingSecretKey: "MCP_RUNNER_TOKEN"
+  organizations: []
+  # true lets every organization use the one runner above, with NO isolation between them: a
+  # server can read the others' files and environment. Only when they all trust each other.
+  shared: false
   maxLifetimeSeconds: 1800 # a server is stopped after this long
   # Package caches (npm, uv) and installed server programs: kept across restarts so servers do not
   # download everything again.

@@ -30,6 +30,7 @@ import httpx
 
 MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 5_000_000
+MAX_ERROR_BYTES = 16 * 1024
 ALLOW_PRIVATE_ENV = "MAJORDOME_WEB_FETCH_ALLOW_PRIVATE"
 PROXY_ENV = "MAJORDOME_WEB_FETCH_PROXY"
 
@@ -219,7 +220,74 @@ def _guard_library_clients() -> None:
     urllib3.util.connection.create_connection = _guarded_dial(
         urllib3.util.connection.create_connection
     )
+    _refuse_redirects()
     _guarded = True
+
+
+def _refuse_redirects() -> None:
+    """Follow no redirect while ``_PUBLIC_ONLY`` is set. Checking the addresses connected to is
+    not enough: LiteLLM's clients share their connections, so a redirect to an internal service
+    another call just used would travel on a connection that is already open."""
+    import aiohttp
+    import requests
+
+    send, send_blocking = httpx.AsyncClient._send_single_request, httpx.Client._send_single_request
+    request_aiohttp, send_requests = aiohttp.ClientSession._request, requests.Session.send
+
+    async def guarded_send(self: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        if not _PUBLIC_ONLY.get():
+            return await send(self, request)
+        request.headers["accept-encoding"] = "identity"
+        response = await send(self, request)
+        if response.status_code < 300:
+            return response
+        try:
+            body = await anext(response.aiter_raw(MAX_ERROR_BYTES), b"")
+        finally:
+            await response.aclose()
+        return _bounded_refusal(response, body)
+
+    def guarded_send_blocking(self: httpx.Client, request: httpx.Request) -> httpx.Response:
+        if not _PUBLIC_ONLY.get():
+            return send_blocking(self, request)
+        request.headers["accept-encoding"] = "identity"
+        response = send_blocking(self, request)
+        if response.status_code < 300:
+            return response
+        try:
+            body = next(response.iter_raw(MAX_ERROR_BYTES), b"")
+        finally:
+            response.close()
+        return _bounded_refusal(response, body)
+
+    async def guarded_request(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if _PUBLIC_ONLY.get():
+            kwargs["allow_redirects"] = False
+        return await request_aiohttp(self, *args, **kwargs)
+
+    def guarded_requests(self: Any, request: Any, **kwargs: Any) -> Any:
+        if _PUBLIC_ONLY.get():
+            kwargs["allow_redirects"] = False
+        return send_requests(self, request, **kwargs)
+
+    httpx.AsyncClient._send_single_request = guarded_send  # type: ignore[method-assign]
+    httpx.Client._send_single_request = guarded_send_blocking  # type: ignore[method-assign]
+    aiohttp.ClientSession._request = guarded_request  # type: ignore[method-assign]
+    requests.Session.send = guarded_requests  # type: ignore[method-assign]
+
+
+def _bounded_refusal(response: httpx.Response, body: bytes) -> httpx.Response:
+    """``response``, not a success, with only the start of its body and nowhere to go next. A
+    compressed body, never asked for, is dropped: it could expand a thousandfold."""
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        body = b""
+    dropped = {"location", "content-encoding", "content-length", "transfer-encoding"}
+    headers = [(name, value) for name, value in response.headers.items() if name not in dropped]
+    bounded = httpx.Response(
+        response.status_code, headers=headers, content=body, request=response.request
+    )
+    bounded.elapsed = response.elapsed
+    return bounded
 
 
 def _guarded_dial(dial: Callable[..., socket.socket]) -> Callable[..., socket.socket]:

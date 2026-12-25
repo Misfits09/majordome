@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import FastAPI
 
 from api.db.session import current_tenant_org_id
 from api.services.credentials import get_user_credential
+from api.services.git_credentials import author_may_develop
 from api.services.github_watches import (
     AUTO_FIX_KEY,
     MAX_WAKES_PER_WATCH,
@@ -218,6 +219,17 @@ async def _notify_listeners(
 async def _is_worth_waking_for(state: Any, record: SessionRecord, event: RepoEvent) -> bool:
     """CI, the end of the pull request and, by the session owner's settings, what reviewers say:
     everything, or only what speaks to the agent."""
+    if event.unverified_author:
+        confirmed = await author_may_develop(
+            getattr(state, "db_manager", None),
+            getattr(state, "git_engine", None),
+            event.unverified_author,
+            event.repo_full_name,
+            event.forge,
+            record.tenant_user_id,
+            record.tenant_org_id,
+        )
+        event = replace(event, trusted=confirmed)
     if event.kind not in ("review.submitted", "comment.created"):
         return event.trusted
     settings = await effective_settings(

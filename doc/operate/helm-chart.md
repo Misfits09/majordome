@@ -345,8 +345,11 @@ Command (stdio) MCP servers run in a dedicated pod, started per turn and stopped
 | `mcpRunner.token` | `""` | Shared secret; empty generates one and keeps it across upgrades (needs permission to read Secrets at render time, as Helm normally has) |
 | `mcpRunner.existingSecret` / `.existingSecretKey` | `""` / `MCP_RUNNER_TOKEN` | Use a Secret you manage instead |
 | `mcpRunner.maxProcesses` / `.maxProcessesPerOrg` | `32` / `8` | Servers running at once, in total and for one organization |
+| `mcpRunner.organizationId` | `""` | The organization the runner serves; empty: the first one that uses it |
+| `mcpRunner.organizations` | `[]` | Further organizations, each given a runner of its own ([why](/administer/security)): an id, or a map with `id` and `token` or `existingSecret` / `existingSecretKey` (needed when the chart is rendered without reading the cluster, as Argo CD does) |
+| `mcpRunner.shared` | `false` | One runner for every organization, with no isolation between them |
 | `mcpRunner.maxLifetimeSeconds` | `1800` | A server is stopped after this long |
-| `mcpRunner.persistence.enabled` / `.size` / `.storageClass` / `.existingClaim` | `true` / `5Gi` / cluster default / `""` | Volume for the package caches and installed server programs; without it they live on an emptyDir and are fetched again after a restart |
+| `mcpRunner.persistence.enabled` / `.size` / `.storageClass` / `.existingClaim` | `true` / `5Gi` / cluster default / `""` | Volume for the package caches, installed server programs and lasting server data (mounted at its `isolated/` sub-directory); without it they live on an emptyDir and are fetched again after a restart |
 | `mcpRunner.resources` | 100m / 256Mi, limit 2Gi memory | Sizing for the runner pod (each running server uses memory from it) |
 | `mcpRunner.networkPolicy.enabled` | `true` | Ingress only from the backend; egress to DNS and the internet |
 | `mcpRunner.networkPolicy.blockInternalSubnets` | `true` | Also forbid private, shared, link-local and cloud metadata addresses (DNS goes to `clusterDns` only) |

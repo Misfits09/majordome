@@ -31,6 +31,7 @@ _RETRYABLE_PATTERNS = (
     "429",
     "too many requests",
     "overloaded",
+    "529",
     "resource exhausted",
     "temporarily unavailable",
     "service unavailable",

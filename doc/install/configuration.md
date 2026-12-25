@@ -153,7 +153,10 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | :--- | :--- | :--- | :--- |
 | `MCP_RUNNER_URL` | url | *(empty)* | Where the API reaches the runner, for example `http://mcp-runner:8100`. |
 | `MCP_RUNNER_TOKEN` | secret | *(none)* | Shared secret (16+ characters) the API presents to the runner; the runner refuses to start without it. Set it on both sides. |
-| `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: package caches (npm, uv) and installed server programs. Mount a volume here. |
+| `MCP_RUNNER_ORG_ID` | string | *(empty)* | Runner: the only organization it serves. Empty: the first one that uses it. |
+| `MCP_RUNNER_SHARED` | bool | `false` | Runner: `true` serves every organization, with **no isolation** between them (see [Command MCP servers](/administer/security)). |
+| `MCP_RUNNERS` | JSON | *(empty)* | API: the runners of further organizations, `{"<org id>": {"url": "...", "token": "..."}}`, each with its own token. |
+| `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: each organization's package caches (npm, uv), installed server programs and lasting server data. Mount a volume here. |
 | `MCP_RUNNER_WORK_DIR` | path | `/tmp/mcp-work` | Runner: per-organization scratch directories. |
 | `MCP_RUNNER_MAX_PROCESSES` | int | `32` | Runner: servers running at once. |
 | `MCP_RUNNER_MAX_PROCESSES_PER_ORG` | int | `8` | Runner: servers one organization may run at once. |
@@ -198,18 +201,19 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.18.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
-| `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. |
+| `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. It opens every organization with a mapped installation: never share it ([why](/administer/forges#webhook-secrets)). |
 | `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on GitHub events (see Missions). |
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
-| `GITLAB_WEBHOOK_SECRET` | string | `None` | The secret token of GitLab webhooks (`POST /v1/webhooks/gitlab?org=<organization id>`). Without it every GitLab webhook is refused. |
+| `GITLAB_WEBHOOK_SECRET` | string | `None` | The deployment's secret token for GitLab webhooks (`POST /v1/webhooks/gitlab`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |
-| `BITBUCKET_WEBHOOK_SECRET` | string | `None` | The secret Bitbucket Cloud signs its webhooks with (`POST /v1/webhooks/bitbucket?org=<organization id>`). Without it every Bitbucket webhook is refused. |
+| `BITBUCKET_WEBHOOK_SECRET` | string | `None` | The deployment's secret Bitbucket Cloud signs its webhooks with (`POST /v1/webhooks/bitbucket`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `BITBUCKET_TOKEN` | string | `None` | A deployment credential used for Bitbucket repositories when the member added none of their own: a workspace or repository access token, or `e-mail:API token`. |
 | `BITBUCKET_URL` / `BITBUCKET_API_URL` | string | `https://bitbucket.org` / `https://api.bitbucket.org/2.0` | Bitbucket Cloud's addresses. Change them only to go through a proxy; Bitbucket Data Center has another API and is not supported. |
 | `FORGE_TOKENS_ORG_ID` | string | `None` | The only organization `GITLAB_TOKEN` and `BITBUCKET_TOKEN` may be used for. Empty: every organization of the deployment can reach what those tokens reach, so set it when there are several. |
-| `JIRA_WEBHOOK_SECRET` | string | `None` | Secret of Jira webhooks (`POST /v1/webhooks/jira?org=<organization id>`, `X-Hub-Signature: sha256=…`). Without it Jira webhooks are refused. |
+| `MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG` | bool | `false` | With several organizations, lets the deployment's webhook secrets name any organization in `?org=` again, except one with its own [webhook secret](/administer/forges#webhook-secrets). For migrating only. |
+| `JIRA_WEBHOOK_SECRET` | string | `None` | The deployment's secret of Jira webhooks (`POST /v1/webhooks/jira`, `X-Hub-Signature: sha256=…`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | string | `None` | Where and as whom a session started from a Jira issue comments its outcome on the issue. |
-| `LINEAR_WEBHOOK_SECRET` | string | `None` | Signing secret of Linear webhooks (`POST /v1/webhooks/linear?org=<organization id>`). Without it Linear webhooks are refused. |
+| `LINEAR_WEBHOOK_SECRET` | string | `None` | The deployment's signing secret of Linear webhooks (`POST /v1/webhooks/linear`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `LINEAR_API_KEY` | string | `None` | Key a session started from a Linear issue comments its outcome with. |
 
 ### Microsoft Teams, Mattermost and Discord

@@ -96,7 +96,7 @@ export default defineConfig({
           cwd: "../..",
           env: {
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
-            MCP_RUNNER_CACHE_DIR: "/tmp/majordome-e2e-mcp-cache",
+            MCP_RUNNER_CACHE_DIR: "/tmp/majordome-e2e-mcp-volume",
             MCP_RUNNER_WORK_DIR: "/tmp/majordome-e2e-mcp-work",
           },
         },

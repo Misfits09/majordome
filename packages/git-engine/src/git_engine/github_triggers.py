@@ -40,7 +40,7 @@ def parse_github_trigger(raw_body: bytes, headers: dict[str, Any]) -> TriggerEve
         repository=str(repository.get("full_name") or "").lower(),
         topics=tuple(str(topic).lower() for topic in repository.get("topics") or () if topic),
         actor=str((payload.get("sender") or {}).get("login") or ""),
-        installation_id=_installation(payload),
+        installation_id=payload_installation(payload),
     )
 
 
@@ -179,6 +179,17 @@ def _labels(item: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _installation(payload: dict[str, Any]) -> int | None:
-    raw = (payload.get("installation") or {}).get("id")
-    return int(raw) if isinstance(raw, int) else None
+def payload_installation(payload: dict[str, Any]) -> int | None:
+    """The GitHub App installation a payload came through (GitHub sends a JSON integer)."""
+    installation = payload.get("installation")
+    raw = installation.get("id") if isinstance(installation, dict) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def delivery_installation(raw_body: bytes) -> int | None:
+    """``payload_installation`` of a verified delivery that is not parsed yet."""
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except ValueError:
+        return None
+    return payload_installation(payload) if isinstance(payload, dict) else None

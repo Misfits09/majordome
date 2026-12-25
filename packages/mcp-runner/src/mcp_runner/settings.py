@@ -15,6 +15,9 @@ class RunnerSettings:
     max_processes: int = 32
     max_processes_per_org: int = 8
     max_lifetime_seconds: float = 1800.0
+    # The only organization served; empty: the first one served (see ``mcp_runner.tenancy``).
+    org_id: str = ""
+    shared: bool = False
 
     @classmethod
     def from_env(cls) -> RunnerSettings:
@@ -28,4 +31,6 @@ class RunnerSettings:
             max_processes=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES", "32")),
             max_processes_per_org=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES_PER_ORG", "8")),
             max_lifetime_seconds=float(os.environ.get("MCP_RUNNER_MAX_LIFETIME_SECONDS", "1800")),
+            org_id=os.environ.get("MCP_RUNNER_ORG_ID", "").strip(),
+            shared=os.environ.get("MCP_RUNNER_SHARED", "").strip().lower() in ("1", "true", "yes"),
         )
