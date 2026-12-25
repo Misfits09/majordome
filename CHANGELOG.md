@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
 - `api`: **upgrades and background jobs work when the database's schema owner is an ordinary role**, as on many managed databases. Forced row-level security used to hide every organization's rows from it without an error: upgrades dropped scheduled missions and triggers and skipped other data changes, and schedules, turn recovery, retention and Slack bots did nothing. If your `ADMIN_DATABASE_URL` role is neither a superuser nor `BYPASSRLS`, read [Troubleshooting](https://majordome.mintlify.site/operate/troubleshooting) to see whether an earlier upgrade lost data. In production the API now refuses to start when that connection cannot see every row (`MAJORDOME_ALLOW_LIMITED_MAINTENANCE=true` starts it anyway). Tables in the same database that are not Majordome's are neither checked nor changed; the Helm chart and both Compose files pass that switch on.

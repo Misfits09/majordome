@@ -18,7 +18,7 @@ Read this file first. It points to the two places where depth lives:
 
 ```
 apps/api/            FastAPI control plane (routers, turn engine, bootstrap, services, db)
-apps/web/            Next.js 15 / React 19 cockpit + Playwright e2e (apps/web/e2e)
+apps/web/            Next.js 16 / React 19 cockpit + Playwright e2e (apps/web/e2e)
 packages/            agent-core, sandbox-driver, llm-gateway, config-engine, git-engine, slack-assistant, mcp-runner
 specifications/      Protocols and typed payloads shared by everything (interfaces/)
 migrations/          Alembic (the only way the schema changes)
@@ -152,7 +152,7 @@ Make each step cheaper and better informed instead: a lean request, context that
 * Routes have docstrings and Pydantic response models: they generate the OpenAPI spec and `doc/api/rest.md`.
 * The schema changes only through Alembic migrations (`migrations/`); the API refuses to start against an old schema. Migrations run as the schema owner (`ADMIN_DATABASE_URL`), the app as `majordome_app`.
 
-### Frontend (Next.js 15, React 19, TypeScript, Tailwind)
+### Frontend (Next.js 16, React 19, TypeScript, Tailwind)
 * A modern dark/light pair-programming cockpit with real-time streaming, collapsed-by-default tool steps, `[Tab ⇥]` completion of probable next prompts and system-matching themes. "Majordome" is a visual brand, not the domain of the agent: the default agent is a versatile senior software engineer with a terminal, surgical edits, patches, web lookups and a task checklist.
 * Tailwind and **lucide-react**; atomic, composable, accessible components. Every form control is labelled through the shared `components/ui/Field.tsx` (`Field`, `Input`, `Select`, `Textarea`). Client state is Zustand, split into slices under `lib/store/`.
 * WCAG 2.1 AA is a test (`e2e/accessibility.spec.ts`, light and dark).

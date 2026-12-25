@@ -1,6 +1,6 @@
 # `web` (Agent Mission Control & Cockpit)
 
-Next.js 15 Web Application implementing the **Cosmic Telemetry & Avionics** design system for the Majordome autonomous pair-programming platform.
+Next.js 16 Web Application implementing the **Cosmic Telemetry & Avionics** design system for the Majordome autonomous pair-programming platform.
 
 ## Overview
 

@@ -9,7 +9,7 @@ dependencies = [
     "aiohttp>=3.9.0",
     "agent-core",
     "sandbox-driver",
-    "pydantic>=2.7.0",
+    "pydantic>=2.14.4",
 ]
 
 [build-system]

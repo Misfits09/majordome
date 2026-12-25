@@ -21,7 +21,7 @@ deploy/helm/platform/
 │   │   ├── serviceaccount.yaml # ServiceAccount for sandbox management
 │   │   └── rbac.yaml           # Role & RoleBinding in agent-sandboxes
 │   ├── frontend/
-│   │   ├── deployment.yaml     # Next.js 15 standalone server (2+ replicas)
+│   │   ├── deployment.yaml     # Next.js 16 standalone server (2+ replicas)
 │   │   └── service.yaml        # ClusterIP service on port 3000
 │   ├── ingress.yaml            # Ingress rules for Web UI and REST/WebSocket API
 │   ├── mcp-runner/             # Dedicated pod for command MCP servers (optional, on by default)

@@ -330,7 +330,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 try:
                     # Synchronous in kubernetes_asyncio: awaiting its ``None`` raised and sent
                     # every in-cluster pod down the kubeconfig fallback with a spurious warning.
-                    config.load_incluster_config()  # type: ignore[no-untyped-call]  # untyped upstream
+                    config.load_incluster_config()
                 except config.ConfigException:
                     try:
                         await config.load_kube_config()
