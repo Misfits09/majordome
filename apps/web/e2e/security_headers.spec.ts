@@ -80,8 +80,11 @@ test("the editor, the terminal and the panels work within the policy", async ({ 
   expect(violations).toEqual([]);
 });
 
-for (const policy of ["on", "off"]) test(`an HTML artifact never fetches or runs anything, the page's policy ${policy}`, async ({ page }) => {
+for (const policy of ["on", "off"]) test(`an HTML artifact never fetches or runs anything, the page's policy ${policy}`, async ({ page, context }) => {
   if (policy === "off") {
+    // Chromium does not know which network a rewritten page came from, and may then refuse it the
+    // API's WebSocket on localhost.
+    await context.grantPermissions(["local-network-access"]);
     await page.route((url) => !url.pathname.startsWith("/v1/"), async (route) => {
       if (route.request().resourceType() !== "document") return route.fallback();
       const response = await route.fetch();
