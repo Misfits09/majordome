@@ -16,7 +16,7 @@ from agent_core.decisions import GATE_SETTLED
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.tools.git_tools import parse_pull_request_url
-from agent_core.turn_end import COST_LIMIT_STATUS
+from agent_core.turn_end import ANSWER_KEPT, COST_LIMIT_STATUS
 
 from api.services import outbound_webhooks
 from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
@@ -203,6 +203,8 @@ class TurnEventHandlers:
         self._question_timers: set[asyncio.Task[None]] = set()
         self._intervening_tool_called = False
         self._step_text_parts: list[str] = []
+        # How many of the turn's ``assistant_parts`` a retry must leave (``ANSWER_KEPT``).
+        self._kept_parts = 0
         self._tool_prefaces: list[str] = []
         self._step_prefaces: dict[str, str] = {}
         # The reasoning that led to a call, by call id, until the call completes.
@@ -226,6 +228,7 @@ class TurnEventHandlers:
             "plan_updated": self._plan_updated,
             "status": self._status,
             "answer": self._answer,
+            ANSWER_KEPT: self._answer_kept,
             "subagent_started": self._forward(EventType.SUBAGENT_STARTED),
             "subagent_progress": self._forward(EventType.SUBAGENT_PROGRESS),
             "subagent_completed": self._forward(EventType.SUBAGENT_COMPLETED),
@@ -706,9 +709,13 @@ class TurnEventHandlers:
     async def _answer(self, event: AgentEvent) -> None:
         self.ctx.state.final_answer = str(event.payload.get("content") or "").strip()
 
+    async def _answer_kept(self, _event: AgentEvent) -> None:
+        await self.flush()
+        self._kept_parts = len(self.ctx.state.assistant_parts)
+
     async def _status(self, event: AgentEvent) -> None:
         if event.payload.get("discard_partial"):
-            self.ctx.state.assistant_parts.clear()
+            del self.ctx.state.assistant_parts[self._kept_parts :]
             self._step_text_parts.clear()
             self.ctx.state.first_token_at = None
         if event.payload.get("status") in ("completed", "waiting"):
@@ -762,6 +769,7 @@ class TurnEventHandlers:
         state.reasoning_parts.clear()
         state.reasoning_attached = 0
         state.assistant_parts.clear()
+        self._kept_parts = 0
         # In place: the running-turn snapshot a reconnecting tab gets shares this list, and the
         # steps before the message are now in the saved history.
         state.executed_tools.clear()

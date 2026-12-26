@@ -319,11 +319,25 @@ async def test_a_turn_that_lost_its_lock_is_not_one_a_person_stopped(
     assert not any("stopped" in (m.content or "") for m in await deployment.log())
 
 
+async def test_a_turn_that_lost_its_lock_writes_nothing_more_in_the_conversation(
+    deployment: Deployment,
+) -> None:
+    deployment.model = Model(SLOW)
+    a = Replica(deployment, "a")
+    with a.acting():
+        turn = await _running(deployment, a, "Apply it")
+        before = await deployment.log()
+        _lock_lost_to_a_peer(turn)
+        await asyncio.wait({turn}, timeout=10)
+    assert before and await deployment.log() == before, "the log is the peer's to write"
+
+
 async def test_a_turn_that_lost_its_lock_before_it_began_runs_afterwards(
     deployment: Deployment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from api.turns import runner
 
+    deployment.model = Model(SLOW)
     a, b = Replica(deployment, "a"), Replica(deployment, "b")
     preparing, never = asyncio.Event(), asyncio.Event()
 
@@ -336,13 +350,19 @@ async def test_a_turn_that_lost_its_lock_before_it_began_runs_afterwards(
             patched.setattr(runner, "build_system_prompt", blocked)
             turn = await a.send("Do it")
             await asyncio.wait_for(preparing.wait(), 5)
-            _lock_lost_to_a_peer(turn)
-            await asyncio.wait({turn}, timeout=10)
+        with b.acting():
+            peers = await _running(deployment, b, "Apply it")
+        _lock_lost_to_a_peer(turn)
+        await asyncio.wait({turn}, timeout=10)
+        assert (await deployment.session()).is_processing, "``b`` still works"
     with b.acting():
+        deployment.driver.release.set()
+        await asyncio.wait_for(peers, 10)
         await _sweep(b)
-        await deployment.ended(1)
-    assert deployment.endings() == ["completed"]
-    assert await deployment.said("user") == ["Do it"], "neither lost nor shown twice"
+        await deployment.ended(2)
+    assert deployment.endings() == ["completed", "completed"]
+    asked = [text for role, text in deployment.model.last_conversation() if role == "user"]
+    assert asked == ["Apply it", "Do it"], "neither lost nor asked twice"
 
 
 # -- accepted, not begun -------------------------------------------------------------------------
@@ -546,6 +566,8 @@ async def test_a_draining_replica_starts_nothing_and_the_next_one_runs_it_all(
         await asyncio.wait_for(asyncio.gather(running, event), 10)
         assert deployment.endings() == ["completed"], "the running turn ends, nothing starts"
         assert await _statuses(deployment) == ["completed"]
+        kept = await _rows(deployment, SessionQueuedMessageModel)
+        assert [r.startable_at is not None for r in kept if r.status == "pending"] == [True, True]
     shutdown.reset_for_tests()
     with b.acting():
         await _sweep(b)

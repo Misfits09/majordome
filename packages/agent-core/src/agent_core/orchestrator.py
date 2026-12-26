@@ -120,6 +120,7 @@ from agent_core.truncation import (
     truncation_notice,
 )
 from agent_core.turn_end import (
+    ANSWER_KEPT,
     COST_LIMIT_STATUS,
     close_unstarted,
     cost_limit_message,
@@ -2321,6 +2322,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         ):
             run.verification_reminded = True
             run.draft_answer = assistant_text
+            await self._emit(run, ANSWER_KEPT, {})
             run.next_notes.append(reminder)
             self._record_toolless_continuation(run)
             await self._flush_transcript(run.session_id, run.org_id, run.conversation)
@@ -2627,6 +2629,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
         )
         run.next_notes.append(CONTINUATION_NOTICE)
+        await self._emit(run, ANSWER_KEPT, {})
         await self._flush_transcript(run.session_id, run.org_id, run.conversation)
 
     async def _handle_cut_calls(self, run: _TurnRun, cut: list[dict[str, Any]]) -> bool:

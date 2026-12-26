@@ -261,6 +261,11 @@ class _Call[T]:
     def error(self) -> Exception | None:
         return self.errors.get(self.request.model) or next(iter(self.errors.values()), None)
 
+    def _forget_attempt(self) -> None:
+        """The notice that follows discards what the failed attempt streamed: a fresh collector
+        takes its place, so that a Stop during the pause does not bring that text back."""
+        self.collector_factory()
+
     async def first_pass(self, delays: Sequence[float]) -> tuple[T, str] | None:
         order = self.health.order(self.models)
         for index, model in enumerate(order):
@@ -269,6 +274,7 @@ class _Call[T]:
             if (answer := await self.attempt(model, quick)) is not None:
                 return answer
             if index + 1 < len(order):
+                self._forget_attempt()
                 await self.emitter.emit_fallback(model, order[index + 1], self.errors[model])
         return None
 
@@ -300,6 +306,7 @@ class _Call[T]:
                 asked = _retry_after(err)
                 if attempt <= len(delays) and asked <= _LONGEST_QUICK_DELAY:
                     delay = max(_jittered(delays[attempt - 1]), asked)
+                    self._forget_attempt()
                     await self.emitter.emit_retry(attempt, len(delays) + 1, delay, model, err)
                     await _pause(delay)
                     continue
@@ -320,6 +327,7 @@ class _Call[T]:
             delay = _jittered(_OUTAGE_DELAYS[min(passes, len(_OUTAGE_DELAYS) - 1)])
             delay = min(max(delay, _retry_after(err)), left)
             passes += 1
+            self._forget_attempt()
             await self.emitter.emit_outage(delay, limit - left, limit)
             if not await _wait(delay, stopped):
                 break

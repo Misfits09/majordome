@@ -71,7 +71,8 @@ async def eventually(condition: Callable[[], Any], seconds: float = 8.0) -> None
 
 
 class Model(ScriptedModel):
-    """The scripted model, which can also hang or break in the middle of its text."""
+    """The scripted model, which can also hang or break in the middle of its text, or have it cut
+    at the output limit."""
 
     def __init__(self, *steps: Any) -> None:
         super().__init__(steps=list(steps))
@@ -80,6 +81,12 @@ class Model(ScriptedModel):
 
     async def chat_stream(self, request: Any) -> AsyncIterator[StreamChunk]:
         step = self.steps[self.step_index] if self.step_index < len(self.steps) else None
+        if request.tools and isinstance(step, tuple) and step[0] == "cut":
+            self.requests.append(request)
+            self.step_index += 1
+            yield StreamChunk(text_delta=step[1])
+            yield StreamChunk(is_finished=True, finish_reason="length")
+            return
         if not (request.tools and isinstance(step, tuple) and step[0] in ("hang", "break")):
             async for chunk in super().chat_stream(request):
                 yield chunk

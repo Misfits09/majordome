@@ -199,6 +199,23 @@ class QueuedMessageStore:
     async def mark_taken(self, org_id: str, session_id: str, message_id: str) -> None:
         await self._move(org_id, session_id, TAKEN, [message_id])
 
+    async def offer(self, org_id: str, session_id: str) -> None:
+        """Let another replica start the session's kept messages at once: this one stops."""
+        if self._db is None:
+            for row in session_rows(org_id, session_id):
+                if row.status == PENDING:
+                    row.startable_at = now_ms()
+            return
+        async with self._db.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                update(SessionQueuedMessageModel)
+                .where(
+                    SessionQueuedMessageModel.session_id == session_id,
+                    SessionQueuedMessageModel.status == PENDING,
+                )
+                .values(startable_at=now_ms())
+            )
+
     async def cancel(self, org_id: str, session_id: str, message_id: str) -> bool:
         return bool(await self._move(org_id, session_id, CANCELLED, [message_id]))
 

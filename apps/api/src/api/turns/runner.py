@@ -1242,7 +1242,7 @@ class TurnRunner:
         """Whether the session works on, or is about to, for the turn that replaced this one."""
         req = self.req
         return (
-            self.state.outcome is Outcome.SUPERSEDED
+            (self.state.outcome is Outcome.SUPERSEDED or was_taken_over(self._holder))
             and self._org_id is not None
             and await turn_running(
                 req.store, req.orchestrator, req.db_mgr, self._org_id, req.session_id
@@ -1252,6 +1252,8 @@ class TurnRunner:
     async def _mark_ending(self) -> None:
         if self._org_id is None or self.state.outcome in (None, Outcome.SUPERSEDED):
             return
+        if was_taken_over(self._holder):
+            return  # The marks are those of the process that has the session.
         await update_attention(
             self.req.store,
             self.req.event_bus,
@@ -1262,9 +1264,12 @@ class TurnRunner:
         )
 
     async def _start_what_follows(self) -> None:
-        if self._org_id is None or is_draining():
+        if self._org_id is None:
             return
         if self.state.outcome in (Outcome.INTERRUPTED, Outcome.SUPERSEDED):
+            return
+        if is_draining():
+            await QueuedMessageStore(self.req.db_mgr).offer(self._org_id, self.req.session_id)
             return
         from api.turns.tasks import follow_turn
 

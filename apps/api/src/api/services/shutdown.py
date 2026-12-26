@@ -24,8 +24,8 @@ def mark_taken_over(task: asyncio.Task[object]) -> None:
 
 
 def was_taken_over(task: asyncio.Task[object] | None = None) -> bool:
-    """Whether the running task is being stopped because another process has its session."""
-    task = asyncio.current_task()
+    """Whether ``task`` (else the running one) is stopped because another process has its session."""
+    task = task or asyncio.current_task()
     return task is not None and task in _taken_over
 
 

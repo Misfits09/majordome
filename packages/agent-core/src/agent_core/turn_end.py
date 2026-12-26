@@ -18,6 +18,9 @@ from specifications.interfaces.llm import ChatMessage
 STOPPED_NOTE = "[The person stopped this turn here. The work may be incomplete.]"
 FAILED_NOTE = "[A failure cut this answer short.]"
 COST_LIMIT_STATUS = "cost_limit"
+# The text streamed so far is part of the answer: a retry of what follows does not discard it.
+# Only the host reads this event.
+ANSWER_KEPT = "answer_kept"
 
 
 def stopped_message(partial_text: str) -> ChatMessage:

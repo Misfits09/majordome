@@ -19,6 +19,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from specifications.interfaces.agent import TurnPolicy
+from specifications.interfaces.events import EventType
+from specifications.interfaces.llm import StreamChunk
 from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica, eventually
 
 PLAN = "The plan: first the tests, then the code. " * 8
@@ -506,3 +508,37 @@ async def test_a_stop_leaves_background_subagents_and_a_deletion_ends_them(
 
         await purge_session(replica.state, await deployment.session())
         await eventually(lambda: not children)
+
+
+class ServiceUnavailableError(Exception):
+    """What a provider's client raises while the provider is away."""
+
+
+async def test_a_stop_while_the_provider_is_away_keeps_the_answer_given_so_far(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = deployment.model = Model(("cut", "The first half."), ("hang", "never kept"))
+    answers = model.chat_stream
+
+    async def breaks_after_the_cut(request: Any) -> AsyncIterator[StreamChunk]:
+        cut = model.step_index == 1
+        async for chunk in answers(request):
+            yield chunk
+            if cut and request.tools:
+                raise ServiceUnavailableError("503")
+
+    monkeypatch.setattr(model, "chat_stream", breaks_after_the_cut)
+    a = Replica(deployment, "a")
+    with a.acting():
+        turn = await a.send("Explain")
+        await eventually(
+            lambda: any(
+                p.get("status") == "retrying" for p in deployment.events(EventType.STATUS_CHANGED)
+            )
+        )
+        await a.stop()
+        await asyncio.wait({turn}, timeout=10)
+    shown = "\n".join(await deployment.said("assistant"))
+    log = "\n".join(m.content or "" for m in await deployment.log())
+    assert "The first half." in shown and "The first half." in log
+    assert "never kept" not in shown + log
