@@ -22,7 +22,7 @@ from api.services.metrics import record_tool_call
 from api.services.mission_records import RUN_ID_KEY, note_pull_request
 from api.services.queued_messages import QueuedMessageStore
 from api.services.session_support import _new_message_id
-from api.services.turn_trace import record_running_tool_call
+from api.services.turn_trace import record_running_tool_call, user_turn_index
 from api.turns.attention import update_attention
 from api.turns.context import TurnContext, approver_of, sole_member
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
@@ -736,7 +736,9 @@ class TurnEventHandlers:
                 record.conversation_history.append(so_far)
             record.conversation_history.append(message)
 
-        await ctx.req.store.mutate_session(ctx.session_id, ctx.session.tenant_org_id, split_turn)
+        saved = await ctx.req.store.mutate_session(
+            ctx.session_id, ctx.session.tenant_org_id, split_turn
+        )
         if message_id := str(event.payload.get("message_id") or ""):
             # Taken by this turn: the end of the turn must not run it again.
             await QueuedMessageStore(ctx.req.db_mgr).mark_taken(
@@ -756,6 +758,7 @@ class TurnEventHandlers:
                 "role": "user",
                 "content": content,
                 "author_user_id": author,
+                "turn_index": user_turn_index((saved or ctx.session).conversation_history),
             },
         )
 

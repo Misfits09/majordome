@@ -8,6 +8,7 @@ from typing import Any
 from config_engine.sandbox_images import HARNESS_TOOLS_IMAGE
 from sandbox_driver.exceptions import SandboxError
 
+from api.services.attachments import AttachmentService
 from api.services.audit import EgressPolicy
 from api.services.git_credentials import (
     inject_git_credentials_into_sandbox,
@@ -194,6 +195,11 @@ async def provision_session_sandbox(
         user_id=t_user,
         api_url=github_api_url_of(git_engine),
     )
+    if ruled_by is not None:
+        # Files attached while there was no sandbox to copy them into.
+        await AttachmentService(db_mgr, driver).copy_to_sandbox(
+            session_id, ruled_by.session_id, t_org
+        )
     if s_rec:
 
         def mark_running(record: SessionRecord) -> None:

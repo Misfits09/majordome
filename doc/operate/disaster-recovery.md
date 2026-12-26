@@ -16,7 +16,7 @@ drill that proves those procedures work on this release. The drill is executable
 | Asset | Where it lives | Backup mechanism | Loss impact |
 | :--- | :--- | :--- | :--- |
 | Tenant data (sessions, traces, memories, audit) | PostgreSQL 16 | Logical `pg_dump` + managed-DB PITR | Conversation history and governance trail lost for the window |
-| Attachment blobs | `MAJORDOME_ATTACHMENTS_DIR` volume / workspace PVC | Volume snapshot (cloud CSI) | Uploaded files unreadable; rows remain and point at missing bytes |
+| Uploaded files | The S3 bucket, else the `<release>-attachments` PVC (Helm) or the `attachments_data` volume (Compose), mounted at `MAJORDOME_ATTACHMENTS_DIR` | Bucket versioning or replication; else volume snapshots | Uploaded files unreadable; rows remain and point at missing bytes |
 | Session workspaces (cloned repositories, work in progress) | One PVC (Kubernetes) or named volume (Docker) per session | `VolumeSnapshot`s: the chart's scheduled backup (`sandbox.snapshots.backup`), and per-session snapshots (before an idle pause with `sandboxes.snapshot_before_hibernate`, or on demand); Docker: archives in `DOCKER_SNAPSHOT_VOLUME` | The session restarts blank; the agent clones again, unpushed work is lost |
 | Model credentials / user credentials | PostgreSQL, AES-256-GCM encrypted | Follows the database | **Unrecoverable without the master key** — see §6 |
 | Container images & Helm chart | GHCR (`ghcr.io/misfits09/majordome-...`) | Immutable tagged artifacts + SBOM | Redeploy the last known-good tag |
@@ -79,6 +79,14 @@ volume on `schedule` and keeps the newest `keep` of each. A session's own snapsh
 restored with `GET/POST /v1/sessions/{id}/snapshots` (`…/{snapshot}/restore`). On Docker, back up the
 `DOCKER_SNAPSHOT_VOLUME` volume with the session volumes (`sandbox_vol_*`).
 
+**Going back to 0.18 or earlier on Kubernetes.** Those releases look for a session's volume under
+`pvc-session-<id>` only. A workspace restored from a snapshot by a later release is in
+`pvc-session-<id>-r<number>`, and a session with a long id has a volume with a digest in its name:
+after a rollback these sessions start on an **empty workspace**. Nothing is deleted: the volume stays,
+and the session finds it again once you upgrade. Before rolling back, list the restored ones with
+`kubectl -n <sandbox namespace> get pvc -l majordome/backup-of`, and push or copy out what they hold
+that is needed meanwhile.
+
 For managed databases, also enable continuous WAL archiving / point-in-time recovery (Aurora,
 Cloud SQL, Azure Flexible Server) and take a daily logical dump as the portable, provider-neutral
 copy. See the storage class guidance in [Cloud Storage & CSI](/operate/cloud-storage).
@@ -107,9 +115,9 @@ DATABASE_URL="postgresql+asyncpg://…/majordome_restore" uv run alembic current
 
 Then point the control plane at the restored database (update the `DATABASE_URL` /
 `ADMIN_DATABASE_URL` secret), roll the backend deployment, and confirm `/v1/ready` returns
-**200** before shifting traffic. Attachment volume is mounted at the same
-`MAJORDOME_ATTACHMENTS_DIR` path; keep the database snapshot and volume snapshot within the same
-backup window so `attachments.workspace_path` rows resolve.
+**200** before shifting traffic. Restore the uploaded files too: point at the same bucket, or
+restore the attachments volume and mount it at `MAJORDOME_ATTACHMENTS_DIR`. Keep their backup and
+the database's within the same window, so that every row finds its file.
 
 ---
 

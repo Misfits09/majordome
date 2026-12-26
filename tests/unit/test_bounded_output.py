@@ -8,7 +8,7 @@ from agent_core.tools import tier1, tier2
 from agent_core.tools.clamp import DEFAULT_MAX_BYTES, clamp_output
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
-from specifications.interfaces.sandbox import WorkspaceSpec
+from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 
 
 def test_few_very_long_lines_stay_under_the_byte_cap() -> None:
@@ -52,6 +52,20 @@ async def test_file_read_pages_with_line_numbers() -> None:
         "   403\tvalue_403 = 403",
     ]
     assert plain.startswith("value_999 = 999\nvalue_1000 = 1000\n") and "end of file" in plain
+
+
+async def test_file_read_pages_through_a_file_too_large_to_read_whole() -> None:
+    driver = await _driver("".join(f"{n}%\r{n} done\n" for n in range(1, 1_001)))
+    driver.script_command("p=big.py; [ -d ", ExecResult(0, "40000000\n", "", 1))
+
+    first = await tier2.file_read(driver, "s", "big.py")
+    end = await tier2.file_read(driver, "s", "big.py", 999)
+    beyond = await tier2.file_read(driver, "s", "big.py", 5_000)
+
+    assert "   400\t400%\r400 done\n" in first
+    assert "lines 1-400 of a very large file; call file_read with start_line=401" in first
+    assert "  1000\t1000%" in end and "lines 999-1000; end of file" in end
+    assert "ends before line 5000" in beyond
 
 
 def test_a_block_copied_with_its_line_numbers_still_edits_the_file() -> None:

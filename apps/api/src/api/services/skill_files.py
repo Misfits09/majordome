@@ -18,16 +18,14 @@ import hashlib
 import posixpath
 import re
 import shlex
-import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import CustomSkillFileModel
 from api.services.external_sources import external_source_store
-from api.services.skills_lookup import _memory_skill_files
+from api.services.skills_lookup import _memory_skill_files, replace_files
 from specifications.interfaces.external_sources import LinkedFile
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
@@ -168,30 +166,6 @@ async def files_of_skills(
             LinkedFile(row.path, row.content or "", bool(row.executable))
         )
     return found
-
-
-async def replace_files(
-    session: AsyncSession, org_id: str, skill_id: str, files: list[LinkedFile]
-) -> None:
-    """Replace the files of a skill inside the caller's transaction, so the skill and its files
-    are saved together or not at all (validate them first)."""
-    now = int(time.time())
-    await session.execute(
-        delete(CustomSkillFileModel).where(
-            CustomSkillFileModel.org_id == org_id, CustomSkillFileModel.skill_id == skill_id
-        )
-    )
-    session.add_all(
-        CustomSkillFileModel(
-            skill_id=skill_id,
-            path=file.path,
-            org_id=org_id,
-            content=file.content,
-            executable=file.executable,
-            updated_at=now,
-        )
-        for file in files
-    )
 
 
 async def save_files(db_mgr: Any, org_id: str, skill_id: str, files: list[LinkedFile]) -> None:

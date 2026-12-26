@@ -7,6 +7,13 @@ metadata:
 data:
   ENVIRONMENT: {{ .Values.backend.env.ENVIRONMENT | default "production" | quote }}
   DEFAULT_SANDBOX_DRIVER: {{ .Values.backend.env.DEFAULT_SANDBOX_DRIVER | default "k8s" | quote }}
+  {{- range $name := list "MAJORDOME_TERMINAL_RECONNECT_SECONDS" "SANDBOX_KEEP_TERMINAL_PROCESSES" "SANDBOX_FILE_TOOLS_AS_ROOT" }}
+  {{- /* Not "with": an unquoted 0 is a value too. An unset key prints as "<nil>". */}}
+  {{- $value := index $.Values.backend.env $name | toString }}
+  {{- if not (has $value (list "" "<nil>")) }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}
+  {{- end }}
   MAJORDOME_DEFAULT_MODEL: {{ .Values.backend.env.MAJORDOME_DEFAULT_MODEL | quote }}
   {{- /* Where the web app lives; Slack threads link to their session there. */}}
   {{- $scheme := "http" }}
@@ -57,7 +64,7 @@ data:
   MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}
   {{- if eq $bus "auto" }}
-  MAJORDOME_EVENT_BUS: {{ ternary "postgres" "memory" (or .Values.backend.autoscaling.enabled (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
+  MAJORDOME_EVENT_BUS: {{ ternary "postgres" "memory" (or (ne (include "majordome.backendAutoscaling" .) "") (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
   {{- else }}
   MAJORDOME_EVENT_BUS: {{ $bus | quote }}
   {{- end }}
@@ -174,6 +181,16 @@ data:
   {{- end }}
   {{- if .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT }}
   MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: {{ .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT | quote }}
+  {{- end }}
+  {{- if include "majordome.attachmentsBucket" . }}
+  {{- $s3 := (include "majordome.attachments" . | fromYaml).s3 }}
+  MAJORDOME_ATTACHMENTS_S3_BUCKET: {{ include "majordome.attachmentsBucket" . | quote }}
+  {{- range $name, $value := dict "PREFIX" $s3.prefix "REGION" $s3.region "ENDPOINT_URL" $s3.endpointUrl "ADDRESSING_STYLE" $s3.addressingStyle }}
+  {{- $setting := printf "MAJORDOME_ATTACHMENTS_S3_%s" $name }}
+  {{- with ($value | default (get $.Values.backend.env $setting)) }}
+  {{ $setting }}: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   {{- end }}
   {{- if .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR }}
   MAJORDOME_ATTACHMENTS_DIR: {{ .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | quote }}

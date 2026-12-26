@@ -43,7 +43,7 @@ class _DiskSandbox(FakeSandboxDriver):
     ) -> ExecResult:
         local = command.replace("/workspace", str(self.root))
         if sys.platform == "darwin":  # BSD stat has different flags than the image's GNU stat
-            local = local.replace("stat -c %s", "stat -f %z")
+            local = local.replace("stat -L -c %s", "stat -L -f %z")
         done = await asyncio.to_thread(
             subprocess.run,
             ["sh", "-c", local],

@@ -263,7 +263,9 @@ in the `governance` settings domain (`session_retention_days`, `trace_retention_
 `memory_retention_days`, `attachment_retention_days`, `audit_retention_days`). An unset
 window means "keep indefinitely". The reconciliation loop invokes the retention sweep, which
 runs on the schema-owner connection (RLS is forced) and purges only rows older than the
-configured cutoff.
+configured cutoff. With an expired attachment, or an expired session, the uploaded files go too,
+from the volume or the S3 bucket, unless another conversation holds the same file. While the
+storage refuses to delete a file, its row stays and the next sweep tries again.
 
 ### E. Model data governance
 The org's `governance` settings may carry `provider_allowlist`, `zero_retention` and

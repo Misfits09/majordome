@@ -180,9 +180,9 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
 
     @registry._tool(
         description=(
-            "Restore a repository to a checkpoint or commit. mode='files' restores "
-            "tracked files safely; mode='hard' discards all changes and requires "
-            "approval."
+            "Restore a repository to a checkpoint or commit; the current state is saved as a "
+            "checkpoint first. mode='files' restores files only; mode='hard' also moves the "
+            "branch and requires approval."
         )
     )
     async def git_revert(
@@ -191,7 +191,7 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
         ],
         mode: Annotated[
             Literal["files", "hard"],
-            Field(description="Restore tracked files (default) or hard reset."),
+            Field(description="Restore files (default) or hard reset."),
         ] = "files",
         path: RepositoryPath = None,
     ) -> str:
@@ -203,7 +203,8 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
         if mode == "hard" and approve:
             decision = await approve(
                 "git_revert_hard",
-                f"Destructively reset {folder} to {reference} (discards uncommitted work).",
+                f"Reset {folder} and its branch to {reference} (uncommitted work is saved as a "
+                "checkpoint first).",
                 "critical",
             )
             if not decision.startswith("Approved"):

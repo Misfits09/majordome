@@ -62,7 +62,7 @@ Keep skills in a Git repository, reviewed like code, and Majordome follows it: a
 
 ### You decide how much to trust it
 
-Supervision goes from *Read-only*, through *Ask first* (every edit, command and publish waits for you), to *Auto*. Questions and approvals are cards that wait as long as you need. A checkpoint is taken before a turn first changes your workspace, so you can rewind. Organization policy can approve or deny by risk, and lock the mode. [Supervision](/use/sessions#supervision)
+Supervision goes from *Read-only*, through *Ask first* (every edit, command and publish waits for you), to *Auto*. Questions and approvals are cards that wait as long as you need. A checkpoint is taken before a turn first changes your workspace, so you can restore its files. Organization policy can approve or deny by risk, and lock the mode. [Supervision](/use/sessions#supervision)
 
 ![A question card with three options, one recommended](assets/showcase/question.png)
 

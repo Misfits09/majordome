@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import io
 import logging
 import os
 import re
@@ -14,16 +13,23 @@ from typing import Any
 import docker
 import docker.errors
 import docker.models.containers
+import requests
+import urllib3
 
-from sandbox_driver.blocking import run_blocking
+from sandbox_driver import file_io, root_files
+from sandbox_driver.blocking import run_blocking, run_to_completion
+from sandbox_driver.channel_processes import ChannelProcesses
 from sandbox_driver.docker_egress import (
+    EGRESS_STARTS,
     HOST_GATEWAY,
     NETWORK_LABEL,
     POLICY_LABEL,
+    container_age,
     ensure_gate,
     gate_is_current,
     plan_network,
-    remove_gate,
+    proxy_name,
+    remove_container,
     remove_unused_proxies,
 )
 from sandbox_driver.exceptions import (
@@ -31,9 +37,19 @@ from sandbox_driver.exceptions import (
     SandboxExecutionError,
     SandboxFilesystemError,
     SandboxNotFoundError,
+    SandboxStartError,
     SandboxTimeoutError,
 )
+from sandbox_driver.exec_stream import (
+    BACKGROUND_NOTE,
+    ExecStreams,
+    killed_for_memory,
+    lost_exec,
+    memory_kills,
+    new_marker_nonce,
+)
 from sandbox_driver.image_policy import pull_policy_for
+from sandbox_driver.liveness import without_live
 from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import DockerProcess, shell_command
 from sandbox_driver.pty import SHELL_LAUNCHER, DockerPty
@@ -41,19 +57,25 @@ from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixi
 from sandbox_driver.tracing import traced_exec
 from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
+    KILLED_EXIT_CODE,
     SANDBOX_UID_GID,
-    BoundedOutput,
     build_list_files_command,
-    create_tar_archive,
-    extract_file_from_tar,
     hit_deadline,
     normalize_workspace_path,
     parse_list_files_output,
     parse_memory_to_bytes,
     sandbox_dropped_capabilities,
+    slice_lines,
     wrap_with_deadline,
 )
+from sandbox_driver.volume_copy import (
+    VOLUME_COPY_TIMEOUT_SECONDS,
+    archive_script,
+    copy_script,
+    parse_copy_report,
+)
 from specifications.interfaces.sandbox import (
+    CopiedWorkspace,
     ExecResult,
     FileStat,
     ProcessChannel,
@@ -71,6 +93,17 @@ logger = logging.getLogger(__name__)
 # Where the harness tools are mounted, and the label recording which tools image a container has.
 HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
 HARNESS_TOOLS_LABEL = "majordome.harness_tools"
+# The switch back to file tools writing as root, whatever user the sandbox runs as.
+FILE_TOOLS_AS_ROOT = "SANDBOX_FILE_TOOLS_AS_ROOT"
+# Docker itself ends the stream of a command that left a process behind, two seconds after the
+# command. A stream that ends sooner ended because nothing holds it any more.
+_DOCKER_DRAIN_SECONDS = 1.9
+_STREAM_ERRORS = (
+    OSError,
+    docker.errors.APIError,
+    requests.exceptions.RequestException,
+    urllib3.exceptions.HTTPError,
+)
 
 
 class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
@@ -98,6 +131,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         # concurrent turns on the same session can both observe "container absent"
         # and race into `containers.run(name=...)`, where the loser gets a 409.
         self._lifecycle_locks: dict[str, asyncio.Lock] = {}
+        # Deletions asked for per session: a start that began before one must not outlive it.
+        self._deletions: dict[str, int] = {}
+        # Memory kills already reported, per session.
+        self._memory_kills: dict[str, int] = {}
 
     def _lifecycle_lock(self, session_id: str) -> asyncio.Lock:
         """Return the per-session lifecycle lock, creating it on first use."""
@@ -150,23 +187,137 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     async def ensure_workspace(self, spec: WorkspaceSpec) -> None:
         self._specs[spec.session_id] = spec
         self._destroyed_sessions.discard(spec.session_id)
-        volume_name = self._get_volume_name(spec.session_id)
+        deletions = self._deletions.get(spec.session_id, 0)
+        async with self._lifecycle_lock(spec.session_id):
+            self._refuse_deleted(spec.session_id, deletions)
+            await run_to_completion(lambda: self._sync_create_volume(spec))
 
-        def _sync_create_volume() -> None:
-            try:
-                self._client.volumes.get(volume_name)
-            except docker.errors.NotFound:
-                labels = {
-                    "majordome.session.id": spec.session_id,
-                    "majordome.tenant.org": spec.tenant_org_id,
-                    "majordome.tenant.user": spec.tenant_user_id,
-                    "majordome.managed": "true",
-                }
-                self._client.volumes.create(name=volume_name, labels=labels)
+    def _refuse_deleted(self, session_id: str, deletions: int) -> None:
+        """Raise when the workspace was deleted since ``deletions`` was read."""
+        if self._deletions.get(session_id, 0) != deletions:
+            raise SandboxNotFoundError(f"The sandbox of session {session_id} was deleted.")
 
-        await run_blocking(_sync_create_volume)
+    def _sync_create_volume(self, spec: WorkspaceSpec) -> None:
+        name = self._get_volume_name(spec.session_id)
+        try:
+            self._client.volumes.get(name)
+        except docker.errors.NotFound:
+            labels = {
+                "majordome.session.id": spec.session_id,
+                "majordome.tenant.org": spec.tenant_org_id,
+                "majordome.tenant.user": spec.tenant_user_id,
+                "majordome.managed": "true",
+            }
+            self._client.volumes.create(name=name, labels=labels)
+
+    def _sync_start(self, session_id: str, spec: WorkspaceSpec) -> bool:
+        """True when a sandbox was (re)created, False when the running one is current."""
+        container_name = self._get_container_name(session_id)
+        gate_name = self._get_gate_name(session_id)
+        volume_name = self._get_volume_name(session_id)
+        plan = plan_network(self._client, spec)
+
+        try:
+            existing = self._client.containers.get(container_name)
+            labels = existing.labels if isinstance(existing.labels, dict) else {}
+            mounted = labels.get(HARNESS_TOOLS_LABEL, "")
+            # A sandbox started before its agent ran a harness lacks the tools, and one
+            # started under another network policy (or before there was one) keeps it:
+            # recreate it (the workspace volume, and so everything in it, stays).
+            if existing.status == "running" and mounted == spec.harness_tools:
+                if labels.get(NETWORK_LABEL) == (plan.policy_id if plan else None) and (
+                    plan is None
+                    or gate_is_current(
+                        self._client,
+                        gate_name,
+                        plan,
+                        existing.attrs.get("State", {}).get("StartedAt", ""),
+                    )
+                ):
+                    return False
+            # Force remove non-running or crashed container to reset state
+            existing.remove(force=True)
+        except docker.errors.NotFound:
+            pass
+
+        self._sync_pull_missing(spec.container_image)
+
+        nano_cpus = int(spec.resources.cpu_cores * 1_000_000_000)
+        mem_bytes = parse_memory_to_bytes(spec.resources.memory_limit)
+        labels = {
+            "majordome.session.id": session_id,
+            "majordome.tenant.org": spec.tenant_org_id,
+            "majordome.tenant.user": spec.tenant_user_id,
+            "majordome.managed": "true",
+        }
+        environment = {**DEFAULT_SANDBOX_CACHE_ENV, **dict(spec.env_vars)}
+        volumes = {volume_name: {"bind": "/workspace", "mode": "rw"}}
+        if spec.harness_tools:
+            tools = self._sync_harness_tools(spec.harness_tools)
+            volumes[tools] = {"bind": HARNESS_TOOLS_MOUNT, "mode": "ro"}
+            labels[HARNESS_TOOLS_LABEL] = spec.harness_tools
+        networking: dict[str, Any] = {"extra_hosts": HOST_GATEWAY}
+        if plan is not None:
+            if plan.proxy is not None:
+                # No route out except through the organization's allow-listing proxy.
+                environment.update(plan.proxy.environment)
+                labels[POLICY_LABEL] = plan.proxy.policy_id
+            labels[NETWORK_LABEL] = plan.policy_id
+            ensure_gate(self._client, gate_name, session_id, plan)
+            # The gate's network, so its firewall (and its host entries) are this one's.
+            networking = {"network_mode": f"container:{gate_name}"}
+
+        try:
+            self._client.containers.run(
+                image=spec.container_image,
+                name=container_name,
+                command=["tail", "-f", "/dev/null"],
+                detach=True,
+                working_dir="/workspace",
+                volumes=volumes,
+                environment=environment,
+                labels=labels,
+                nano_cpus=nano_cpus,
+                mem_limit=mem_bytes,
+                pids_limit=256,
+                # A real PID 1 that reaps orphans: processes agents (and MCP servers) start
+                # and stop would otherwise linger as zombies for the life of the container.
+                init=True,
+                cap_drop=sandbox_dropped_capabilities(spec.require_non_root),
+                user=SANDBOX_UID_GID if spec.require_non_root else None,
+                security_opt=["no-new-privileges:true"],
+                **networking,
+            )
+        except docker.errors.APIError as err:
+            # A concurrent creator (another worker, or a container left over from a
+            # previous process) already holds the name. Reusing it is correct: the
+            # name is derived from the session id, and the workspace volume is shared.
+            if getattr(err.response, "status_code", None) != 409:
+                raise
+            logger.info(
+                "Sandbox container %s already exists; reusing it for session %s",
+                container_name,
+                session_id,
+            )
+        return True
+
+    def _sync_pull_missing(self, image: str) -> None:
+        try:
+            self._client.images.get(image)
+        except docker.errors.ImageNotFound:
+            self._client.images.pull(image)
+
+    def _sync_pull_for_start(self, session_id: str, spec: WorkspaceSpec) -> None:
+        """Fetch what a new sandbox needs; a running one is left to ``_sync_start``."""
+        current = self._sync_get_container(session_id)
+        if current is None or current.status != "running":
+            for image in filter(None, (spec.container_image, spec.harness_tools)):
+                self._sync_pull_missing(image)
 
     async def start_sandbox(self, session_id: str) -> None:
+        if session_id in self._destroyed_sessions:
+            raise SandboxNotFoundError(f"The sandbox of session {session_id} was deleted.")
+        deletions = self._deletions.get(session_id, 0)
         spec = self._specs.get(session_id)
         if spec is None:
             spec = WorkspaceSpec(
@@ -177,105 +328,46 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             )
             self._specs[session_id] = spec
 
-        await self.ensure_workspace(spec)
-
-        def _sync_start() -> None:
-            container_name = self._get_container_name(session_id)
-            gate_name = self._get_gate_name(session_id)
-            volume_name = self._get_volume_name(session_id)
-            plan = plan_network(self._client, spec)
-
-            try:
-                existing = self._client.containers.get(container_name)
-                labels = existing.labels if isinstance(existing.labels, dict) else {}
-                mounted = labels.get(HARNESS_TOOLS_LABEL, "")
-                # A sandbox started before its agent ran a harness lacks the tools, and one
-                # started under another network policy (or before there was one) keeps it:
-                # recreate it (the workspace volume, and so everything in it, stays).
-                if existing.status == "running" and mounted == spec.harness_tools:
-                    if labels.get(NETWORK_LABEL) == (plan.policy_id if plan else None) and (
-                        plan is None
-                        or gate_is_current(
-                            self._client,
-                            gate_name,
-                            plan,
-                            existing.attrs.get("State", {}).get("StartedAt", ""),
-                        )
-                    ):
-                        return
-                # Force remove non-running or crashed container to reset state
-                existing.remove(force=True)
-            except docker.errors.NotFound:
-                pass
-
-            try:
-                self._client.images.get(spec.container_image)
-            except docker.errors.ImageNotFound:
-                self._client.images.pull(spec.container_image)
-
-            nano_cpus = int(spec.resources.cpu_cores * 1_000_000_000)
-            mem_bytes = parse_memory_to_bytes(spec.resources.memory_limit)
-            labels = {
-                "majordome.session.id": session_id,
-                "majordome.tenant.org": spec.tenant_org_id,
-                "majordome.tenant.user": spec.tenant_user_id,
-                "majordome.managed": "true",
-            }
-            environment = {**DEFAULT_SANDBOX_CACHE_ENV, **dict(spec.env_vars)}
-            volumes = {volume_name: {"bind": "/workspace", "mode": "rw"}}
-            if spec.harness_tools:
-                tools = self._sync_harness_tools(spec.harness_tools)
-                volumes[tools] = {"bind": HARNESS_TOOLS_MOUNT, "mode": "ro"}
-                labels[HARNESS_TOOLS_LABEL] = spec.harness_tools
-            networking: dict[str, Any] = {"extra_hosts": HOST_GATEWAY}
-            if plan is not None:
-                if plan.proxy is not None:
-                    # No route out except through the organization's allow-listing proxy.
-                    environment.update(plan.proxy.environment)
-                    labels[POLICY_LABEL] = plan.proxy.policy_id
-                labels[NETWORK_LABEL] = plan.policy_id
-                ensure_gate(self._client, gate_name, session_id, plan)
-                # The gate's network, so its firewall (and its host entries) are this one's.
-                networking = {"network_mode": f"container:{gate_name}"}
-
-            try:
-                self._client.containers.run(
-                    image=spec.container_image,
-                    name=container_name,
-                    command=["tail", "-f", "/dev/null"],
-                    detach=True,
-                    working_dir="/workspace",
-                    volumes=volumes,
-                    environment=environment,
-                    labels=labels,
-                    nano_cpus=nano_cpus,
-                    mem_limit=mem_bytes,
-                    pids_limit=256,
-                    # A real PID 1 that reaps orphans: processes agents (and MCP servers) start
-                    # and stop would otherwise linger as zombies for the life of the container.
-                    init=True,
-                    cap_drop=sandbox_dropped_capabilities(spec.require_non_root),
-                    user=SANDBOX_UID_GID if spec.require_non_root else None,
-                    security_opt=["no-new-privileges:true"],
-                    **networking,
-                )
-            except docker.errors.APIError as err:
-                # A concurrent creator (another worker, or a container left over from a
-                # previous process) already holds the name. Reusing it is correct: the
-                # name is derived from the session id, and the workspace volume is shared.
-                if getattr(err.response, "status_code", None) != 409:
-                    raise
-                logger.info(
-                    "Sandbox container %s already exists; reusing it for session %s",
-                    container_name,
-                    session_id,
-                )
+        def _sync_start_guarded() -> None:
+            self._sync_create_volume(spec)
+            with EGRESS_STARTS.starting():
+                created = self._sync_start(session_id, spec)
+                # Another process's sweep may have removed the proxy before this sandbox
+                # existed to hold it: start once more, which puts a proxy back.
+                if created and self._proxy_is_gone(session_id):
+                    self._sync_start(session_id, spec)
+            if created:
+                self._memory_kills.pop(session_id, None)
 
         # Serialise the whole check-then-create sequence: the 409 branch above is the
         # safety net, this lock keeps us from needing it in the first place.
         async with self._lifecycle_lock(session_id):
-            await run_blocking(_sync_start)
+            self._refuse_deleted(session_id, deletions)
+            try:
+                # Outside run_to_completion: a pull creates nothing a delete could miss, so
+                # stopping the turn does not wait for gigabytes to arrive.
+                await run_blocking(self._sync_pull_for_start, session_id, spec)
+                self._refuse_deleted(session_id, deletions)
+                await run_to_completion(_sync_start_guarded)
+            except (docker.errors.DockerException, requests.exceptions.RequestException) as err:
+                raise _start_error(spec.container_image, err) from err
+            self._refuse_deleted(session_id, deletions)
         self.record_activity(session_id)
+
+    def _proxy_is_gone(self, session_id: str) -> bool:
+        """Whether a restricted sandbox's proxy is missing, in which case both are removed."""
+        container = self._sync_get_container(session_id)
+        labels = container.labels if container is not None else None
+        policy = labels.get(POLICY_LABEL) if isinstance(labels, dict) else None
+        if container is None or not policy:
+            return False
+        try:
+            self._client.containers.get(proxy_name(policy))
+        except docker.errors.NotFound:
+            container.remove(force=True)
+            remove_container(self._client, self._get_gate_name(session_id))
+            return True
+        return False
 
     def _sync_harness_tools(self, image: str) -> str:
         """The volume holding ``image``'s harness tools, filled once per host and image.
@@ -321,16 +413,68 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
 
     async def hibernate_sandbox(self, session_id: str) -> None:
         def _sync_hibernate() -> None:
-            container_name = self._get_container_name(session_id)
-            try:
-                ctr = self._client.containers.get(container_name)
-                # Purge container compute immediately; named volume is preserved intact
-                ctr.remove(force=True)
-            except docker.errors.NotFound:
-                pass
-            remove_gate(self._client, self._get_gate_name(session_id))
+            for name in (self._get_container_name(session_id), self._get_gate_name(session_id)):
+                try:
+                    remove_container(self._client, name)
+                except docker.errors.APIError as err:
+                    # Another process is already removing it.
+                    if getattr(err.response, "status_code", None) != 409:
+                        raise
 
         await run_blocking(_sync_hibernate)
+
+    async def copy_workspace(self, source_session_id: str, spec: WorkspaceSpec) -> CopiedWorkspace:
+        """A volume of its own for ``spec``'s session, filled from the source's by a helper that
+        mounts both. The network limits are the spec's: they apply when the sandbox starts."""
+        try:
+            await self._require_volume(source_session_id)
+        except SandboxNotFoundError:
+            await self.ensure_workspace(spec)
+            return CopiedWorkspace(files=0, is_repository=False)
+        session_id = spec.session_id
+        self._specs[session_id] = spec
+        self._destroyed_sessions.discard(session_id)
+        deletions = self._deletions.get(session_id, 0)
+        # The source's lock too: a volume a helper is reading cannot be removed.
+        async with self._lifecycle_lock(source_session_id), self._lifecycle_lock(session_id):
+            self._refuse_deleted(session_id, deletions)
+            return await run_to_completion(lambda: self._sync_copy_volume(source_session_id, spec))
+
+    def _sync_copy_volume(self, source_session_id: str, spec: WorkspaceSpec) -> CopiedWorkspace:
+        name = self._get_volume_name(spec.session_id)
+        try:
+            self._client.volumes.get(name)
+        except docker.errors.NotFound:
+            pass
+        else:
+            raise SandboxError(f"Session {spec.session_id} already has a workspace.")
+        self._sync_create_volume(spec)
+        try:
+            return self._run_copy(self._get_volume_name(source_session_id), name)
+        except Exception as err:
+            self._client.volumes.get(name).remove(force=True)
+            raise SandboxFilesystemError(f"The workspace could not be copied: {err}") from err
+
+    def _run_copy(self, source: str, target: str) -> CopiedWorkspace:
+        helper = self._client.containers.run(
+            SNAPSHOT_HELPER_IMAGE,
+            command=["sh", "-c", copy_script("/from", "/to")],
+            volumes={
+                source: {"bind": "/from", "mode": "ro"},
+                target: {"bind": "/to", "mode": "rw"},
+            },
+            detach=True,
+            network_mode="none",
+            labels=HELPER_LABELS,
+        )
+        try:
+            status = helper.wait(timeout=VOLUME_COPY_TIMEOUT_SECONDS)["StatusCode"]
+            if status != 0:
+                why = helper.logs(stdout=False, stderr=True)[-1_500:].decode(errors="replace")
+                raise SandboxError(f"the copy exited with status {status}: {why}")
+            return parse_copy_report(helper.logs(stdout=True, stderr=False).decode())
+        finally:
+            helper.remove(force=True)
 
     # -- workspace snapshots: a compressed archive of the volume, in a volume of its own --------
 
@@ -342,25 +486,37 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             volumes=volumes,
             remove=True,
             network_mode="none",
-            labels={"app.kubernetes.io/managed-by": "majordome"},
+            labels=HELPER_LABELS,
         )
+
+    async def _require_volume(self, session_id: str) -> None:
+        """Docker creates a missing volume when one is mounted: check before mounting it."""
+        try:
+            await run_blocking(self._client.volumes.get, self._get_volume_name(session_id))
+        except docker.errors.NotFound as err:
+            raise SandboxNotFoundError(f"Session {session_id} has no workspace.") from err
 
     async def snapshot_workspace(self, session_id: str, label: str) -> WorkspaceSnapshot:
         snapshot_id = f"snap_{uuid.uuid4().hex[:10]}"
         archive = f"{_safe_name(session_id)}-{snapshot_id}.tgz"
 
-        def _sync_snapshot() -> int:
+        def _sync_snapshot() -> None:
             self._snapshot_run(
-                ["tar", "czf", f"/snapshots/{archive}", "-C", "/workspace", "."],
+                ["sh", "-c", archive_script("/workspace", f"/snapshots/{archive}")],
                 {
                     self._get_volume_name(session_id): {"bind": "/workspace", "mode": "ro"},
                     SNAPSHOT_VOLUME: {"bind": "/snapshots", "mode": "rw"},
                 },
             )
-            return 0
 
         async with self._lifecycle_lock(session_id):
-            await run_blocking(_sync_snapshot)
+            await self._require_volume(session_id)
+            try:
+                await run_to_completion(_sync_snapshot)
+            except docker.errors.DockerException as err:
+                raise SandboxError(
+                    f"Could not snapshot the workspace of {session_id}: {_engine_message(err)}"
+                ) from err
         return WorkspaceSnapshot(
             id=snapshot_id,
             session_id=session_id,
@@ -372,16 +528,17 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
 
     async def restore_workspace(self, session_id: str, snapshot: WorkspaceSnapshot) -> None:
         archive = _validated_archive(snapshot.location)
-        await self.hibernate_sandbox(session_id)
+        spec = self._specs.get(session_id) or WorkspaceSpec(
+            session_id=session_id,
+            tenant_org_id="default",
+            tenant_user_id="default",
+            container_image=self.default_image,
+        )
 
         def _sync_restore() -> None:
+            self._sync_create_volume(spec)
             self._snapshot_run(
-                [
-                    "sh",
-                    "-c",
-                    f"test -f /snapshots/{archive} && find /workspace -mindepth 1 -delete "
-                    f"&& tar xzf /snapshots/{archive} -C /workspace",
-                ],
+                ["sh", "-c", _restore_script(archive, uuid.uuid4().hex[:12])],
                 {
                     self._get_volume_name(session_id): {"bind": "/workspace", "mode": "rw"},
                     SNAPSHOT_VOLUME: {"bind": "/snapshots", "mode": "ro"},
@@ -390,9 +547,17 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
 
         async with self._lifecycle_lock(session_id):
             try:
-                await run_blocking(_sync_restore)
+                await self.hibernate_sandbox(session_id)
+                await run_to_completion(_sync_restore)
             except docker.errors.ContainerError as err:
-                raise SandboxError(f"Snapshot {snapshot.id} could not be restored: {err}") from err
+                raise SandboxError(
+                    f"Snapshot {snapshot.id} could not be restored, and the workspace was left "
+                    f"as it was: {_engine_message(err)}"
+                ) from err
+            except (docker.errors.DockerException, requests.exceptions.RequestException) as err:
+                raise SandboxError(
+                    f"Snapshot {snapshot.id} could not be restored: {_engine_message(err)}"
+                ) from err
 
     async def delete_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
         archive = _validated_archive(snapshot.location)
@@ -406,6 +571,9 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         await run_blocking(_sync_delete)
 
     async def destroy_workspace(self, session_id: str) -> None:
+        # Counted before the lock: a start waiting for it must see that it was overtaken.
+        self._deletions[session_id] = self._deletions.get(session_id, 0) + 1
+
         def _sync_destroy() -> None:
             container_name = self._get_container_name(session_id)
             volume_name = self._get_volume_name(session_id)
@@ -414,7 +582,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 ctr.remove(force=True)
             except docker.errors.NotFound:
                 pass
-            remove_gate(self._client, self._get_gate_name(session_id))
+            remove_container(self._client, self._get_gate_name(session_id))
 
             try:
                 vol = self._client.volumes.get(volume_name)
@@ -422,9 +590,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             except docker.errors.NotFound:
                 pass
 
-        await run_blocking(_sync_destroy)
-        self._destroyed_sessions.add(session_id)
-        self._specs.pop(session_id, None)
+        async with self._lifecycle_lock(session_id):
+            await run_to_completion(_sync_destroy)
+            self._destroyed_sessions.add(session_id)
+            self._specs.pop(session_id, None)
 
     async def image_available(self, image: str) -> bool:
         """Whether ``image`` is already on this host (a session started on it waits for no pull)."""
@@ -473,33 +642,63 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         command: str,
         workdir: str,
         env: dict[str, str] | None,
-        on_stdout_chunk: Callable[[str], None] | None,
-        stdout_buffer: BoundedOutput,
-        stderr_buffer: BoundedOutput,
+        streams: ExecStreams,
+        user: str,
     ) -> int:
         exec_instance = self._client.api.exec_create(
             container_id,
             cmd=["/bin/sh", "-c", command],
             workdir=workdir,
             environment=env or None,
+            user=user,
         )
         exec_id: str = exec_instance["Id"]
-        stream = self._client.api.exec_start(exec_id, stream=True, demux=True)
+        finished_at: float | None = None
+        try:
+            stream = self._client.api.exec_start(exec_id, stream=True, demux=True)
+            # Always read to its end: a stream left unread while a background process prints
+            # stalls the engine, and every later command of the container with it.
+            for stdout_bytes, stderr_bytes in stream:
+                if stdout_bytes:
+                    streams.feed("stdout", stdout_bytes)
+                if stderr_bytes:
+                    streams.feed("stderr", stderr_bytes)
+                if finished_at is None and streams.command_finished:
+                    finished_at = time.monotonic()
+        except _STREAM_ERRORS as err:
+            logger.warning("Exec stream of container %s broke: %s", container_id, err)
+        finally:
+            streams.close()
+        if finished_at and time.monotonic() - finished_at > _DOCKER_DRAIN_SECONDS:
+            streams.note(BACKGROUND_NOTE)
+        if (status := streams.reported_exit) is not None:
+            return status
+        return self._sync_exec_status(exec_id, streams)
 
-        for stdout_bytes, stderr_bytes in stream:
-            if stdout_bytes:
-                chunk = stdout_bytes.decode("utf-8", errors="replace")
-                stdout_buffer.append(chunk)
-                if on_stdout_chunk:
-                    on_stdout_chunk(chunk)
-            if stderr_bytes:
-                chunk = stderr_bytes.decode("utf-8", errors="replace")
-                stderr_buffer.append(chunk)
-                if on_stdout_chunk:
-                    on_stdout_chunk(chunk)
+    def _sync_exec_status(self, exec_id: str, streams: ExecStreams) -> int:
+        """The exit status Docker holds, for a command whose wrapper reported none."""
+        try:
+            inspected = self._client.api.exec_inspect(exec_id)
+        except _STREAM_ERRORS as err:
+            raise lost_exec(streams, "The connection to the sandbox was lost.") from err
+        if inspected.get("Running") is True or inspected.get("ExitCode") is None:
+            raise lost_exec(streams, "The connection to the sandbox was lost.")
+        return int(inspected["ExitCode"])
 
-        inspect_data = self._client.api.exec_inspect(exec_id)
-        return int(inspect_data.get("ExitCode", 0))
+    async def _running_container(self, session_id: str) -> str:
+        try:
+            container = await run_blocking(self._sync_get_container, session_id)
+        except _STREAM_ERRORS as err:
+            raise SandboxExecutionError(
+                f"Docker could not be reached: {_engine_message(err)}"
+            ) from err
+        if container is None or container.status != "running":
+            raise SandboxNotFoundError(
+                f"Active sandbox container for session {session_id} not found."
+            )
+        if container.id is None:
+            raise SandboxExecutionError(f"Container for session {session_id} has invalid ID.")
+        return str(container.id)
 
     @traced_exec
     async def exec_command(
@@ -511,56 +710,124 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         env: dict[str, str] | None = None,
         on_stdout_chunk: Callable[[str], None] | None = None,
     ) -> ExecResult:
-        self.record_activity(session_id)
-        container = await run_blocking(self._sync_get_container, session_id)
-        if container is None or container.status != "running":
-            raise SandboxNotFoundError(
-                f"Active sandbox container for session {session_id} not found."
-            )
+        run = command
+        if file_io.is_too_long(command):
+            run = await file_io.stage_command(self._file_runner(session_id), command)
+        return await self._exec(
+            session_id, command, run, workdir, timeout_seconds, env, on_stdout_chunk
+        )
 
-        if container.id is None:
-            raise SandboxExecutionError(f"Container for session {session_id} has invalid ID.")
-        container_id: str = container.id
-
+    async def _exec(
+        self,
+        session_id: str,
+        asked: str,
+        command: str,
+        workdir: str,
+        timeout_seconds: int,
+        env: dict[str, str] | None = None,
+        on_stdout_chunk: Callable[[str], None] | None = None,
+        user: str = "",
+        is_activity: bool = True,
+    ) -> ExecResult:
+        if is_activity:
+            self.record_activity(session_id)
+        container_id = await self._running_container(session_id)
         start_time = time.monotonic()
+        nonce = new_marker_nonce()
         # Owned here, not in the worker thread, so a timeout can still report what was printed.
-        stdout_buffer, stderr_buffer = BoundedOutput(), BoundedOutput()
+        streams = ExecStreams(on_stdout_chunk, nonce)
         try:
             exit_code = await asyncio.wait_for(
                 run_blocking(
                     self._sync_stream_exec,
                     container_id,
-                    wrap_with_deadline(command, timeout_seconds),
+                    wrap_with_deadline(command, timeout_seconds, nonce),
                     workdir,
                     self.merged_env(session_id, env),
-                    on_stdout_chunk,
-                    stdout_buffer,
-                    stderr_buffer,
+                    streams,
+                    user,
                 ),
                 timeout=timeout_seconds + CLIENT_DEADLINE_MARGIN_SECONDS,
             )
         except TimeoutError as err:
             raise SandboxTimeoutError(
-                f"Command timed out after {timeout_seconds} seconds: {command}",
-                stdout_buffer.text(),
-                stderr_buffer.text(),
+                f"Command timed out after {timeout_seconds} seconds: {asked}",
+                streams.stdout.text(),
+                streams.stderr.text(),
             ) from err
-        stdout_str, stderr_str = stdout_buffer.text(), stderr_buffer.text()
+        except docker.errors.APIError as err:
+            raise SandboxExecutionError(
+                f"The command could not be run in the sandbox: {_engine_message(err)}"
+            ) from err
 
         if hit_deadline(exit_code, time.monotonic() - start_time, timeout_seconds):
             raise SandboxTimeoutError(
-                f"Command timed out after {timeout_seconds} seconds: {command}",
-                stdout_str,
-                stderr_str,
+                f"Command timed out after {timeout_seconds} seconds: {asked}",
+                streams.stdout.text(),
+                streams.stderr.text(),
             )
+        if exit_code == KILLED_EXIT_CODE:
+            await self._explain_memory_kill(session_id, streams)
 
-        duration_ms = int((time.monotonic() - start_time) * 1000)
         return ExecResult(
             exit_code=exit_code,
-            stdout=stdout_str,
-            stderr=stderr_str,
-            duration_ms=duration_ms,
+            stdout=streams.stdout.text(),
+            stderr=streams.stderr.text(),
+            duration_ms=int((time.monotonic() - start_time) * 1000),
         )
+
+    async def _explain_memory_kill(self, session_id: str, streams: ExecStreams) -> None:
+        """Say so when the memory limit is what killed the command."""
+        with contextlib.suppress(SandboxError):
+            kills = await memory_kills(self._file_runner(session_id))
+            if kills and kills > self._memory_kills.get(session_id, 0):
+                self._memory_kills[session_id] = kills
+                spec = self._specs.get(session_id)
+                limit = spec.resources.memory_limit if spec else "unknown"
+                streams.note(killed_for_memory(limit))
+
+    def _file_runner(self, session_id: str, *, is_activity: bool = True) -> file_io.Runner:
+        """The platform's own commands, as the sandbox's user: a root without capabilities
+        could neither write the workspace nor signal the processes in it."""
+
+        async def run(command: str, timeout_seconds: int) -> ExecResult:
+            return await self._exec(
+                session_id, command, command, "/", timeout_seconds, is_activity=is_activity
+            )
+
+        return run
+
+    def _file_tools_as_root(self) -> bool:
+        return os.getenv(FILE_TOOLS_AS_ROOT, "").strip().lower() in {"1", "true", "yes"}
+
+    async def _through_daemon[T](self, session_id: str, path: str, action: Callable[[Any], T]) -> T:
+        """Run one of ``root_files``' operations on the sandbox's container."""
+        await self._running_container(session_id)
+
+        def _run() -> T:
+            container = self._sync_get_container(session_id)
+            if container is None:
+                raise SandboxNotFoundError(f"Container for session {session_id} is not running.")
+            return action(container)
+
+        try:
+            return await run_blocking(_run)
+        except (FileExistsError, FileNotFoundError):
+            raise  # what the file tools answer, though both are also OSErrors
+        except _STREAM_ERRORS as err:
+            raise SandboxFilesystemError(f"Cannot access {path}: {_engine_message(err)}") from err
+
+    async def read_file_bytes(self, session_id: str, path: str, max_bytes: int) -> bytes:
+        """The file whole, as the file tools read it: as root when they are switched to it."""
+        self.record_activity(session_id)
+        target = normalize_workspace_path(path)
+        if self._file_tools_as_root():
+            return await self._through_daemon(
+                session_id,
+                target,
+                lambda ctr: root_files.read_bytes(ctr, target, max_bytes=max_bytes),
+            )
+        return await file_io.read_bytes(self._file_runner(session_id), target, max_bytes=max_bytes)
 
     async def read_file(
         self,
@@ -569,29 +836,25 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         start_line: int | None = None,
         end_line: int | None = None,
     ) -> str:
-        self.record_activity(session_id)
-        target_path = normalize_workspace_path(path)
-        container = await run_blocking(self._sync_get_container, session_id)
-        if container is None or container.status != "running":
-            raise SandboxNotFoundError(f"Container for session {session_id} is not running.")
-
-        def _sync_read() -> str:
-            try:
-                bits, _ = container.get_archive(target_path)
-                tar_bytes = b"".join(bits)
-                return extract_file_from_tar(tar_bytes, os.path.basename(target_path))
-            except docker.errors.NotFound as err:
-                raise FileNotFoundError(f"File not found in sandbox: {path}") from err
-            except Exception as err:
-                raise SandboxFilesystemError(f"Failed reading {path}: {err}") from err
-
-        content = await run_blocking(_sync_read)
-        if start_line is not None or end_line is not None:
-            lines = content.splitlines(keepends=True)
-            start_idx = max(0, start_line - 1) if (start_line is not None and start_line > 0) else 0
-            end_idx = end_line if end_line is not None else len(lines)
-            return "".join(lines[start_idx:end_idx])
-        return content
+        target = normalize_workspace_path(path)
+        as_root = self._file_tools_as_root()
+        try:
+            data = await self.read_file_bytes(session_id, target, file_io.MAX_FILE_BYTES)
+            return slice_lines(data.decode("utf-8", errors="replace"), start_line, end_line)
+        except file_io.BlobTooLargeError:
+            if start_line is None and end_line is None:
+                raise
+        if as_root:
+            data = await self._through_daemon(
+                session_id,
+                target,
+                lambda ctr: root_files.read_lines(ctr, target, start_line, end_line),
+            )
+        else:
+            data = await file_io.read_lines(
+                self._file_runner(session_id), target, start_line, end_line
+            )
+        return data.decode("utf-8", errors="replace")
 
     async def write_file(
         self,
@@ -601,37 +864,18 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         overwrite: bool = True,
     ) -> None:
         self.record_activity(session_id)
-        target_path = normalize_workspace_path(path)
-        container = await run_blocking(self._sync_get_container, session_id)
-        if container is None or container.status != "running":
-            raise SandboxNotFoundError(f"Container for session {session_id} is not running.")
-
-        def _stat(target: str) -> tuple[int, int, int] | None:
-            """(uid, gid, mode) of ``target`` as the sandbox sees it, or None if missing."""
-            code, output = container.exec_run(["stat", "-c", "%u %g %a", target])
-            text = output.decode(errors="replace") if isinstance(output, bytes) else ""
-            fields = text.split() if code == 0 else []
-            if len(fields) != 3 or not all(f.isdigit() for f in fields[:2]):
-                return None
-            return int(fields[0]), int(fields[1]), int(fields[2], 8)
-
-        def _sync_write() -> None:
-            existing = _stat(target_path)
-            if existing is not None and not overwrite:
-                raise FileExistsError(f"Path already exists and overwrite=False: {path}")
-            parent_dir = os.path.dirname(target_path)
-            filename = os.path.basename(target_path)
-            # Created as the sandbox's own user, so the agent can work in it afterwards.
-            container.exec_run(["mkdir", "-p", parent_dir])
-            if existing is not None:
-                uid, gid, mode = existing  # an edit keeps the file's owner and its +x bit
-            else:
-                uid, gid, _ = _stat(parent_dir) or (0, 0, 0)
-                mode = 0o644
-            archive_bytes = create_tar_archive(filename, content.encode("utf-8"), mode, uid, gid)
-            container.put_archive(parent_dir, io.BytesIO(archive_bytes))
-
-        await run_blocking(_sync_write)
+        target = normalize_workspace_path(path)
+        data = content.encode("utf-8")
+        if self._file_tools_as_root():
+            await self._through_daemon(
+                session_id,
+                target,
+                lambda ctr: root_files.write_bytes(ctr, target, data, overwrite=overwrite),
+            )
+        else:
+            await file_io.write_bytes(
+                self._file_runner(session_id), target, data, overwrite=overwrite
+            )
 
     async def list_files(
         self,
@@ -672,17 +916,13 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     async def open_pty(self, session_id: str, cols: int = 80, rows: int = 24) -> PtyChannel:
         """Start a login shell in the container with a real TTY."""
         self.record_activity(session_id)
-        container = await run_blocking(self._sync_get_container, session_id)
-        if container is None or container.status != "running":
-            raise SandboxNotFoundError(
-                f"Active sandbox container for session {session_id} not found."
-            )
-        container_id = str(container.id or "")
+        container_id = await self._running_container(session_id)
+        processes = ChannelProcesses(self._file_runner(session_id, is_activity=False))
 
         def _start() -> tuple[str, Any]:
             exec_instance = self._client.api.exec_create(
                 container_id,
-                cmd=["/bin/sh", "-c", SHELL_LAUNCHER],
+                cmd=["/bin/sh", "-c", processes.tag_prefix + SHELL_LAUNCHER],
                 workdir="/workspace",
                 environment=self.merged_env(session_id, None) or None,
                 stdin=True,
@@ -700,7 +940,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             return exec_id, raw
 
         exec_id, raw_socket = await run_blocking(_start)
-        return DockerPty(self._client, exec_id, raw_socket)
+        return DockerPty(self._client, exec_id, raw_socket, processes)
 
     async def open_process(
         self,
@@ -711,16 +951,14 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     ) -> ProcessChannel:
         """Start ``argv`` in the container with stdin attached and no TTY."""
         self.record_activity(session_id)
-        container = await run_blocking(self._sync_get_container, session_id)
-        if container is None or container.status != "running":
-            raise SandboxNotFoundError(
-                f"Active sandbox container for session {session_id} not found."
-            )
+        container_id = await self._running_container(session_id)
+        processes = ChannelProcesses(self._file_runner(session_id, is_activity=False))
         return await DockerProcess.start(
             self._client,
-            str(container.id or ""),
-            shell_command(argv, workdir, {}),
+            container_id,
+            shell_command(argv, workdir, {}, processes.tag_prefix),
             self.merged_env(session_id, env),
+            processes,
         )
 
     async def adopt_existing_sandboxes(self) -> None:
@@ -801,12 +1039,9 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             return []
         now = time.time()
         cleaned: list[str] = []
+        idle = {s: t for s, t in self._last_activity.items() if now - t >= threshold}
 
-        for session_id, last_time in list(self._last_activity.items()):
-            if now - last_time < threshold:
-                continue
-            if is_live is not None and await is_live(session_id):
-                continue
+        for session_id, last_time in (await without_live(idle, is_live)).items():
             status = await self.get_status(session_id)
             if status in (SandboxStatus.HIBERNATED, SandboxStatus.ERROR):
                 logger.info(
@@ -833,12 +1068,26 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         )
         cleaned = await self.cleanup_inactive_sandboxes(is_live=is_live)
         await run_blocking(remove_unused_proxies, self._client)
+        await run_blocking(self._sync_remove_finished_helpers)
         return paused, cleaned
+
+    def _sync_remove_finished_helpers(self) -> None:
+        """A process that ended before its helper left it behind, and an exited container still
+        keeps the volumes it mounted from being deleted."""
+        finished = self._client.containers.list(
+            all=True,
+            filters={"label": [f"{k}={v}" for k, v in HELPER_LABELS.items()], "status": "exited"},
+        )
+        for helper in finished:
+            if container_age(helper) > VOLUME_COPY_TIMEOUT_SECONDS + 60:
+                with contextlib.suppress(docker.errors.APIError):
+                    helper.remove(force=True)
 
 
 # Workspace snapshots: the archives' volume, and the small image that writes and reads them.
 SNAPSHOT_VOLUME = os.getenv("DOCKER_SNAPSHOT_VOLUME", "majordome_workspace_snapshots")
 SNAPSHOT_HELPER_IMAGE = os.getenv("DOCKER_SNAPSHOT_HELPER_IMAGE", "alpine:3.20")
+HELPER_LABELS = {"app.kubernetes.io/managed-by": "majordome"}
 _ARCHIVE = re.compile(r"^[A-Za-z0-9_.-]{1,200}\.tgz$")
 
 
@@ -851,3 +1100,39 @@ def _validated_archive(location: str) -> str:
     if not _ARCHIVE.match(location) or ".." in location:
         raise SandboxError(f"Not a workspace snapshot: {location!r}")
     return location
+
+
+def _engine_message(err: Exception) -> str:
+    """What the engine said, without the request's internal URL."""
+    explanation = getattr(err, "explanation", None) or getattr(err, "stderr", None)
+    if isinstance(explanation, bytes):
+        explanation = explanation.decode(errors="replace")
+    return str(explanation or type(err).__name__).strip()[-500:]
+
+
+def _start_error(image: str, err: Exception) -> SandboxStartError:
+    return SandboxStartError(
+        f"The sandbox could not start from image '{image}': {_engine_message(err)}. "
+        "Check that the image exists and the Docker engine can pull it, or choose another "
+        "image in Settings > Organization > Sandboxes."
+    )
+
+
+def _restore_script(archive: str, tag: str) -> str:
+    """Unpack beside the current files, and replace them only once that has succeeded."""
+    stage = f".majordome-restore-{tag}"
+    # Two API processes restoring at once would each delete what the other unpacked. The lock is
+    # the folder's own, gone with the container; an image without flock restores without it.
+    return (
+        "set -e; exec 9</workspace; if command -v flock >/dev/null; then flock -n 9 "
+        "|| { echo 'another restore of it is running.' >&2; exit 1; }; fi; "
+        f"test -f /snapshots/{archive}; mkdir /workspace/{stage}; "
+        f"tar xzf /snapshots/{archive} -C /workspace/{stage} "
+        f"|| {{ rm -rf /workspace/{stage}; exit 1; }}; "
+        f"find /workspace -mindepth 1 -maxdepth 1 ! -name {stage} -exec rm -rf {{}} +; "
+        f"find /workspace/{stage} -mindepth 1 -maxdepth 1 "
+        "-exec sh -c 'mv -- \"$@\" /workspace/' sh {} +; "
+        f'chown "$(stat -c %u:%g /workspace/{stage})" /workspace; '
+        f'chmod "$(stat -c %a /workspace/{stage})" /workspace; '
+        f"rmdir /workspace/{stage}"
+    )

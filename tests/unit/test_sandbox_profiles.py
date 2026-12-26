@@ -45,6 +45,7 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> K8sSandboxDriver:
     core_v1 = MagicMock()
     core_v1.read_namespaced_persistent_volume_claim = AsyncMock(side_effect=ApiException(404))
     core_v1.create_namespaced_persistent_volume_claim = AsyncMock()
+    core_v1.list_namespaced_persistent_volume_claim = AsyncMock(return_value=MagicMock(items=[]))
     return K8sSandboxDriver(
         namespace="agent-sandboxes",
         cloud_provider="aws",

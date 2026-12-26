@@ -8,9 +8,24 @@ from typing import Any
 from agent_core.tools.offload import forget_session_offloads
 
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
+from specifications.interfaces.session import (
+    KEPT_SANDBOXES_KEY,
+    SessionRecord,
+    SessionStoreProtocol,
+)
 
 logger = logging.getLogger(__name__)
+
+
+async def destroy_workspaces(driver: SandboxDriverProtocol, record: SessionRecord) -> None:
+    """Delete the session's workspace and those its subagents left with work in them."""
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    for sandbox_id in metadata.get(KEPT_SANDBOXES_KEY) or []:
+        try:
+            await driver.destroy_workspace(str(sandbox_id))
+        except Exception as err:
+            logger.warning("Could not delete the subagent sandbox %s: %s", sandbox_id, err)
+    await driver.destroy_workspace(record.session_id)
 
 
 async def purge_session(state: Any, record: SessionRecord) -> bool:
@@ -23,7 +38,7 @@ async def purge_session(state: Any, record: SessionRecord) -> bool:
     session_id = record.session_id
     if driver:
         try:
-            await driver.destroy_workspace(session_id)
+            await destroy_workspaces(driver, record)
         except Exception as err:
             logger.warning("Error destroying workspace for deleted session %s: %s", session_id, err)
 

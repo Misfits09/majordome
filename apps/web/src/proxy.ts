@@ -10,8 +10,8 @@ import { contentSecurityPolicy, policyMode, setSecurityHeaders } from "./lib/sec
  */
 const OPEN_PATHS =
   /^\/(login|shared\/|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg)/;
-/** Passed on to the API, which sets its own headers (an app preview must be framed and run). */
-const API_PATHS = /^\/(v1|api|health)(\/|$)/;
+/** Passed on to the API, which sets its own headers. */
+const API_PATHS = /^\/(api|health)(\/|$)/;
 
 function needsSignIn(request: NextRequest): boolean {
   // Allow bypass in explicit test mode or disabled auth mode
@@ -61,6 +61,8 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything but the sign-in routes of the API and Next.js's own assets.
-  matcher: ["/((?!api/auth|_next/static|_next/image).*)"],
+  // Everything but the API (`/v1`, sign-in) and Next.js's own assets. The API checks who calls it
+  // itself, and a request that passes through here is buffered and cut at 10 MB, which broke
+  // larger uploads (an app preview's answers also set their own headers).
+  matcher: ["/((?!v1/|api/auth|_next/static|_next/image).*)"],
 };

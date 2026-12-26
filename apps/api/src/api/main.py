@@ -62,6 +62,7 @@ from api.routers.proposals import router as proposals_router
 from api.routers.provider_oauth import router as provider_oauth_router
 from api.routers.remote_images import router as remote_images_router
 from api.routers.repository_setups import router as repository_setups_router
+from api.routers.rewind import router as rewind_router
 from api.routers.sandboxes import router as sandboxes_router
 from api.routers.session_crud import router as session_crud_router
 from api.routers.session_git import router as session_git_router
@@ -83,6 +84,7 @@ from api.routers.subagents import router as subagents_router
 from api.routers.teams import router as teams_router
 from api.routers.templates import router as templates_router
 from api.routers.terminal import router as terminal_router
+from api.routers.terminal import shells as terminal_shells
 from api.routers.tools import router as tools_router
 from api.routers.turns import router as turns_router
 from api.routers.usage import router as usage_router
@@ -142,6 +144,7 @@ async def _shut_down(
     app.state.draining = True
     begin_shutdown()
 
+    await terminal_shells.shut_down()
     await background.wait_for_running_turns(drain_wait_seconds())
     await background.stop()
     if core.orchestrator.harness is not None:
@@ -318,6 +321,7 @@ app.include_router(dev_router)
 app.include_router(sessions_list_router)
 app.include_router(session_search_router)
 app.include_router(fork_router)
+app.include_router(rewind_router)
 app.include_router(github_app_router)
 app.include_router(memory_router)
 app.include_router(proposals_router)

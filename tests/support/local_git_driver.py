@@ -8,7 +8,10 @@ import pathlib
 import stat
 from typing import Any
 
-from specifications.interfaces.sandbox import ExecResult
+from sandbox_driver import file_io
+from sandbox_driver.k8s_driver import K8sSandboxDriver
+
+from specifications.interfaces.sandbox import ExecResult, SandboxStatus
 
 # ``base64 -w0`` is what the Debian sandbox runs; this makes it work on any developer machine.
 _BASE64_SHIM = (
@@ -22,11 +25,19 @@ _BASE64_SHIM = (
 )
 
 
-# GNU ``stat -c %s <path>`` (the file's size), which ``sandbox_driver.blobs`` runs; BSD stat
+# GNU ``stat [-L] -c <format> <path>`` with the fields the platform's commands ask for; BSD stat
 # on a developer's Mac spells it differently.
-_STAT_SHIM = (
-    "#!/bin/sh\nexec python3 -c 'import os,sys\nprint(os.path.getsize(sys.argv[-1]))' \"$@\"\n"
-)
+_STAT_SHIM = """#!/bin/sh
+exec python3 -c 'import os,stat,sys
+*options, path = sys.argv[1:]
+s=os.stat(path) if "-L" in options else os.lstat(path)
+kind="directory" if stat.S_ISDIR(s.st_mode) else "regular file"
+shown=options[options.index("-c")+1]
+for field, value in (("%s",s.st_size),("%u",s.st_uid),("%g",s.st_gid),("%Y",int(s.st_mtime)),
+                     ("%a",oct(stat.S_IMODE(s.st_mode))[2:]),("%F",kind)):
+    shown=shown.replace(field,str(value))
+print(shown)' "$@"
+"""
 
 
 class LocalGitDriver:
@@ -45,7 +56,17 @@ class LocalGitDriver:
         self._path = f"{shim_dir}:{os.environ['PATH']}"
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.session_env: dict[str, str] = {}
-        self.home: pathlib.Path | None = None
+        # Never the developer's own: a turn configures git in its sandbox (`git config --global`,
+        # a hook that refuses pushes) and removes stored credentials there.
+        self.home = shim_dir / "home"
+        self.home.mkdir(exist_ok=True)
+        self.status = SandboxStatus.RUNNING
+
+    async def get_status(self, session_id: str) -> SandboxStatus:
+        return self.status
+
+    def take_restart_notice(self, session_id: str) -> str | None:
+        return None
 
     def set_session_env(self, session_id: str, env: dict[str, str]) -> None:
         self.session_env = dict(env)
@@ -67,12 +88,22 @@ class LocalGitDriver:
             cwd = self.workdir / workdir.removeprefix("/workspace/")
         elif workdir and workdir != "/workspace":
             cwd = pathlib.Path(workdir)
+        # As in a sandbox, nothing of the developer's git: GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME would
+        # send ``git config --global`` to their file whatever HOME is, GIT_DIR (set in a hook) every
+        # command to their repository.
+        inherited = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("GIT_") and name != "XDG_CONFIG_HOME"
+        }
         environment = {
-            **os.environ,
+            **inherited,
             "PATH": self._path,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
-            **({"HOME": str(self.home)} if self.home else {}),
+            "HOME": str(self.home),
+            "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
             **self.session_env,
             **(env or {}),
         }
@@ -95,6 +126,8 @@ class LocalGitDriver:
         )
 
     def _local(self, path: str) -> pathlib.Path:
+        if path.startswith("/tmp/"):
+            return pathlib.Path(path)  # the sandbox's /tmp is one its commands read too
         relative = path.removeprefix("/workspace").lstrip("/") if path.startswith("/") else path
         return self.workdir / relative
 
@@ -125,3 +158,18 @@ class LocalGitDriver:
         if applied:
             target.write_text(patched)
         return applied
+
+
+class LocalShellDriver(LocalGitDriver):
+    """A running sandbox on a real shell and real files: the file methods are the Kubernetes
+    driver's own."""
+
+    read_file = K8sSandboxDriver.read_file
+    write_file = K8sSandboxDriver.write_file
+    list_files = K8sSandboxDriver.list_files
+
+    def _file_runner(self, session_id: str, *, is_activity: bool = True) -> file_io.Runner:
+        async def run(command: str, timeout_seconds: int) -> ExecResult:
+            return await self.exec_command(session_id, command, timeout_seconds=timeout_seconds)
+
+        return run

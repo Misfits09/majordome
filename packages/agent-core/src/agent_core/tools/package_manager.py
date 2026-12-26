@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.globbing import sh_quote as _sh_quote
 from agent_core.tools.live_output import live_chunk
-from agent_core.tools.tier2 import _sh_quote
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 PackageAction = Literal["install", "add", "remove"]

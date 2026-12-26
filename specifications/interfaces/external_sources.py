@@ -229,7 +229,8 @@ class ExternalSourceStoreProtocol(ABC):
 
     @abstractmethod
     async def delete_source(self, org_id: str, source_id: str) -> bool:
-        """Delete a source and its links (the objects stay, no longer linked)."""
+        """Delete a source and its links. The objects stay, no longer linked, with the files
+        their link held: it is all one change."""
 
     @abstractmethod
     async def sources_following(

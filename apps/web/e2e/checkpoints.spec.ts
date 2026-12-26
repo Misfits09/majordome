@@ -44,6 +44,6 @@ test("lists checkpoints and rewinds after a confirmation", async ({ page, reques
   expect(rewinds).toHaveLength(0); // nothing happens until confirmed
   await page.getByTestId("checkpoint-confirm").click();
 
-  await expect(page.getByText("Workspace restored.")).toBeVisible();
+  await expect(page.getByText("Files restored.")).toBeVisible();
   expect(rewinds).toEqual([{ reference: "majordome-checkpoint-1", mode: "files" }]);
 });

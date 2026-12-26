@@ -6,6 +6,28 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal as XtermType } from "@xterm/xterm";
 import type { FitAddon as FitAddonType } from "@xterm/addon-fit";
 import { getActiveMissionWebSocket, getDefaultWsBaseUrl } from "../lib/websocket";
+import { terminalId } from "../lib/terminal-id";
+
+/**
+ * The connections of terminals that are out of sight, by session: closing one ends what runs in
+ * its shell, which hiding the panel or opening another conversation must not do. A terminal shown
+ * again asks for the same shell by name. Closing the page closes them all.
+ */
+const hidden = new Map<string, WebSocket>();
+
+function keepOpen(sessionId: string, socket: WebSocket): void {
+  closeHidden(sessionId);
+  hidden.set(sessionId, socket);
+  socket.onopen = socket.onmessage = socket.onerror = null;
+  socket.onclose = () => {
+    if (hidden.get(sessionId) === socket) hidden.delete(sessionId);
+  };
+}
+
+function closeHidden(sessionId: string): void {
+  hidden.get(sessionId)?.close();
+  hidden.delete(sessionId);
+}
 
 type Status = "idle" | "connecting" | "connected" | "closed";
 
@@ -19,6 +41,7 @@ export const InteractiveTerminal: React.FC<{ active: boolean }> = ({ active }) =
   const termRef = useRef<XtermType | null>(null);
   const fitRef = useRef<FitAddonType | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const sessionRef = useRef("");
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState<string | null>(null);
   // xterm is loaded lazily; connecting has to wait for it however long the chunk takes.
@@ -36,15 +59,25 @@ export const InteractiveTerminal: React.FC<{ active: boolean }> = ({ active }) =
     setMessage(null);
     setStatus("connecting");
 
-    const query = new URLSearchParams({ cols: String(term.cols), rows: String(term.rows) });
+    const sessionId = live.getSessionId();
+    const query = new URLSearchParams({
+      cols: String(term.cols),
+      rows: String(term.rows),
+      terminal_id: terminalId(sessionId),
+    });
     if (live.getToken()) query.set("token", live.getToken());
     const socket = new WebSocket(
-      `${getDefaultWsBaseUrl()}/v1/sessions/${live.getSessionId()}/terminal?${query}`
+      `${getDefaultWsBaseUrl()}/v1/sessions/${sessionId}/terminal?${query}`
     );
     socket.binaryType = "arraybuffer";
     socketRef.current = socket;
+    sessionRef.current = sessionId;
 
-    socket.onopen = () => setStatus("connected");
+    socket.onopen = () => {
+      setStatus("connected");
+      // Only now: this connection has the shell, so closing the earlier one ends nothing.
+      closeHidden(sessionId);
+    };
     socket.onmessage = (event) => {
       if (typeof event.data === "string") {
         const frame = JSON.parse(event.data) as { type?: string; detail?: string; reason?: string };
@@ -108,7 +141,8 @@ export const InteractiveTerminal: React.FC<{ active: boolean }> = ({ active }) =
     return () => {
       mounted = false;
       observer?.disconnect();
-      socketRef.current?.close();
+      const socket = socketRef.current;
+      if (socket && socket.readyState <= WebSocket.OPEN) keepOpen(sessionRef.current, socket);
       termRef.current?.dispose();
       termRef.current = null;
     };

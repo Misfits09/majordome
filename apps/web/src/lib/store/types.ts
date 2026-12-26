@@ -42,6 +42,8 @@ export interface IncomingUserMessage {
   content: string;
   authorUserId?: string | null;
   timestamp?: string;
+  /** Which of the person's messages it is, counted from 1 in the conversation. */
+  turn?: number | null;
 }
 
 export type SessionsScope = "mine" | "organization";

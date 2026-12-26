@@ -15,7 +15,8 @@ export async function postAttachment(sessionId: string, file: File): Promise<Upl
   const res = await fetch(`/v1/sessions/${sessionId}/attachments`, {
     method: "POST",
     body: form,
-    signal: AbortSignal.timeout(30000),
+    // A file of the largest accepted size takes minutes on a slow connection.
+    signal: AbortSignal.timeout(5 * 60_000),
   });
   if (!res.ok) {
     const detail = await res.text();

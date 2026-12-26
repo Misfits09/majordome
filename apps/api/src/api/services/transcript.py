@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from agent_core.transcript import slice_user_turns
+from agent_core.transcript import slice_user_turns, turn_boundary
 from sqlalchemy import delete, func, select
 
 from api.db.models import SessionMessageModel
@@ -29,6 +29,7 @@ def _to_row(
         tool_call_id=message.tool_call_id,
         reasoning=message.reasoning,
         reasoning_blocks=message.reasoning_blocks,
+        turn=message.turn,
         created_at=now,
     )
 
@@ -41,6 +42,7 @@ def _from_row(row: SessionMessageModel) -> ChatMessage:
         tool_call_id=row.tool_call_id,
         reasoning=row.reasoning,
         reasoning_blocks=getattr(row, "reasoning_blocks", None),
+        turn=row.turn,
         # Without the stored time every loaded message looks as new as the load itself, and
         # anything that selects messages by when they were written selects them all.
         created_at=row.created_at,
@@ -56,6 +58,7 @@ def _clone(message: ChatMessage) -> ChatMessage:
         tool_call_id=message.tool_call_id,
         reasoning=message.reasoning,
         reasoning_blocks=message.reasoning_blocks,
+        turn=message.turn,
         created_at=message.created_at,
     )
 
@@ -92,7 +95,12 @@ class InMemoryTranscriptStore(TranscriptStoreProtocol):
         self._logs[(org_id, target_session_id)] = [_clone(m) for m in prefix]
         return len(prefix)
 
-    async def truncate_to_turn(self, session_id: str, org_id: str, user_turns: int) -> int:
+    async def truncate_to_turn(
+        self,
+        session_id: str,
+        org_id: str,
+        user_turns: int,
+    ) -> int:
         messages = self._logs.get((org_id, session_id), [])
         prefix = slice_user_turns(messages, user_turns)
         self._logs[(org_id, session_id)] = [_clone(m) for m in prefix]
@@ -164,15 +172,37 @@ class PostgresTranscriptStore(TranscriptStoreProtocol):
         await self.append(target_session_id, org_id, prefix)
         return len(prefix)
 
-    async def truncate_to_turn(self, session_id: str, org_id: str, user_turns: int) -> int:
-        all_msgs = await self.load(session_id, org_id)
-        prefix = slice_user_turns(all_msgs, user_turns)
+    async def truncate_to_turn(
+        self,
+        session_id: str,
+        org_id: str,
+        user_turns: int,
+    ) -> int:
         async with self._db.session(tenant_org_id=org_id) as session:
-            await session.execute(
-                delete(SessionMessageModel).where(SessionMessageModel.session_id == session_id)
+            log = (
+                await session.execute(
+                    select(
+                        SessionMessageModel.seq,
+                        SessionMessageModel.role,
+                        SessionMessageModel.content,
+                        SessionMessageModel.turn,
+                    )
+                    .where(SessionMessageModel.session_id == session_id)
+                    .order_by(SessionMessageModel.seq)
+                )
+            ).all()
+            kept = turn_boundary(
+                [ChatMessage(role=row.role, content=row.content, turn=row.turn) for row in log],
+                user_turns,
             )
-        await self.append(session_id, org_id, prefix)
-        return len(prefix)
+            if kept < len(log):
+                await session.execute(
+                    delete(SessionMessageModel).where(
+                        SessionMessageModel.session_id == session_id,
+                        SessionMessageModel.seq >= log[kept].seq,
+                    )
+                )
+        return kept
 
     async def delete(self, session_id: str, org_id: str) -> None:
         async with self._db.session(tenant_org_id=org_id) as session:

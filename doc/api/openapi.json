@@ -7745,6 +7745,44 @@
         "title": "ResetSessionsResponse",
         "type": "object"
       },
+      "RestoredRepository": {
+        "properties": {
+          "checkpoint": {
+            "default": "",
+            "description": "The checkpoint its files come from",
+            "title": "Checkpoint",
+            "type": "string"
+          },
+          "detail": {
+            "description": "What was done, or why its files were left as they are",
+            "title": "Detail",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The repository's folder; `/workspace` when there is no repository",
+            "title": "Repository",
+            "type": "string"
+          },
+          "restored": {
+            "description": "Whether its files were put back",
+            "title": "Restored",
+            "type": "boolean"
+          },
+          "saved_as": {
+            "default": "",
+            "description": "The checkpoint holding the state before",
+            "title": "Saved As",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "restored",
+          "detail"
+        ],
+        "title": "RestoredRepository",
+        "type": "object"
+      },
       "RetentionWindows": {
         "description": "The per-org retention policy in force, in days (null means kept indefinitely).",
         "properties": {
@@ -7898,7 +7936,7 @@
         "properties": {
           "mode": {
             "default": "files",
-            "description": "'files' restores tracked files; 'hard' also resets the worktree and index",
+            "description": "'files' restores the checkpoint's files and keeps the ones created since; 'hard' also removes those and moves the branch back to the commit it was on",
             "pattern": "^(files|hard)$",
             "title": "Mode",
             "type": "string"
@@ -7919,6 +7957,25 @@
       "RewindSessionRequest": {
         "description": "Payload for rewinding a session to an earlier turn.",
         "properties": {
+          "expected_turns": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many turns the conversation had when the person decided. When it has another number by now (someone else went on, or back), nothing is changed.",
+            "title": "Expected Turns"
+          },
+          "restore_files": {
+            "default": false,
+            "description": "Also put each repository's files back as they were after that turn. Their current state is saved as a checkpoint first, and branches never move. Needs a running sandbox.",
+            "title": "Restore Files",
+            "type": "boolean"
+          },
           "target_turn": {
             "description": "The turn index (1-indexed user turn) to rewind back to.",
             "minimum": 1.0,
@@ -7930,6 +7987,236 @@
           "target_turn"
         ],
         "title": "RewindSessionRequest",
+        "type": "object"
+      },
+      "RewoundCheckpoint": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "saved_as": {
+            "description": "The checkpoint holding the state before the restore",
+            "title": "Saved As",
+            "type": "string"
+          },
+          "status": {
+            "default": "restored",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "mode",
+          "saved_as"
+        ],
+        "title": "RewoundCheckpoint",
+        "type": "object"
+      },
+      "RewoundSession": {
+        "description": "The session after the rewind, and what became of its files.",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "checklist": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Checklist",
+            "type": "array"
+          },
+          "collaborators": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collaborators",
+            "type": "array"
+          },
+          "container_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Image"
+          },
+          "conversation_history": {
+            "description": "Ordered conversation messages",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Conversation History",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "files": {
+            "description": "What became of the files, when they were asked for: one entry per repository, or one for the workspace when it holds none",
+            "items": {
+              "$ref": "#/components/schemas/RestoredRepository"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Origin of a forked session: {session_id, turn}",
+            "title": "Forked From"
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
+          },
+          "git_repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Repo"
+          },
+          "has_older_history": {
+            "default": false,
+            "description": "True if earlier messages exist before this page",
+            "title": "Has Older History",
+            "type": "boolean"
+          },
+          "is_archived": {
+            "default": false,
+            "description": "Hidden from the default listing",
+            "title": "Is Archived",
+            "type": "boolean"
+          },
+          "is_pinned": {
+            "default": false,
+            "description": "Pinned to the top of the sidebar",
+            "title": "Is Pinned",
+            "type": "boolean"
+          },
+          "is_processing": {
+            "default": false,
+            "title": "Is Processing",
+            "type": "boolean"
+          },
+          "is_shared": {
+            "default": false,
+            "title": "Is Shared",
+            "type": "boolean"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "sandbox_status": {
+            "title": "Sandbox Status",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "suggested_followup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Predictive next question suggested for the user",
+            "title": "Suggested Followup"
+          },
+          "tenant_org_id": {
+            "title": "Tenant Org Id",
+            "type": "string"
+          },
+          "tenant_user_id": {
+            "title": "Tenant User Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total_messages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Total number of messages in the session",
+            "title": "Total Messages"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          },
+          "user_turns_before": {
+            "default": 0,
+            "description": "Messages the person sent before the first one returned, so a client numbers the turns it shows from the start of the conversation",
+            "title": "User Turns Before",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "tenant_org_id",
+          "tenant_user_id",
+          "title",
+          "source",
+          "created_at",
+          "updated_at",
+          "sandbox_status"
+        ],
+        "title": "RewoundSession",
         "type": "object"
       },
       "RotateCredentialRequest": {
@@ -9118,13 +9405,19 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "user_turns_before": {
+            "description": "Messages the person sent before this page, so a client numbers its turns from the start of the conversation",
+            "title": "User Turns Before",
+            "type": "integer"
           }
         },
         "required": [
           "messages",
           "has_more",
           "start_index",
-          "total"
+          "total",
+          "user_turns_before"
         ],
         "title": "SessionMessagesPage",
         "type": "object"
@@ -12571,6 +12864,11 @@
             "title": "Id",
             "type": "string"
           },
+          "last_turn_index": {
+            "description": "The number of the last message this turn answered: each message sent while it ran has a number of its own. Fork or rewind to it to keep the whole turn",
+            "title": "Last Turn Index",
+            "type": "integer"
+          },
           "reasoning_summary": {
             "anyOf": [
               {
@@ -12629,6 +12927,7 @@
           "id",
           "session_id",
           "turn_index",
+          "last_turn_index",
           "started_at",
           "status"
         ],
@@ -21735,7 +22034,7 @@
     },
     "/v1/sessions/{session_id}/checkpoints/rewind": {
       "post": {
-        "description": "Restore the workspace to a checkpoint the platform created.",
+        "description": "Restore the workspace to a checkpoint the platform created. The current state is saved as\na checkpoint first; when it cannot be, nothing changes.",
         "operationId": "rewind_to_checkpoint_v1_sessions__session_id__checkpoints_rewind_post",
         "parameters": [
           {
@@ -21763,11 +22062,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Rewind To Checkpoint V1 Sessions  Session Id  Checkpoints Rewind Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RewoundCheckpoint"
                 }
               }
             },
@@ -22914,7 +23209,7 @@
     },
     "/v1/sessions/{session_id}/rewind": {
       "post": {
-        "description": "Time-travel rewind: roll conversation history, transcript, and sandbox back to turn N.",
+        "description": "Remove every turn after ``target_turn`` from the conversation. Files, branches and\nartifacts stay as they are, unless ``restore_files`` asks for the files too.",
         "operationId": "rewind_session_v1_sessions__session_id__rewind_post",
         "parameters": [
           {
@@ -22942,7 +23237,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionListItem"
+                  "$ref": "#/components/schemas/RewoundSession"
                 }
               }
             },

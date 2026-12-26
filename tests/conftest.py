@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 from api.main import app
+
+from tests.route_coverage import RouteHits
 
 # Tests impersonate tenants through request headers (`X-Tenant-Org-Id`/
 # `X-Tenant-User-Id`), which the PostgreSQL store normally rejects for unknown
@@ -46,6 +49,26 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="I/N",
         help="Run only the I-th of N shards (1-based). Whole files are kept together.",
     )
+    parser.addoption(
+        "--route-hits",
+        default=None,
+        metavar="FILE",
+        help="Write which route handlers were served, for scripts/ci/check_route_coverage.py.",
+    )
+
+
+_ROUTE_HITS = pytest.StashKey[RouteHits]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("--route-hits"):
+        config.stash[_ROUTE_HITS] = RouteHits(app)
+        config.stash[_ROUTE_HITS].start()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if _ROUTE_HITS in config.stash:
+        config.stash[_ROUTE_HITS].stop(Path(config.getoption("--route-hits")))
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

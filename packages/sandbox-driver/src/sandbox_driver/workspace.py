@@ -24,7 +24,7 @@ _PROBE_TIMEOUT_SECONDS = 30
 _FIND_REPOSITORIES = (
     "git rev-parse --show-toplevel 2>/dev/null && exit 0; "
     f"find . -maxdepth {REPOSITORY_SEARCH_DEPTH} -name .git -not -path '*/node_modules/*' "
-    "-prune -print 2>/dev/null | sed 's|^\\./||; s|/\\.git$||' | sort | sed 's|^|@|'"
+    "-prune -print 2>/dev/null | sed 's|^\\./||; s|/\\.git$||; s|^\\.git$|.|' | sort | sed 's|^|@|'"
 )
 
 
@@ -37,6 +37,19 @@ def workspace_path(path: str) -> str:
     cleaned = path.strip()
     absolute = cleaned if cleaned.startswith("/") else posixpath.join(WORKSPACE, cleaned)
     return posixpath.normpath(absolute)
+
+
+async def leads_outside(driver: SandboxDriverProtocol, session_id: str, path: str) -> bool:
+    """Whether a symbolic link on the way to ``path`` takes it out of ``/workspace``. For a path
+    that does not exist yet, the closest folder that does decides. ``path`` is absolute."""
+    result = await driver.exec_command(
+        session_id,
+        f'p={shlex.quote(path)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${{p%/*}}; p=${{p:-/}}; done; '
+        f'root=$(readlink -f {WORKSPACE}) && real=$(readlink -f "$p") || exit 1; '
+        'case "$real/" in "$root"/*) ;; *) exit 1 ;; esac',
+        timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+    )
+    return result.exit_code != 0
 
 
 async def _is_repository(driver: SandboxDriverProtocol, session_id: str, folder: str) -> bool:

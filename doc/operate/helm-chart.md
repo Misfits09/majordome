@@ -110,13 +110,56 @@ backend:
 
 ### Scaling out
 
-The backend scales horizontally. With `backend.eventBus: auto` (the default) the chart turns on the
+The backend scales horizontally once uploaded files are in a bucket (see
+[Uploaded files](#uploaded-files)). With `backend.eventBus: auto` (the default) the chart turns on the
 PostgreSQL-backed event bus whenever autoscaling is enabled or `backend.replicas > 1`: all replicas
 number a session's events from one shared counter, deliver them to each other's WebSocket clients
 and forward approvals, answers and cancels to the replica running the turn (a decision nobody
 holds is still reported as "not found"). Delivery is at-most-once, like the single-process bus;
 a client that misses events resumes by sequence number or refetches the session snapshot.
 `ClientIP` session affinity stays on as a safety net for the few caches that are still per pod.
+
+Autoscaling is on when `backend.autoscaling.enabled` is `true`, or when it is left empty and
+`minReplicas`, `maxReplicas` or `targetCPUUtilizationPercentage` is set. Set it to `false` to keep
+`backend.replicas` whatever the others say.
+
+### Uploaded files
+
+Files people attach are kept in an S3-compatible bucket, or else on a volume of the backend:
+
+```yaml
+backend:
+  attachments:
+    s3:
+      bucket: "majordome-uploads"
+      region: "eu-west-3"
+      existingSecret: "majordome-s3"   # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+```
+
+| Without a bucket | With a bucket |
+| :--- | :--- |
+| A `ReadWriteOnce` claim (`<release>-attachments`, 10Gi, kept on uninstall) | No volume |
+| One replica only: the chart refuses `backend.replicas > 1` and autoscaling | Any number of replicas |
+| The pod is recreated on upgrade, with a short interruption | Rolling upgrade |
+
+`backend.attachments.persistence` sets the claim (`storageClass`, `size`, `existingClaim`). Without a
+default storage class, name one there; `persistence.enabled: false` keeps files inside the
+container, where every restart loses them.
+
+To move from the volume to a bucket, copy the files before you switch. Their names are the same:
+
+```bash
+kubectl cp <backend-pod>:/var/lib/majordome/attachments ./attachments
+aws s3 sync ./attachments s3://majordome-uploads/attachments/
+```
+
+The key needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket's objects. Retention
+windows delete expired files; in a bucket with versioning, add a lifecycle rule that also expires
+noncurrent versions, or they stay.
+
+With the ingress-nginx controller, the chart allows request bodies of 30 MB
+(`nginx.ingress.kubernetes.io/proxy-body-size`). Another controller or proxy in front needs the same,
+or uploads fail above its own limit.
 
 ### Database Migrations
 
@@ -278,9 +321,8 @@ Probes for both tiers are configurable through `backend.probes.*` / `frontend.pr
 
 ```yaml
 backend:
-  # Spec R1: in-process session state. Ship one replica; ClientIP affinity pins each
-  # client's WebSocket + REST traffic to that pod. Enable scale-out only with the
-  # shared event bus post-ship item, or accept single-client coherence via affinity.
+  # One replica by default. More of them share events through PostgreSQL and need
+  # backend.attachments.s3.bucket for uploaded files.
   replicas: 1
   service:
     sessionAffinity: ClientIP
@@ -290,10 +332,10 @@ backend:
       path: /v1/ready
   terminationGracePeriodSeconds: 60        # drain grace period
   autoscaling:
-    enabled: true
-    minReplicas: 1
-    maxReplicas: 4
-    targetCPUUtilizationPercentage: 70
+    enabled: ""      # true | false; empty: on once a setting below is given
+    minReplicas: ""  # empty: 1
+    maxReplicas: ""  # empty: 4; more than 1 needs backend.attachments.s3.bucket
+    targetCPUUtilizationPercentage: ""  # empty: 70
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
@@ -305,7 +347,7 @@ backend:
       memory: 1Gi
 ```
 
-Rollouts use `maxUnavailable: 0` / `maxSurge: 1`, and the `preStop` hook calls `POST /v1/drain` so `/v1/ready` fails before SIGTERM and the pod leaves Service endpoints while in-flight turns complete.
+Rollouts use `maxUnavailable: 0` / `maxSurge: 1` with an S3 bucket for uploaded files (with a volume the old pod stops before the new one starts), and the `preStop` hook calls `POST /v1/drain` so `/v1/ready` fails before SIGTERM and the pod leaves Service endpoints while in-flight turns complete.
 
 Operational environment variables (rendered into the ConfigMap and consumed by the control plane):
 

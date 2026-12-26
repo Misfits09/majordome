@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 from typing import Any
 
+import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -20,7 +22,7 @@ from specifications.interfaces.agent import (
     SubagentTaskRequest,
 )
 from specifications.interfaces.llm import ModelRequest, StreamChunk, ToolDefinition
-from specifications.interfaces.sandbox import ExecResult
+from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 from tests.turn_harness import run_turn
 
 
@@ -56,6 +58,36 @@ async def test_a_delegate_searches_the_active_repository_and_reports() -> None:
     assert searches and "/workspace/api" in searches[0], "relative paths use the active repository"
     completed = [e for e in outcome.events if e.event_type == "subagent_completed"]
     assert completed and completed[0].payload["tool_calls_count"] == 1
+
+
+async def test_a_delegate_reading_a_long_file_by_its_footers_misses_no_line() -> None:
+    source = "".join(f"value_{n} = {n}\n" for n in range(1, 1001))
+    driver = FakeSandboxDriver(seed_files={"src/long.py": source})
+    read = {"path": "src/long.py", "line_numbers": False}
+
+    outcome = await run_turn(
+        "org_delegate_reads",
+        script=[
+            ("delegate_subagent", {"role": "researcher", "task": "Review src/long.py."}),
+            ("file_read", read),
+            ("file_read", {**read, "start_line": 401}),
+            ("file_read", {**read, "start_line": 801}),
+        ],
+        driver=driver,
+    )
+
+    windows: dict[str, str] = {}
+    for request in outcome.model.requests:
+        for message in request.messages:
+            if message.role == "tool" and "long.py: lines" in (message.content or ""):
+                windows[str(message.tool_call_id)] = str(message.content)
+    shown = [text.rsplit("\n[", 1) for text in windows.values()]
+    assert [footer.split(": ")[1].split(";")[0] for _, footer in shown] == [
+        "lines 1-400 of 1000",
+        "lines 401-800 of 1000",
+        "lines 801-1000 of 1000",
+    ]
+    assert "".join(body for body, _ in shown) == source
 
 
 class _AlwaysCallsTools:
@@ -204,3 +236,58 @@ async def test_isolated_subagent_uses_stash_commit_and_surfaces_branch_in_report
     assert "stash create" in worktree_adds[0], "stash create must capture uncommitted parent edits"
     assert res.branch and res.branch.startswith("subagent/sub_")
     assert res.changed_files == ["src/feature.py"], "changes come from git, not tool arguments"
+
+
+@pytest.mark.parametrize("failing", ["start", "branch", "stopped"])
+async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: str) -> None:
+    """The parent's workspace is copied first: what fails after that must not keep the copy."""
+    starting = asyncio.Event()
+
+    class Driver(FakeSandboxDriver):
+        async def start_sandbox(self, session_id: str) -> None:
+            assert self.file_snapshot(session_id), "the copy is there"
+            starting.set()
+            if failing == "start":
+                raise RuntimeError("exceeded quota")
+            if failing == "stopped":
+                await asyncio.sleep(60)
+            await super().start_sandbox(session_id)
+
+    driver = Driver()
+    driver.script_command("subagent start", ExecResult(0, "", "", 1))
+    driver.script_command("subagent base", ExecResult(128, "", "not a git repository", 1))
+    parent = WorkspaceSpec("s_parent", "org", "user", container_image="img")
+    await driver.ensure_workspace(parent)
+
+    async def spec_of(child_id: str) -> WorkspaceSpec:
+        return dataclasses.replace(parent, session_id=child_id)
+
+    ctx = ExecutionContext(
+        session_id="s_parent",
+        event_queue=asyncio.Queue(),
+        parent_model="test-model",
+        active_repository="/workspace/repo",
+    )
+    ctx.callbacks.subagent_sandbox_spec = spec_of
+    config = dataclasses.replace(_role(2)["worker"], isolation="sandbox")
+    runner = SubagentRunner(
+        _AlwaysCallsTools(),  # type: ignore[arg-type]
+        ToolRegistry(driver=driver),
+        configs={"worker": config},
+    )
+    token = current_execution_ctx.set(ctx)
+    try:
+        running = asyncio.create_task(
+            runner.run(SubagentTaskRequest(role="worker", task="t"), session_id="s_parent")
+        )
+        await asyncio.wait_for(starting.wait(), 5)
+        if failing == "stopped":
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        else:
+            assert (await running).status == "failed"
+    finally:
+        current_execution_ctx.reset(token)
+
+    assert set(driver._files) == {"s_parent"}

@@ -179,30 +179,6 @@ async def test_git_commit_falls_back_to_shell() -> None:
 
 
 @pytest.mark.asyncio
-async def test_git_checkpoint_and_revert_modes() -> None:
-    driver = FakeDriver(
-        [
-            ExecResult(0, "1\n", "", 1),  # count existing checkpoints
-            ExecResult(0, "abc123def456\n", "", 1),  # snapshot + tag
-            ExecResult(0, "", "", 1),  # safe revert
-            ExecResult(0, "", "", 1),  # hard revert
-        ]
-    )
-    out = await git_tools.git_checkpoint(driver, "s1", label="before refactor!")
-    assert "majordome-checkpoint-2-before-refactor" in out
-    snapshot = driver.commands[1]
-    assert "write-tree" in snapshot and "commit-tree" in snapshot
-    assert "GIT_INDEX_FILE" in snapshot, "the real index must never be touched"
-    assert "git tag -f 'majordome-checkpoint-2-before-refactor'" in snapshot
-
-    await git_tools.git_revert(driver, "s1", "majordome-checkpoint-2", mode="files")
-    assert "checkout 'majordome-checkpoint-2' -- ." in driver.commands[-1]
-
-    await git_tools.git_revert(driver, "s1", "majordome-checkpoint-2", mode="hard")
-    assert "reset --hard 'majordome-checkpoint-2'" in driver.commands[-1]
-
-
-@pytest.mark.asyncio
 async def test_git_open_pr_requires_engine() -> None:
     driver = FakeDriver()
     out = await git_tools.git_open_pr(driver, "s1", "title", "body")
@@ -438,7 +414,7 @@ async def test_grep_search_fallback_uses_extended_regex_and_excludes_git() -> No
         driver, "s1", "MaxBytes|max_bytes", path="/workspace/nats", files_only=False
     )
     assert "MaxBytes = 0" in out
-    assert "grep -rnE -I --binary-files=without-match --exclude-dir=.git" in driver.commands[0]
+    assert "-name .git -prune" in driver.commands[0] and "grep -nE -I" in driver.commands[0]
 
 
 def test_tool_registry_normalizes_common_parameter_aliases() -> None:

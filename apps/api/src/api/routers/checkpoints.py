@@ -45,8 +45,16 @@ class RewindRequest(BaseModel):
     mode: str = Field(
         default="files",
         pattern="^(files|hard)$",
-        description="'files' restores tracked files; 'hard' also resets the worktree and index",
+        description="'files' restores the checkpoint's files and keeps the ones created since; "
+        "'hard' also removes those and moves the branch back to the commit it was on",
     )
+
+
+class RewoundCheckpoint(BaseModel):
+    status: str = "restored"
+    reference: str
+    mode: str
+    saved_as: str = Field(..., description="The checkpoint holding the state before the restore")
 
 
 async def _running_workspace(
@@ -114,11 +122,12 @@ async def create_checkpoint(
     return await list_checkpoints(session_id, request)
 
 
-@router.post("/sessions/{session_id}/checkpoints/rewind")
+@router.post("/sessions/{session_id}/checkpoints/rewind", response_model=RewoundCheckpoint)
 async def rewind_to_checkpoint(
     session_id: str, body: RewindRequest, request: Request
-) -> dict[str, str]:
-    """Restore the workspace to a checkpoint the platform created."""
+) -> RewoundCheckpoint:
+    """Restore the workspace to a checkpoint the platform created. The current state is saved as
+    a checkpoint first; when it cannot be, nothing changes."""
     driver, folder = _require_workspace(
         await _running_workspace(session_id, request, require_write=True)
     )
@@ -126,7 +135,9 @@ async def rewind_to_checkpoint(
     if body.reference not in known:
         # Only checkpoints, never an arbitrary ref: this endpoint is a rewind, not a reset tool.
         raise HTTPException(status_code=404, detail="Checkpoint not found")
-    outcome = await git_tools.git_revert(driver, session_id, body.reference, body.mode, folder)
-    if outcome.startswith("Error:"):
-        raise HTTPException(status_code=500, detail=outcome)
-    return {"status": "restored", "reference": body.reference, "mode": body.mode}
+    restored, detail = await git_tools.restore_checkpoint(
+        driver, session_id, body.reference, folder, "hard" if body.mode == "hard" else "files"
+    )
+    if not restored:
+        raise HTTPException(status_code=500, detail=f"The restore failed. {detail}")
+    return RewoundCheckpoint(reference=body.reference, mode=body.mode, saved_as=detail)

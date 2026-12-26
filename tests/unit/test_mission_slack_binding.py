@@ -177,7 +177,6 @@ async def test_a_mission_reading_private_channels_reports_only_in_its_bound_chan
 async def test_a_reports_files_are_kept_when_delivered_and_posted_after_the_sandbox_is_gone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    from api.services import attachments
     from api.services.attachments import AttachmentService
     from api.services.mission_delivery import accept_output
     from api.services.mission_records import OUTPUT_KEY, SCHEMA_KEY
@@ -186,7 +185,7 @@ async def test_a_reports_files_are_kept_when_delivered_and_posted_after_the_sand
     from specifications.interfaces.session import SessionRecord
     from tests.unit.test_missions import _Store
 
-    monkeypatch.setenv(attachments.ATTACHMENTS_DIR_ENV, str(tmp_path))
+    monkeypatch.setenv("MAJORDOME_ATTACHMENTS_DIR", str(tmp_path))
     workspace = {"/workspace/out/chart.png": b"\x89PNG chart"}
 
     async def sandbox_read(_driver: Any, _session: str, path: str) -> bytes:

@@ -12,7 +12,8 @@ export function backendUrl(): string {
 export async function proxyToBackend(request: Request): Promise<Response> {
   const { pathname, search, host, protocol } = new URL(request.url);
   const headers = new Headers(request.headers);
-  for (const name of [...HOP_BY_HOP, "host", "content-length"]) headers.delete(name);
+  // This server has answered `Expect: 100-continue` already, and `fetch` refuses to send it on.
+  for (const name of [...HOP_BY_HOP, "host", "content-length", "expect"]) headers.delete(name);
   // The API builds links and cookies for the address people use, not for this hop.
   if (!headers.has("x-forwarded-host")) headers.set("x-forwarded-host", request.headers.get("host") ?? host);
   if (!headers.has("x-forwarded-proto")) headers.set("x-forwarded-proto", protocol.replace(":", ""));

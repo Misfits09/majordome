@@ -24,20 +24,23 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+from agent_core.context_policy import NOT_IN_WORKSPACE
 from fastapi import UploadFile
-from sandbox_driver.blobs import write_bytes
+from sandbox_driver.blobs import file_size, write_bytes
+from sandbox_driver.exceptions import SandboxNotFoundError
 from sqlalchemy import select
 
+from api.auth.signed_token import get_session_secret
 from api.db.models import AttachmentModel
 from api.db.session import DatabaseSessionManager
+from api.services.blob_store import BlobStore, BlobStoreError, blob_store_from_env
 from specifications.interfaces.llm import AttachmentRef
-from specifications.interfaces.sandbox import SandboxDriverProtocol
+from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
 logger = logging.getLogger(__name__)
 
-ATTACHMENTS_DIR_ENV = "MAJORDOME_ATTACHMENTS_DIR"
 MAX_BYTES_ENV = "MAJORDOME_ATTACHMENT_MAX_BYTES"
 INLINE_BYTES_ENV = "MAJORDOME_ATTACHMENT_INLINE_BYTES"
 SIGNING_KEY_ENV = "MAJORDOME_ATTACHMENT_SIGNING_KEY"
@@ -47,6 +50,8 @@ DEFAULT_INLINE_BYTES = 64 * 1024
 # Tokens are short-lived: the cockpit fetches a preview immediately after upload, not
 # long after, so a narrow window keeps a leaked URL from staying useful.
 TOKEN_TTL_SECONDS = 15 * 60
+# A sandbox that starts gets at most this many of its session's newest attachments.
+MAX_COPIED_ATTACHMENTS = 100
 
 IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"})
 # Documents whose bytes the model cannot usefully receive as text are still accepted and
@@ -113,13 +118,6 @@ def _env_int(name: str, default: int) -> int:
     return default
 
 
-def _attachments_root() -> Path:
-    configured = os.getenv(ATTACHMENTS_DIR_ENV)
-    if configured:
-        return Path(configured)
-    return Path(os.path.join(os.path.sep, "tmp", "majordome_attachments"))
-
-
 def _safe_name(name: str) -> str:
     """Reduce an uploaded filename to a single safe path segment."""
     basename = os.path.basename(name or "").strip() or "attachment"
@@ -143,8 +141,15 @@ def _validate_mime(mime: str, name: str) -> None:
     )
 
 
+def _workspace_path(sha256: str, name: str) -> str:
+    return f"/workspace/.attachments/{sha256}/{name}"
+
+
 class AttachmentService:
     """Validates, stores and dereferences session attachments."""
+
+    # Without a database (E2E, development) the records live here, for every instance.
+    _memory: ClassVar[dict[str, AttachmentRecord]] = {}
 
     def __init__(
         self,
@@ -158,10 +163,7 @@ class AttachmentService:
         self._driver = driver
         self._max_bytes = max_bytes or _env_int(MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
         self._inline_bytes = inline_bytes or _env_int(INLINE_BYTES_ENV, DEFAULT_INLINE_BYTES)
-        self._root = _attachments_root()
-        # E2E has no database: an in-memory registry keeps the upload round-trip working
-        # exactly as the in-memory session store does.
-        self._memory: dict[str, AttachmentRecord] = {}
+        self._blobs: BlobStore = blob_store_from_env()
         self._signing_key = self._resolve_signing_key()
 
     @staticmethod
@@ -169,15 +171,12 @@ class AttachmentService:
         configured = os.getenv(SIGNING_KEY_ENV)
         if configured:
             return configured.encode("utf-8")
-        # Deriving from a process-local random secret means a token cannot be replayed
-        # against another replica; signed retrieval is a preview convenience, not a
-        # durability contract, so an ephemeral key is acceptable and avoids a weak default.
-        return uuid.uuid4().bytes + uuid.uuid4().bytes
+        # Derived from the session secret, so that a link holds on every replica and after a
+        # restart, without sharing the secret itself.
+        secret = get_session_secret().encode("utf-8")
+        return hmac.new(secret, b"majordome:attachment-retrieval", hashlib.sha256).digest()
 
     # -- storage ---------------------------------------------------------------
-
-    def _blob_path(self, sha256: str, name: str) -> Path:
-        return self._root / sha256 / name
 
     async def store(
         self,
@@ -205,15 +204,13 @@ class AttachmentService:
         sha256 = hashlib.sha256(data).hexdigest()
         existing = await self._find_by_sha(session_id, org_id, sha256)
         if existing is not None:
+            # Attaching it again brings back bytes that were lost since the first time.
+            await self._write_blob(sha256, existing.name, data)
+            await self._put_in_workspace(existing, data)
             return existing
 
         safe = _safe_name(filename)
-        blob = self._blob_path(sha256, safe)
-        await self._write_blob(blob, data)
-
-        workspace_path = f"/workspace/.attachments/{sha256}/{safe}"
-        await self._mirror_to_workspace(session_id, mime, filename, workspace_path, data)
-
+        await self._write_blob(sha256, safe, data)
         record = AttachmentRecord(
             id=f"att_{uuid.uuid4().hex[:16]}",
             session_id=session_id,
@@ -222,10 +219,12 @@ class AttachmentService:
             mime=mime,
             size=len(data),
             sha256=sha256,
-            workspace_path=workspace_path,
+            workspace_path=_workspace_path(sha256, safe),
             created_at=int(time.time()),
         )
         await self._persist(record)
+        # Recorded first: a sandbox that starts meanwhile finds it in the session's list.
+        await self._put_in_workspace(record, data)
         return record
 
     async def store_bytes(
@@ -264,63 +263,99 @@ class AttachmentService:
         )
         return await self.store(session_id=session_id, org_id=org_id, file=upload, name=name)
 
-    async def _write_blob(self, path: Path, data: bytes) -> None:
-        """Write bytes to the content-addressed host store without blocking the loop."""
-        import anyio
-
-        def _sync_write() -> None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-
+    async def _write_blob(self, sha256: str, name: str, data: bytes) -> None:
         try:
-            await anyio.to_thread.run_sync(_sync_write)
-        except OSError as err:
+            await self._blobs.put(f"{sha256}/{name}", data)
+        except BlobStoreError as err:
+            logger.exception("Could not store attachment %s", name)
             raise AttachmentError(f"Failed to store attachment bytes: {err}") from err
 
     async def _read_blob(self, record: AttachmentRecord) -> bytes:
-        import anyio
-
-        path = self._blob_path(record.sha256, record.name)
-
-        def _sync_read() -> bytes:
-            return path.read_bytes()
-
         try:
-            return await anyio.to_thread.run_sync(_sync_read)
-        except OSError as err:
+            return await self._blobs.get(f"{record.sha256}/{record.name}")
+        except BlobStoreError as err:
             raise AttachmentError(f"Attachment bytes are unavailable: {err}") from err
 
-    async def _mirror_to_workspace(
-        self,
-        session_id: str,
-        mime: str,
-        name: str,
-        workspace_path: str,
-        data: bytes,
-    ) -> None:
-        """Best-effort copy into the sandbox workspace for Tier-2 tools.
+    async def _put_in_workspace(self, record: AttachmentRecord, data: bytes) -> None:
+        """Give the session's running sandbox a file just attached. One that is not running is
+        not started for it: it gets the session's attachments when it starts
+        (``copy_to_sandbox``)."""
+        await self._record_copy(
+            record, refused=not await self._delivered(record.session_id, record, data)
+        )
 
-        The driver protocol exposes only a text ``write_file``, so text-like files are
-        mirrored there and binary files (images, PDFs) travel as base64 over ``exec``
-        (``sandbox_driver.blobs.write_bytes``). A sandbox that is not running is not started
-        for it: the agent's tools start one, and ``slack_read_file`` starts it first.
+    async def copy_to_sandbox(self, sandbox_id: str, session_id: str, org_id: str) -> None:
+        """Give the sandbox ``sandbox_id``, just started, the files attached to ``session_id``.
+
+        A file already there is left alone. A failure is logged and never stops the start. Tool
+        calls made together each start the sandbox, so this runs several times at once.
         """
         if self._driver is None:
             return
-        if not _is_text(mime, name):
-            try:
-                await write_bytes(self._driver, session_id, workspace_path, data)
-            except Exception:
-                logger.exception(
-                    "Failed to mirror binary attachment to workspace: %s", workspace_path
-                )
-            return
         try:
-            await self._driver.write_file(
-                session_id, workspace_path, data.decode("utf-8", errors="replace")
-            )
+            records = await self.list_for_session(session_id, org_id)
+            for record in records[-MAX_COPIED_ATTACHMENTS:]:
+                delivered = await self._delivered(sandbox_id, record)
+                if sandbox_id == session_id:  # a subagent's own sandbox says nothing of this one
+                    await self._record_copy(record, refused=not delivered)
         except Exception:
-            logger.exception("Failed to mirror attachment to workspace: %s", workspace_path)
+            logger.exception("Could not give %s its attachments", sandbox_id)
+
+    async def _delivered(
+        self, sandbox_id: str, record: AttachmentRecord, data: bytes | None = None
+    ) -> bool:
+        """Copy the file; ``False`` only when a running sandbox was left without it. One that is
+        not running gets it when it starts."""
+        if self._driver is None:
+            return True
+        try:
+            if await self._driver.get_status(sandbox_id) == SandboxStatus.RUNNING:
+                await self._copy(sandbox_id, record, data)
+            return True
+        except SandboxNotFoundError:
+            return True
+        except Exception:
+            logger.exception("Could not copy attachment %s into the sandbox", record.name)
+        try:
+            # Only the answer may have been lost, or another start have made the copy.
+            await file_size(self._driver, sandbox_id, _workspace_path(record.sha256, record.name))
+            return True
+        except SandboxNotFoundError:
+            return True
+        except Exception:
+            return False
+
+    async def _copy(
+        self, sandbox_id: str, record: AttachmentRecord, data: bytes | None = None
+    ) -> None:
+        """Copy the file unless the sandbox holds one there, which the agent may have edited."""
+        assert self._driver is not None
+        path = _workspace_path(record.sha256, record.name)
+        try:
+            await file_size(self._driver, sandbox_id, path)
+            return
+        except FileNotFoundError:
+            pass
+        content = await self._read_blob(record) if data is None else data
+        try:
+            await write_bytes(
+                self._driver, sandbox_id, path, content, overwrite=False, max_bytes=len(content)
+            )
+        except FileExistsError:
+            logger.debug("%s arrived meanwhile", path)
+
+    async def _record_copy(self, record: AttachmentRecord, *, refused: bool) -> None:
+        """Keep where the file is, or no path when the sandbox refused it, so that nobody is told
+        it is there."""
+        path = "" if refused else _workspace_path(record.sha256, record.name)
+        if path == record.workspace_path:
+            return
+        record.workspace_path = path
+        if self._db is not None:
+            async with self._db.session(tenant_org_id=record.org_id) as session:
+                model = await session.get(AttachmentModel, record.id)
+                if model is not None:
+                    model.workspace_path = path
 
     # -- persistence -----------------------------------------------------------
 
@@ -435,7 +470,12 @@ class AttachmentService:
             data = await self._read_blob(record)
             text = data[: self._inline_bytes].decode("utf-8", errors="replace")
             if len(data) > self._inline_bytes:
-                text += "\n… [attachment truncated at the inline byte budget]"
+                whole = (
+                    f"the whole file is at {record.workspace_path} in the sandbox"
+                    if record.workspace_path
+                    else f"the whole file was {NOT_IN_WORKSPACE}"
+                )
+                text += f"\n… [attachment truncated at the inline byte budget; {whole}]"
             return AttachmentRef(
                 name=record.name,
                 mime=record.mime,

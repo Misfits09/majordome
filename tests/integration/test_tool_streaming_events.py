@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from base64 import b64encode
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -15,7 +16,7 @@ from api.store import InMemorySessionStore
 from fastapi.testclient import TestClient
 
 from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk
-from specifications.interfaces.sandbox import SandboxDriverProtocol
+from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord
 
 
@@ -26,7 +27,11 @@ async def test_tool_started_and_completed_streaming() -> None:
     driver = MagicMock(spec=SandboxDriverProtocol)
     driver.ensure_workspace = AsyncMock()
     driver.start_sandbox = AsyncMock()
-    driver.read_file = AsyncMock(return_value="print('hello from sandbox')")
+    content = b"print('hello from sandbox')"
+
+    # ``file_read`` gets the size, then the bytes.
+    served = f"{len(content)}\n{b64encode(content).decode()}"
+    driver.exec_command = AsyncMock(return_value=ExecResult(0, served, "", 1))
 
     class ToolTestGateway(LLMGatewayProtocol):
         def __init__(self) -> None:

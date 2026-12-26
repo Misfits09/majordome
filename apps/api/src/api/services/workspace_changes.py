@@ -11,12 +11,13 @@ sandbox, so it is correct after a reload, a restart or a second tab.
 
 from __future__ import annotations
 
+import posixpath
 import shlex
 from dataclasses import dataclass, field
 from typing import Literal
 
 from agent_core.tools import git_tools
-from sandbox_driver.workspace import list_repositories
+from sandbox_driver.workspace import leads_outside, list_repositories
 
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
@@ -162,7 +163,12 @@ async def repository_changes(
 async def _line_count(
     driver: SandboxDriverProtocol, session_id: str, repository: str, path: str
 ) -> int:
-    code, out = await _git(driver, session_id, repository, f"wc -l < {shlex.quote(path)}")
+    code, out = await _git(
+        driver,
+        session_id,
+        repository,
+        f"[ ! -L {shlex.quote(path)} ] && wc -l < {shlex.quote(path)}",
+    )
     return _count(out.strip()) if code == 0 else 0
 
 
@@ -176,9 +182,15 @@ async def session_changes(
     ]
 
 
-def _checked_path(path: str) -> str:
+async def _checked_path(
+    driver: SandboxDriverProtocol, session_id: str, repository: str, path: str
+) -> str:
     parts = path.split("/")
-    if not path or path.startswith("/") or ".." in parts or "\0" in path or "\n" in path:
+    bad = not path or path.startswith("/") or ".." in parts or "\0" in path or "\n" in path
+    # Its folder, not itself: a changed link is a change to show and undo, wherever it leads.
+    if bad or await leads_outside(
+        driver, session_id, posixpath.dirname(posixpath.join(repository, path))
+    ):
         raise ChangesError(f"'{path}' is not a path inside the repository")
     return path
 
@@ -199,7 +211,8 @@ async def _is_binary(
         driver,
         session_id,
         repository,
-        f"{source} | head -c 8000 | tr -d '\\000' | wc -c; {source} | head -c 8000 | wc -c",
+        f"{{ {source}; }} | head -c 8000 | tr -d '\\000' | wc -c; "
+        f"{{ {source}; }} | head -c 8000 | wc -c",
     )
     sizes = out.split()
     return code == 0 and len(sizes) == 2 and sizes[0] != sizes[1]
@@ -210,14 +223,22 @@ async def file_versions(
 ) -> FileVersions:
     """The file at the base and as it is now, whole, for a side-by-side view."""
     await _checked_repository(driver, session_id, repository)
-    path = _checked_path(path)
+    path = await _checked_path(driver, session_id, repository, path)
     base, _ = await _base(driver, session_id, repository, scope)
     in_base = f"git cat-file -e {shlex.quote(f'{base}:{path}')} 2>/dev/null"
     original_source = f"git show {shlex.quote(f'{base}:{path}')}"
-    modified_source = f"cat -- {shlex.quote(path)}"
+    quoted = shlex.quote(path)
+    # As git does: a symbolic link is shown as the path it holds, never as what it leads to.
+    modified_source = (
+        f'if [ -L {quoted} ]; then printf %s "$(readlink {quoted})"; else cat -- {quoted}; fi'
+    )
     original = await _read(driver, session_id, repository, in_base, original_source)
     modified = await _read(
-        driver, session_id, repository, f"[ -f {shlex.quote(path)} ]", modified_source
+        driver,
+        session_id,
+        repository,
+        f"{{ [ -f {quoted} ] || [ -L {quoted} ]; }}",
+        modified_source,
     )
     if original is None and modified is None:
         return FileVersions(path, None, None)
@@ -241,7 +262,10 @@ async def _read(
 ) -> str | None:
     """The output of ``source`` (up to the size limit), or None when ``exists`` fails."""
     code, out = await _git(
-        driver, session_id, repository, f"{exists} && {source} | head -c {MAX_FILE_BYTES + 1}"
+        driver,
+        session_id,
+        repository,
+        f"{exists} && {{ {source}; }} | head -c {MAX_FILE_BYTES + 1}",
     )
     return out if code == 0 else None
 
@@ -251,7 +275,7 @@ async def revert_file(
 ) -> None:
     """Put one file back as it was at the base: restored, or removed when it did not exist."""
     await _checked_repository(driver, session_id, repository)
-    path = _checked_path(path)
+    path = await _checked_path(driver, session_id, repository, path)
     base, _ = await _base(driver, session_id, repository, scope)
     quoted = shlex.quote(path)
     # A file the base does not have was created since: undoing it removes it. Never fall back to
@@ -288,7 +312,7 @@ async def _file_diff(
 ) -> tuple[list[str], list[list[str]]]:
     """The file's diff from the base to the working tree: its header lines and its hunks."""
     await _checked_repository(driver, session_id, repository)
-    path = _checked_path(path)
+    path = await _checked_path(driver, session_id, repository, path)
     base, _ = await _base(driver, session_id, repository, scope)
     code, output = await _git(
         driver,

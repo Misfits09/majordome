@@ -4,8 +4,6 @@ import io
 import os
 import re
 import shlex
-import tarfile
-import time
 
 from specifications.interfaces.sandbox import FileStat
 
@@ -50,39 +48,16 @@ def parse_memory_to_bytes(mem_str: str) -> int:
     return int(val * multiplier)
 
 
-def create_tar_archive(
-    filename: str, content: bytes, mode: int = 0o644, uid: int = 0, gid: int = 0
-) -> bytes:
-    """Pack file content into a tar archive bytes buffer for container put_archive.
+def slice_lines(content: str, start_line: int | None, end_line: int | None) -> str:
+    """The lines ``start_line``..``end_line`` (1-based, inclusive) of ``content``. A line ends at
+    a newline only, as for ``grep -n``."""
+    if start_line is None and end_line is None:
+        return content
+    lines = io.StringIO(content, newline="\n").readlines()
+    start = max(0, start_line - 1) if (start_line is not None and start_line > 0) else 0
+    end = end_line if end_line is not None else len(lines)
+    return "".join(lines[start:end])
 
-    ``put_archive`` gives the file exactly the mode and owner the archive names, so the caller
-    passes the ones the file should keep (its own, or its folder's owner for a new file).
-    """
-    tar_stream = io.BytesIO()
-    with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-        tarinfo = tarfile.TarInfo(name=filename)
-        tarinfo.size = len(content)
-        tarinfo.mtime = int(time.time())
-        tarinfo.mode = mode
-        tarinfo.uid = uid
-        tarinfo.gid = gid
-        tar.addfile(tarinfo, io.BytesIO(content))
-    return tar_stream.getvalue()
-
-
-def extract_file_from_tar(tar_bytes: bytes, target_filename: str) -> str:
-    """Extract and decode UTF-8 file content from a container get_archive tar archive."""
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
-        for member in tar.getmembers():
-            if os.path.basename(member.name) == os.path.basename(target_filename):
-                extracted = tar.extractfile(member)
-                if extracted is not None:
-                    return extracted.read().decode("utf-8", errors="replace")
-    raise FileNotFoundError(f"Target file {target_filename} not found in archive")
-
-
-# One base64 argument must stay well below the kernel's per-argument limit (128 KiB on Linux).
-WRITE_CHUNK_CHARS = 64_000
 
 SANDBOX_UID = 1000
 SANDBOX_UID_GID = f"{SANDBOX_UID}:{SANDBOX_UID}"
@@ -94,56 +69,47 @@ def sandbox_dropped_capabilities(require_non_root: bool) -> list[str]:
     return ["ALL"] if require_non_root else list(_DEFAULT_DROPPED_CAPABILITIES)
 
 
-_STAT_FORMAT = "%F|%s|%Y|%n"
+# A listing stays whole under the output clamp, and no folder is worth more entries than this.
+MAX_LIST_BYTES = 900_000
+MAX_LIST_ENTRIES = 10_000
 
 
 def build_list_files_command(target_dir: str, max_depth: int) -> str:
-    """List a tree with POSIX tools only (find + stat), so minimal images need no interpreter."""
+    """List a tree with POSIX tools, so minimal images need no interpreter: one NUL-terminated
+    ``kind|size|mtime|path`` record per entry, so that no file name can break the parsing.
+
+    A file that vanishes while being listed is left out rather than failing the whole listing.
+    GNU ``find`` prints the records itself; elsewhere ``stat`` is asked about each entry.
+    """
     root = shlex.quote(target_dir)
-    stat = f"stat -c '{_STAT_FORMAT}'"
+    walk = f"find {root} -mindepth 1 -maxdepth {int(max_depth)}"
+    each = 'for f; do s=$(stat -c "%F|%s|%Y" "$f" 2>/dev/null) && printf "%s|%s\\0" "$s" "$f"; done'
     return (
         f"if [ -d {root} ]; then "
-        f"find {root} -mindepth 1 -maxdepth {int(max_depth)} -exec {stat} {{}} +; "
-        f"elif [ -e {root} ]; then {stat} {root}; fi"
+        f"if [ ! -r {root} ] || [ ! -x {root} ]; then echo 'Permission denied' >&2; exit 1; fi; "
+        "if find / -maxdepth 0 -printf '' 2>/dev/null; then "
+        f"{walk} -printf '%y|%s|%T@|%p\\0' 2>/dev/null; "
+        f"else {walk} -exec sh -c '{each}' sh {{}} + 2>/dev/null; fi "
+        f"| head -c {MAX_LIST_BYTES}; "
+        f'elif [ -e {root} ]; then f={root}; set -- "$f"; {each}; fi'
     )
 
 
 def parse_list_files_output(stdout: str) -> list[FileStat]:
     """Parse ``build_list_files_command`` output, sorted by path."""
     entries: list[FileStat] = []
-    for line in stdout.splitlines():
-        if not line:
-            continue
-        kind, size, mtime, path = line.split("|", 3)
+    # What follows the last NUL is empty, or a record the size cap cut.
+    for record in stdout.split("\0")[:-1][:MAX_LIST_ENTRIES]:
+        kind, size, mtime, path = record.split("|", 3)
         entries.append(
             FileStat(
                 path=path,
-                is_dir=kind == "directory",
+                is_dir=kind in ("d", "directory"),
                 size_bytes=int(size),
-                modified_at=int(mtime),
+                modified_at=int(float(mtime)),
             )
         )
     return sorted(entries, key=lambda entry: entry.path)
-
-
-def build_read_file_command(target_path: str) -> str:
-    """Emit the file base64-encoded on one line; exit 2 when it does not exist."""
-    quoted = shlex.quote(target_path)
-    return f"test -f {quoted} || exit 2; base64 < {quoted} | tr -d '\\n'"
-
-
-def build_write_file_commands(target_path: str, content: bytes) -> list[str]:
-    """Commands that create ``target_path`` from ``content`` in bounded-size pieces."""
-    import base64
-
-    quoted = shlex.quote(target_path)
-    parent = shlex.quote(os.path.dirname(target_path) or "/")
-    commands = [f"mkdir -p {parent} && : > {quoted}"]
-    encoded = base64.b64encode(content).decode("ascii")
-    for start in range(0, len(encoded), WRITE_CHUNK_CHARS):
-        chunk = encoded[start : start + WRITE_CHUNK_CHARS]
-        commands.append(f"printf %s {chunk} | base64 -d >> {quoted}")
-    return commands
 
 
 # Exit status of a process killed by SIGKILL (128 + 9), which is what the deadline wrapper sends.
@@ -156,22 +122,29 @@ CLIENT_DEADLINE_MARGIN_SECONDS = 10
 MAX_CAPTURED_CHARS = 1_000_000
 
 
-def wrap_with_deadline(command: str, timeout_seconds: int) -> str:
+def wrap_with_deadline(command: str, timeout_seconds: int, marker: str = "") -> str:
     """Run ``command`` (in bash when available) under ``timeout -s KILL`` so a hung process dies
     inside the sandbox.
 
     Cancelling only the client side would leave the process running (and holding the
     sandbox's CPU) after the caller was told it timed out. Images without ``timeout`` run
-    the command unwrapped, which keeps the previous behaviour.
+    the command unwrapped, which keeps the previous behaviour. ``marker`` asks for the exit
+    status to be printed when the command ends (see ``exec_stream``). The command appears once:
+    the whole script is one argument, which the kernel caps at 128 KiB.
     """
     quoted = shlex.quote(command)
+    run = f'"$@" "$majordome_sh" -c {quoted}'
+    if marker:
+        report = f"printf '\\036mjd:{marker}:%d\\036' \"$majordome_rc\""
+        run = f'{run}; majordome_rc=$?; {report}; {report} >&2; exit "$majordome_rc"'
+    else:
+        run = f"exec {run}"
     # bash when the image has it: models write bash (``[[ ]]``, ``${PIPESTATUS[0]}``, arrays),
     # and under ``sh`` (dash) those fail with "Bad substitution". POSIX commands run the same.
     return (
         "if command -v bash >/dev/null 2>&1; then majordome_sh=bash; else majordome_sh=sh; fi; "
         "if command -v timeout >/dev/null 2>&1; "
-        f'then exec timeout -s KILL {int(timeout_seconds)} "$majordome_sh" -c {quoted}; '
-        f'else exec "$majordome_sh" -c {quoted}; fi'
+        f"then set -- timeout -s KILL {int(timeout_seconds)}; else set --; fi; {run}"
     )
 
 

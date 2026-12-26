@@ -70,6 +70,7 @@ jobs:
               - 'scripts/smoke_sandbox_image.sh'
               - 'packages/sandbox-driver/**'
               - 'tests/integration/test_k8s_live_cluster.py'
+              - 'tests/integration/test_sandbox_live.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
 
@@ -118,7 +119,7 @@ jobs:
       - run: scripts/ci/provision_postgres.sh
       # `-rs` prints skip reasons, so an unexpectedly skipped suite is visible in the log.
       - name: Unit, contract and concurrency tests
-        run: uv run pytest tests/unit tests/contract tests/concurrency --shard=${{ matrix.shard }}/2 -rs -q
+        run: uv run pytest tests/unit tests/contract tests/concurrency --shard=${{ matrix.shard }}/2 -rs -q --route-hits=route-hits/core-${{ matrix.shard }}.json
       # The golden set scores task completion, TTFT and cache metrics against the real
       # orchestrator with the stub model and fake sandbox, and must be byte-stable between runs.
       - name: Golden-set evaluation
@@ -126,8 +127,18 @@ jobs:
         env:
           MAJORDOME_AUTO_PROVISION_TENANTS: "true"
         run: |
-          uv run pytest tests/harness -q
+          uv run pytest tests/harness -q --route-hits=route-hits/golden.json
           uv run python -m tests.harness.run_golden --twice
+      # Which route handlers these tests were served; the `backend` job reads them all. They are
+      # kept for as long as failed jobs can be re-run (30 days): a re-run reads the reports of the
+      # jobs that passed the first time.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: route-hits-core-${{ matrix.shard }}
+          path: route-hits/
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
 
   backend-db:
     name: Backend integration & security tests ${{ matrix.shard }}/2
@@ -162,7 +173,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - run: scripts/ci/provision_postgres.sh
-      - run: uv run pytest tests/integration tests/security --shard=${{ matrix.shard }}/2 -rs -q
+      - run: uv run pytest tests/integration tests/security --shard=${{ matrix.shard }}/2 -rs -q --route-hits=route-hits/db-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: route-hits-db-${{ matrix.shard }}
+          path: route-hits/
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
 
   # The name branch protection requires; the jobs above do the work in parallel.
   backend:
@@ -170,11 +188,19 @@ jobs:
     needs: [backend-static, backend-core, backend-db]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - name: Require every backend job to pass
         run: |
           [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "false" ]
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: route-hits-*
+          path: route-hits
+          merge-multiple: true
+      - name: Require every route handler to be served to a test
+        run: python3 scripts/ci/check_route_coverage.py route-hits
 
   # ---- frontend -----------------------------------------------------------------------------
 
@@ -308,7 +334,9 @@ jobs:
       - name: Probes, drain and resource sizing
         run: |
           set -euo pipefail
-          show() { helm template test-release deploy/helm/platform -f "$VALUES" --show-only "$1"; }
+          show() { helm template test-release deploy/helm/platform -f "$VALUES" --show-only "$@"; }
+          # Several replicas, which need a bucket for the uploaded files, roll out one by one.
+          several=(--set backend.autoscaling.enabled=true --set backend.attachments.s3.bucket=ci)
           backend=$(show templates/backend/deployment.yaml)
           frontend=$(show templates/frontend/deployment.yaml)
           for probe in startupProbe livenessProbe readinessProbe; do
@@ -318,10 +346,12 @@ jobs:
           grep -q "path: /v1/ready" <<<"$backend" || { echo "backend readiness must target /v1/ready"; exit 1; }
           grep -q "terminationGracePeriodSeconds: 60" <<<"$backend" || { echo "backend drain grace drift"; exit 1; }
           grep -q "/v1/drain" <<<"$backend" || { echo "backend preStop must call /v1/drain"; exit 1; }
-          grep -q "maxUnavailable: 0" <<<"$backend" || { echo "backend must set maxUnavailable: 0"; exit 1; }
+          grep -q "type: Recreate" <<<"$backend" || { echo "the backend's volume attaches to one pod at a time"; exit 1; }
+          scaled=$(show templates/backend/deployment.yaml "${several[@]}")
+          grep -q "maxUnavailable: 0" <<<"$scaled" || { echo "backend must set maxUnavailable: 0"; exit 1; }
           grep -q "memory: 2Gi" <<<"$backend" || { echo "backend memory limit drift"; exit 1; }
           show templates/backend/pdb.yaml | grep -q "kind: PodDisruptionBudget" || { echo "PDB missing"; exit 1; }
-          show templates/backend/hpa.yaml | grep -q "kind: HorizontalPodAutoscaler" || { echo "HPA missing"; exit 1; }
+          show templates/backend/hpa.yaml "${several[@]}" | grep -q "kind: HorizontalPodAutoscaler" || { echo "HPA missing"; exit 1; }
 
   # ---- sandbox images and the Kubernetes driver --------------------------------------------
 
@@ -443,4 +473,4 @@ jobs:
           MAJORDOME_K8S_LIVE: "1"
         run: |
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          uv run pytest tests/integration/test_k8s_live_cluster.py -q -p no:cacheprovider
+          uv run pytest tests/integration/test_k8s_live_cluster.py tests/integration/test_sandbox_live.py -q -p no:cacheprovider

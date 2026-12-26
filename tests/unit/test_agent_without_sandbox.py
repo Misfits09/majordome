@@ -7,6 +7,7 @@ from typing import Any
 from api.models import AgentPersonaModel
 from api.services.personas import save_persona
 from api.services.session_files import get_session_file_store
+from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import TurnOutcome, run_turn
 
 from specifications.interfaces.sandbox import SandboxStatus
@@ -129,3 +130,42 @@ async def test_reading_github_needs_no_sandbox_but_cloning_does() -> None:
     offered = {t.name for t in last.tools}
     assert {"github_read_file", "github_find_repositories"} <= offered
     assert await outcome.driver.get_status(f"session_{org}") == SandboxStatus.NON_EXISTENT
+
+
+async def test_a_file_written_without_a_sandbox_is_not_read_back_old_once_there_is_one() -> None:
+    org = "scratch_then_sandbox"
+    await _run(
+        org,
+        sandbox_enabled=False,
+        script=[
+            ("file_write", {"path": "notes.md", "content": "OLD\n"}),
+            ("file_write", {"path": "only-saved.md", "content": "KEPT\n"}),
+        ],
+    )
+    driver = FakeSandboxDriver()
+    await driver.start_sandbox(f"session_{org}")
+    await driver.write_file(f"session_{org}", "notes.md", "OLD\n")
+
+    persona = AgentPersonaModel(
+        id=f"persona-{org}-dev",
+        name="Developer",
+        role_title="Engineer",
+        system_prompt="You write code.",
+        scope="org",
+    )
+    saved = await save_persona(None, org, "admin", True, persona)
+    outcome = await run_turn(
+        org,
+        metadata={"agent_id": saved.id},
+        driver=driver,
+        script=[
+            ("file_write", {"path": "notes.md", "content": "NEW\n"}),
+            ("file_read", {"path": "notes.md"}),
+            ("file_read", {"path": "only-saved.md"}),
+        ],
+    )
+
+    last = [r for r in outcome.model.requests if r.tools][-1]
+    results = [m.content or "" for m in last.messages if m.role == "tool"]
+    assert "NEW" in results[-2] and "OLD" not in results[-2]
+    assert "KEPT" in results[-1]

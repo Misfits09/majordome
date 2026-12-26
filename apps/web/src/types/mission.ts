@@ -214,6 +214,8 @@ export interface SessionData {
     agent_id?: string | null;
     agent_name?: string | null;
     model?: string | null;
+    /** On a user message: the files sent with it (no `id`: this session cannot send them again). */
+    files?: SentFile[] | null;
     created_at?: number | string | null;
   }>;
   collaborators?: string[];
@@ -266,6 +268,13 @@ export interface ToolCallData {
  * for image thumbnails; `status` makes an in-flight or failed upload visible instead of
  * showing a chip that silently never sent.
  */
+export interface SentFile {
+  id: string | null;
+  name: string;
+  mime: string;
+  size: number;
+}
+
 export interface AttachmentInfo {
   attachmentId: string;
   name: string;
@@ -464,6 +473,8 @@ export interface TurnTrace {
   id: string;
   session_id: string;
   turn_index: number;
+  /** The last message it answered: those sent while it ran have numbers of their own. */
+  last_turn_index: number;
   started_at: number;
   ended_at: number | null;
   status: "completed" | "error" | "running" | "interrupted" | string;
@@ -472,7 +483,7 @@ export interface TurnTrace {
   diff_paths: string[];
   approvals: Array<Record<string, unknown>>;
   /** Files the user attached to this turn, by reference (the bytes stay in the attachments store). */
-  attachments?: Array<{ id: string | null; name: string; mime: string; size: number }>;
+  attachments?: SentFile[];
   tokens: Record<string, unknown>;
   error: string | null;
   resume_attempt?: number;

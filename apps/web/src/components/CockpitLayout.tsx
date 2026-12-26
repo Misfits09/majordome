@@ -21,7 +21,7 @@ import { CommandPalette } from "./CommandPalette";
 import { newMessageId } from "../lib/message-id";
 import { useMissionStore } from "../lib/store";
 import { forgetSession } from "../lib/store/sessions";
-import type { ApprovalRememberScope } from "../types/mission";
+import type { ApprovalRememberScope, AttachmentInfo } from "../types/mission";
 import { useAuth } from "./AuthProvider";
 import { GripVertical, X } from "lucide-react";
 import { SessionAccessPrompt } from "./SessionAccessPrompt";
@@ -202,10 +202,12 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   };
 
   const sendFromCockpit = useCallback(
-    (text: string) => {
+    (text: string, attachments: AttachmentInfo[]) => {
       const messageId = newMessageId();
-      useMissionStore.getState().appendOwnUserMessage({ messageId, content: text, authorUserId: user?.user_id ?? null });
-      wsRef.current?.sendTurn(text, undefined, messageId, undefined, "steer");
+      useMissionStore
+        .getState()
+        .appendOwnUserMessage({ messageId, content: text, authorUserId: user?.user_id ?? null, attachments });
+      wsRef.current?.sendTurn(text, undefined, messageId, attachments.map((a) => a.attachmentId), "steer");
     },
     [user?.user_id],
   );

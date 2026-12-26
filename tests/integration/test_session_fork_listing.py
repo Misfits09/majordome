@@ -18,9 +18,12 @@ import pytest
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import PostgresSessionStore
 from api.routers.fork import router as fork_router
+from api.routers.rewind import router as rewind_router
 from api.routers.session_crud import router as sessions_router
 from api.routers.sessions_list import NEXT_CURSOR_HEADER
 from api.routers.sessions_list import router as sessions_list_router
+from api.routers.workspace_snapshots import router as snapshots_router
+from api.services.workspace_snapshots import SNAPSHOTS_KEY
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -75,6 +78,8 @@ async def _client_on(
     # first: FastAPI resolves routes in registration order.
     test_app.include_router(sessions_list_router)
     test_app.include_router(fork_router)
+    test_app.include_router(rewind_router)
+    test_app.include_router(snapshots_router)
     test_app.include_router(sessions_router)
     async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as ac:
         yield ac, driver
@@ -186,6 +191,27 @@ async def test_fork_records_workspace_origin(
     body = fork.json()
     assert body["metadata"]["workspace_origin"] == "files"
     assert body["metadata"]["forked_from"]["session_id"] == parent_id
+
+
+@pytest.mark.asyncio
+async def test_a_fork_whose_workspace_cannot_be_copied_says_so(
+    client: tuple[AsyncClient, InMemorySessionStore, CapturingBus, FakeSandboxDriver],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ac, _store, _bus, driver = client
+    parent_id = await _create_session(ac, "Workspace Parent")
+
+    async def disk_full(*_: Any) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(driver, "copy_workspace", disk_full)
+    fork = await ac.post(f"/v1/sessions/{parent_id}/fork", json={}, headers=HEADERS)
+
+    assert fork.status_code == 200, fork.text
+    child = (await ac.get(f"/v1/sessions/{fork.json()['session_id']}", headers=HEADERS)).json()
+    assert child["metadata"]["workspace_origin"] == "none"
+    notices = [m["content"] for m in child["conversation_history"] if m["role"] == "system"]
+    assert any("could not be copied" in notice for notice in notices), notices
 
 
 @pytest.mark.asyncio
@@ -335,6 +361,8 @@ async def test_a_fork_works_through_its_own_copy_of_the_checklist(
             record.conversation_history = [
                 ChatMessage(role="user", content="find and fix it"),
                 ChatMessage(role="assistant", content="Found it."),
+                ChatMessage(role="user", content="go on"),
+                ChatMessage(role="assistant", content="Fixing it."),
             ]
             record.metadata["suggested_followup"] = "Fix it"
             record.metadata["active_context"] = {"tokens": 1200, "limit": 200_000}
@@ -454,3 +482,67 @@ async def test_postgres_non_admin_visibility(postgres_store: PostgresSessionStor
         "default_org", visible_to_user_id="dev_user", limit=50
     )
     assert {r.session_id for r in page.records} == {"pg_vis_mine", "pg_vis_shared"}
+
+
+async def test_a_fork_neither_lists_nor_deletes_the_snapshots_of_its_parent() -> None:
+    await _snapshots_stay_with_their_session(InMemorySessionStore())
+
+
+async def test_a_fork_in_the_database_leaves_the_snapshots_of_its_parent_alone(
+    postgres_store: PostgresSessionStore,
+) -> None:
+    await _snapshots_stay_with_their_session(postgres_store)
+
+
+async def _snapshots_stay_with_their_session(store: SessionStoreProtocol) -> None:
+    current_tenant_org_id.set("default_org")
+    async with _client_on(store, CapturingBus()) as (ac, driver):
+
+        async def save(session_id: str) -> str:
+            await driver.ensure_workspace(
+                WorkspaceSpec(
+                    session_id=session_id,
+                    tenant_org_id="default_org",
+                    tenant_user_id="dev_user",
+                    container_image="i",
+                )
+            )
+            made = await ac.post(
+                f"/v1/sessions/{session_id}/snapshots", json={"label": "x"}, headers=HEADERS
+            )
+            assert made.status_code == 201, made.text
+            return str(made.json()["id"])
+
+        async def listed(session_id: str) -> list[str]:
+            read = await ac.get(f"/v1/sessions/{session_id}/snapshots", headers=HEADERS)
+            return [s["id"] for s in read.json()["snapshots"]]
+
+        parent = await _create_session(ac, "Saved")
+        parents = [await save(parent) for _ in range(3)]
+        made = await ac.post(f"/v1/sessions/{parent}/fork", json={}, headers=HEADERS)
+        fork = str(made.json()["session_id"])
+        assert await listed(fork) == []
+
+        # As a fork made before this was fixed: it carries its parent's list.
+        source = await store.get_session(parent, "default_org")
+        assert source is not None
+        inherited = source.metadata[SNAPSHOTS_KEY]
+
+        def inherit(record: SessionRecord) -> None:
+            record.metadata = {**record.metadata, SNAPSHOTS_KEY: inherited}
+
+        await store.mutate_session(fork, "default_org", inherit)
+        assert await listed(fork) == []
+        url = f"/v1/sessions/{fork}/snapshots/{parents[0]}"
+        assert (await ac.delete(url, headers=HEADERS)).status_code == 404
+        assert (await ac.post(f"{url}/restore", headers=HEADERS)).status_code == 404
+
+        # Its own snapshots do not push its parent's out either.
+        own = await save(fork)
+        assert await listed(fork) == [own]
+        assert await listed(parent) == parents
+        for snapshot in parents:
+            back = await ac.post(
+                f"/v1/sessions/{parent}/snapshots/{snapshot}/restore", headers=HEADERS
+            )
+            assert back.status_code == 200, back.text

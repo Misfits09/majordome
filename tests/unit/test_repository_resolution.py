@@ -280,3 +280,36 @@ async def test_a_commit_in_a_subfolder_clone_is_published_from_that_clone(
     assert published.repository == SLUG and published.branch == "feat/sub"
     bare = workspace.remotes / "acme" / "widgets.git"
     assert git(bare, "log", "-1", "--format=%s", "refs/heads/feat/sub") == "Add feature"
+
+
+async def test_a_repository_git_refuses_is_not_reported_clean(
+    workspace: Workspace, turn: ExecutionContext
+) -> None:
+    """A repository at /workspace itself, owned by someone else (a Kubernetes volume's root):
+    git refuses it, and the status must say so instead of listing nothing."""
+    git(workspace.root, "init", "-q")
+    (workspace.root / "uncommitted.txt").write_text("x\n")
+    workspace.driver.session_env = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+    registry = ToolRegistry(driver=workspace.driver, session_id="s1")  # type: ignore[arg-type]
+
+    single = await registry.call_tool("git_status", {})
+    overview = await registry.call_tool("workspace_status", {})
+
+    assert "dubious ownership" in single, single
+    assert "[/workspace]" in single, "the root repository is named as the workspace itself"
+    assert "clean" not in single + overview, overview
+    assert "git status failed" in overview, overview
+
+
+async def test_the_agent_is_told_once_that_its_sandbox_was_started_again(
+    workspace: Workspace, turn: ExecutionContext
+) -> None:
+    notices = ["[majordome] The sandbox was restarted."]
+    workspace.driver.take_restart_notice = lambda _session: notices.pop() if notices else None  # type: ignore[attr-defined]
+    registry = ToolRegistry(driver=workspace.driver, session_id="s1")  # type: ignore[arg-type]
+
+    first = await registry.call_tool("bash_exec", {"command": "echo one"})
+    second = await registry.call_tool("bash_exec", {"command": "echo two"})
+
+    assert "The sandbox was restarted" in first
+    assert "restarted" not in second

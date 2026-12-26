@@ -50,7 +50,6 @@ from api.services.skill_files import (
     delete_files_of,
     file_paths_of,
     files_of,
-    replace_files,
     save_files,
     validate_files,
 )
@@ -63,7 +62,7 @@ from api.services.skill_sources import (
     source_views,
 )
 from api.services.skill_store import SkillContent
-from api.services.skills_lookup import _memory_skills
+from api.services.skills_lookup import _memory_skills, replace_files
 from api.services.source_changes import SkillChangeError, propose_skill_change
 from api.services.starter_content import STARTER_SKILLS
 from api.services.teams import note_memory_owned

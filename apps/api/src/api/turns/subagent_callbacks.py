@@ -32,6 +32,7 @@ from specifications.interfaces.agent import (
 )
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
+from specifications.interfaces.session import KEPT_SANDBOXES_KEY, SessionRecord
 
 logger = logging.getLogger(__name__)
 
@@ -160,9 +161,24 @@ def _transcript_persister(
     async def persist(record: SubagentTranscriptRecord) -> None:
         if ctx.redactor:
             record = SubagentTranscriptRecord(**ctx.redactor.scrub_value(asdict(record)))
+        if record.removed_sandbox:
+            await _note_sandbox(ctx, record.removed_sandbox, there=False)
         await store.save_transcript(record)
 
     return persist
+
+
+async def _note_sandbox(ctx: TurnContext, sandbox_id: str, *, there: bool) -> bool:
+    """Keep on the session which sandboxes its subagents have, for them to be deleted with its
+    workspace whatever becomes of this process; whether the session exists."""
+
+    def note(session: SessionRecord) -> None:
+        known = session.metadata if isinstance(session.metadata, dict) else {}
+        ids = [i for i in known.get(KEPT_SANDBOXES_KEY) or [] if i != sandbox_id]
+        session.metadata = {**known, KEPT_SANDBOXES_KEY: [*ids, sandbox_id] if there else ids}
+
+    org = ctx.session.tenant_org_id
+    return await ctx.req.store.mutate_session(ctx.session_id, org, note) is not None
 
 
 def _event_sink(ctx: TurnContext) -> Callable[[AgentEvent], Awaitable[None]]:
@@ -185,6 +201,9 @@ def _sandbox_spec(ctx: TurnContext) -> Callable[[str], Awaitable[WorkspaceSpec]]
         return None
 
     async def spec(child_id: str) -> WorkspaceSpec:
+        # Before it is created: its id may not say whose it is, and nobody else would delete it.
+        if not await _note_sandbox(ctx, child_id, there=True):
+            raise RuntimeError("the session no longer exists")
         return await child_workspace_spec(
             ctx.req.store,
             ctx.req.db_mgr,

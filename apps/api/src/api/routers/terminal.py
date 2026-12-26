@@ -9,6 +9,10 @@ caller must be authenticated, hold write access to the session in their organiza
 read-only, and the organization must not have disabled terminals. That access is checked again
 while the terminal is open, and the shell closes when it is gone. Opening and closing one is
 audited. Terminal bytes are never stored.
+
+Closing a terminal ends what runs in it. A client that names its terminal (``terminal_id``) and
+reconnects shortly after losing the socket, as a page reload does, gets the same shell back. The
+idle limit closes only a shell nothing runs in: a long build is never ended because nobody typed.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ import json
 import logging
 import os
 import time
-from collections import defaultdict
+import uuid
 from collections.abc import Awaitable, Callable
 
 import anyio
@@ -39,6 +43,13 @@ from api.services.audit import AuditService
 from api.services.git_gateway_config import ensure_gateway_config
 from api.services.git_gateway_env import github_api_url_of
 from api.services.settings import effective_settings
+from api.services.terminal_shells import (
+    Output,
+    Shell,
+    TerminalKey,
+    TerminalShells,
+    reconnect_seconds,
+)
 from api.sockets.live_access import current_access, until_withdrawn
 from specifications.interfaces.sandbox import PtyChannel, SandboxStatus
 
@@ -49,8 +60,12 @@ router = APIRouter(prefix="/v1", tags=["Terminal"])
 MAX_INPUT_CHUNK_BYTES = 64 * 1024
 MAX_TERMINALS_PER_SESSION = 2
 DEFAULT_IDLE_SECONDS = 900
-# Per replica; a session's terminals all live on the replica holding their WebSocket.
-_open_terminals: defaultdict[str, int] = defaultdict(int)
+# The close code (RFC 6455, "service restart") the server gives every socket when it stops.
+SERVICE_RESTART = 1012
+STOPPING = "API stopping"
+# A failed send is followed by the notice of the disconnect, which says who ended it.
+DISCONNECT_NOTICE_SECONDS = 5
+shells = TerminalShells()
 
 
 def _idle_limit_seconds() -> float:
@@ -99,44 +114,47 @@ async def _require_shell_access(
 
 
 async def _open_shell(
-    websocket: WebSocket, caller: RequestContext, session_id: str, cols: int, rows: int
-) -> PtyChannel | None:
-    """Open the sandbox shell, or tell the client why it cannot be opened."""
+    websocket: WebSocket, caller: RequestContext, key: TerminalKey, cols: int, rows: int
+) -> Shell | None:
+    """The caller's shell (the one they left, or a new one), or tell the client why not."""
     app_state = websocket.app.state
     db_mgr = getattr(app_state, "db_manager", None)
     if not (await effective_settings(db_mgr, caller.org_id, "sandboxes")).get("allow_terminal"):
         await _refuse(websocket, "disabled", "Terminals are disabled by your organization.")
         return None
-    if _open_terminals[session_id] >= MAX_TERMINALS_PER_SESSION:
-        await _refuse(websocket, "too_many", "This session already has the maximum open terminals.")
-        return None
-
     driver = getattr(app_state, "sandbox_driver", None)
-    if driver is None or await driver.get_status(session_id) != SandboxStatus.RUNNING:
+    if driver is None or await driver.get_status(key.session_id) != SandboxStatus.RUNNING:
         await _refuse(
             websocket,
             "sandbox_not_running",
             "The sandbox is not running. Send a message to start it, then open the terminal.",
         )
         return None
+    if (kept := await shells.reclaim(key)) is not None:
+        with contextlib.suppress(Exception):
+            await kept.pty.resize(cols, rows)
+        return kept
+    if not await shells.make_room(key.session_id, MAX_TERMINALS_PER_SESSION):
+        await _refuse(websocket, "too_many", "This session already has the maximum open terminals.")
+        return None
     # The shell's git reads the gateway file; one left by a turn hours ago holds a spent capability.
     await ensure_gateway_config(
         driver,
-        session_id,
+        key.session_id,
         org_id=caller.org_id,
         user_id=caller.user_id,
         api_url=github_api_url_of(getattr(app_state, "git_engine", None)),
     )
     try:
-        pty: PtyChannel = await driver.open_pty(session_id, cols, rows)
+        pty: PtyChannel = await driver.open_pty(key.session_id, cols, rows)
     except NotImplementedError:
         await _refuse(websocket, "unsupported", "This sandbox driver has no interactive terminal.")
         return None
     except Exception as err:
-        logger.warning("Could not open a terminal for %s: %s", session_id, err)
+        logger.warning("Could not open a terminal for %s: %s", key.session_id, err)
         await _refuse(websocket, "unavailable", "Could not open a terminal in the sandbox.")
         return None
-    return pty
+    return await shells.add(key, pty)
 
 
 class _TerminalBridge:
@@ -146,18 +164,25 @@ class _TerminalBridge:
     """
 
     def __init__(
-        self, websocket: WebSocket, pty: PtyChannel, require_access: Callable[[], Awaitable[None]]
+        self,
+        websocket: WebSocket,
+        shell: Shell,
+        output: Output,
+        require_access: Callable[[], Awaitable[None]],
     ) -> None:
         self._websocket = websocket
-        self._pty = pty
+        self._shell = shell
+        self._output = output
         self._require_access = require_access
         self._last_input = time.monotonic()
 
     async def run(self) -> str:
-        """Block until the session ends; returns why: exit, closed, idle, access withdrawn or error."""
+        """Block until the viewing ends; returns why: exit, closed, API stopping, replaced, idle,
+        access withdrawn or error."""
+        incoming = asyncio.create_task(self._to_shell())
         tasks = {
-            asyncio.create_task(self._to_client()): "exit",
-            asyncio.create_task(self._to_shell()): "closed",
+            asyncio.create_task(self._to_client()): "",
+            incoming: "",
             asyncio.create_task(self._idle_watchdog()): "idle",
             asyncio.create_task(until_withdrawn(self._require_access)): "access withdrawn",
         }
@@ -165,7 +190,13 @@ class _TerminalBridge:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if any(finished.exception() is not None for finished in done):
                 return "error"
-            return tasks[next(iter(done))]
+            first = next(iter(done))
+            reason = tasks[first] or str(first.result())
+            if reason == "closed":
+                await asyncio.wait({incoming}, timeout=DISCONNECT_NOTICE_SECONDS)
+                if incoming.done() and incoming.exception() is None:
+                    return incoming.result()
+            return reason
         finally:
             # Shielded: when the server cancels this handler, anyio re-delivers the
             # cancellation on every await, which would abandon the pump tasks half-stopped.
@@ -174,23 +205,29 @@ class _TerminalBridge:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _to_client(self) -> None:
+    async def _to_client(self) -> str:
         while True:
-            data = await self._pty.read()
+            data = await self._output.get()
+            if data is None:
+                return "replaced"
             if not data:
-                return
-            await self._websocket.send_bytes(data)
+                return "error" if self._shell.failed else "exit"
+            try:
+                await self._websocket.send_bytes(data)
+            except Exception:
+                # The viewer is gone: the same as closing.
+                return "closed"
 
-    async def _to_shell(self) -> None:
+    async def _to_shell(self) -> str:
         while True:
             message = await self._websocket.receive()
             if message["type"] == "websocket.disconnect":
-                return
+                return STOPPING if message.get("code") == SERVICE_RESTART else "closed"
             self._last_input = time.monotonic()
             if message.get("bytes"):
                 if len(message["bytes"]) > MAX_INPUT_CHUNK_BYTES:
                     raise ValueError("input frame too large")
-                await self._pty.write(message["bytes"])
+                await self._shell.pty.write(message["bytes"])
             elif message.get("text"):
                 await self._handle_control(message["text"])
 
@@ -198,20 +235,26 @@ class _TerminalBridge:
         with contextlib.suppress(ValueError):
             control = json.loads(text)
             if control.get("type") == "resize":
-                await self._pty.resize(
+                await self._shell.pty.resize(
                     max(10, min(500, int(control["cols"]))),
                     max(2, min(200, int(control["rows"]))),
                 )
             elif control.get("type") == "ping":
-                await self._websocket.send_json({"type": "pong"})
+                with contextlib.suppress(Exception):  # the disconnect is what is received next
+                    await self._websocket.send_json({"type": "pong"})
 
     async def _idle_watchdog(self) -> None:
+        """Returns once nobody typed for the limit and nothing runs in the shell."""
         limit = _idle_limit_seconds()
+        since = self._last_input
         while True:
-            remaining = self._last_input + limit - time.monotonic()
-            if remaining <= 0:
+            await asyncio.sleep(max(0.0, since + limit - time.monotonic()))
+            if self._last_input > since:
+                since = self._last_input
+            elif await self._shell.pty.busy():
+                since = time.monotonic()
+            elif self._last_input <= since:  # nothing was typed while looking
                 return
-            await asyncio.sleep(remaining)
 
 
 async def _audit_terminal(
@@ -234,32 +277,41 @@ async def session_terminal(
     token: str = Query(default=""),
     cols: int = Query(default=80, ge=10, le=500),
     rows: int = Query(default=24, ge=2, le=200),
+    terminal_id: str = Query(default="", max_length=64, pattern="^[A-Za-z0-9_-]*$"),
 ) -> None:
     caller = await _authorise(websocket, session_id, token)
     if caller is None:
         return
-    pty = await _open_shell(websocket, caller, session_id, cols, rows)
-    if pty is None:
+    key = TerminalKey(session_id, caller.org_id, caller.user_id, terminal_id or uuid.uuid4().hex)
+    shell = await _open_shell(websocket, caller, key, cols, rows)
+    if shell is None:
         return
 
-    await websocket.accept()
-    _open_terminals[session_id] += 1
+    replay, output = shell.attach()
     audit = AuditService(getattr(websocket.app.state, "db_manager", None))
     opened_at = time.monotonic()
-    await _audit_terminal(audit, caller, session_id, "opened an interactive terminal")
     reason = "closed"
     try:
-        reason = await _TerminalBridge(
-            websocket, pty, lambda: _require_shell_access(websocket, caller, token, session_id)
-        ).run()
+        await websocket.accept()
+        await _audit_terminal(audit, caller, session_id, "opened an interactive terminal")
+        if replay:
+            await websocket.send_bytes(replay)
+        bridge = _TerminalBridge(
+            websocket,
+            shell,
+            output,
+            lambda: _require_shell_access(websocket, caller, token, session_id),
+        )
+        reason = await bridge.run()
     finally:
+        # The person did not close the terminal when the connection failed, even before it was
+        # accepted: they may come back, if the client named its terminal.
+        may_return = reason in ("closed", "error") and terminal_id
+        keep = reconnect_seconds() if may_return else 0.0
         # The server may be cancelling this handler (shutdown, client gone); the shell must
         # still be closed and the close audited, so cleanup is shielded from that cancellation.
         with anyio.CancelScope(shield=True):
-            await pty.close()
-            _open_terminals[session_id] -= 1
-            if _open_terminals[session_id] <= 0:
-                _open_terminals.pop(session_id, None)
+            await shells.release(key, shell, output, keep, stopping=reason == STOPPING)
             with contextlib.suppress(Exception):
                 await websocket.send_json({"type": "exit", "reason": reason})
                 await websocket.close()

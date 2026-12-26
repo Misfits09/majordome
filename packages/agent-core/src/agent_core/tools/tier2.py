@@ -2,21 +2,45 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
 from sandbox_driver.exceptions import SandboxTimeoutError
+from sandbox_driver.file_io import NotAFileError
+from sandbox_driver.patcher import (
+    PatchError,
+    patch_text,
+    split_into_hunks,
+    split_marker_sections,
+)
 
 from agent_core.editor import create_file_diff, replace_block
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.globbing import (
+    any_depth,
+    matching,
+    rg_in,
+    search_command,
+    search_from,
+    whole_path_globs,
+)
+from agent_core.tools.globbing import sh_quote as _sh_quote
 from agent_core.tools.live_output import live_chunk
+from agent_core.tools.text_files import (
+    FILE_WINDOW_LINES,
+    NotUtf8Error,
+    TooLargeFileError,
+    UnreadableFileError,
+    read_exact,
+    read_shown,
+    redaction_refusal,
+    render_part,
+    render_window,
+    replacement_refusal,
+)
 from specifications.interfaces.agent import FileDiff
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-
-
-def _sh_quote(value: str) -> str:
-    """POSIX-quote a string for safe interpolation inside a single-quoted shell literal."""
-    return "'" + value.replace("'", "'\\''") + "'"
 
 
 async def bash_exec(
@@ -71,9 +95,6 @@ def _streams(stdout: str, stderr: str, title: str | None) -> list[str]:
     return sections
 
 
-FILE_WINDOW_LINES = 400
-
-
 class FileAccess(Protocol):
     """What the file tools need: a sandbox driver, or the session's files without a sandbox."""
 
@@ -90,6 +111,10 @@ class FileAccess(Protocol):
     ) -> None: ...
 
 
+def file_not_found(path: str) -> str:
+    return f"Error: File not found at path '{path}'"
+
+
 async def file_read(
     driver: FileAccess,
     session_id: str,
@@ -98,41 +123,38 @@ async def file_read(
     end_line: int | None = None,
     line_numbers: bool = True,
 ) -> str:
-    """Read a file with line numbers, a window of it at a time.
-
-    Without a range the first ``FILE_WINDOW_LINES`` lines come back with the total and how to
-    read on, instead of a head and tail with an unknown gap the agent could not ask for.
-    """
+    """Read a file with line numbers, a window of it at a time (``render_window``)."""
     try:
-        content = await driver.read_file(session_id=session_id, path=path)
+        content, note = await read_shown(driver, session_id, path)
+    except NotAFileError as err:
+        return f"Error: {err}"
     except FileNotFoundError:
-        return f"Error: File not found at path '{path}'"
+        return file_not_found(path)
+    except TooLargeFileError:
+        return await _large_file(driver, session_id, path, start_line, end_line, line_numbers)
+    except UnreadableFileError as err:
+        return f"Error: {err}"
     except Exception as err:
         return f"Error reading file '{path}': {err}"
-    lines = content.splitlines(keepends=True)
-    total = len(lines)
+    return render_window(path, content, start_line, end_line, line_numbers) + note
+
+
+async def _large_file(
+    driver: FileAccess,
+    session_id: str,
+    path: str,
+    start_line: int | None,
+    end_line: int | None,
+    line_numbers: bool,
+) -> str:
+    """Lines of a file too large to be read whole, so of unknown length."""
     first = max(1, start_line or 1)
-    last = end_line if end_line is not None else first + FILE_WINDOW_LINES - 1
-    last = min(total, max(first, last))
-    window = lines[first - 1 : last]
-    if line_numbers:
-        window = [f"{number:>6}\t{line}" for number, line in enumerate(window, start=first)]
-    body = "".join(window)
-    if total and (first > 1 or last < total):
-        more = (
-            f"call file_read with start_line={last + 1} to continue"
-            if last < total
-            else "end of file"
-        )
-        body += f"\n[{path}: lines {first}-{last} of {total}; {more}]"
-    return clamp_output(body, hint="read them with file_read start_line/end_line")
-
-
-async def _current(driver: FileAccess, session_id: str, path: str) -> str | None:
+    last = max(first, end_line if end_line is not None else first + FILE_WINDOW_LINES - 1)
     try:
-        return await driver.read_file(session_id=session_id, path=path)
-    except Exception:
-        return None
+        content = await driver.read_file(session_id, path, start_line=first, end_line=last)
+    except Exception as err:
+        return f"Error reading file '{path}': {err}"
+    return render_part(path, content, first, last, line_numbers)
 
 
 async def file_write(
@@ -143,20 +165,47 @@ async def file_write(
     overwrite: bool = True,
 ) -> tuple[str, FileDiff | None]:
     """Write or overwrite file contents in the sandbox workspace; the change as a diff."""
-    before = await _current(driver, session_id, path)
+    before: str | None = None
+    comparable = True
+    try:
+        before = await read_exact(driver, session_id, path)
+    except NotUtf8Error:
+        if refusal := replacement_refusal(path, content):
+            return refusal, None
+        comparable = False
+    except FileNotFoundError:
+        before = None
+    except Exception:
+        comparable = False  # it may be there: never said to be new
+    if refusal := redaction_refusal(before or "", content):
+        return refusal, None
     try:
         await driver.write_file(
-            session_id=session_id,
-            path=path,
-            content=content,
-            overwrite=overwrite,
+            session_id=session_id, path=path, content=content, overwrite=overwrite
         )
     except FileExistsError:
         return f"Error: File already exists at path '{path}' and overwrite=False", None
     except Exception as err:
         return f"Error writing file '{path}': {err}", None
-    diff = create_file_diff(path, before or "", content, is_new_file=before is None)
-    return f"Successfully wrote {len(content)} characters to '{path}'", diff
+    message = f"Successfully wrote {len(content)} characters to '{path}'"
+    if not comparable:
+        return message, None
+    return message, create_file_diff(path, before or "", content, is_new_file=before is None)
+
+
+async def _patch_file(
+    driver: FileAccess, session_id: str, path: str, patch_content: str
+) -> tuple[str, str]:
+    """Patch one file from its exact content; the content before and after.
+
+    The patch is applied here, not by the driver, whose own read may cut or re-encode the file.
+    """
+    original = await read_exact(driver, session_id, path)
+    modified = patch_text(original, patch_content)
+    if refusal := redaction_refusal(original, modified):
+        raise PatchError(refusal.removeprefix("Error: "))
+    await driver.write_file(session_id=session_id, path=path, content=modified)
+    return original, modified
 
 
 async def apply_patch(
@@ -166,17 +215,13 @@ async def apply_patch(
     patch_content: str,
 ) -> tuple[str, FileDiff | None]:
     """Apply a unified diff patch to a file in the workspace; the change as a diff."""
-    before = await _current(driver, session_id, path)
-    success = await driver.apply_patch(
-        session_id=session_id,
-        path=path,
-        patch_content=patch_content,
-    )
-    if not success:
-        return f"Failed to apply patch to '{path}': diff hunks did not match target file", None
-    after = await _current(driver, session_id, path)
-    diff = create_file_diff(path, before or "", after or "") if after is not None else None
-    return f"Patch successfully applied to '{path}'", diff
+    try:
+        before, after = await _patch_file(driver, session_id, path, patch_content)
+    except FileNotFoundError:
+        return file_not_found(path), None
+    except Exception as err:
+        return f"Failed to apply patch to '{path}', which is unchanged: {err}", None
+    return f"Patch successfully applied to '{path}'", create_file_diff(path, before, after)
 
 
 @dataclass(frozen=True)
@@ -199,6 +244,11 @@ def _normalize_diff_path(value: str) -> str:
     return cleaned[2:] if cleaned.startswith("./") else cleaned
 
 
+def _diff_lines(diff_content: str) -> list[str]:
+    """Split on ``\n`` only, so a CRLF file's lines keep their ``\r``."""
+    return diff_content.removesuffix("\n").split("\n")
+
+
 def _path_from_git_header(line: str) -> str:
     _, sep, rest = line.partition(" b/")
     if sep:
@@ -216,7 +266,7 @@ def _is_new_file_block(lines: list[str]) -> bool:
 
 def _split_git_patches(diff_content: str) -> list[FilePatch]:
     blocks: list[list[str]] = []
-    for line in diff_content.splitlines():
+    for line in _diff_lines(diff_content):
         if line.startswith("diff --git "):
             blocks.append([])
         if blocks:
@@ -236,32 +286,17 @@ def _split_git_patches(diff_content: str) -> list[FilePatch]:
 
 
 def _split_marker_patches(diff_content: str) -> list[FilePatch]:
-    lines = diff_content.splitlines()
-    blocks: list[list[str]] = []
-    for index, line in enumerate(lines):
-        # A file section starts only where `--- a/x` is followed by `+++ b/x`; a
-        # removed line whose content begins with `-- ` also reads as `--- `, so the
-        # look-ahead is what keeps the two apart.
-        is_start = (
-            line.startswith("--- ")
-            and index + 1 < len(lines)
-            and lines[index + 1].startswith("+++ ")
-        )
-        if is_start:
-            blocks.append([])
-        if blocks:
-            blocks[-1].append(line)
-
     patches: list[FilePatch] = []
-    for block in blocks:
+    for section in split_marker_sections(diff_content):
+        block = _diff_lines(section)
         path = _normalize_diff_path(block[0][4:])
-        if not path and len(block) > 1:
+        if not path:
             path = _normalize_diff_path(block[1][4:])
         if path:
             patches.append(
                 FilePatch(
                     path=path,
-                    content="\n".join(block) + "\n",
+                    content=section,
                     is_new_file=_is_new_file_block(block),
                 )
             )
@@ -270,7 +305,11 @@ def _split_marker_patches(diff_content: str) -> list[FilePatch]:
 
 def split_file_patches(diff_content: str) -> list[FilePatch]:
     """Split a unified diff into per-file sections, git-style or plain markers."""
-    if "diff --git " in diff_content:
+    if diff_content.count("\r\n") == diff_content.count("\n"):
+        # Its headers end in CRLF too, which git never writes: the text was converted on its way,
+        # and the endings say nothing of the file's.
+        diff_content = diff_content.replace("\r\n", "\n")
+    if re.search(r"(?m)^diff --git ", diff_content):
         return _split_git_patches(diff_content)
     return _split_marker_patches(diff_content)
 
@@ -280,22 +319,37 @@ def extract_file_patch(diff_content: str, path: str) -> FilePatch | None:
     target = _normalize_diff_path(path)
     if not target:
         return None
-    for patch in split_file_patches(diff_content):
-        if patch.path == target:
-            return patch
-    return None
+    found = [patch for patch in split_file_patches(diff_content) if patch.path == target]
+    if len(found) > 1:
+        raise PatchError(
+            f"the diff holds {len(found)} sections for this file; send one with all its hunks."
+        )
+    return found[0] if found else None
 
 
 def _added_lines(section: str) -> str:
     """Reconstruct new-file content from a creation diff's added lines."""
     added: list[str] = []
-    in_hunk = False
-    for line in section.splitlines():
+    in_hunk = ended = False
+    for line in _diff_lines(section):
         if line.startswith("@@"):
-            in_hunk = True
+            in_hunk = ended = True
         elif in_hunk and line.startswith("+"):
             added.append(line[1:])
-    return "\n".join(added) + ("\n" if added else "")
+        elif in_hunk and line.startswith("\\"):
+            ended = False
+    return "\n".join(added) + ("\n" if added and ended else "")
+
+
+async def _create_from_patch(
+    driver: FileAccess, session_id: str, path: str, section: str
+) -> tuple[str, str]:
+    split_into_hunks(section)  # refuses lines that would be left out of the new file
+    content = _added_lines(section)
+    if refusal := redaction_refusal("", content):
+        raise PatchError(refusal.removeprefix("Error: "))
+    await driver.write_file(session_id=session_id, path=path, content=content, overwrite=False)
+    return "", content
 
 
 async def apply_diff_file(
@@ -305,37 +359,16 @@ async def apply_diff_file(
     path: str,
 ) -> tuple[str, FileDiff | None]:
     """Apply only one file's hunks from a multi-file diff to the workspace."""
-    patch = extract_file_patch(diff_content, path)
-    if patch is None:
-        return f"Error: no diff section found for '{path}' in the provided patch", None
-
-    original = ""
-    if not patch.is_new_file:
-        try:
-            original = await driver.read_file(session_id=session_id, path=path)
-        except Exception as err:
-            return f"Error: cannot read '{path}' before applying the patch: {err}", None
-
     try:
-        if patch.is_new_file:
-            await driver.write_file(
-                session_id=session_id,
-                path=path,
-                content=_added_lines(patch.content),
-                overwrite=False,
-            )
-        else:
-            applied = await driver.apply_patch(
-                session_id=session_id, path=path, patch_content=patch.content
-            )
-            if not applied:
-                return (
-                    f"Failed to apply patch for '{path}': hunks did not match the target file",
-                    None,
-                )
-        modified = await driver.read_file(session_id=session_id, path=path)
+        patch = extract_file_patch(diff_content, path)
+        if patch is None:
+            return f"Error: no diff section found for '{path}' in the provided patch", None
+        apply = _create_from_patch if patch.is_new_file else _patch_file
+        original, modified = await apply(driver, session_id, path, patch.content)
+    except FileNotFoundError:
+        return f"Error: cannot read '{path}' before applying the patch: not found", None
     except Exception as err:
-        return f"Error applying patch for '{path}': {err}", None
+        return f"Error applying patch for '{path}', which is unchanged: {err}", None
 
     diff = create_file_diff(path, original, modified, is_new_file=patch.is_new_file)
     action = "Created" if patch.is_new_file else "Applied patch to"
@@ -351,15 +384,19 @@ async def file_edit(
 ) -> tuple[str, FileDiff | None]:
     """Perform resilient block replacement on a file in the workspace."""
     try:
-        original = await driver.read_file(session_id=session_id, path=path)
+        original = await read_exact(driver, session_id, path)
         modified = replace_block(original, target_block, replacement_block)
-        await driver.write_file(session_id=session_id, path=path, content=modified, overwrite=True)
+        if refusal := redaction_refusal(original, modified):
+            return refusal, None
+        await driver.write_file(session_id=session_id, path=path, content=modified)
         diff = create_file_diff(path, original, modified)
         return f"Successfully edited '{path}' (+{diff.additions}/-{diff.deletions})", diff
     except FileNotFoundError:
-        return f"Error: File not found at path '{path}'", None
+        return file_not_found(path), None
     except ValueError as err:
-        return f"Error: {err}", None
+        # A block holding a redaction mark never matches the file: say why.
+        refusal = redaction_refusal("", target_block)
+        return refusal or f"Error: {err}", None
     except Exception as err:
         return f"Error editing file '{path}': {err}", None
 
@@ -401,46 +438,35 @@ async def grep_search(
     read of the file; ``files_only`` lists the files that match instead of the lines.
     """
     quoted_pattern = _sh_quote(pattern)
-    quoted_path = _sh_quote(path)
     limit = max(1, min(max_results, 1000))
     context = max(0, min(context_lines, MAX_GREP_CONTEXT_LINES))
 
     if files_only:
         rg_flags = ["--files-with-matches", "--color=never"]
-        grep_flags = ["-rlE", "-I", "--binary-files=without-match", "--exclude-dir=.git"]
+        grep_flags = ["-lE", "-I"]
     else:
         rg_flags = ["--line-number", "--no-heading", "--color=never"]
-        grep_flags = ["-rnE", "-I", "--binary-files=without-match", "--exclude-dir=.git"]
+        grep_flags = ["-nE", "-I"]
         if context:
             rg_flags.append(f"-C{context}")
             grep_flags.append(f"-C{context}")
     if not case_sensitive:
         rg_flags.append("--ignore-case")
         grep_flags.append("-i")
-    if file_glob:
-        rg_flags += ["-g", _sh_quote(file_glob)]
-        grep_flags.append(f"--include={_sh_quote(file_glob)}")
 
-    rg_cmd = " ".join(["rg", *rg_flags, "-e", quoted_pattern, quoted_path])
-    grep_cmd = " ".join(["grep", *grep_flags, "-e", quoted_pattern, quoted_path])
-    command = (
-        f"if command -v rg >/dev/null 2>&1; then {rg_cmd} 2>&1; "
-        f"else {grep_cmd} 2>&1; fi | head -n {limit}"
-    )
-    result = await driver.exec_command(session_id=session_id, command=command, timeout_seconds=60)
-    output = (result.stdout or "").strip()
-    if not output:
-        return await _no_match_message(
-            driver,
-            session_id,
-            pattern,
-            path,
-            quoted_pattern,
-            quoted_path,
-            file_glob,
-            case_sensitive,
+    async def search(glob: str | None) -> str:
+        found = search_command(rg_flags, grep_flags, quoted_pattern, path, glob)
+        command = f"{{ {found}; }} 2>&1 | head -n {limit}"
+        result = await driver.exec_command(
+            session_id=session_id, command=command, timeout_seconds=60
         )
-    return clamp_output(output)
+        return clamp_output((result.stdout or "").strip())
+
+    if output := await search_from(search, path, file_glob):
+        return output
+    if file_glob:
+        file_glob = any_depth(file_glob, path) or file_glob
+    return await _no_match_message(driver, session_id, pattern, path, file_glob, case_sensitive)
 
 
 # Files listed when ripgrep's filters hid the only matches; more than this says "and more".
@@ -452,8 +478,6 @@ async def _no_match_message(
     session_id: str,
     pattern: str,
     path: str,
-    quoted_pattern: str,
-    quoted_path: str,
     file_glob: str | None,
     case_sensitive: bool,
 ) -> str:
@@ -465,15 +489,15 @@ async def _no_match_message(
     the text, and an agent took "No matches" for "it does not exist here".
     """
     plain = f"No matches found for pattern {pattern!r} in {path!r}."
+    quoted_pattern, quoted_path = _sh_quote(pattern), _sh_quote(path)
     flags = ["--files-with-matches", "--color=never", "--no-ignore", "--hidden", "-g", "'!.git'"]
     if not case_sensitive:
         flags.append("--ignore-case")
-    if file_glob:
-        flags += ["-g", _sh_quote(file_glob)]
-    probe = " ".join(["rg", *flags, "-e", quoted_pattern, quoted_path])
+    probe = rg_in(flags, quoted_pattern, path, file_glob)
     result = await driver.exec_command(
         session_id=session_id,
-        command=f"command -v rg >/dev/null 2>&1 && {probe} 2>/dev/null | head -n {_SKIPPED_SHOWN + 1}",
+        command=f"command -v rg >/dev/null 2>&1 && {probe} 2>/dev/null | "
+        f"head -n {_SKIPPED_SHOWN + 1}",
         timeout_seconds=60,
     )
     skipped = [line for line in (result.stdout or "").splitlines() if line.strip()]
@@ -493,65 +517,73 @@ GLOB_LIMIT = 500
 _GLOB_MORE = "__MAJORDOME_GLOB_TOTAL__"
 
 
+# How the files are listed; ``.git``, and what the repository ignores, stay out.
+_LISTING = (
+    "(if command -v rg >/dev/null 2>&1; then rg --files --hidden --glob '!.git'; "
+    "elif command -v fd >/dev/null 2>&1; then fd --type f --hidden --exclude .git .; "
+    "else find . \\( -name .git -o -name node_modules -o -name .venv -o -name venv "
+    "-o -name __pycache__ -o -name dist -o -name build \\) -prune -o -type f -print; fi) 2>/dev/null"
+)
+
+
+async def _matching_files(
+    driver: SandboxDriverProtocol, session_id: str, path: str, globs: list[str]
+) -> str:
+    command = (
+        f"found=$( {matching(path, _LISTING, globs)} | sort ); "
+        f'[ -n "$found" ] || exit 0; printf "%s\\n" "$found" | head -n {GLOB_LIMIT}; '
+        f'total=$(printf "%s\\n" "$found" | wc -l); '
+        f'[ "$total" -gt {GLOB_LIMIT} ] && echo "{_GLOB_MORE} $total"; true'
+    )
+    result = await driver.exec_command(session_id=session_id, command=command, timeout_seconds=60)
+    lines = (result.stdout or "").strip().splitlines()
+    if lines and lines[-1].startswith(_GLOB_MORE):
+        total = lines[-1].split()[-1]
+        lines[-1] = f"[{GLOB_LIMIT} of {total} matches shown; narrow the pattern or the path]"
+    return clamp_output("\n".join(lines), max_lines=GLOB_LIMIT + 1)
+
+
 async def glob_files(
     driver: SandboxDriverProtocol,
     session_id: str,
     pattern: str,
     path: str = ".",
 ) -> str:
-    """Find files matching a glob pattern (supports ** for recursive matching).
+    """Find files matching a glob pattern (``**``, ``{a,b}`` and ``[abc]``).
 
     Files are listed the way a developer's tools see the repository: ``rg --files`` honours
     ``.gitignore``, then ``fd``, then ``find`` skipping ``.git`` and dependency or build folders,
     so ``**/*.py`` is not drowned in a virtual environment before the cap is reached.
     """
-    regex = _sh_quote(_glob_to_regex(pattern))
-    root = _sh_quote(path)
-    listing = (
-        f"if command -v rg >/dev/null 2>&1; then rg --files --hidden --glob '!.git' -- {root}; "
-        f"elif command -v fd >/dev/null 2>&1; then fd --type f --hidden --exclude .git . {root}; "
-        f"else find {root} \\( -name .git -o -name node_modules -o -name .venv -o -name venv "
-        "-o -name __pycache__ -o -name dist -o -name build \\) -prune -o -type f -print; fi"
+    globs = whole_path_globs(pattern, path)
+    if found := await _matching_files(driver, session_id, path, globs):
+        return found
+    if deeper := any_depth(pattern, path):
+        if found := await _matching_files(driver, session_id, path, [deeper]):
+            return f"{found}\n[Matched at any depth: nothing matches from {path!r} itself.]"
+        globs.append(deeper)
+    return await _no_file_message(driver, session_id, pattern, path, globs)
+
+
+async def _no_file_message(
+    driver: SandboxDriverProtocol, session_id: str, pattern: str, path: str, globs: list[str]
+) -> str:
+    """ "No files", unless ignored files match."""
+    message = f"No files matched pattern {pattern!r} under {path!r}."
+    listing = "rg --files --hidden --no-ignore --glob '!.git' 2>/dev/null"
+    result = await driver.exec_command(
+        session_id=session_id,
+        command=f"command -v rg >/dev/null 2>&1 && {matching(path, listing, globs)} | "
+        f"head -n {_SKIPPED_SHOWN + 1}",
+        timeout_seconds=60,
     )
-    command = (
-        f"found=$( ({listing}) 2>/dev/null | sed 's|^\\./||' | grep -E {regex} | sort ); "
-        f'[ -n "$found" ] || exit 0; printf "%s\\n" "$found" | head -n {GLOB_LIMIT}; '
-        f'total=$(printf "%s\\n" "$found" | wc -l); '
-        f'[ "$total" -gt {GLOB_LIMIT} ] && echo "{_GLOB_MORE} $total"; true'
+    skipped = [line for line in (result.stdout or "").splitlines() if line.strip()]
+    if not skipped:
+        return message
+    listed = ", ".join(skipped[:_SKIPPED_SHOWN]) + (
+        ", and more" if len(skipped) > _SKIPPED_SHOWN else ""
     )
-    result = await driver.exec_command(session_id=session_id, command=command, timeout_seconds=60)
-    output = (result.stdout or "").strip()
-    if not output:
-        return f"No files matched pattern {pattern!r} under {path!r}."
-    lines = output.splitlines()
-    if lines[-1].startswith(_GLOB_MORE):
-        total = lines[-1].split()[-1]
-        lines[-1] = f"[{GLOB_LIMIT} of {total} matches shown; narrow the pattern or the path]"
-    return clamp_output("\n".join(lines))
-
-
-def _glob_to_regex(pattern: str) -> str:
-    """Translate a shell glob (with ** support) into an extended POSIX regex."""
-    import re
-
-    out: list[str] = []
-    i = 0
-    while i < len(pattern):
-        char = pattern[i]
-        if char == "*":
-            if i + 1 < len(pattern) and pattern[i + 1] == "*":
-                out.append(".*")
-                i += 2
-                if i < len(pattern) and pattern[i] == "/":
-                    i += 1
-                continue
-            out.append("[^/]*")
-        elif char == "?":
-            out.append("[^/]")
-        else:
-            out.append(re.escape(char))
-        i += 1
-    return "(^|/)" + "".join(out) + "$"
+    return f"{message}\nIgnored files (.gitignore or .ignore) do match: {listed}."
 
 
 async def git_status(
@@ -560,18 +592,20 @@ async def git_status(
     workdir: str = "/workspace",
 ) -> str:
     """Return the structured porcelain git status of the workspace."""
-    command = (
-        "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || "
-        "{ echo 'Error: workspace is not a git repository'; exit 0; }; "
-        "git status --porcelain=v1 --branch"
-    )
     result = await driver.exec_command(
-        session_id=session_id, command=command, workdir=workdir, timeout_seconds=30
+        session_id=session_id,
+        command="git status --porcelain=v1 --branch",
+        workdir=workdir,
+        timeout_seconds=30,
     )
+    if result.exit_code != 0:
+        # Never "clean": git may refuse a repository it cannot trust or cannot read.
+        why = (result.stderr or result.stdout or "").strip()
+        if "not a git repository" in why:
+            return "Error: workspace is not a git repository"
+        return clamp_output(f"Error: git status failed (exit {result.exit_code}): {why}")
     output = (result.stdout or "").strip()
-    if not output or output.startswith("Error:"):
-        return output or "(clean working tree)"
-    return clamp_output(output)
+    return clamp_output(output) if output else "(clean working tree)"
 
 
 async def git_diff(

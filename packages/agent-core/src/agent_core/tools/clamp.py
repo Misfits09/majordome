@@ -11,10 +11,13 @@ HEAD_LINES = 80
 TAIL_LINES = 200
 # A single line longer than this is cut: minified code or a data blob is unreadable anyway.
 MAX_LINE_CHARS = 2_000
+# Their result is already a window of whole lines within the budget, with a footer that names it:
+# cutting it again hides lines the footer says were shown.
+WINDOWED_TOOLS = frozenset({"file_read", "read_file"})
 DEFAULT_HINT = "narrow the command (grep, head, tail, sed -n) to see them"
 
 
-def _trim_long_lines(lines: list[str]) -> list[str]:
+def trim_long_lines(lines: list[str]) -> list[str]:
     trimmed: list[str] = []
     for line in lines:
         body = line.rstrip("\n")
@@ -52,7 +55,7 @@ def clamp_output(
     lines = text.splitlines(keepends=True)
     if len(lines) <= max_lines and len(text.encode("utf-8")) <= max_bytes:
         return text
-    lines = _trim_long_lines(lines)
+    lines = trim_long_lines(lines)
     if len(lines) > max_lines and len(lines) > head_lines + tail_lines:
         first_hidden, last_hidden = head_lines + 1, len(lines) - tail_lines
         marker = f"\n... [lines {first_hidden:,}-{last_hidden:,} of {len(lines):,} hidden; {hint}] ...\n\n"
@@ -60,3 +63,8 @@ def clamp_output(
     else:
         clamped = "".join(lines)
     return _byte_cap(clamped, max_bytes)
+
+
+def clamp_tool_result(tool_name: str, output: str) -> str:
+    """What a model reads of a tool's result, unless the tool already keeps to the budget."""
+    return output if tool_name in WINDOWED_TOOLS else clamp_output(output)

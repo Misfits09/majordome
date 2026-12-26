@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from agent_core.context_policy import NOT_IN_WORKSPACE
 from agent_core.permissions import SLACK_READ_TOOLSET
 from agent_core.tools.registry import ToolRegistry
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
@@ -781,7 +782,10 @@ class SlackAssistant(
             )
         if not result.attachments:
             return "", ()
-        lines = [f"- {a.name} ({a.mime}) → {a.workspace_path}" for a in result.attachments]
+        lines = [
+            f"- {a.name} ({a.mime}) → {a.workspace_path or NOT_IN_WORKSPACE}"
+            for a in result.attachments
+        ]
         note = (
             "Slack files uploaded with this message (read them from the workspace):\n"
             + "\n".join(lines)

@@ -36,9 +36,11 @@ def _spec(allowlist: list[str] | None = None) -> WorkspaceSpec:
 def _driver(spec: WorkspaceSpec) -> tuple[K8sSandboxDriver, MagicMock, MagicMock]:
     core_v1 = MagicMock()
     core_v1.api_client = MagicMock()
+    core_v1.list_namespaced_persistent_volume_claim = AsyncMock(return_value=MagicMock(items=[]))
     for name in (
         "read_namespaced_persistent_volume_claim",
         "create_namespaced_persistent_volume_claim",
+        "patch_namespaced_persistent_volume_claim",
         "read_namespaced_pod",
         "create_namespaced_pod",
         "delete_namespaced_pod",

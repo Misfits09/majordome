@@ -27,11 +27,16 @@ from agent_core.notes import (
 from specifications.interfaces.llm import AttachmentRef, ChatMessage
 
 __all__ = [
+    "NOT_IN_WORKSPACE",
     "assemble_request_messages",
     "find_turn_user_index",
     "format_attachment_manifest",
     "with_cache_breakpoint",
 ]
+
+
+# What the model reads in place of the path of a file the sandbox refused.
+NOT_IN_WORKSPACE = "not copied into the workspace: ask the person to attach it again"
 
 
 def format_attachment_manifest(attachments: Sequence[AttachmentRef]) -> str:
@@ -40,8 +45,8 @@ def format_attachment_manifest(attachments: Sequence[AttachmentRef]) -> str:
         return ""
     lines = [f"Attached files ({len(attachments)}):"]
     for att in attachments:
-        path_info = f", path: {att.workspace_path}" if att.workspace_path else ""
-        lines.append(f"- {att.name} ({att.mime}, {att.size:,} bytes{path_info})")
+        where = f"path: {att.workspace_path}" if att.workspace_path else NOT_IN_WORKSPACE
+        lines.append(f"- {att.name} ({att.mime}, {att.size:,} bytes, {where})")
     lines.append("To inspect full file contents, use file_read or appropriate inspection tools.")
     return "\n".join(lines)
 

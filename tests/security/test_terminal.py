@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import socket
 import time
 import uuid
 from collections.abc import Iterator
 
 import pytest
+import uvicorn
+from api.bootstrap.background import BackgroundServices
 from api.main import app
+from api.routers.terminal import STOPPING, _TerminalBridge
+from api.services.terminal_shells import TerminalKey, TerminalShells
 from fastapi.testclient import TestClient
-from sandbox_driver.fake_driver import FakeSandboxDriver
+from sandbox_driver.fake_driver import FakePty, FakeSandboxDriver
 from starlette.websockets import WebSocketDisconnect
+from websockets.asyncio.client import ClientConnection, connect
 
 from specifications.interfaces.sandbox import ResourceLimits, WorkspaceSpec
 from specifications.interfaces.session import SessionRecord
@@ -228,6 +235,26 @@ def test_idle_terminals_are_closed(
     assert driver.ptys[-1].closed
 
 
+def test_a_command_that_runs_without_typing_is_not_ended_by_the_idle_limit(
+    stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, driver, session_id = stack
+    monkeypatch.setenv("MAJORDOME_TERMINAL_IDLE_SECONDS", "0.2")
+
+    with client.websocket_connect(f"/v1/sessions/{session_id}/terminal", headers=OWNER) as ws:
+        ws.receive_bytes()
+        pty = driver.ptys[-1]
+        pty.running = True  # a build
+        assert not _until_closed(pty, 1.0)
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert json.loads(ws.receive_text()) == {"type": "pong"}
+
+        pty.running = False
+        frames = _drain(ws)
+    assert any('"idle"' in (f.get("text") or "") for f in frames)
+    assert pty.closed
+
+
 def test_a_withdrawn_collaborator_loses_the_open_shell(
     stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,3 +322,260 @@ def test_the_old_fake_terminal_input_frame_is_gone(
         ws.send_json({"type": "terminal_input", "data": "rm -rf /\r"})
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong"}, "ignored, not echoed to subscribers"
+
+
+def _until_closed(pty: object, seconds: float = 3.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not pty.closed and time.monotonic() < deadline:  # type: ignore[attr-defined]
+        time.sleep(0.02)
+    return bool(pty.closed)  # type: ignore[attr-defined]
+
+
+def test_a_terminal_reopened_shortly_after_is_the_same_shell(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    """A page reload must not lose the shell; only its owner gets it back."""
+    client, driver, session_id = stack
+    url = f"/v1/sessions/{session_id}/terminal?terminal_id=tab-1"
+    with client.websocket_connect(url, headers=OWNER) as ws:
+        ws.receive_bytes()
+        ws.send_bytes(b"echo kept-output\n")
+        seen = b""
+        while b"kept-output\r\n$ " not in seen:
+            seen += ws.receive_bytes()
+
+    with client.websocket_connect(url, headers=OWNER) as ws:
+        assert b"kept-output" in ws.receive_bytes(), "what was on screen is shown again"
+        ws.send_bytes(b"echo again\n")
+        seen = b""
+        while b"again\r\n$ " not in seen:
+            seen += ws.receive_bytes()
+    assert len(driver.ptys) == 1
+    assert not driver.ptys[0].closed
+
+    with client.websocket_connect(url, headers={**STRANGER, "X-User-Role": "admin"}) as ws:
+        ws.receive_bytes()
+        assert len(driver.ptys) == 2, "another person's terminal of the same name is their own"
+
+
+async def test_of_two_connections_opening_one_terminal_at_once_the_first_is_told_to_go() -> None:
+    """Neither found a shell to take back, so both opened one: a viewer left on the shell that
+    lost would wait, silent, until the idle limit."""
+    shells, driver = TerminalShells(), FakeSandboxDriver()
+    key = TerminalKey("s1", "org", "user", "tab-1")
+    lost, kept = FakePty(driver, "s1", 80, 24), FakePty(driver, "s1", 80, 24)
+    first = await shells.add(key, lost)
+    _, watching = first.attach()
+
+    second = await shells.add(key, kept)
+
+    assert await asyncio.wait_for(watching.get(), 2) is None
+    await shells.release(key, first, watching, 30)
+    assert lost.closed and not kept.closed
+    assert await shells.reclaim(key) is second
+    # A connection still on its way to the shell that was closed is told so as well.
+    assert await asyncio.wait_for(first.attach()[1].get(), 2) == b""
+    await shells.shut_down()
+
+
+def test_a_terminal_whose_connection_failed_can_be_returned_to(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    client, driver, session_id = stack
+    url = f"/v1/sessions/{session_id}/terminal?terminal_id=tab-1"
+    with client.websocket_connect(url, headers=OWNER) as ws:
+        ws.receive_bytes()
+        ws.send_bytes(b"x" * (64 * 1024 + 1))  # a paste over the limit
+        assert any('"error"' in (f.get("text") or "") for f in _drain(ws))
+
+    with client.websocket_connect(url, headers=OWNER) as ws:
+        ws.receive_bytes()
+    assert len(driver.ptys) == 1 and not driver.ptys[0].closed
+
+
+async def test_stopping_the_api_ends_only_shells_nothing_runs_in() -> None:
+    shells, driver = TerminalShells(), FakeSandboxDriver()
+    waiting, building = FakePty(driver, "s1", 80, 24), FakePty(driver, "s1", 80, 24)
+    building.running = True
+    await shells.add(TerminalKey("s1", "org", "user", "tab-1"), waiting)
+    await shells.add(TerminalKey("s1", "org", "user", "tab-2"), building)
+
+    await shells.shut_down()
+
+    assert waiting.closed and not building.closed
+
+
+def test_a_terminal_nobody_returns_to_is_closed(
+    stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, driver, session_id = stack
+    monkeypatch.setenv("MAJORDOME_TERMINAL_RECONNECT_SECONDS", "0.2")
+    base = f"/v1/sessions/{session_id}/terminal"
+
+    with client.websocket_connect(f"{base}?terminal_id=tab-1", headers=OWNER) as ws:
+        ws.receive_bytes()
+    assert not driver.ptys[0].closed, "kept for a reload"
+    assert _until_closed(driver.ptys[0])
+
+    with client.websocket_connect(base, headers=OWNER) as ws:
+        ws.receive_bytes()
+    assert _until_closed(driver.ptys[1], 1.0), "a terminal with no name cannot be returned to"
+
+
+def test_kept_shells_make_room_for_a_new_terminal(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    client, driver, session_id = stack
+    base = f"/v1/sessions/{session_id}/terminal"
+    for name in ("a", "b"):
+        with client.websocket_connect(f"{base}?terminal_id={name}", headers=OWNER) as ws:
+            ws.receive_bytes()
+
+    with client.websocket_connect(f"{base}?terminal_id=c", headers=OWNER) as ws:
+        assert ws.receive_bytes() == b"$ "
+    assert [pty.closed for pty in driver.ptys] == [True, False, False]
+
+
+# The test client adds its own handshake headers to the dictionary it is given.
+_OWNER_OVER_THE_NETWORK = dict(OWNER)
+
+
+class _Served:
+    """The API under uvicorn, stopped as by SIGTERM: it closes the sockets, then the app stops."""
+
+    def __init__(self, driver: FakeSandboxDriver, session_id: str) -> None:
+        self._driver, self._session_id = driver, session_id
+        listener = socket.create_server(("127.0.0.1", 0))
+        self._url = f"ws://127.0.0.1:{listener.getsockname()[1]}/v1/sessions/{session_id}/terminal"
+        self._server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        self._running = asyncio.create_task(self._server.serve([listener]))
+
+    async def start(self) -> None:
+        while not self._server.started:  # noqa: ASYNC110 - uvicorn has a flag, no event
+            await asyncio.sleep(0.02)
+        app.state.sandbox_driver = self._driver
+        await app.state.session_store.create_session(
+            SessionRecord(self._session_id, "test_org", "member_user", title="t")
+        )
+        await self._driver.ensure_workspace(
+            WorkspaceSpec(
+                self._session_id, "test_org", "member_user", "img", resources=ResourceLimits()
+            )
+        )
+        await self._driver.start_sandbox(self._session_id)
+
+    async def open(self, query: str) -> tuple[ClientConnection, FakePty]:
+        ws = await connect(self._url + query, additional_headers=_OWNER_OVER_THE_NETWORK)
+        assert await ws.recv() == b"$ "
+        return ws, self._driver.ptys[-1]
+
+    async def stop(self) -> None:
+        self._server.should_exit = True
+        await asyncio.wait_for(self._running, 30)
+
+
+@pytest.mark.parametrize(
+    ("query", "reconnect_seconds"),
+    [("?terminal_id=tab-1", "0.2"), ("?terminal_id=tab-1", "0"), ("", "30")],
+    ids=["reconnect delay shorter than the drain", "no reconnect delay", "terminal with no name"],
+)
+async def test_stopping_the_api_while_turns_finish_ends_no_running_command(
+    tenant_rows: None, monkeypatch: pytest.MonkeyPatch, query: str, reconnect_seconds: str
+) -> None:
+    monkeypatch.setenv("MAJORDOME_TERMINAL_RECONNECT_SECONDS", reconnect_seconds)
+
+    async def a_turn_is_running(self: BackgroundServices, seconds: float) -> int:
+        await asyncio.sleep(1)
+        return 0
+
+    monkeypatch.setattr(BackgroundServices, "wait_for_running_turns", a_turn_is_running)
+    served = _Served(FakeSandboxDriver(), f"term_{uuid.uuid4().hex[:8]}")
+    await served.start()
+    ws, building = await served.open(query)
+    building.running = True
+
+    async def keep_printing() -> None:
+        while True:
+            building.print(b"compiling\r\n" * 100)
+            await asyncio.sleep(0.001)
+
+    async def keep_reading() -> None:
+        async for _ in ws:
+            pass
+
+    printing, reading = asyncio.create_task(keep_printing()), asyncio.create_task(keep_reading())
+    other, waiting = await served.open("?terminal_id=tab-2")
+    await asyncio.sleep(0.1)
+
+    await served.stop()
+
+    printing.cancel()
+    await asyncio.gather(printing, reading, return_exceptions=True)
+    await other.close()
+    assert waiting.closed, "a shell at its prompt is ended"
+    assert not building.closed
+
+
+async def test_a_failed_send_waits_to_hear_who_ended_the_connection() -> None:
+    """While a command prints, the send can fail before the server's notice is received."""
+
+    class Stopping:
+        async def send_bytes(self, _: bytes) -> None:
+            raise WebSocketDisconnect(1006)
+
+        async def receive(self) -> dict[str, object]:
+            await asyncio.sleep(0.05)
+            return {"type": "websocket.disconnect", "code": 1012}
+
+    async def allowed() -> None:
+        pass
+
+    shells, driver = TerminalShells(), FakeSandboxDriver()
+    shell = await shells.add(TerminalKey("s1", "org", "user", ""), FakePty(driver, "s1", 80, 24))
+    _, output = shell.attach()
+
+    bridge = _TerminalBridge(Stopping(), shell, output, allowed)  # type: ignore[arg-type]
+
+    assert await asyncio.wait_for(bridge.run(), 5) == STOPPING
+    await shells.shut_down()
+
+
+async def test_a_page_that_left_before_the_api_stopped_does_not_end_the_command_during_the_drain(
+    tenant_rows: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reload that reached another replica looks the same as a page closed for good."""
+    monkeypatch.setenv("MAJORDOME_TERMINAL_RECONNECT_SECONDS", "0.8")
+
+    async def a_turn_is_running(self: BackgroundServices, seconds: float) -> int:
+        await asyncio.sleep(1.5)
+        return 0
+
+    monkeypatch.setattr(BackgroundServices, "wait_for_running_turns", a_turn_is_running)
+    served = _Served(FakeSandboxDriver(), f"term_{uuid.uuid4().hex[:8]}")
+    await served.start()
+    ws, building = await served.open("?terminal_id=tab-1")
+    building.running = True
+    await ws.close()
+
+    await served.stop()
+
+    assert not building.closed
+
+
+def test_a_reload_that_leaves_at_once_does_not_end_the_shell(
+    stack: tuple[TestClient, FakeSandboxDriver, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, driver, session_id = stack
+    url = f"/v1/sessions/{session_id}/terminal?terminal_id=tab-1"
+    with client.websocket_connect(url, headers=OWNER) as ws:
+        ws.receive_bytes()
+
+    async def gone(*_: object, **__: object) -> None:
+        raise WebSocketDisconnect(1006)
+
+    with monkeypatch.context() as broken:
+        broken.setattr("starlette.websockets.WebSocket.send_bytes", gone)
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(url, headers=OWNER) as ws:
+                ws.receive_bytes()
+    assert not driver.ptys[0].closed

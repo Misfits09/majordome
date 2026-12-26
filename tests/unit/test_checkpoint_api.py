@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,10 +12,15 @@ from fastapi.testclient import TestClient
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
+from tests.support.local_git_driver import LocalGitDriver
 
 OWNER = {"X-Tenant-Org-Id": "test_org", "X-Tenant-User-Id": "ck_owner", "X-User-Role": "developer"}
 VIEWER = {**OWNER, "X-Tenant-User-Id": "ck_viewer", "X-User-Role": "readonly"}
 LISTING = "majordome-checkpoint-2-turn\tbbb2222\t1700000200\nmajordome-checkpoint-1\taaa1111\t1700000100\n"
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
 
 
 class _RepoDriver(FakeSandboxDriver):
@@ -29,12 +36,8 @@ class _RepoDriver(FakeSandboxDriver):
             return ExecResult(0, "/workspace\n", "", 1)
         if command.startswith("git for-each-ref"):
             return ExecResult(0, LISTING, "", 1)
-        if command.startswith("git tag -l"):
-            return ExecResult(0, "2\n", "", 1)
         if "commit-tree" in command:
-            return ExecResult(0, "ccc3333\n", "", 1)
-        if command.startswith(("git checkout", "git reset")):
-            return ExecResult(0, "", "", 1)
+            return ExecResult(0, "majordome-checkpoint-3 ccc3333\n", "", 1)
         return await super().exec_command(session_id, command, *a, **k)
 
 
@@ -96,32 +99,33 @@ def test_a_checkpoint_can_be_created_on_demand(
     assert any("commit-tree" in c and "before-the-refactor" in c for c in driver.commands)
 
 
-def test_rewind_restores_only_known_checkpoints(
-    client: TestClient, session_id: str, driver: _RepoDriver
+@pytest.mark.parametrize("mode", ["files", "hard"])
+def test_a_restore_takes_only_checkpoints_and_first_saves_the_current_state(
+    client: TestClient, session_id: str, tmp_path: Path, mode: str
 ) -> None:
-    unknown = client.post(
-        f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "main", "mode": "hard"},
-        headers=OWNER,
-    )
-    assert unknown.status_code == 404
-    assert not any(c.startswith("git reset") for c in driver.commands)
+    repo = tmp_path / "workspace" / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "work").write_text("before\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-qm", "base")
+    app.state.sandbox_driver = LocalGitDriver(tmp_path / "workspace", tmp_path / "shims")
+    url = f"/v1/sessions/{session_id}/checkpoints"
+    saved = client.post(url, json={}, headers=OWNER).json()["checkpoints"][0]["name"]
+    (repo / "work").write_text("never committed\n")
 
-    files = client.post(
-        f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "majordome-checkpoint-1"},
-        headers=OWNER,
-    )
-    assert files.status_code == 200
-    assert any("checkout 'majordome-checkpoint-1' -- ." in c for c in driver.commands)
+    other = client.post(f"{url}/rewind", json={"reference": "main", "mode": mode}, headers=OWNER)
+    assert other.status_code == 404
+    assert (repo / "work").read_text() == "never committed\n"
 
-    hard = client.post(
-        f"/v1/sessions/{session_id}/checkpoints/rewind",
-        json={"reference": "majordome-checkpoint-2-turn", "mode": "hard"},
-        headers=OWNER,
-    )
-    assert hard.status_code == 200
-    assert any("reset --hard 'majordome-checkpoint-2-turn'" in c for c in driver.commands)
+    done = client.post(f"{url}/rewind", json={"reference": saved, "mode": mode}, headers=OWNER)
+    assert done.status_code == 200, done.text
+    assert (repo / "work").read_text() == "before\n"
+    undo = client.get(url, headers=OWNER).json()["checkpoints"][0]["name"]
+    assert done.json()["saved_as"] == undo
+    back = client.post(f"{url}/rewind", json={"reference": undo, "mode": mode}, headers=OWNER)
+    assert back.status_code == 200
+    assert (repo / "work").read_text() == "never committed\n"
 
 
 def test_a_reference_that_is_a_shell_payload_is_refused(

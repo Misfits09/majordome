@@ -295,10 +295,15 @@ def test_disconnecting_keeps_the_skills_and_lets_them_be_edited(
 ) -> None:
     admin = _headers(org, "root", "admin")
     source = _connect(client, org)
-    skill = _import(client, org, source["id"], [SIGNOZ]).json()["imported"][0]
+    imported = _import(client, org, source["id"], [SIGNOZ, BQ]).json()["imported"]
+    skill, with_files = (next(s for s in imported if s["name"] == n) for n in ("signoz", "bq-envs"))
 
     assert client.delete(f"/v1/external-sources/{source['id']}", headers=admin).status_code == 200
     kept = next(s for s in _skills(client, org) if s["id"] == skill["id"])
+    files = client.get(f"/v1/skills/{with_files['id']}/files", headers=admin).json()
+    assert files == [
+        {"path": "scripts/bq-envs", "content": "#!/bin/sh\necho bq", "executable": True}
+    ]
     edited = client.post(
         "/v1/skills",
         json={**{k: skill[k] for k in ("id", "name", "description")}, "body": "Now mine"},

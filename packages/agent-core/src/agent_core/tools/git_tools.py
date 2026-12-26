@@ -8,14 +8,15 @@ bound :class:`GitEngine` when one is available.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.tier2 import _sh_quote
-from specifications.interfaces.agent import GitPolicy
+from agent_core.tools.globbing import sh_quote as _sh_quote
+from specifications.interfaces.agent import GitPolicy, TurnMark
 from specifications.interfaces.git import (
     CoAuthor,
     CommitSpec,
@@ -24,6 +25,8 @@ from specifications.interfaces.git import (
     SigningMode,
 )
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
+
+logger = logging.getLogger(__name__)
 
 CHECKPOINT_TAG_PREFIX = "majordome-checkpoint-"
 # Where the session's own work starts in a repository: what was cloned (or, for a workspace that
@@ -78,10 +81,14 @@ class CommitCapable(Protocol):
 
 
 async def _exec(
-    driver: SandboxDriverProtocol, session_id: str, command: str, workdir: str = "/workspace"
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    command: str,
+    workdir: str = "/workspace",
+    timeout_seconds: int = 60,
 ) -> ExecResult:
     return await driver.exec_command(
-        session_id=session_id, command=command, workdir=workdir, timeout_seconds=60
+        session_id=session_id, command=command, workdir=workdir, timeout_seconds=timeout_seconds
     )
 
 
@@ -209,30 +216,157 @@ async def git_branch(
 
 
 MAX_CHECKPOINTS = 50
+RestoreMode = Literal["files", "exact", "hard"]
+_CHECKPOINT_NAME = re.compile(rf"{CHECKPOINT_TAG_PREFIX}(\d{{1,9}})(?:-(.*))?")
+_CHECKPOINT_TURN = re.compile(r"\(turn (\d+)\.(\d+)\)$")
+_CHECKPOINT_EMAIL = "checkpoint@majordome.fly"
+# Stands where a message's snapshot could not be taken. No person can give this label
+# (``_safe_label``): it holds no files, and is neither listed nor restored.
+MISSED_LABEL = "+missed"
+_RESTORE_TIMEOUT_SECONDS = 120
 
-# Snapshot the *whole* working tree (tracked, modified and new files, honouring .gitignore)
-# into a commit without touching the real index, branch or worktree, then tag that commit.
-# Tagging HEAD alone would silently omit the very edits a user wants to be able to rewind.
-_SNAPSHOT_SCRIPT = """
+# Shell (without a single quote) that sets ``in_the_way`` to the file or link standing where
+# ``$name`` needs a folder, if any: testing ``$name`` alone would say that nothing is there.
+IN_THE_WAY = r"""above=$name in_the_way=
+      while [ "$above" != "${above%/*}" ]; do
+        above=${above%/*}
+        if [ -L "$above" ] || [ -f "$above" ]; then in_the_way=$above; fi
+      done"""
+
+# ``save_state <suffix> <subject>`` snapshots the *whole* working tree (tracked, modified and new
+# files, honouring .gitignore) into a commit without touching the real index, branch or worktree,
+# then tags that commit. Tagging HEAD alone would silently omit the very edits a person wants to
+# be able to go back to. Numbers only grow and a tag is created, never replaced, so pruning the
+# oldest or a concurrent checkpoint (a subagent's worktree shares the tags) loses none of them.
+# ``$target``, when set, is the commit about to be restored: what it would overwrite is saved
+# even where .gitignore hides it now, also a file where it has a folder and the reverse.
+_SAVE_STATE = (
+    r"""
 set -e
+cd "$(git rev-parse --show-toplevel)"
 index=$(mktemp)
-trap 'rm -f "$index"' EXIT
+trap 'rm -f "$index" "$index.lock"' EXIT
 export GIT_INDEX_FILE="$index"
-parent=$(git rev-parse -q --verify HEAD || true)
-if [ -n "$parent" ]; then git read-tree HEAD; fi
-git add -A
-tree=$(git write-tree)
-identity="-c user.name=majordome -c user.email=checkpoint@majordome.fly"
-if [ -n "$parent" ]; then
-  commit=$(git $identity commit-tree "$tree" -p "$parent" -m {message})
-else
-  commit=$(git $identity commit-tree "$tree" -m {message})
-fi
-git tag -f {tag} "$commit" >/dev/null
-git for-each-ref --sort=-creatordate --format='%(refname)' 'refs/tags/{prefix}*' \
-  | tail -n +{keep} | while read -r ref; do git update-ref -d "$ref"; done
-echo "$commit"
+checkpoint_names() {
+  git for-each-ref --format='%(refname:strip=2)' "refs/tags/${prefix}*" \
+    | sed -n "s/^${prefix}0*\([0-9]\{1,9\}\)\(-.*\)\{0,1\}$/\1 &/p" | sort -k1,1nr
+}
+# A file of ``$target`` that ``$tree`` lacks may still have something in its place.
+add_what_blocks_target() {
+  git diff-tree -r -z --name-only --diff-filter=A "$tree" "$target" | xargs -0 sh -c '
+    for name; do
+      """
+    + IN_THE_WAY
+    + r"""
+      if [ -n "$in_the_way" ]; then printf "%s\0" "$in_the_way"
+      elif [ -L "$name" ] || [ -f "$name" ]; then printf "%s\0" "$name"
+      elif [ -d "$name" ]; then find "./$name" \( -type f -o -type l \) -print0; fi
+    done' sh | LC_ALL=C sort -zu | git update-index -z --add --stdin
+}
+save_state() {
+  parent=$(git rev-parse -q --verify HEAD || true)
+  if [ -n "$parent" ]; then git read-tree HEAD; else git read-tree --empty; fi
+  git add -A
+  tree=$(git write-tree)
+  if [ -n "$target" ]; then
+    add_what_blocks_target
+    tree=$(git write-tree)
+  fi
+  record "$@"
+}
+# ``record <suffix> <subject>`` commits ``$tree`` and tags it with the next number.
+record() {
+  commit=$(git -c user.name=majordome -c user.email="$email" \
+    commit-tree "$tree" ${parent:+-p "$parent"} -m "$2")
+  number=$(checkpoint_names | head -n 1 | cut -d' ' -f1)
+  number=$(( ${number:-0} + 1 ))
+  last=$(( number + 20 ))
+  until git update-ref "refs/tags/${prefix}${number}$1" "$commit" ""; do
+    number=$(( number + 1 ))
+    [ "$number" -le "$last" ]
+  done
+  saved="${prefix}${number}$1"
+  checkpoint_names | tail -n "+$(( keep + 1 ))" | while read -r _ name; do
+    git update-ref -d "refs/tags/$name" || true
+  done
+}
 """
+)
+
+_CHECKPOINT_SCRIPT = (
+    _SAVE_STATE
+    + r"""
+target=
+save_state "$suffix" "$subject"
+echo "$saved $commit"
+"""
+)
+
+_MISSED_SCRIPT = (
+    _SAVE_STATE
+    + r"""
+parent=
+tree=$(git mktree </dev/null)
+record "$suffix" "$subject"
+"""
+)
+
+# The restored commit is resolved before the save, whose pruning may drop its tag. Every mode
+# leaves the restored work uncommitted and unstaged: a checkpoint's commit is the platform's own
+# and must never end up in a branch that is published.
+_RESTORE_SCRIPT = (
+    _SAVE_STATE
+    + r"""
+target=$(git rev-parse -q --verify "$reference^{commit}") \
+  || { echo "there is no checkpoint or commit '$reference'" >&2; exit 1; }
+export target
+if [ "$(git -c log.showSignature=false show -s --format=%ce "$target")" != "$email" ] && [ "$mode" = hard ]; then
+  mode=reset
+fi
+save_state -before-restore "Majordome checkpoint before restoring $reference"
+case "$mode" in
+  files)
+    git read-tree "$target"
+    git diff-tree -r -z --name-only --diff-filter=d "$tree" "$target" \
+      | git checkout-index -z -f --stdin ;;
+  exact | hard)
+    # A file ignored when the snapshot was taken is not in it, though it may have been there:
+    # it is not "new since" and stays. The ignore rules asked are the snapshot's own.
+    gitdir=$(git rev-parse --absolute-git-dir)
+    rules=$(mktemp -d)
+    trap 'rm -rf "$index" "$index.lock" "$rules"' EXIT
+    git ls-tree -r -z --name-only "$target" | xargs -0 sh -c '
+      for f; do
+        case "/$f" in */.gitignore)
+          mkdir -p "$0/$(dirname -- "$f")"
+          git cat-file blob "$target:$f" > "$0/$f" ;;
+        esac
+      done' "$rules"
+    git diff-tree -r -z --name-only --diff-filter=D "$tree" "$target" \
+      | (cd "$rules" && GIT_DIR="$gitdir" GIT_WORK_TREE="$rules" \
+           git check-ignore --no-index -z --stdin || true) \
+      | git update-index -z --force-remove --stdin
+    # Except where the snapshot needs their place: they are saved, and make way.
+    add_what_blocks_target
+    git read-tree -m -u "$(git write-tree)" "$target" ;;
+esac
+unset GIT_INDEX_FILE
+if [ "$mode" = reset ]; then
+  git reset -q --hard "$target"
+elif [ "$mode" = hard ] && base=$(git rev-parse -q --verify "$target^"); then
+  git reset -q "$base"
+elif [ "$mode" = hard ] && [ -n "$parent" ]; then
+  git update-ref -d HEAD
+  git read-tree --empty
+elif ! git rev-parse -q --verify MERGE_HEAD >/dev/null \
+  && ! git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null \
+  && ! git rev-parse -q --verify REVERT_HEAD >/dev/null; then
+  # Resetting the index would also forget an unfinished merge: its next commit would not be one.
+  git reset -q
+fi
+echo "$saved"
+"""
+)
 
 
 @dataclass(frozen=True)
@@ -240,6 +374,18 @@ class Checkpoint:
     name: str
     sha: str
     created_at: int
+    number: int = 0
+    label: str = ""
+    # The message whose turn was about to change the workspace (``None``: taken by a person, or
+    # by a version that did not record it).
+    turn: TurnMark | None = None
+
+
+def _script(script: str, **values: str) -> str:
+    """``script`` with its variables set first, each quoted."""
+    known = {"prefix": CHECKPOINT_TAG_PREFIX, "email": _CHECKPOINT_EMAIL, "keep": MAX_CHECKPOINTS}
+    assigned = {**known, **values}
+    return "\n".join(f"{key}={_sh_quote(str(value))}" for key, value in assigned.items()) + script
 
 
 async def git_checkpoint(
@@ -247,30 +393,50 @@ async def git_checkpoint(
     session_id: str,
     label: str | None = None,
     workdir: str = "/workspace",
+    turn: TurnMark | None = None,
 ) -> str:
     """Snapshot the workspace (including uncommitted work) as a restorable checkpoint."""
-    listed = await _exec(
-        driver, session_id, f"git tag -l {_sh_quote(CHECKPOINT_TAG_PREFIX + '*')} | wc -l", workdir
+    cleaned = _safe_label(label) if label else ""
+    script = _script(
+        _CHECKPOINT_SCRIPT,
+        suffix=f"-{cleaned}" if cleaned else "",
+        subject=_subject(cleaned, turn),
     )
+    result = await _exec(driver, session_id, script, workdir)
+    lines = (result.stdout or "").strip().splitlines()
+    tag, _, sha = (lines[-1] if lines else "").partition(" ")
+    return _format_result(replace(result, stdout=""), f"Checkpoint '{tag}' created at {sha[:12]}.")
+
+
+async def checkpoint_message(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    workdir: str,
+    label: str,
+    turn: TurnMark | None,
+) -> bool:
+    """Snapshot the repository before message ``turn`` changes it; False when it could not be.
+
+    The repository then keeps a mark in its place: without one, a later message's snapshot would
+    pass for the state before this one.
+    """
     try:
-        next_index = int((listed.stdout or "0").strip()) + 1
-    except ValueError:
-        next_index = 1
-    suffix = f"-{_safe_label(label)}" if label else ""
-    tag = f"{CHECKPOINT_TAG_PREFIX}{next_index}{suffix}"
-    result = await _exec(
-        driver,
-        session_id,
-        _SNAPSHOT_SCRIPT.format(
-            message=_sh_quote(f"Majordome checkpoint {tag}"),
-            tag=_sh_quote(tag),
-            prefix=CHECKPOINT_TAG_PREFIX,
-            keep=MAX_CHECKPOINTS + 1,
-        ),
-        workdir,
+        said = await git_checkpoint(driver, session_id, label, workdir, turn)
+    except Exception as err:
+        said = f"Error: {err}"
+    if not said.startswith("Error:"):
+        return True
+    logger.warning("No checkpoint of %s in %s: %s", workdir, session_id, said)
+    script = _script(
+        _MISSED_SCRIPT, suffix=f"-{MISSED_LABEL}", subject=_subject(MISSED_LABEL, turn)
     )
-    sha = (result.stdout or "").strip().splitlines()[-1] if result.exit_code == 0 else ""
-    return _format_result(result, f"Checkpoint '{tag}' created at {sha[:12]}.")
+    await _exec(driver, session_id, script, workdir)
+    return False
+
+
+def _subject(label: str, turn: TurnMark | None) -> str:
+    subject = f"Majordome checkpoint {label}".strip()
+    return subject if turn is None else f"{subject} (turn {turn.rewinds}.{turn.index})"
 
 
 def _safe_label(label: str) -> str:
@@ -280,25 +446,89 @@ def _safe_label(label: str) -> str:
 
 
 async def list_checkpoints(
-    driver: SandboxDriverProtocol, session_id: str, workdir: str = "/workspace"
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    workdir: str = "/workspace",
+    missed: bool = False,
 ) -> list[Checkpoint]:
-    """Checkpoints of the repository in ``workdir``, newest first (empty outside a repository)."""
+    """Checkpoints of the repository in ``workdir``, newest first (empty outside a repository);
+    with ``missed``, also the marks left where one could not be taken."""
     result = await _exec(
         driver,
         session_id,
         "git for-each-ref --sort=-creatordate "
-        "--format='%(refname:strip=2)\t%(objectname:short)\t%(creatordate:unix)' "
+        "--format='%(refname:strip=2)\t%(objectname:short)\t%(creatordate:unix)\t%(subject)' "
         f"{_sh_quote('refs/tags/' + CHECKPOINT_TAG_PREFIX + '*')}",
         workdir,
     )
     if result.exit_code != 0:
         return []
-    checkpoints: list[Checkpoint] = []
-    for line in (result.stdout or "").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[2].isdigit():
-            checkpoints.append(Checkpoint(parts[0], parts[1], int(parts[2])))
-    return checkpoints
+    read = [_checkpoint_of(line) for line in (result.stdout or "").splitlines()]
+    found = [c for c in read if c is not None and (missed or c.label != MISSED_LABEL)]
+    # By number, not by time: several checkpoints can share a second.
+    return sorted(found, key=lambda c: (c.number, c.created_at), reverse=True)
+
+
+def _checkpoint_of(line: str) -> Checkpoint | None:
+    name, sha, created, subject = [*line.split("\t", 3), "", "", ""][:4]
+    named = _CHECKPOINT_NAME.fullmatch(name)
+    if named is None or not created.isdigit():
+        return None
+    marked = _CHECKPOINT_TURN.search(subject)
+    turn = TurnMark(rewinds=int(marked[1]), index=int(marked[2])) if marked else None
+    return Checkpoint(name, sha, int(created), int(named[1]), named[2] or "", turn)
+
+
+async def repository_appeared_at(
+    driver: SandboxDriverProtocol, session_id: str, workdir: str
+) -> int | None:
+    """When the repository was cloned or got its first commit here (epoch seconds); ``None``
+    when its own log of the branch no longer says."""
+    result = await _exec(
+        driver, session_id, "git reflog show --date=unix --format=%gd HEAD | tail -n 1", workdir
+    )
+    oldest = re.search(r"@\{(\d+)\}\s*$", result.stdout or "")
+    return int(oldest[1]) if oldest else None
+
+
+async def restore_checkpoint(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    reference: str,
+    workdir: str,
+    mode: RestoreMode,
+) -> tuple[bool, str]:
+    """Bring the files of ``reference`` back, after saving the current state as a checkpoint.
+
+    ``files`` writes its files and keeps the ones created since; ``exact`` also removes those,
+    but never one the snapshot's ignore rules covered; ``hard`` is ``exact`` with the branch
+    back on the commit it was on. Nothing changes when the current state cannot be saved.
+    Returns whether it was restored, and the checkpoint holding the state before (or why not,
+    and what may have changed).
+    """
+    script = _script(_RESTORE_SCRIPT, reference=reference, mode=mode)
+    taken = await list_checkpoints(driver, session_id, workdir)
+    newest = max((c.number for c in taken), default=0)
+    try:
+        result = await _exec(driver, session_id, script, workdir, _RESTORE_TIMEOUT_SECONDS)
+    except Exception as err:
+        said = str(err)
+    else:
+        if result.exit_code == 0:
+            return True, (result.stdout or "").strip().splitlines()[-1]
+        said = _format_result(result, "").removeprefix("Error: ")
+    # The state is saved before anything is written: without that save, nothing was.
+    saved = [
+        c.name
+        for c in await list_checkpoints(driver, session_id, workdir)
+        if c.number > newest and c.label == "before-restore"
+    ]
+    if not saved:
+        return False, f"Nothing was changed: {said}"
+    return False, (
+        f"Some files may have been changed before it failed. The state before is saved as "
+        f"checkpoint {saved[-1]}. {said}"
+    )
 
 
 async def git_revert(
@@ -308,18 +538,19 @@ async def git_revert(
     mode: str = "files",
     workdir: str = "/workspace",
 ) -> str:
-    """Restore the workspace to a checkpoint/commit.
+    """Restore the workspace to a checkpoint/commit; the state before is saved as a checkpoint.
 
-    ``mode='files'`` restores tracked files only (safe). ``mode='hard'`` resets
-    the whole worktree and MUST only be reached after human approval.
+    ``mode='files'`` restores files only (safe). ``mode='hard'`` also moves the branch and
+    MUST only be reached after human approval.
     """
-    if mode == "hard":
-        result = await _exec(
-            driver, session_id, f"git reset --hard {_sh_quote(reference)}", workdir
-        )
-        return _format_result(result, f"Hard reset to {reference}.")
-    result = await _exec(driver, session_id, f"git checkout {_sh_quote(reference)} -- .", workdir)
-    return _format_result(result, f"Restored tracked files from {reference}.")
+    hard = mode == "hard"
+    restored, detail = await restore_checkpoint(
+        driver, session_id, reference, workdir, "hard" if hard else "files"
+    )
+    if not restored:
+        return f"Error: {detail}"
+    done = f"Hard reset to {reference}" if hard else f"Restored the files of {reference}"
+    return f"{done}. The state before is saved as checkpoint '{detail}'."
 
 
 async def git_push(

@@ -28,10 +28,17 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_CODE_INDEX_MAX_FILES` | int | `300` | Maximum workspace files scanned when building a code index. |
 | `MAJORDOME_CODE_INDEX_MAX_CHUNKS` | int | `1500` | Maximum chunks stored per code index build. |
 | `MAJORDOME_PROMPT_CACHE` | bool | `true` | Emit provider prompt-cache breakpoints on the stable system-prompt prefix and tool schemas (Anthropic-compatible models). |
-| `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Host directory for content-addressed attachment blobs. Mount a persistent volume here in production so uploads survive a pod restart. |
+| `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Folder for uploaded files when no bucket is configured. Put it on a persistent volume, or every restart loses the uploads; the Helm chart and both Compose files do. Read too, after a bucket is configured, for files saved before it. |
+| `MAJORDOME_ATTACHMENTS_S3_BUCKET` | string | `None` | Keeps uploaded files in this S3-compatible bucket. Required to run more than one backend replica. |
+| `MAJORDOME_ATTACHMENTS_S3_PREFIX` | string | `attachments/` | Put before each object's name (`<sha256>/<file name>`, as in the folder). |
+| `MAJORDOME_ATTACHMENTS_S3_REGION` | string | `None` | Region of the bucket. |
+| `MAJORDOME_ATTACHMENTS_S3_ENDPOINT_URL` | URL | `None` | Address of an S3-compatible store (MinIO, Ceph, another cloud). Empty for AWS. |
+| `MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE` | enum | `auto` | `auto`, `path` or `virtual`: how the bucket appears in the address. |
+| `MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID` | secret | `None` | Access key. Without keys the usual AWS sources apply (a role bound to the service account, the environment). |
+| `MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY` | secret | `None` | Secret of that key. |
 | `MAJORDOME_ATTACHMENT_MAX_BYTES` | int | `26214400` (25 MiB) | Per-file upload cap enforced server-side for web and Slack attachments. |
 | `MAJORDOME_ATTACHMENT_INLINE_BYTES` | int | `65536` (64 KiB) | Byte budget for inlining a text attachment's content into the model prompt; longer files are truncated with a marker. |
-| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(ephemeral)* | HMAC key for signed attachment retrieval. When unset, an ephemeral per-process key is generated (tokens do not survive a restart or span replicas). |
+| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(derived)* | HMAC key for signed attachment retrieval. When unset, it is derived from `SESSION_SECRET`, so a link holds on every replica and after a restart. |
 | `MAJORDOME_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
 | `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |
@@ -143,7 +150,9 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` | Inactivity duration before stopping the Docker container while preserving its named volume. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the container and volume of a session that no longer exists are pruned. |
 | `DOCKER_SNAPSHOT_VOLUME` | string | `majordome_workspace_snapshots` | Docker volume where workspace snapshots are kept as archives. Back it up with your other volumes. |
-| `DOCKER_SNAPSHOT_HELPER_IMAGE` | string | `alpine:3.20` | Small image (with `tar` and `sh`) that writes and reads the snapshot archives; mirror it for air-gapped installs. |
+| `DOCKER_SNAPSHOT_HELPER_IMAGE` | string | `alpine:3.20` | Small image (with `sh`, `tar` and `flock`) that writes and reads the snapshot archives and copies a workspace for a fork or a subagent; mirror it for air-gapped installs. |
+| `SANDBOX_KEEP_TERMINAL_PROCESSES` | bool | `false` | By default, closing a terminal or a harness connection ends the processes that run in it (both drivers); what was detached from it (`setsid`, `tmux`, a server a coding CLI left behind) stays. `true` leaves them running until the sandbox stops. |
+| `SANDBOX_FILE_TOOLS_AS_ROOT` | bool | `false` | The file tools and the Files panel read and write as the sandbox's own user, so they can do what the agent's shell can and no more. `true` makes the Docker driver run them as root. |
 
 ### MCP runner (command MCP servers)
 
@@ -271,7 +280,8 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `OPENROUTER_API_KEY` | secret | *(unset)* | The deployment's own OpenRouter key: the fallback when a member and the organization have no key of their own (see the *Members' own keys* model setting); an organization credential for the same provider replaces it for that organization. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | string | *(unset)* | Turns on OpenTelemetry tracing and names the OTLP collector. Without it tracing is off. |
 | `OTEL_SERVICE_NAME` | string | `majordome-api` | Service name reported with traces. |
-| `MAJORDOME_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal session is closed. |
+| `MAJORDOME_TERMINAL_RECONNECT_SECONDS` | int | `30` | Seconds a terminal whose page was reloaded or disconnected is kept, so the same person in the same browser tab gets the shell back. Then it is closed. `0` closes it at once. With several API replicas the reload must reach the replica that holds the shell (see *Running more than one replica* in [Production hardening](/operate/hardening)). |
+| `MAJORDOME_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal is closed. A terminal in which a command still runs stays open until the command has ended. |
 | `MAJORDOME_MAX_CACHED_SESSIONS` | int | `256` | Sessions whose conversation the orchestrator keeps in memory (least recently used evicted first). |
 | `ALEMBIC_CONFIG` | path | *(auto)* | Path of `alembic.ini` for migrations when it is not in the working directory. |
 | `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL (set it for GitHub Enterprise Server). |

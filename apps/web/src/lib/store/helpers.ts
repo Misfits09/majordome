@@ -92,12 +92,15 @@ export function formatEventTime(ts?: number | string | null): string {
 
 export function convertHistoryToFlightLogs(
   history: NonNullable<SessionData["conversation_history"]>,
-  sessionId: string
+  sessionId: string,
+  /** Where `history` starts in the whole conversation: entries of two pages never share an id. */
+  startIndex = 0
 ): FlightLogEntry[] {
   const logs: FlightLogEntry[] = [];
   // Each answer belongs to the turn of the user message before it, which records who answered.
   let answeredBy: TurnBinding | null = null;
-  history.forEach((m, idx) => {
+  history.forEach((m, position) => {
+    const idx = startIndex + position;
     const roleUpper = m.role.toUpperCase();
     const timestamp = formatTimestamp(m.created_at);
     if (roleUpper === "USER") {
@@ -109,6 +112,15 @@ export function convertHistoryToFlightLogs(
         timestamp,
         isPersisted: true,
         authorUserId: m.author_user_id ?? null,
+        attachments: m.files?.map((file) => ({
+          attachmentId: file.id ?? "",
+          name: file.name,
+          mime: file.mime,
+          size: file.size,
+          sha256: "",
+          workspacePath: "",
+          status: "ready" as const,
+        })),
       });
     } else if (roleUpper === "SYSTEM") {
       logs.push({

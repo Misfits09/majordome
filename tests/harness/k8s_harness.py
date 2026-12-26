@@ -13,8 +13,10 @@ from unittest.mock import MagicMock
 
 from kubernetes_asyncio.client import (
     V1PersistentVolumeClaim,
+    V1PersistentVolumeClaimList,
     V1PersistentVolumeClaimStatus,
     V1Pod,
+    V1PodList,
     V1PodStatus,
 )
 from kubernetes_asyncio.client.exceptions import ApiException
@@ -22,9 +24,9 @@ from kubernetes_asyncio.stream import ws_client
 
 _STAT_SHIM = """#!/usr/bin/env python3
 import os, stat, sys
-args = sys.argv[1:]
+args = [a for a in sys.argv[1:] if a != "-L"]  # os.stat follows links anyway
 assert args[0] == "-c", "shim only implements GNU 'stat -c'"
-fmt, paths = args[1], args[2:]
+fmt, paths = args[1], [a for a in args[2:] if a != "-L"]
 for path in paths:
     st = os.stat(path)
     kind = "directory" if stat.S_ISDIR(st.st_mode) else "regular file"
@@ -117,6 +119,34 @@ class FakeK8sHarness:
         self.pvcs[name] = pvc
         return pvc
 
+    async def list_namespaced_persistent_volume_claim(
+        self,
+        namespace: str,
+        label_selector: str = "",
+    ) -> V1PersistentVolumeClaimList:
+        wanted = dict(term.split("=", 1) for term in label_selector.split(",") if "=" in term)
+        matching = [
+            claim
+            for claim in self.pvcs.values()
+            if wanted.items() <= (claim.metadata.labels or {}).items()
+        ]
+        return V1PersistentVolumeClaimList(items=matching)
+
+    async def patch_namespaced_persistent_volume_claim(
+        self,
+        name: str,
+        namespace: str,
+        body: dict[str, Any],
+    ) -> V1PersistentVolumeClaim:
+        claim = await self.read_namespaced_persistent_volume_claim(name, namespace)
+        labels = {**(claim.metadata.labels or {}), **body["metadata"].get("labels", {})}
+        claim.metadata.labels = {k: v for k, v in labels.items() if v is not None}
+        claim.metadata.annotations = {
+            **(claim.metadata.annotations or {}),
+            **body["metadata"].get("annotations", {}),
+        }
+        return claim
+
     async def delete_namespaced_persistent_volume_claim(
         self,
         name: str,
@@ -136,6 +166,15 @@ class FakeK8sHarness:
         if name not in self.pods:
             raise ApiException(status=404, reason=f"Pod {name} not found")
         return self.pods[name]
+
+    async def list_namespaced_pod(self, namespace: str, label_selector: str = "") -> V1PodList:
+        wanted = dict(term.split("=", 1) for term in label_selector.split(","))
+        matching = [
+            pod
+            for pod in self.pods.values()
+            if wanted.items() <= (pod.metadata.labels or {}).items()
+        ]
+        return V1PodList(items=matching)
 
     async def create_namespaced_pod(
         self,
@@ -286,10 +325,17 @@ class FakeK8sHarness:
         core_v1.create_namespaced_persistent_volume_claim = (
             self.create_namespaced_persistent_volume_claim
         )
+        core_v1.list_namespaced_persistent_volume_claim = (
+            self.list_namespaced_persistent_volume_claim
+        )
+        core_v1.patch_namespaced_persistent_volume_claim = (
+            self.patch_namespaced_persistent_volume_claim
+        )
         core_v1.delete_namespaced_persistent_volume_claim = (
             self.delete_namespaced_persistent_volume_claim
         )
         core_v1.read_namespaced_pod = self.read_namespaced_pod
+        core_v1.list_namespaced_pod = self.list_namespaced_pod
         core_v1.create_namespaced_pod = self.create_namespaced_pod
         core_v1.delete_namespaced_pod = self.delete_namespaced_pod
         core_v1.patch_namespaced_pod = self.patch_namespaced_pod

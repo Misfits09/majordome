@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from api.db.models import SubagentTranscriptModel
 from api.db.session import DatabaseSessionManager
@@ -39,6 +39,14 @@ class InMemorySubagentTranscriptStore(SubagentTranscriptStoreProtocol):
             for (r_org, r_sess, _), r in self._records.items()
             if r_org == org_id and r_sess == session_id
         ]
+
+    async def delete_since(self, session_id: str, org_id: str, since: int) -> None:
+        self._records = {
+            key: record
+            for key, record in self._records.items()
+            if key[:2] != (org_id, session_id)
+            or record.created_at - record.duration_ms // 1000 < since
+        }
 
 
 class PostgresSubagentTranscriptStore(SubagentTranscriptStoreProtocol):
@@ -97,6 +105,17 @@ class PostgresSubagentTranscriptStore(SubagentTranscriptStoreProtocol):
             )
             rows = (await session.scalars(stmt)).all()
             return [_model_to_record(r) for r in rows]
+
+    async def delete_since(self, session_id: str, org_id: str, since: int) -> None:
+        async with self.db_mgr.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                delete(SubagentTranscriptModel).where(
+                    SubagentTranscriptModel.session_id == session_id,
+                    SubagentTranscriptModel.created_at - SubagentTranscriptModel.duration_ms // 1000
+                    >= since,
+                )
+            )
+            await session.commit()
 
 
 def _model_to_record(m: SubagentTranscriptModel) -> SubagentTranscriptRecord:

@@ -13,7 +13,8 @@ import logging
 from dataclasses import asdict
 from typing import Any
 
-from api.db.session import current_tenant_org_id
+from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.services.sandbox_sessions import session_organization
 from api.services.settings import effective_settings
 from specifications.interfaces.sandbox import (
     SandboxDriverProtocol,
@@ -32,10 +33,16 @@ class SnapshotsUnavailable(RuntimeError):
 
 
 def snapshots_of(record: SessionRecord | None) -> list[WorkspaceSnapshot]:
+    """The snapshots of the session's own workspace. A fork made by an older version also lists
+    those of the session it came from, which are not its to restore, count or delete."""
     metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
     found = []
     for raw in metadata.get(SNAPSHOTS_KEY) or []:
-        if isinstance(raw, dict):
+        if (
+            record is not None
+            and isinstance(raw, dict)
+            and raw.get("session_id") == record.session_id
+        ):
             try:
                 found.append(WorkspaceSnapshot(**raw))
             except TypeError:
@@ -108,17 +115,25 @@ async def delete_snapshot(
 
 
 def before_pause_hook(
-    driver: SandboxDriverProtocol | None, store: SessionStoreProtocol, db_mgr: Any
+    driver: SandboxDriverProtocol | None,
+    store: SessionStoreProtocol,
+    db_mgr: Any,
+    admin_manager: DatabaseSessionManager | None = None,
 ) -> Any:
     """The driver's ``before_idle_pause``: a snapshot when the session's organization asks for
-    one. The reaper runs outside any request, so the session's tenant is bound here."""
+    one. The reaper runs outside any request, so the session's tenant is found and bound here."""
 
     async def snapshot_before_pause(session_id: str) -> None:
-        record = await store.get_session(session_id, include_history=False)
-        if record is None:
+        org_id = await session_organization(admin_manager, store, session_id)
+        if org_id is None:
+            logger.info("No session %s: no snapshot before pausing its sandbox", session_id)
             return
-        token = current_tenant_org_id.set(record.tenant_org_id)
+        token = current_tenant_org_id.set(org_id)
         try:
+            record = await store.get_session(session_id, org_id, include_history=False)
+            if record is None:
+                logger.warning("Session %s of %s cannot be read: no snapshot", session_id, org_id)
+                return
             settings = await effective_settings(db_mgr, record.tenant_org_id, "sandboxes")
             if settings.get("snapshot_before_hibernate"):
                 await take_snapshot(driver, store, db_mgr, record, "Before pausing (idle)")

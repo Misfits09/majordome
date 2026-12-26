@@ -1,0 +1,22 @@
+{{- $persistence := (include "majordome.attachments" . | fromYaml).persistence }}
+{{- if and (include "majordome.attachmentsVolume" .) (not $persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "majordome.fullname" . }}-attachments
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "majordome.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+  annotations:
+    # Uninstalling the release keeps the files people uploaded.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $persistence.size | default "10Gi" }}
+{{- end }}

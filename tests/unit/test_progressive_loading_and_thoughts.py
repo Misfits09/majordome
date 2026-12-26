@@ -107,6 +107,7 @@ async def test_get_session_messages_pagination(monkeypatch: pytest.MonkeyPatch) 
     assert len(page.messages) == 3
     assert page.messages[0]["content"] == "msg-5"
     assert page.messages[2]["content"] == "msg-7"
+    assert page.user_turns_before == sum(m.role == "user" for m in rec.conversation_history[:5])
 
 
 @pytest.mark.asyncio

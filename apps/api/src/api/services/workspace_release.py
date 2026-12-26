@@ -23,6 +23,7 @@ from sqlalchemy import select
 from api.db.models import SessionModel
 from api.db.session import DatabaseSessionManager
 from api.services.sandbox_catalogue import SandboxCatalogue
+from api.services.session_purge import destroy_workspaces
 from api.services.settings import effective_settings
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
@@ -61,7 +62,13 @@ async def release_idle_workspaces(
         if await driver.get_status(workspace.session_id) == SandboxStatus.RUNNING:
             continue
         try:
-            await driver.destroy_workspace(workspace.session_id)
+            record = await store.get_session(
+                workspace.session_id, tenant_org_id=workspace.org_id, include_history=False
+            )
+            if record is None:
+                await driver.destroy_workspace(workspace.session_id)
+            else:
+                await destroy_workspaces(driver, record)
         except Exception as err:
             logger.warning("Could not release the workspace of %s: %s", workspace.session_id, err)
             continue

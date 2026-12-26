@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Annotated
 
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 # delegated to write code, and auto mode already lets the agent edit the tree.
 AUTO_MERGED_ROLES = frozenset({"implementer"})
 MAX_DELEGATIONS = 8
+# It names a branch, a folder and a sandbox.
+_SUBAGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 
 class Delegation(BaseModel):
@@ -215,27 +218,53 @@ def _register_merge(registry: ToolRegistry) -> None:
         if ctx is None or runner is None or driver is None:
             return "Merging is not available in this session."
         subagent_id = subagent_id.strip()
+        if not _SUBAGENT_ID.fullmatch(subagent_id):
+            return f"'{subagent_id}' is not a subagent's id."
+        if await runner.is_active(subagent_id):
+            return f"Subagent {subagent_id} is still working: merge its branch once it has ended."
         known = runner.branches.get(subagent_id)
         repository = known.repository if known else ctx.active_repository
         if not repository:
             return "No repository is active: set the repository the subagent worked in first."
+        role = known.role if known else ""
+        # First, always: a child whose tree was kept may have committed only part of its work.
+        try:
+            await isolation.collect_kept(
+                driver, ctx.session_id, repository, subagent_id, role or "kept"
+            )
+        except Exception as err:
+            return f"Its changes could still not be brought back, and are still kept: {err}"
+        others = await isolation.other_branches(driver, ctx.session_id, repository, subagent_id)
+        for name in others:
+            runner.remember_branch(name, repository, role)
+        note = isolation.other_work_note(subagent_id, others)
         diff = await isolation.branch_diff(driver, ctx.session_id, repository, subagent_id)
         if not diff.strip():
-            return f"Subagent {subagent_id} has no changes to merge (or no branch in {repository})."
-        role = known.role if known else ""
+            return (
+                f"Subagent {subagent_id} has no changes to merge (or no branch in {repository}). "
+                f"{note}"
+            ).rstrip()
         if not (ctx.policy.permission_mode == "auto" and role in AUTO_MERGED_ROLES):
             if refusal := await _approve_merge(registry, subagent_id, repository, diff):
                 return refusal
-        applied, output = await isolation.apply_branch(
+        outcome, output = await isolation.apply_branch(
             driver, ctx.session_id, repository, subagent_id
         )
-        if not applied:
-            return f"The branch did not apply cleanly to your tree:\n{output}"
+        if outcome == "refused":
+            return (
+                "Not merged, and your tree is unchanged. Make the change by hand from the branch "
+                f"subagent/{subagent_id}, or resolve this and merge again:\n{output}"
+            )
+        if outcome == "partial":
+            return (
+                "The merge failed while writing: your tree may be partly merged. Check git_status "
+                f"and git_diff; the whole change is on branch subagent/{subagent_id}.\n{output}"
+            )
         runner.branches.pop(subagent_id, None)
         return (
             f"Merged subagent/{subagent_id} into {repository} as uncommitted changes. Review "
-            "them with git_diff before you commit."
-        )
+            f"them with git_diff before you commit. {note}"
+        ).rstrip()
 
 
 async def _approve_merge(

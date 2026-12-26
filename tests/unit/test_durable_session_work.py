@@ -13,13 +13,12 @@ from agent_core.tools.processes import is_valid_id
 from api.auth.context import RequestContext
 from api.bootstrap.chat import _follow_sessions
 from api.events import AsyncIOEventBus
-from api.routers.fork import ForkSessionRequest, RewindSessionRequest, fork_session, rewind_session
+from api.routers.fork import ForkSessionRequest, fork_session
 from api.services.artifacts import MAX_ARTIFACT_CONTENT_CHARS, InMemoryArtifactStore
 from api.services.goals import InMemoryGoalStore
 from api.services.session_updates import publish_session_update
 from api.services.waits import InMemoryWaitStore, SessionWait, claim_due_waits
 from api.store import InMemorySessionStore
-from fastapi import HTTPException
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import SandboxStatus
@@ -84,40 +83,6 @@ def test_process_id_validation() -> None:
     assert not is_valid_id("p1234567")  # too long
     assert not is_valid_id("p12345g")  # invalid hex
     assert not is_valid_id("; rm -rf /")  # injection attempt
-
-
-@pytest.mark.asyncio
-async def test_rewind_locked_session_refused() -> None:
-    """H3: Rewind is refused with 409 if a turn is currently locked/live."""
-    request = MagicMock()
-    session = SessionRecord(
-        session_id="s_locked",
-        tenant_org_id="org1",
-        tenant_user_id="u1",
-        title="Session",
-        source="web",
-        sandbox_status=SandboxStatus.RUNNING,
-        conversation_history=[],
-    )
-
-    store = AsyncMock()
-    store.get_session = AsyncMock(return_value=session)
-    request.app.state.session_store = store
-
-    # Simulate locked turn
-    lock = MagicMock()
-    lock.locked.return_value = True
-    locks = MagicMock()
-    locks.lock.return_value = lock
-    request.app.state.session_write_locks = locks
-
-    request.state.context = RequestContext(
-        user_id="u1", org_id="org1", email="u1@example.com", roles=["admin"]
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await rewind_session("s_locked", RewindSessionRequest(target_turn=1), request)
-    assert exc.value.status_code == 409
 
 
 @pytest.mark.asyncio

@@ -188,7 +188,7 @@ async def test_a_subagents_own_sandbox_keeps_the_missions_choice_and_starts_once
         async def exec_command(self, session_id: str, command: str, *a: Any, **k: Any) -> Any:
             if "child-step" in command:
                 ran.append((session_id, self._specs[session_id].egress_allowlist))
-            elif command.startswith("git "):  # the child's branch: git is not what is tested
+            elif "git " in command:  # the child's branch: git is not what is tested
                 return ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
             return await super().exec_command(session_id, command, *a, **k)
 

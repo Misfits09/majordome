@@ -171,7 +171,7 @@ def test_truncate_history_copies_complete_turns() -> None:
 async def test_seed_workspace_marks_plain_files_and_copies_them() -> None:
     driver = FakeSandboxDriver(seed_files={"README.md": "hello\n", "src/app.py": "x = 1\n"})
     await driver.ensure_workspace(_spec("parent"))
-    result = await seed_workspace_from(driver, "parent", "child", _spec("child"))
+    result = await seed_workspace_from(driver, "parent", _spec("child"))
     assert result.origin == ORIGIN_FILES
     assert result.file_count == 2
     assert driver.file_snapshot("child") == {"README.md": "hello\n", "src/app.py": "x = 1\n"}
@@ -181,7 +181,7 @@ async def test_seed_workspace_marks_plain_files_and_copies_them() -> None:
 async def test_seed_workspace_marks_git_repositories() -> None:
     driver = FakeSandboxDriver(seed_files={".git/config": "[core]\n", "main.py": "print(1)\n"})
     await driver.ensure_workspace(_spec("parent"))
-    result = await seed_workspace_from(driver, "parent", "child", _spec("child"))
+    result = await seed_workspace_from(driver, "parent", _spec("child"))
     assert result.origin == ORIGIN_GIT
     assert ".git/config" in driver.file_snapshot("child")
 
@@ -190,7 +190,7 @@ async def test_seed_workspace_marks_git_repositories() -> None:
 async def test_seed_workspace_marks_an_empty_parent() -> None:
     driver = FakeSandboxDriver(seed_files={})
     await driver.ensure_workspace(_spec("parent"))
-    result = await seed_workspace_from(driver, "parent", "child", _spec("child"))
+    result = await seed_workspace_from(driver, "parent", _spec("child"))
     assert result.origin == ORIGIN_EMPTY
     assert result.file_count == 0
 

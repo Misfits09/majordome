@@ -185,8 +185,12 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       const content = message.content.trim();
       if (!content) return state;
 
+      const turn = message.turn ?? null;
+      const asked = state.flightLog.filter((entry) => entry.role === "USER");
+      // One more than the page shows: it cannot be one of them, whatever its words are.
+      const isNew = turn !== null && turn > state.historyUserTurnsBefore + asked.length;
       const pendingIndex = state.pendingSelfPrompts.findIndex((pending) =>
-        matchesPendingEcho(pending, message, content)
+        isNew ? pending.messageId === message.messageId : matchesPendingEcho(pending, message, content)
       );
       if (pendingIndex >= 0) {
         // This tab already rendered the prompt optimistically. Consume the pending
@@ -201,15 +205,12 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       }
 
       // A reconnect rebuilds the transcript from the session snapshot, and the replay can
-      // re-deliver a prompt that snapshot already preserved. Only persisted entries are
-      // compared, so a genuine repeat of the same text in the live stream still renders.
-      if (
-        state.flightLog.some(
-          (entry) => entry.role === "USER" && entry.isPersisted && entry.content.trim() === content
-        )
-      ) {
-        return state;
-      }
+      // re-deliver a prompt that snapshot already preserved: the persisted entry of the same
+      // number, with the same text (another number is a genuine repeat of it).
+      const persisted = asked.filter((entry) => entry.isPersisted);
+      const at = turn === null ? null : turn - state.historyUserTurnsBefore - 1;
+      const candidates = at === null ? persisted : persisted.filter((_, index) => index === at);
+      if (candidates.some((entry) => entry.content.trim() === content)) return state;
 
       return {
         flightLog: [

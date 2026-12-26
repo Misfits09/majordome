@@ -211,3 +211,33 @@ async def test_a_commit_made_in_the_sandbox_is_never_signed_and_no_key_enters_it
     assert "PRIVATE KEY" not in every_command and private not in every_command
     assert "PRIVATE KEY" not in str(driver.session_env)
     assert "gpgsign" not in (await driver.exec_command("s1", "git config --global -l")).stdout
+
+
+async def test_the_local_driver_never_touches_the_git_setup_it_is_run_from(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test rewrote a developer's own ``~/.gitconfig`` through this driver once."""
+    work = _remote_and_work(tmp_path)
+    theirs = tmp_path / "developer"
+    global_config, xdg_config = theirs / "gitconfig", theirs / "xdg" / "git" / "config"
+    xdg_config.parent.mkdir(parents=True)
+    for config in (global_config, xdg_config):
+        config.write_text("[user]\n\tname = Developer\n")
+    repository = _remote_and_work(theirs)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(theirs / "xdg"))
+    monkeypatch.setenv("GIT_DIR", str(repository / ".git"))  # as in a git hook
+    driver = LocalGitDriver(work, tmp_path / "shim")
+
+    for selected in (True, False):
+        if selected:
+            monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+        else:
+            monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+        written = await driver.exec_command("s1", "git config --global user.name Sandbox")
+        assert written.exit_code == 0, written.stderr
+
+    for config in (global_config, xdg_config):
+        assert config.read_text() == "[user]\n\tname = Developer\n"
+    assert "Sandbox" in (driver.home / ".gitconfig").read_text()
+    top = await driver.exec_command("s1", "git rev-parse --show-toplevel")
+    assert top.stdout.strip() == "/workspace"

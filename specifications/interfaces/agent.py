@@ -185,6 +185,8 @@ class SubagentTranscriptRecord:
     # The child's whole structured report (the parent sees a clamped rendering of it).
     report: dict[str, Any] | None = None
     model: str = ""
+    # The sandbox it had of its own, once deleted ("" when it had none or it is still there).
+    removed_sandbox: str = ""
 
 
 # A background child's run: queued until its task starts, running while it works (its lease
@@ -253,6 +255,10 @@ class SubagentTranscriptStoreProtocol(Protocol):
         self, session_id: str, org_id: str
     ) -> list[SubagentTranscriptRecord]:
         pass
+
+    async def delete_since(self, session_id: str, org_id: str, since: int) -> None:
+        """Drop the transcripts of the subagents that started at or after ``since`` (epoch
+        seconds). They are stored when they finish, which can be many messages later."""
 
 
 class TaskStatus(str, Enum):
@@ -437,6 +443,10 @@ class ClusterRelayProtocol(Protocol):
 
     async def broadcast_cancel(self, session_id: str) -> None:
         """Ask every other replica to halt its turn for the session."""
+        ...
+
+    async def broadcast_forget(self, session_id: str) -> None:
+        """Ask every other replica to drop what it keeps in memory of the conversation."""
         ...
 
     async def fetch_running_turn(self, session_id: str) -> RunningTurnLive | None:
@@ -1108,6 +1118,18 @@ class SlackAccess:
 
 
 @dataclass(frozen=True)
+class TurnMark:
+    """Which message of a conversation a turn answers, kept on the checkpoints it takes.
+
+    A rewind frees the numbers of the turns it removes, so a number alone would name two turns:
+    ``rewinds`` is how many rewinds the conversation had been through (``REWOUND_TO_KEY``).
+    """
+
+    index: int
+    rewinds: int = 0
+
+
+@dataclass(frozen=True)
 class TurnPolicy:
     """Organization/agent policy applied to one turn (carried on the execution context)."""
 
@@ -1153,6 +1175,8 @@ class TurnPolicy:
     # The turn runs through an external harness (the Claude Code or Codex CLI) instead of the
     # platform's ReAct loop. ``None``: the native loop.
     harness: HarnessSpec | None = None
+    # The message this turn answers. ``None``: unknown, and its checkpoints say so.
+    turn: TurnMark | None = None
     # What the turn may reach in Slack outside its own Slack thread.
     slack: SlackAccess = field(default_factory=lambda: SlackAccess())
 

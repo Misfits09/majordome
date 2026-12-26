@@ -1174,6 +1174,7 @@ export class MissionWebSocket {
             content,
             authorUserId: typeof payload.author_user_id === "string" ? payload.author_user_id : null,
             timestamp: eventTime,
+            turn: typeof payload.turn_index === "number" ? payload.turn_index : null,
           });
         }
         break;

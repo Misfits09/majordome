@@ -1,5 +1,8 @@
 """Unit tests for Two-Tier FastMCP ToolRegistry and individual tool implementations."""
 
+import base64
+import re
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -44,15 +47,24 @@ async def test_tier1_web_fetch_json(monkeypatch: pytest.MonkeyPatch) -> None:
     assert '"version": 1' in result
 
 
+def _serving(content: bytes, other: str = "") -> Callable[..., Awaitable[ExecResult]]:
+    """A sandbox whose every file holds ``content``; other commands print ``other``."""
+
+    async def run(*args: object, **kwargs: object) -> ExecResult:
+        command = str(kwargs.get("command") or args[1])
+        if re.match(r"p=\S+; \[ -d ", command):
+            encoded = base64.b64encode(content).decode()
+            return ExecResult(0, f"{len(content)}\n{encoded}", "", 1)
+        return ExecResult(0, other, "", 1)
+
+    return run
+
+
 @pytest.mark.asyncio
 async def test_tier2_sandbox_delegation() -> None:
     mock_driver = AsyncMock(spec=SandboxDriverProtocol)
-    mock_driver.exec_command.return_value = ExecResult(
-        exit_code=0, stdout="hello world\n", stderr="", duration_ms=50
-    )
-    mock_driver.read_file.return_value = "file content line 1\n"
+    mock_driver.exec_command.side_effect = _serving(b"file content line 1\n", "hello world\n")
     mock_driver.write_file.return_value = None
-    mock_driver.apply_patch.return_value = True
 
     registry = ToolRegistry(driver=mock_driver, session_id="test_session")
 
@@ -73,9 +85,6 @@ async def test_tier2_sandbox_delegation() -> None:
     # 2. file_read
     read_out = await registry.call_tool("file_read", {"path": "test.txt"})
     assert read_out == "     1\tfile content line 1\n"
-    mock_driver.read_file.assert_awaited_once_with(
-        session_id="test_session", path="/workspace/test.txt"
-    )
 
     # 3. file_write
     write_out = await registry.call_tool(
@@ -87,12 +96,14 @@ async def test_tier2_sandbox_delegation() -> None:
     )
 
     # 4. apply_patch
-    patch_out = await registry.call_tool(
-        "apply_patch", {"path": "file.py", "patch_content": "diff content"}
-    )
+    mock_driver.write_file.reset_mock()
+    patch = "@@ -1 +1 @@\n-file content line 1\n+patched line\n"
+    patch_out = await registry.call_tool("apply_patch", {"path": "file.py", "patch_content": patch})
     assert "Patch successfully applied" in patch_out
-    mock_driver.apply_patch.assert_awaited_once_with(
-        session_id="test_session", path="/workspace/file.py", patch_content="diff content"
+    mock_driver.write_file.assert_awaited_once_with(
+        session_id="test_session",
+        path="/workspace/file.py",
+        content="patched line\n",
     )
 
 
@@ -219,7 +230,7 @@ async def test_apply_diff_file_denied_does_not_touch_workspace() -> None:
     )
     assert "not approved" in out.lower()
     assert calls == ["apply_diff_file"]
-    mock_driver.apply_patch.assert_not_awaited()
+    mock_driver.write_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -235,8 +246,7 @@ async def test_apply_diff_file_approved_applies_and_emits_diff() -> None:
     token = current_execution_ctx.set(ctx)
     try:
         mock_driver = AsyncMock(spec=SandboxDriverProtocol)
-        mock_driver.read_file.side_effect = ["old a\n", "new a\n"]
-        mock_driver.apply_patch.return_value = True
+        mock_driver.exec_command.side_effect = _serving(b"old a\n")
         registry = ToolRegistry(driver=mock_driver, session_id="s_diff")
 
         async def _approve(
@@ -249,9 +259,9 @@ async def test_apply_diff_file_approved_applies_and_emits_diff() -> None:
             "apply_diff_file", {"diff_content": _MULTI_FILE_DIFF, "path": "a.py"}
         )
         assert "Applied patch to 'a.py'" in out
-        mock_driver.apply_patch.assert_awaited_once()
-        assert mock_driver.apply_patch.call_args.kwargs["path"] == "a.py"
-        assert "b.py" not in mock_driver.apply_patch.call_args.kwargs["patch_content"]
+        mock_driver.write_file.assert_awaited_once_with(
+            session_id="s_diff", path="a.py", content="new a\n"
+        )
         event = event_queue.get_nowait()
         assert event is not None
         assert event.event_type == "file_diff"

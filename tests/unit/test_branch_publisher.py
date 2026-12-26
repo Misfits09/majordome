@@ -83,6 +83,8 @@ class SimulatedGitHub:
             target = self.scratch / added["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(base64.b64decode(added["contents"]))
+            if git(self.scratch, "ls-files", "--", added["path"]) == "":
+                target.chmod(0o644)  # The API takes no mode: a new file is never executable.
         for removed in changes["deletions"]:  # type: ignore[index]
             (self.scratch / removed["path"]).unlink()
         git(self.scratch, "add", "-A")
@@ -263,6 +265,8 @@ async def test_executable_files_publish_with_a_notice_and_symlinks_are_refused(r
     git(rig.work, "commit", "-q", "-m", "Add tool")
     notice = (await rig.publisher().publish("s1", API)).notices
     assert any("tool.sh" in line and "executable" in line for line in notice)
+    published = git(rig.bare, "ls-tree", "refs/heads/feat/modes", "tool.sh")
+    assert published.startswith("100644 "), "the notice says what GitHub really holds"
 
     (rig.work / "link").symlink_to("README.md")
     git(rig.work, "add", "-A")

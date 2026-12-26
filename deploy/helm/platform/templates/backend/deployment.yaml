@@ -7,9 +7,14 @@ metadata:
     {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
-  {{- if not .Values.backend.autoscaling.enabled }}
+  {{- if not (include "majordome.backendAutoscaling" .) }}
   replicas: {{ .Values.backend.replicas | default 1 }}
   {{- end }}
+  {{- if include "majordome.attachmentsVolume" . }}
+  # The attachments volume attaches to one pod: the old one goes before the new one starts.
+  strategy:
+    type: Recreate
+  {{- else }}
   # maxUnavailable: 0 keeps serving capacity during a rollout; the surge pod absorbs
   # the new revision before an old pod is terminated.
   strategy:
@@ -17,6 +22,7 @@ spec:
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "majordome.backendSelectorLabels" . | nindent 6 }}
@@ -84,7 +90,8 @@ spec:
             {{- end }}
             {{- end }}
           {{- $hasEnv := false }}
-          {{- if or .Values.backend.database.existingSecret (and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret) .Values.backend.encryption.existingSecret (and .Values.auth .Values.auth.enabled) .Values.auth.existingSecret .Values.github.existingSecret .Values.models.openrouter.existingSecret .Values.models.anthropic.existingSecret .Values.models.openai.existingSecret .Values.models.deepseek.existingSecret .Values.models.gemini.existingSecret .Values.backend.extraEnv .Values.mcpRunner.enabled }}
+          {{- $attachments := include "majordome.attachments" . | fromYaml }}
+          {{- if or .Values.backend.database.existingSecret (and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret) .Values.backend.encryption.existingSecret (and .Values.auth .Values.auth.enabled) .Values.auth.existingSecret .Values.github.existingSecret .Values.models.openrouter.existingSecret .Values.models.anthropic.existingSecret .Values.models.openai.existingSecret .Values.models.deepseek.existingSecret .Values.models.gemini.existingSecret .Values.backend.extraEnv .Values.mcpRunner.enabled $attachments.s3.existingSecret }}
           {{- $hasEnv = true }}
           {{- end }}
           {{- if $hasEnv }}
@@ -185,6 +192,20 @@ spec:
                   key: {{ .Values.auth.google.existingSecretClientSecretKey | default "GOOGLE_CLIENT_SECRET" }}
             {{- end }}
             {{- end }}
+            {{- with $attachments.s3 }}
+            {{- if .existingSecret }}
+            - name: MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .existingSecretAccessKeyIdKey | default "AWS_ACCESS_KEY_ID" }}
+            - name: MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .existingSecretSecretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.models.openrouter.existingSecret }}
             - name: OPENROUTER_API_KEY
               valueFrom:
@@ -247,6 +268,11 @@ spec:
             {{- toYaml .Values.backend.extraEnv | nindent 12 }}
             {{- end }}
           {{- end }}
+          {{- if include "majordome.attachmentsVolume" . }}
+          volumeMounts:
+            - name: attachments
+              mountPath: {{ .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | default "/var/lib/majordome/attachments" }}
+          {{- end }}
           startupProbe:
             httpGet:
               path: {{ .Values.backend.probes.startup.path | default "/health" }}
@@ -278,3 +304,9 @@ spec:
                   {{- toYaml .Values.backend.lifecycle.preStop.exec.command | nindent 18 }}
           resources:
             {{- toYaml .Values.backend.resources | nindent 12 }}
+      {{- if include "majordome.attachmentsVolume" . }}
+      volumes:
+        - name: attachments
+          persistentVolumeClaim:
+            claimName: {{ (include "majordome.attachments" . | fromYaml).persistence.existingClaim | default (printf "%s-attachments" (include "majordome.fullname" .)) }}
+      {{- end }}

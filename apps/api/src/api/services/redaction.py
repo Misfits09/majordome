@@ -84,6 +84,17 @@ _NUMBERED = re.compile(r"[a-z]\w*_\d{4,}")
 # ``userToken1``: a variable in the usual spelling of JavaScript and Java.
 _CAMEL_NAME = re.compile(r"[A-Za-z][a-z]+(?:[A-Z][a-z]+)*+\d{0,2}")
 _SECRET_WORD = re.compile(r"(?i)passw|secret|token|key")
+# ``password2``, ``newSecret``, ``secret_v2``: how a variable is spelt. It starts with a small
+# letter and holds at most one digit, at its end, unlike ``Passw0rd123`` or ``hunter2secret``.
+# People choose passwords such as ``adminPassword1`` too: spelling alone proves nothing.
+_VARIABLE_SPELLING = re.compile(r"[a-z_][A-Za-z_]{0,40}+\d?")
+_VERSION = re.compile(r"_?[Vv]?\d$")
+# What only code writes before the name it assigns to.
+_CODE_LEAD = re.compile(r"(?:.*\b(?:this|self|cls)\.|(?:export )?(?:const|let|var|val) )$")
+# ``connect(``, ``Client(timeout=3, ``: inside a call, where ``name=value`` hands a variable on.
+_CALL_LEAD = re.compile(r".*\w\([^()]*$")
+# ``Uint8Array``, ``SHA256``: a type, where a type annotation stands.
+_TYPE_NAME = re.compile(r"(?:U?[Ii]nt|Float|BigU?[Ii]nt)\d{1,3}(?:Clamped)?(?:Array)?|SHA\d{3}")
 
 # What is filled in when the text is used: ``$NAME``, ``${NAME}``, ``$(command)``, ``{{ name }}``,
 # ``{name}``, ``<your-password>``, ``%(name)s``; and the pattern a secret must match.
@@ -91,12 +102,25 @@ _TEMPLATE = re.compile(
     r"^\$(?:[A-Za-z_]\w*$|[{(])|\$\{\w[^{}]*\}|\$\([^()]*\)|^\{\{|^\{[A-Za-z_][^{}]*\}|\{0?\}"
     r"|^<[^<>]*>?$|%\(\w+\)s|\.\.\.|\[(?:A-Z|a-z|0-9)|\[REDACTED:"
 )
+# PHP's ``$row['password']``, ``$this->secret``, ``$Config::KEY``: a whole index or member.
+# Passwords hold the same signs, so it counts only after PHP's own ``$password =`` or
+# ``->password =``, which no settings file writes.
+_PHP_VALUE = re.compile(
+    r"\$[A-Za-z_]\w*(?:\[(?:[\"']|\$?\w+(?:->\w+)*+\](?:$|[\[)]|->|::))"
+    r"|(?:(?:->|::)\$?[A-Za-z_]\w*)++(?:$|[(\[]))"
+)
+_PHP_LEADS = ("$", "->")
+# ``process.env.CLIENT_SECRET!``, ``session.accessToken!``: TypeScript's "this is not null".
+_NOT_NULL_ENV = re.compile(r"(?:process|import\.meta)\.env\.\w+!(?:\.\w+|\(\))*+")
+_NOT_NULL_MEMBER = re.compile(r"[A-Za-z_]\w*(?:!?\.[A-Za-z_]\w*)*!?\.(?P<member>[a-z_]\w*)!")
 # ``load(…``, ``args[0``, ``Final[str``, ``user->password``, ``[first, …``: code that yields a value.
 _EXPRESSION = re.compile(r"[!*&+-]*(?:[(\[{<]|[A-Za-z_][\w.]*(?:\?\.|->|::|[(\[{<\"'`]))")
 # ``P4ss(word)9``: no code goes on with a letter right after a bracket it closed.
 _NOT_AN_EXPRESSION = re.compile(r"[A-Za-z_][^)\]}]*[)\]}][\w$@#~^]")
 # What may precede a setting on its line: a listing's file name and number, ``export``.
-_LINE_LEAD = re.compile(r"(?:[^\s:]+:)?(?: *\d+[\t:|] ?)?[+-]?(?:export )?")
+_LISTING_LEAD = r"(?:[^\s:]+:)?(?: *\d+[\t:|] ?)?[+-]?"
+_LISTING = re.compile(rf"^{_LISTING_LEAD}")
+_LINE_LEAD = re.compile(rf"{_LISTING_LEAD}(?:export )?")
 MAX_LINE_LEAD_CHARS = 200
 
 
@@ -118,12 +142,26 @@ def _is_code(match: re.Match[str], *, setting: bool = False) -> bool:
     """Whether the value is computed or filled in later. Characters such as ``$`` or ``(`` are not
     enough to tell: generated passwords are full of them."""
     value = match["value"]
-    if _TEMPLATE.search(value):
+    if _TEMPLATE.search(value) or (not match["quote"] and _NOT_NULL_ENV.fullmatch(value)):
+        return True
+    before = match.string[max(0, match.start() - 2) : match.start()]
+    if before.endswith(_PHP_LEADS) and _PHP_VALUE.match(value):
         return True
     if match["quote"] or _NOT_AN_EXPRESSION.match(value) or not _EXPRESSION.match(value):
         return False
     # ``password=P4ss(word`` is a setting; an expression closes its brackets or goes on in quotes.
     return not setting or value[-1] in ")]}>" or match.string[match.end() :][:1] in ("'", '"')
+
+
+def _plain_name(name: str) -> str:
+    return name.lower().replace("_", "").replace("-", "")
+
+
+def _line_before(match: re.Match[str]) -> str | None:
+    """What precedes the match on its line; None when the line is too long to tell."""
+    before = match.string[max(0, match.start() - MAX_LINE_LEAD_CHARS) : match.start()]
+    _, newline, lead = before.rpartition("\n")
+    return None if not newline and len(before) == MAX_LINE_LEAD_CHARS else lead
 
 
 def _is_setting(match: re.Match[str]) -> bool:
@@ -133,12 +171,34 @@ def _is_setting(match: re.Match[str]) -> bool:
         return False
     if match["name"].startswith("--"):
         return True
-    text, start = match.string, match.start()
-    before = text[max(0, start - MAX_LINE_LEAD_CHARS) : start]
-    _, newline, lead = before.rpartition("\n")
-    if not newline and len(before) == MAX_LINE_LEAD_CHARS:
+    lead = _line_before(match)
+    ends_line = match.string[match.end() :][:1] in ("", "\n", "\r")
+    return lead is not None and ends_line and bool(_LINE_LEAD.fullmatch(lead))
+
+
+def _names_a_variable(match: re.Match[str], value: str) -> bool:
+    """``this.password = password2``, ``connect(api_key=apikey2, …)``: a variable handed on.
+
+    Only where the text around it can be nothing but code: ``password = adminPassword1`` in a
+    settings file, a connection string or a YAML mapping reads the same and is a password.
+    """
+    if _TYPE_NAME.fullmatch(value):
+        return True
+    if not_null := _NOT_NULL_MEMBER.fullmatch(value):
+        return _plain_name(not_null["member"]) == _plain_name(match["name"])
+    lead = _line_before(match)
+    if lead is None or not _VARIABLE_SPELLING.fullmatch(value):
         return False
-    return text[match.end() :][:1] in ("", "\n", "\r") and bool(_LINE_LEAD.fullmatch(lead))
+    code = _LISTING.sub("", lead, count=1).lstrip()
+    if _CODE_LEAD.fullmatch(code):
+        return True
+    # An argument, on a line of its own or inside a call. ``User(name=bob, password=…)`` is also
+    # how objects are logged, so the value must be the very name it is given to.
+    rest = match.string[match.end() :][:2]
+    own_line = lead[-1:].isspace() and not code and rest[:1] == "," and rest[1:] in ("", "\n", "\r")
+    if match["sep"] != "=" or not (own_line or (rest[:1] == "," and _CALL_LEAD.fullmatch(code))):
+        return False
+    return _plain_name(_VERSION.sub("", value)) == _plain_name(match["name"])
 
 
 def _assigns_a_literal(match: re.Match[str]) -> bool:
@@ -152,6 +212,8 @@ def _assigns_a_literal(match: re.Match[str]) -> bool:
     if not _NUMBERED.fullmatch(value):
         # ``NEXTAUTH_SECRET=generate-32-chars``: longer names also hold samples and names.
         if _REFERENCE.fullmatch(value) or (prefixed and _WORD_NAME.fullmatch(value)):
+            return False
+        if not match["quote"] and not setting and _names_a_variable(match, value):
             return False
     if setting and not prefixed and len(value) >= 8 and not _SECRET_WORD.search(value):
         return True

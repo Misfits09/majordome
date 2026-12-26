@@ -44,6 +44,7 @@ from specifications.interfaces.agent import (
     ServerGuidance,
     SubagentConfig,
     TurnCallbacks,
+    TurnMark,
     TurnPolicy,
 )
 from specifications.interfaces.llm import (
@@ -130,6 +131,9 @@ class ExecutionContext:
     plan_mode: bool = False
     # Set once the workspace has been snapshotted for this turn, before its first change.
     checkpointed: bool = False
+    # The message the turn is answering, which its checkpoints name (``message_taken``).
+    turn: TurnMark | None = None
+    checkpoint_label: str = "turn"
     # Shell commands this turn that a dedicated tool covers (see ``tools/shell_intent.py``).
     shell_file_operations: int = 0
     # The checklist as the agent last sent it this turn, so an unchanged re-send is a no-op.
@@ -205,6 +209,16 @@ class ExecutionContext:
     subagent: SubagentFrame | None = None
     # Roles a repository defines in ``.majordome/agents/*.md``, found when it was cloned.
     repository_subagents: dict[str, SubagentConfig] = field(default_factory=dict)
+
+    def message_taken(self) -> None:
+        """A message sent during the turn joined the conversation: the next change is snapshotted
+        again, so the workspace can go back to just before that message too."""
+        if self.turn is not None:
+            self.turn = replace(self.turn, index=self.turn.index + 1)
+        if self.checkpointed:
+            # "Latest turn" in the Changes view measures from the turn's first snapshot.
+            self.checkpoint_label = "message"
+            self.checkpointed = False
 
 
 current_execution_ctx: contextvars.ContextVar[ExecutionContext | None] = contextvars.ContextVar(

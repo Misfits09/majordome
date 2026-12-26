@@ -369,6 +369,43 @@ async def test_attachments_are_delegated_and_noted_in_the_dynamic_prompt() -> No
     assert "/workspace/.attachments/abc123/server.log" in rendered
 
 
+async def test_an_upload_the_sandbox_refused_is_not_announced_in_the_workspace() -> None:
+    orchestrator = RecordingOrchestrator()
+
+    async def ingest_attachment_fn(**kwargs: Any) -> AttachmentRef:
+        name = str(kwargs["name"])
+        path = "" if name == "big.pdf" else f"/workspace/.attachments/abc123/{name}"
+        return AttachmentRef(name, str(kwargs["mime"]), "abc123", 9, workspace_path=path)
+
+    class Downloader:
+        async def download(self, file: SlackUploadedFile) -> bytes:
+            return b"bytes"
+
+    assistant = make_slack(
+        orchestrator=orchestrator,
+        ingest_attachment_fn=ingest_attachment_fn,
+        file_downloader=Downloader(),
+    )
+    await assistant.process_incoming_request(
+        channel_id="C1",
+        thread_ts="1.0",
+        raw_text="<@UBOT> read these",
+        say_fn=_async_recorder(),
+        user_id="U1",
+        team_id="T1",
+        files=[
+            {"id": "F1", "name": "server.log", "mimetype": "text/plain", "url_private": "u"},
+            {"id": "F2", "name": "big.pdf", "mimetype": "application/pdf", "url_private": "u"},
+        ],
+    )
+
+    assert orchestrator.last_system_prompt is not None
+    lines = orchestrator.last_system_prompt.render().splitlines()
+    assert "- server.log (text/plain) → /workspace/.attachments/abc123/server.log" in lines
+    (refused,) = [line for line in lines if line.startswith("- big.pdf")]
+    assert "not copied into the workspace" in refused
+
+
 def _async_recorder() -> Any:
     return AsyncMock()
 

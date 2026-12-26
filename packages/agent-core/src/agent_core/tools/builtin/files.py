@@ -14,6 +14,7 @@ from agent_core.tools import tier2
 from agent_core.tools.lsp import run_diagnostics_on_file
 from agent_core.tools.offload import read_offloaded
 from agent_core.tools.scratch_files import scratch_files
+from agent_core.tools.text_files import render_window
 from specifications.interfaces.agent import AgentEvent, FileDiff
 from specifications.interfaces.session import SessionFilesProtocol
 
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+SAVED_OUTPUTS = ".majordome/outputs/"
 RELATIVE_PATHS = "{}. Relative paths are inside the active repository; absolute ones as given."
 
 
@@ -55,17 +57,18 @@ def register(registry: "ToolRegistry") -> None:
     _register_file_search_tools(registry)
 
 
-def _slice_cached_text(
-    cached: str, start_line: int | None, end_line: int | None, line_numbers: bool
-) -> str:
-    lines = cached.splitlines()
-    s = max(1, start_line or 1)
-    e = min(len(lines), end_line or (s + 399))
-    subset = lines[s - 1 : e]
-    if line_numbers:
-        numbered = [f"{i:4d} | {line}" for i, line in enumerate(subset, start=s)]
-        return f"[lines {s}-{e} of {len(lines)}]\n" + "\n".join(numbered)
-    return f"[lines {s}-{e} of {len(lines)}]\n" + "\n".join(subset)
+def _is_saved_output(path: str) -> bool:
+    """Whether the path names a tool output the platform saved for the session."""
+    return path.strip().removeprefix("./").removeprefix(f"{WORKSPACE}/").startswith(SAVED_OUTPUTS)
+
+
+async def _kept_copy(session_id: str | None, *paths: str) -> str | None:
+    """The stored copy of a saved output or of a file written without a sandbox."""
+    for path in paths if session_id else ():
+        kept = await read_offloaded(str(session_id), path, _session_files())
+        if kept is not None:
+            return kept
+    return None
 
 
 def _register_file_editing_tools(registry: "ToolRegistry") -> None:
@@ -91,10 +94,16 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         ctx = current_execution_ctx.get()
         s_id = ctx.session_id if ctx else registry._session_id
         target = registry.workspace_file(path)
-        cached = await read_offloaded(s_id, target, _session_files()) if s_id else None
-        if cached is not None:
-            return _slice_cached_text(cached, start_line, end_line, line_numbers)
-        if (scratch := scratch_files()) is not None:
+        scratch = scratch_files()
+        sandboxed = scratch is None and registry._driver is not None and bool(s_id)
+        saved = _is_saved_output(path) or _is_saved_output(target)
+        # With a sandbox its files are the truth: a stored copy stands in only for saved
+        # outputs, or for a file the sandbox does not have (written before it had one).
+        if (saved or not sandboxed) and (kept := await _kept_copy(s_id, target)) is not None:
+            return render_window(
+                path, kept, start_line, end_line, line_numbers, wrap_long_lines=saved
+            )
+        if scratch is not None:
             return await tier2.file_read(
                 scratch, s_id or "", target, start_line, end_line, line_numbers
             )
@@ -104,6 +113,10 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         result = await tier2.file_read(
             registry._driver, s_id, target, start_line, end_line, line_numbers
         )
+        if result == tier2.file_not_found(target):
+            if (kept := await _kept_copy(s_id, target, path)) is not None:
+                shown = render_window(path, kept, start_line, end_line, line_numbers)
+                return f"{shown}\n[The sandbox has no such file: this is the session's saved copy.]"
         return registry.explain_missing(path, result)
 
     @registry._tool(

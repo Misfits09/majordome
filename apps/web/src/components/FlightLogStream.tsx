@@ -13,6 +13,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { TranscriptSearchResults } from "./TranscriptSearchResults";
 import { AnswerActions, UserMessageActions } from "./MessageActions";
 import { useCockpitRequest } from "../lib/cockpit-events";
+import { numberTurns } from "../lib/turns";
 import { ActionGroup } from "./ActionGroup";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { SystemNoticeCard } from "./SystemNoticeCard";
@@ -294,23 +295,13 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     setTimeout(() => setCopiedEntryId((current) => (current === entryId ? null : current)), 1500);
   };
 
-  // Map each entry to how many user turns had started by the time it was rendered, so
-  // "Fork from here" on an assistant answer branches *through* the turn it belongs to.
-  const userTurnsByEntry = new Map<string, number>();
-  const promptOfTurn = new Map<number, string>();
-  // Counted from the start of the conversation, not from the first message loaded.
-  let userTurnsSoFar = historyUserTurnsBefore;
-  for (const entry of flightLog) {
-    if (entry.role === "USER") {
-      userTurnsSoFar += 1;
-      promptOfTurn.set(userTurnsSoFar, entry.content);
-    }
-    userTurnsByEntry.set(entry.id, userTurnsSoFar);
-  }
+  // An answer belongs to the turn of the message before it: "Fork from here" on it branches
+  // *through* that turn.
+  const turns = numberTurns(flightLog, historyUserTurnsBefore);
 
   const handleForkFrom = async (entryId: string) => {
     if (!session || session.is_draft || session.session_id === "draft") return;
-    const upToTurn = userTurnsByEntry.get(entryId) ?? 0;
+    const upToTurn = turns.ofEntry.get(entryId) ?? 0;
     setForkingEntryId(entryId);
     try {
       const res = await fetch(`/v1/sessions/${session.session_id}/fork`, {
@@ -411,9 +402,9 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
             </div>
             {item.entry.attachments && item.entry.attachments.length > 0 && (
               <div data-testid="user-attachments" className="mt-2 flex flex-wrap gap-1.5">
-                {item.entry.attachments.map((att) => (
+                {item.entry.attachments.map((att, index) => (
                   <span
-                    key={att.attachmentId}
+                    key={att.attachmentId || index}
                     className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-surface-border bg-surface/60 text-[12px] font-mono text-neutral-300"
                   >
                     {att.preview ? (
@@ -434,8 +425,10 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
             <div className="mt-1 flex items-center justify-end gap-1">
               <UserMessageActions
                 sessionId={session && !session.is_draft ? session.session_id : null}
-                turn={userTurnsByEntry.get(item.entry.id) ?? 0}
+                turn={turns.ofEntry.get(item.entry.id) ?? 0}
+                lastTurn={turns.total}
                 content={item.entry.content}
+                attachments={item.entry.attachments}
                 busy={isExecuting}
               />
               {item.entry.timestamp && (
@@ -472,6 +465,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     }
 
     // ASSISTANT ANSWER
+    const asked = turns.asked.get(turns.ofEntry.get(item.entry.id) ?? 0);
     return (
       <div key={item.entry.id} className="group my-4 min-w-0">
         <div className="min-w-0 space-y-1.5">
@@ -506,9 +500,12 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
               </button>
               <AnswerActions
                 sessionId={session && !session.is_draft ? session.session_id : null}
-                turn={userTurnsByEntry.get(item.entry.id) ?? 0}
-                prompt={promptOfTurn.get(userTurnsByEntry.get(item.entry.id) ?? 0) ?? null}
+                turn={turns.ofEntry.get(item.entry.id) ?? 0}
+                lastTurn={turns.total}
+                prompt={asked?.content ?? null}
+                attachments={asked?.attachments}
                 busy={isExecuting}
+                onFork={() => void handleForkFrom(item.entry.id)}
               />
               <button
                 type="button"

@@ -235,7 +235,7 @@ class TurnTraceAccumulator:
         if path and path not in self._diff_paths:
             self._diff_paths.append(path)
 
-    def record_attachments(self, refs: Sequence[Any]) -> None:
+    def record_attachments(self, refs: Sequence[Any]) -> list[dict[str, Any]]:
         """Remember which files the turn was given, by reference, never by content."""
         self._attachments = [
             {
@@ -246,6 +246,7 @@ class TurnTraceAccumulator:
             }
             for ref in refs
         ]
+        return self._attachments
 
     def record_approval_request(self, payload: Mapping[str, Any]) -> None:
         """Record a human gate the turn paused on, with its risk classification."""

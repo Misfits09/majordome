@@ -2083,12 +2083,12 @@
     }
   },
   {
-    "description": "Restore a repository to a checkpoint or commit. mode='files' restores tracked files safely; mode='hard' discards all changes and requires approval.",
+    "description": "Restore a repository to a checkpoint or commit; the current state is saved as a checkpoint first. mode='files' restores files only; mode='hard' also moves the branch and requires approval.",
     "name": "git_revert",
     "parameters": {
       "properties": {
         "mode": {
-          "description": "Restore tracked files (default) or hard reset.",
+          "description": "Restore files (default) or hard reset.",
           "enum": [
             "files",
             "hard"

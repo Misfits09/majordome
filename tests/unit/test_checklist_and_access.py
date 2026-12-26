@@ -7,6 +7,8 @@ from agent_core.tools.registry import ToolRegistry
 from api.main import app
 from fastapi.testclient import TestClient
 
+from specifications.interfaces.sandbox import ExecResult
+
 
 @pytest.mark.asyncio
 async def test_update_task_checklist_invokes_plan_callback() -> None:
@@ -149,7 +151,7 @@ async def test_update_task_checklist_syncs_to_sandbox_plan_md() -> None:
     from agent_core.context import ExecutionContext, current_execution_ctx
 
     driver = AsyncMock()
-    driver.read_file = AsyncMock(return_value="")
+    driver.exec_command = AsyncMock(return_value=ExecResult(0, "", "", 1))
     driver.write_file = AsyncMock()
     registry = ToolRegistry(driver=driver, session_id="s1")
 

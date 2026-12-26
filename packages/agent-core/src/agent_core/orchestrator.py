@@ -409,6 +409,16 @@ def step_thinking_budget(run: _TurnRun, configured_budget: int | None) -> int | 
     return configured_budget
 
 
+def _turn_number(exec_ctx: ExecutionContext | None) -> int | None:
+    return exec_ctx.turn.index if exec_ctx is not None and exec_ctx.turn is not None else None
+
+
+def _opener(text: str, automatic: bool, exec_ctx: ExecutionContext | None) -> ChatMessage:
+    """The message a turn adds to the model's log before anything else."""
+    message = automatic_turn_prompt(text) if automatic else ChatMessage(role="user", content=text)
+    return replace(message, turn=_turn_number(exec_ctx))
+
+
 class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     """
     Autonomous ReAct execution engine managing reasoning, tool dispatch,
@@ -884,6 +894,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             sandbox_capabilities=(policy.sandbox_capabilities if policy is not None else None),
             active_repository=(policy.active_repository if policy is not None else ""),
             agent_env=dict(policy.agent_env) if policy is not None else {},
+            turn=policy.turn if policy is not None else None,
             callbacks=self._build_turn_callbacks(
                 session_id,
                 event_queue,
@@ -977,6 +988,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         org_id = exec_ctx.tenant_org_id
         spec = exec_ctx.policy.harness
         assert self.harness is not None and spec is not None
+        # Before the run: each message sent meanwhile moves the context on to the next number.
+        opener = _opener(user_message, synthetic_prompt, exec_ctx)
         try:
             end = await self.harness.run_turn(
                 spec=spec, prompt=user_message, exec_ctx=exec_ctx, synthetic=synthetic_prompt
@@ -984,11 +997,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             # The exchange joins the model transcript, so a native turn later in the session
             # (the agent switched back) reads it like any earlier turn.
             conversation = await self._conversation_for(session_id, org_id)
-            conversation.append(
-                automatic_turn_prompt(user_message)
-                if synthetic_prompt
-                else ChatMessage(role="user", content=user_message)
-            )
+            conversation.append(opener)
             if end.answer:
                 conversation.append(ChatMessage(role="assistant", content=end.answer))
             await self._flush_transcript(session_id, org_id, conversation)
@@ -1878,12 +1887,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self, run: _TurnRun, user_message: str, synthetic_prompt: bool = False
     ) -> None:
         """Run ReAct steps until the model answers, the user cancels or the budget ends."""
-        opener = (
-            automatic_turn_prompt(user_message)
-            if synthetic_prompt
-            else ChatMessage(role="user", content=user_message)
-        )
-        run.conversation.append(opener)
+        run.conversation.append(_opener(user_message, synthetic_prompt, run.exec_ctx))
         await self._flush_transcript(run.session_id, run.org_id, run.conversation)
         await self._emit_status(run, OrchestratorState.RUNNING, "running", "Thinking...")
 
@@ -1926,12 +1930,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         """Add what the person sent during the turn to the conversation, before the next step."""
         taken = self._steering.pop(run.session_id, [])
         for message in taken:
+            if run.exec_ctx is not None:
+                run.exec_ctx.message_taken()
             run.conversation.append(
                 ChatMessage(
                     role="user",
                     content=message.content,
                     author_user_id=message.author_user_id,
                     name="user_steering",
+                    turn=_turn_number(run.exec_ctx),
                 )
             )
             await self._emit(run, "user_steer", _steering_payload(message))
@@ -2541,6 +2548,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     def was_cancelled(self, session_id: str) -> bool:
         """Whether the session's latest turn was stopped."""
         return self._cancel_flags.get(session_id, False)
+
+    async def forget_conversation(self, session_id: str, *, propagate: bool = True) -> None:
+        """Drop what this process, and unless this call came from a peer every other one, keeps
+        of the conversation: its log was rewritten, so the next turn reads it again."""
+        if propagate and self.cluster_relay is not None:
+            await self.cluster_relay.broadcast_forget(session_id)
+        self._session_histories.pop(session_id, None)
+        if self.harness is not None:
+            await self.harness.close_session(session_id)
 
     async def cancel_turn(self, session_id: str, *, propagate: bool = True) -> None:
         """Halt the session's turn here and, unless this call came from a peer, everywhere."""

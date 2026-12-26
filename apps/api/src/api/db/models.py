@@ -1072,6 +1072,9 @@ class SessionMessageModel(Base):
     reasoning_blocks: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
+    # On a user message: which of the person's messages it was logged for, counted from 1 in the
+    # conversation (``None``: logged by an older version).
+    turn: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 

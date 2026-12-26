@@ -2,40 +2,51 @@
 
 import React, { useState } from "react";
 import { Pencil, RotateCcw, ThumbsDown, ThumbsUp } from "lucide-react";
-import { useMissionStore } from "../lib/store";
 import { requestSend } from "../lib/cockpit-events";
+import { filesLeftBehind, laterTurns, rewindSession } from "../lib/turns";
+import type { AttachmentInfo } from "../types/mission";
+import { Button } from "./ui/Button";
+import { useConfirm } from "./ui/ConfirmDialog";
 
 const BUTTON = "cursor-pointer rounded-md p-1.5 text-neutral-600 hover:bg-surface-elevated hover:text-foreground disabled:opacity-50 dark:text-neutral-400";
 
 /** Go back to just before turn ``turn`` (its message and everything after are removed), then
- * send ``prompt`` in its place. Turn 1 has nothing before it to go back to. */
-async function replaceTurn(sessionId: string, turn: number, prompt: string): Promise<string | null> {
+ * send ``prompt`` in its place, with the files sent with it. Turn 1 has nothing before it to go
+ * back to. */
+async function replaceTurn(
+  sessionId: string,
+  turn: number,
+  lastTurn: number,
+  prompt: string,
+  attachments: AttachmentInfo[],
+): Promise<string | null> {
   if (turn < 2) return "The first message cannot be replaced; fork the conversation instead.";
-  const res = await fetch(`/v1/sessions/${sessionId}/rewind`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target_turn: turn - 1 }),
-  }).catch(() => null);
-  if (!res || !res.ok) {
-    const body = res ? ((await res.json().catch(() => ({}))) as { detail?: string }) : {};
-    return typeof body.detail === "string" ? body.detail : "The conversation could not be rewound.";
-  }
-  const session = await fetch(`/v1/sessions/${sessionId}`).then((r) => (r.ok ? r.json() : null));
-  if (session && session.session_id === sessionId) useMissionStore.getState().setSession(session);
-  requestSend(prompt);
-  return null;
+  const { problem } = await rewindSession(sessionId, turn - 1, { shown: lastTurn });
+  if (problem === null) requestSend(prompt, attachments.filter((a) => a.attachmentId));
+  return problem;
 }
 
 /** Edit a message you sent and send it again in its place. */
-export const UserMessageActions: React.FC<{ sessionId: string | null; turn: number; content: string; busy: boolean }> = ({
+export const UserMessageActions: React.FC<{
+  sessionId: string | null;
+  turn: number;
+  /** The last turn of the conversation. */
+  lastTurn: number;
+  content: string;
+  attachments?: AttachmentInfo[];
+  busy: boolean;
+}> = ({
   sessionId,
   turn,
+  lastTurn,
   content,
+  attachments = [],
   busy,
 }) => {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(content);
   const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
   if (!sessionId) return null;
   if (!editing) {
     return (
@@ -53,7 +64,9 @@ export const UserMessageActions: React.FC<{ sessionId: string | null; turn: numb
     );
   }
   const submit = async () => {
-    const problem = await replaceTurn(sessionId, turn, text.trim());
+    setSending(true);
+    const problem = await replaceTurn(sessionId, turn, lastTurn, text.trim(), attachments);
+    setSending(false);
     if (problem) setError(problem);
     else setEditing(false);
   };
@@ -67,9 +80,12 @@ export const UserMessageActions: React.FC<{ sessionId: string | null; turn: numb
         className="w-full rounded border border-border bg-surface-base p-2 text-sm text-foreground"
       />
       {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
-      <p className="text-xs text-neutral-600 dark:text-neutral-400">Later messages and their changes are removed.</p>
+      <p className="text-xs text-neutral-600 dark:text-neutral-400">
+        {turn < lastTurn ? `${laterTurns(lastTurn - turn)} from the conversation. ` : ""}
+        {filesLeftBehind(attachments)}Files in the workspace stay as they are.
+      </p>
       <div className="flex gap-2">
-        <button type="button" data-testid="message-resend" disabled={!text.trim()} onClick={() => void submit()} className="rounded bg-brand px-3 py-1 text-xs font-semibold text-white disabled:opacity-50">
+        <button type="button" data-testid="message-resend" disabled={!text.trim() || sending || busy} onClick={() => void submit()} className="rounded bg-brand px-3 py-1 text-xs font-semibold text-white disabled:opacity-50">
           Send
         </button>
         <button type="button" onClick={() => setEditing(false)} className="rounded border border-border px-3 py-1 text-xs">
@@ -81,12 +97,26 @@ export const UserMessageActions: React.FC<{ sessionId: string | null; turn: numb
 };
 
 /** Rate an answer (with an optional comment) and regenerate it. */
-export const AnswerActions: React.FC<{ sessionId: string | null; turn: number; prompt: string | null; busy: boolean }> = ({
+export const AnswerActions: React.FC<{
+  sessionId: string | null;
+  turn: number;
+  /** The last turn of the conversation. */
+  lastTurn: number;
+  prompt: string | null;
+  /** The files sent with ``prompt``. */
+  attachments?: AttachmentInfo[];
+  busy: boolean;
+  onFork: () => void;
+}> = ({
   sessionId,
   turn,
+  lastTurn,
   prompt,
+  attachments = [],
   busy,
+  onFork,
 }) => {
+  const [confirm, confirmDialog] = useConfirm();
   const [rating, setRating] = useState<"up" | "down" | null>(null);
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState("");
@@ -110,12 +140,38 @@ export const AnswerActions: React.FC<{ sessionId: string | null; turn: number; p
 
   const regenerate = async () => {
     if (!prompt) return;
-    const problem = await replaceTurn(sessionId, turn, prompt);
+    const removed = turn < lastTurn ? `${laterTurns(lastTurn - turn)} from the conversation. ` : "";
+    const missing = filesLeftBehind(attachments);
+    if (
+      (removed || missing) &&
+      !(await confirm({
+        title: removed ? "Regenerate an earlier answer?" : "Regenerate without its files?",
+        message: `${removed}${missing}Files in the workspace stay as they are.${removed ? " To keep the turns, fork from this answer and ask again there." : ""}`,
+        confirmLabel: removed ? "Remove and regenerate" : "Regenerate",
+        tone: "danger",
+        extra: (close) => (
+          <Button
+            size="sm"
+            data-testid="regenerate-fork"
+            onClick={() => {
+              close();
+              onFork();
+            }}
+          >
+            Fork from here instead
+          </Button>
+        ),
+      }))
+    ) {
+      return;
+    }
+    const problem = await replaceTurn(sessionId, turn, lastTurn, prompt, attachments);
     if (problem) setNote(problem);
   };
 
   return (
     <>
+      {confirmDialog}
       <button type="button" data-testid="answer-thumbs-up" aria-label="Good answer" aria-pressed={rating === "up"} onClick={() => void rate("up")} className={BUTTON}>
         <ThumbsUp className={`h-3.5 w-3.5 ${rating === "up" ? "text-emerald-700 dark:text-emerald-400" : ""}`} aria-hidden="true" />
       </button>

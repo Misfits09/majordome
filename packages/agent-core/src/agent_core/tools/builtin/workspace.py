@@ -117,6 +117,9 @@ def _register_git_status_all(registry: ToolRegistry) -> None:
             res = await driver.exec_command(
                 session_id, "git status --porcelain -b", workdir=repo_dir, timeout_seconds=20
             )
+            if res.exit_code != 0:
+                lines.append(f"[{name}] git status failed: {res.stderr.strip()[:300]}")
+                continue
             raw = (res.stdout or "").strip()
             status_lines = raw.splitlines() if raw else []
             branch = status_lines[0].replace("## ", "") if status_lines else "unknown"
@@ -223,6 +226,7 @@ async def _inspect_single_repo(
         "branch": branch,
         "head_commit": head_commit,
         "is_dirty": len(status_lines) > 0,
+        "status_error": status_res.stderr.strip()[:300] if status_res.exit_code else "",
         "modified_files": modified,
         "untracked_files": untracked,
     }
@@ -329,6 +333,8 @@ def _format_status_table(repos: list[dict[str, Any]], order: list[str]) -> str:
             if not r["is_dirty"]
             else f"Dirty ({len(r['modified_files'])} mod, {len(r['untracked_files'])} untr)"
         )
+        if r["status_error"]:
+            status = "git status failed: " + " ".join(r["status_error"].split()).replace("|", "/")
         deps = ", ".join(r["dependencies"]) if r["dependencies"] else "None"
         rows.append(f"| {name} | {branch} | {head} | {status} | {deps} |")
 

@@ -1,15 +1,17 @@
 """Unit tests for DockerSandboxDriver and helper utilities using mocks."""
 
 import asyncio
+import io
+import tarfile
+from typing import Any
 from unittest.mock import MagicMock
 
 import docker.errors
 import pytest
 from sandbox_driver.docker_driver import DockerSandboxDriver
+from sandbox_driver.exceptions import SandboxStartError
 from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.utils import (
-    create_tar_archive,
-    extract_file_from_tar,
     normalize_workspace_path,
     parse_memory_to_bytes,
 )
@@ -39,13 +41,6 @@ def test_parse_memory_to_bytes() -> None:
     assert parse_memory_to_bytes("2g") == 2 * 1024 * 1024 * 1024
     assert parse_memory_to_bytes("1024k") == 1024 * 1024
     assert parse_memory_to_bytes("invalid") == 4 * 1024 * 1024 * 1024
-
-
-def test_tar_archive_roundtrip() -> None:
-    data = b"print('majordome test')\n"
-    archive = create_tar_archive("script.py", data)
-    extracted = extract_file_from_tar(archive, "script.py")
-    assert extracted == "print('majordome test')\n"
 
 
 def test_apply_unified_diff_success() -> None:
@@ -141,14 +136,42 @@ def _running_driver() -> DockerSandboxDriver:
 
 
 @pytest.mark.asyncio
+async def test_the_root_file_tools_switch_writes_through_the_daemon_for_the_folders_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A root in the sandbox may hold no capability, and what it creates the shell cannot edit."""
+    monkeypatch.setenv("SANDBOX_FILE_TOOLS_AS_ROOT", "true")
+    driver = _running_driver()
+    container = driver._client.containers.get.return_value
+    answers = {"/workspace": b"1000 1000 755 directory\n"}
+    container.exec_run.side_effect = lambda argv: (
+        (0, answers[argv[-1]]) if argv[0] == "stat" and argv[-1] in answers else (1, b"")
+    )
+    execs: list[str] = []
+    driver._sync_stream_exec = MagicMock(side_effect=lambda *a, **k: execs.append(a[1]) or 0)  # type: ignore[method-assign]
+
+    await driver.write_file("t", "/workspace/new.txt", "hello\n")
+
+    folder, archive = container.put_archive.call_args.args
+    (entry,) = tarfile.open(fileobj=io.BytesIO(archive)).getmembers()
+    assert (folder, entry.name, entry.uid, entry.gid, entry.mode) == (
+        "/workspace",
+        "new.txt",
+        1000,
+        1000,
+        0o644,
+    )
+    assert execs == []
+
+
+@pytest.mark.asyncio
 async def test_command_killed_by_the_in_sandbox_deadline_is_a_timeout() -> None:
     driver = _running_driver()
     seen: list[str] = []
 
-    def killed(_cid: str, command: str, *args: object) -> int:
+    def killed(_cid: str, command: str, _workdir: str, _env: object, streams: Any, _u: str) -> int:
         seen.append(command)
-        stdout_buffer = args[-2]
-        stdout_buffer.append("partial before the kill\n")  # type: ignore[attr-defined]
+        streams.feed("stdout", b"partial before the kill\n")
         return 137
 
     driver._sync_stream_exec = killed  # type: ignore[method-assign]
@@ -233,13 +256,14 @@ async def test_start_sandbox_reuses_an_existing_container_name_on_409() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_gate")
-async def test_start_sandbox_propagates_other_api_errors() -> None:
-    """Non-409 Docker failures must not be swallowed."""
+async def test_start_sandbox_reports_other_api_errors() -> None:
+    """Non-409 Docker failures must not be swallowed: they are a start failure the cockpit
+    is told about, naming the image."""
     client = _client_without_container()
     client.containers.run.side_effect = _api_error(500)
     driver = DockerSandboxDriver(client=client)
 
-    with pytest.raises(docker.errors.APIError):
+    with pytest.raises(SandboxStartError, match=r"python:3\.12-slim"):
         await driver.start_sandbox("session_broken")
 
 

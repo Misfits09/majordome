@@ -38,6 +38,8 @@ out/
 next-env.d.ts
 *.tsbuildinfo
 test-results/
+# Route handlers each test run was served (pytest --route-hits).
+route-hits/
 playwright-report/
 sbom/
 

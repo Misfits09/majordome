@@ -10,7 +10,15 @@ class SandboxNotFoundError(SandboxError):
 
 
 class SandboxExecutionError(SandboxError):
-    """Raised when command execution fails unexpectedly inside a sandbox."""
+    """Raised when command execution fails unexpectedly inside a sandbox.
+
+    ``stdout`` and ``stderr`` hold what the command printed before that happened.
+    """
+
+    def __init__(self, message: str, stdout: str = "", stderr: str = "") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 class SandboxStartError(SandboxExecutionError):

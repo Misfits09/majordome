@@ -115,6 +115,12 @@ export function forgetSession(sessionId: string): void {
   writeCachedSessions(readCachedSessions().filter((session) => session.session_id !== sessionId));
 }
 
+/** Where the messages a session came with start in its whole conversation. */
+function firstLoadedIndex(session: SessionData): number {
+  if (!session.total_messages || !session.conversation_history) return 0;
+  return Math.max(0, session.total_messages - session.conversation_history.length);
+}
+
 export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSlice> = (set, get) => ({
   session: null,
   sessions: readCachedSessions(),
@@ -156,12 +162,8 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
 
     // Rehydrate flight log from conversation history with reasoning and tool calls
     const history = session.conversation_history || [];
-    let initialLogs: FlightLogEntry[];
-    if (history.length > 0) {
-      initialLogs = convertHistoryToFlightLogs(history, session.session_id);
-    } else {
-      initialLogs = [];
-    }
+    const startIndex = firstLoadedIndex(session);
+    const initialLogs = convertHistoryToFlightLogs(history, session.session_id, startIndex);
 
     // A pending human gate must survive re-hydration of the *same* session
     // (reconnect sync / snapshot refetch); only switching sessions clears it.
@@ -179,9 +181,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       isReasoningActive: false,
       isExecuting: false,
       hasOlderHistory: Boolean(session.has_older_history),
-      historyStartIndex: session.total_messages && session.conversation_history
-        ? session.total_messages - session.conversation_history.length
-        : 0,
+      historyStartIndex: startIndex,
       historyUserTurnsBefore: session.user_turns_before ?? 0,
       turnBinding: sessionChanged ? null : get().turnBinding,
       activeDecision: sessionChanged ? null : get().activeDecision,
@@ -235,14 +235,12 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         .then((res) => (res.ok ? res.json() : null))
         .then((fullData: SessionData | null) => {
           if (fullData && fullData.session_id === get().session?.session_id && fullData.conversation_history) {
-            const rehydrated = convertHistoryToFlightLogs(fullData.conversation_history, fullData.session_id);
+            const startIdx = firstLoadedIndex(fullData);
+            const rehydrated = convertHistoryToFlightLogs(fullData.conversation_history, fullData.session_id, startIdx);
             const followup =
               fullData.suggested_followup ||
               ((fullData.metadata?.suggested_followup as string) ?? get().suggestedFollowup);
             const shouldSetLogs = !get().isExecuting && get().flightLog.length === 0;
-            const startIdx = fullData.total_messages && fullData.conversation_history
-              ? fullData.total_messages - fullData.conversation_history.length
-              : 0;
             set({
               ...(shouldSetLogs && rehydrated.length > 0 ? { flightLog: rehydrated } : {}),
               suggestedFollowup: followup,
@@ -259,7 +257,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     }
   },
   loadOlderHistory: async () => {
-    const { session, historyStartIndex, isLoadingOlderHistory, hasOlderHistory, flightLog } = get();
+    const { session, historyStartIndex, isLoadingOlderHistory, hasOlderHistory } = get();
     if (!session || isLoadingOlderHistory || !hasOlderHistory) return;
     set({ isLoadingOlderHistory: true });
     try {
@@ -271,20 +269,21 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         messages: NonNullable<SessionData["conversation_history"]>;
         has_more: boolean;
         start_index: number;
+        user_turns_before: number;
       } = await res.json();
+      // Another session was opened, or this one was read again, while the page was loading: it
+      // no longer comes just before what is shown.
+      if (get().session?.session_id !== session.session_id || get().historyStartIndex !== historyStartIndex) return;
       if (!Array.isArray(data.messages) || data.messages.length === 0) {
         set({ hasOlderHistory: false });
         return;
       }
-      const olderLogs = convertHistoryToFlightLogs(data.messages, session.session_id);
+      const olderLogs = convertHistoryToFlightLogs(data.messages, session.session_id, data.start_index);
       set({
-        flightLog: [...olderLogs, ...flightLog],
+        flightLog: [...olderLogs, ...get().flightLog],
         hasOlderHistory: data.has_more,
         historyStartIndex: data.start_index,
-        historyUserTurnsBefore: Math.max(
-          0,
-          get().historyUserTurnsBefore - data.messages.filter((m) => m.role === "user").length,
-        ),
+        historyUserTurnsBefore: data.user_turns_before,
       });
     } catch {
       // Ignore network errors

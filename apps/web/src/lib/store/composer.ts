@@ -82,6 +82,9 @@ export const createComposerSlice: StateCreator<MissionStore, [], [], ComposerSli
               }
             : item
         ),
+        attachmentError: data.workspace_path
+          ? state.attachmentError
+          : `${data.name} could not be copied into the sandbox. Remove it and attach it again.`,
       }));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

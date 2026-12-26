@@ -183,6 +183,8 @@ class UserMessagePayload(TypedDict):
     role: str
     content: str
     author_user_id: str | None
+    # Which of the person's messages it is, counted from 1 in the conversation.
+    turn_index: int
 
 
 class MessagePendingPayload(TypedDict):

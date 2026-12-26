@@ -339,6 +339,12 @@ class ChatMessage:
     agent_id: str | None = None
     agent_name: str | None = None
     model: str | None = None
+    # On a user message of the history: the files sent with it, by reference (``id``, ``name``,
+    # ``mime``, ``size``), so it can be shown and sent again with them. Never sent to a model.
+    files: list[dict[str, Any]] | None = None
+    # On a user message of the model's log: which of the person's messages it was logged for,
+    # counted from 1 in the conversation (see ``agent_core.transcript.turn_boundary``).
+    turn: int | None = None
     created_at: int = field(default_factory=lambda: int(time.time()))
 
 

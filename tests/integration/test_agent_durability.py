@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from agent_core.context import ContextManager
+from agent_core.notes import automatic_turn_prompt
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from agent_core.transcript import (
@@ -370,3 +371,43 @@ def test_slice_user_turns() -> None:
     assert slice_user_turns(transcript, None) == transcript
     assert sum(1 for m in slice_user_turns(transcript, 2) if m.role == "user") == 2
     assert_valid_pairing(slice_user_turns(transcript, 3))
+
+
+@pytest.mark.parametrize(
+    ("logged_for", "kept"),
+    [
+        # What each number of kept turns leaves of a log whose messages were logged for these turns.
+        ([1, 2, 3], {1: 1, 2: 2, 3: 3}),
+        # The second and the fourth turn were refused before they reached the model.
+        ([1, 3, 5], {1: 1, 2: 1, 3: 2, 4: 2, 5: 3}),
+        # The first one ran again after an interruption, and the platform woke the second one up.
+        ([1, 1, 2, 2, 3], {1: 2, 2: 4, 3: 5}),
+        # An older version logged the first two, without a number: each counts as one turn.
+        ([None, None, 3, 4], {1: 1, 2: 2, 3: 3}),
+        ([None, None, 5, 6], {1: 1, 2: 2, 4: 2, 5: 3}),
+        ([None, None, None], {1: 1, 2: 2, 3: 3}),
+    ],
+)
+def test_the_log_is_cut_where_the_first_removed_turn_was_logged(
+    logged_for: list[int | None], kept: dict[int, int]
+) -> None:
+    # The same words each time: nothing but the numbers tells the turns apart.
+    log = [
+        message
+        for turn in logged_for
+        for message in (
+            ChatMessage(role="user", content="continue", turn=turn),
+            ChatMessage(role="assistant", content="done"),
+        )
+    ]
+    found = {turns: len(slice_user_turns(log, turns)) // 2 for turns in kept}
+    assert found == kept
+
+
+def test_a_wake_up_logged_by_an_older_version_belongs_to_the_turn_before_it() -> None:
+    log = [
+        ChatMessage(role="user", content="go"),
+        automatic_turn_prompt("The checks passed."),
+        ChatMessage(role="user", content="next"),
+    ]
+    assert slice_user_turns(log, 1) == log[:2]

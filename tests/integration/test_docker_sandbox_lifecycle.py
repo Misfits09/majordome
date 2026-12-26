@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from agent_core.tools import tier2
 from sandbox_driver.docker_driver import DockerSandboxDriver
 
 from specifications.interfaces.sandbox import (
@@ -113,3 +114,41 @@ async def test_docker_sandbox_lifecycle_and_volume_persistence() -> None:
         await driver.destroy_workspace(session_id)
         final_status = await driver.get_status(session_id)
         assert final_status == SandboxStatus.DESTROYED
+
+
+@pytest.mark.asyncio
+async def test_an_edit_through_a_link_changes_the_file_it_names() -> None:
+    session_id = f"test_{uuid.uuid4().hex[:8]}"
+    driver = DockerSandboxDriver(default_image="python:3.12-slim")
+    try:
+        await driver.ensure_workspace(
+            WorkspaceSpec(
+                session_id=session_id,
+                tenant_org_id="org_test",
+                tenant_user_id="user_test",
+                container_image="python:3.12-slim",
+                resources=ResourceLimits(cpu_cores=1.0, memory_limit="512Mi"),
+            )
+        )
+        await driver.start_sandbox(session_id)
+        await driver.exec_command(
+            session_id,
+            "echo one > AGENTS.md && chmod 640 AGENTS.md && ln -s AGENTS.md CLAUDE.md && "
+            "mkdir docs && echo kept > docs/a.md && ln -s docs guide",
+        )
+
+        edited, _ = await tier2.file_edit(driver, session_id, "CLAUDE.md", "one", "two")
+        patched, _ = await tier2.apply_patch(
+            driver, session_id, "CLAUDE.md", "@@ -1 +1 @@\n-two\n+three\n"
+        )
+
+        over_folder, _ = await tier2.file_write(driver, session_id, "guide", "text")
+
+        assert "Successfully" in edited and "successfully" in patched, (edited, patched)
+        assert "it is a folder" in over_folder, over_folder
+        state = await driver.exec_command(
+            session_id, "readlink CLAUDE.md; stat -c %a AGENTS.md; cat AGENTS.md docs/a.md"
+        )
+        assert state.stdout == "AGENTS.md\n640\nthree\nkept\n"
+    finally:
+        await driver.destroy_workspace(session_id)

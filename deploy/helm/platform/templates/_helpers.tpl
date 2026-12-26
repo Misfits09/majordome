@@ -213,3 +213,54 @@ Name of the backend's variable that holds the token of an organization's runner.
 {{- define "majordome.mcpRunnerTokenVariable" -}}
 MCP_RUNNER_TOKEN{{ .suffix | replace "-" "_" | upper }}
 {{- end }}
+
+{{/*
+backend.attachments with its missing parts filled in: "helm upgrade --reuse-values" from a
+release that had no such key renders without the chart's defaults.
+*/}}
+{{- define "majordome.attachments" -}}
+{{- $given := .Values.backend.attachments | default dict }}
+{{- $persistence := deepCopy ($given.persistence | default dict) }}
+{{- if not (hasKey $persistence "enabled") }}
+{{- $_ := set $persistence "enabled" true }}
+{{- end }}
+{{- toYaml (dict "s3" ($given.s3 | default dict) "persistence" $persistence) }}
+{{- end }}
+
+{{/*
+The S3 bucket of uploaded files, from backend.attachments or from backend.env.
+*/}}
+{{- define "majordome.attachmentsBucket" -}}
+{{- $s3 := (include "majordome.attachments" . | fromYaml).s3 }}
+{{- $s3.bucket | default .Values.backend.env.MAJORDOME_ATTACHMENTS_S3_BUCKET | default "" -}}
+{{- end }}
+
+{{/*
+Non-empty when the backend autoscales. It used to by default: values that only say how far must
+not come down to one replica without a word.
+*/}}
+{{- define "majordome.backendAutoscaling" -}}
+{{- $given := .Values.backend.autoscaling | default dict }}
+{{- $enabled := toString $given.enabled }}
+{{- if eq $enabled "true" }}on
+{{- else if ne $enabled "false" }}
+{{- if or $given.minReplicas $given.maxReplicas $given.targetCPUUtilizationPercentage }}on{{ end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Non-empty when uploaded files live on a volume of the backend. Refuses several replicas
+without a bucket: each would hold, and lose, its own files.
+*/}}
+{{- define "majordome.attachmentsVolume" -}}
+{{- if not (include "majordome.attachmentsBucket" .) }}
+{{- $most := int (.Values.backend.replicas | default 1) }}
+{{- if include "majordome.backendAutoscaling" . }}
+{{- $most = int (.Values.backend.autoscaling.maxReplicas | default 4) }}
+{{- end }}
+{{- if gt $most 1 }}
+{{- fail "More than one backend replica needs S3 for uploaded files: set backend.attachments.s3.bucket, or keep one replica (backend.replicas: 1 and backend.autoscaling.enabled: false)." }}
+{{- end }}
+{{- if (include "majordome.attachments" . | fromYaml).persistence.enabled }}volume{{ end }}
+{{- end }}
+{{- end }}

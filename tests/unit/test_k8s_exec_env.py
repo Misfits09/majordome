@@ -35,7 +35,7 @@ def test_the_argv_carries_no_environment_value() -> None:
 def test_without_an_environment_nothing_is_sent_on_stdin() -> None:
     argv, stdin = _driver()._shell_command("s1", "ls", "/workspace", 60, None)
 
-    assert stdin is None and argv[-1].startswith("cd /workspace && ")
+    assert stdin is None and argv[-1].startswith("cd /workspace || exit $?; ")
 
 
 async def test_the_script_exports_the_environment_and_the_command_cannot_read_stdin() -> None:

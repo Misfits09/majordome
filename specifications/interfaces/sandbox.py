@@ -5,12 +5,13 @@ Defines the contract for pluggable execution environments (K8s & Docker).
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
-# Tells the idle reaper whether a session still exists; a live session's workspace is never purged.
-SessionLivenessCheck = Callable[[str], Awaitable[bool]]
+# Tells the idle reaper which of these sessions still exist, all in one query; a live session's
+# workspace is never purged, and a check that fails purges nothing.
+SessionLivenessCheck = Callable[[Sequence[str]], Awaitable[set[str]]]
 
 
 class PtyChannel(ABC):
@@ -29,8 +30,13 @@ class PtyChannel(ABC):
         """Tell the shell the terminal window changed size."""
 
     @abstractmethod
+    async def busy(self) -> bool:
+        """Whether something other than the shell itself runs in the terminal."""
+
+    @abstractmethod
     async def close(self) -> None:
-        """End the shell and release the connection."""
+        """End the shell and what runs in it, and release the connection. What detached itself
+        from the terminal (``setsid``, ``tmux``) stays."""
 
 
 class ProcessChannel(ABC):
@@ -56,7 +62,8 @@ class ProcessChannel(ABC):
 
     @abstractmethod
     async def close(self) -> None:
-        """Release the connection; the process is killed if it is still running."""
+        """Release the connection; the process and its descendants are killed if they still run.
+        What detached itself from them (``setsid``) stays."""
 
 
 class SandboxStatus(str, Enum):
@@ -101,6 +108,14 @@ class WorkspaceSpec:
     # to mount read-only at ``/opt/majordome-harness``; empty: none. Only sessions whose agent runs a
     # harness ask for it, so every other sandbox is unchanged.
     harness_tools: str = ""
+
+
+@dataclass(frozen=True)
+class CopiedWorkspace:
+    """What ``copy_workspace`` put in the new workspace."""
+
+    files: int
+    is_repository: bool  # ``.git`` at the root
 
 
 @dataclass
@@ -155,6 +170,19 @@ class SandboxDriverProtocol(ABC):
         """
         pass
 
+    async def copy_workspace(self, source_session_id: str, spec: WorkspaceSpec) -> CopiedWorkspace:
+        """Create ``spec``'s workspace holding a copy of another session's ``/workspace``:
+        every file byte for byte, with links, modes and hard links, whether or not the source's
+        sandbox is running. The new sandbox is left stopped and follows ``spec``'s own rules.
+        A source without a workspace gives an empty one. A failed copy leaves no workspace.
+        """
+        raise NotImplementedError("This sandbox driver cannot copy workspaces.")
+
+    def take_restart_notice(self, session_id: str) -> str | None:
+        """Once: what to tell the agent about a sandbox that ended on its own and was started
+        again (background processes and ``/tmp`` are gone), or ``None``."""
+        return None
+
     @abstractmethod
     async def start_sandbox(self, session_id: str) -> None:
         """
@@ -208,7 +236,9 @@ class SandboxDriverProtocol(ABC):
     ) -> ExecResult:
         """
         Executes a shell command inside the running sandbox container.
-        Captures exit code, stdout, stderr. ``on_stdout_chunk`` receives the output (stdout and
+        Captures exit code, stdout, stderr. Raises rather than reporting a status it never saw
+        (a dropped connection, a sandbox that died). Returns when the command ends, even if a
+        process it left in the background still holds its output. ``on_stdout_chunk`` receives the output (stdout and
         stderr) as it arrives, possibly from a worker thread; the result still holds each stream
         whole.
         """
@@ -222,7 +252,8 @@ class SandboxDriverProtocol(ABC):
         start_line: int | None = None,
         end_line: int | None = None,
     ) -> str:
-        """Reads file contents from the sandbox workspace."""
+        """The text of a file, or its lines ``start_line``..``end_line`` (from 1, both
+        included). A file too large to be read whole still gives a range of its lines."""
         pass
 
     @abstractmethod

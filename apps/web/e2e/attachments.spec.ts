@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
 
@@ -114,6 +115,52 @@ test.describe("Attachment upload", () => {
     await expect(
       ownMessage.getByTestId("user-attachments").filter({ hasText: "server.log" })
     ).toBeVisible();
+  });
+
+  // The web server passes uploads to the API: it must not cap or buffer them on the way.
+  test("uploads a file larger than 10 MB whole", async ({ page, request }) => {
+    const sessionId = await createSession(request, "Large Attachment Mission");
+    await openLoadedSession(page, sessionId, "bootstrap turn");
+    const size = 12 * 1024 * 1024;
+
+    await page.getByTestId("attachment-input").setInputFiles({
+      name: "large.log",
+      mimeType: "text/plain",
+      buffer: Buffer.alloc(size, "a large log line\n"),
+    });
+
+    const chip = page.getByTestId("attachment-chip").filter({ hasText: "large.log" });
+    await expect(chip).toHaveAttribute("data-status", "ready", { timeout: 45_000 });
+    const listed = await (await request.get(`${API_URL}/v1/sessions/${sessionId}/attachments`)).json();
+    expect(listed.attachments.map((a: { size: number }) => a.size)).toEqual([size]);
+  });
+
+  test("passes on an upload that asks whether to go on, as curl does", async ({ request }) => {
+    const sessionId = await createSession(request, "Script Attachment Mission");
+
+    const answer = await request.post(`/v1/sessions/${sessionId}/attachments`, {
+      headers: { Expect: "100-continue" },
+      multipart: { file: { name: "from-a-script.log", mimeType: "text/plain", buffer: Buffer.from("line\n") } },
+    });
+
+    expect(answer.status(), await answer.text()).toBeLessThan(300);
+    const listed = await (await request.get(`${API_URL}/v1/sessions/${sessionId}/attachments`)).json();
+    expect(listed.attachments.map((a: { name: string }) => a.name)).toEqual(["from-a-script.log"]);
+  });
+
+  test("a PDF attached to a first message is in the sandbox when the agent reads it", async ({ page }) => {
+    const pdf = Buffer.from(`%PDF-1.4\nthe-specification-${Date.now()}\n`);
+    const path = `/workspace/.attachments/${createHash("sha256").update(pdf).digest("hex")}/spec.pdf`;
+    await page.goto("/");
+    await page.getByTestId("attachment-input").setInputFiles({ name: "spec.pdf", mimeType: "application/pdf", buffer: pdf });
+    await page.getByTestId("instruction-input").fill(`read it [stub:call file_read {"path": "${path}"}]`);
+    await page.getByTestId("ignite-button").click();
+
+    await expect(page).toHaveURL(/\/chat\/session_/);
+    await page.getByTestId("action-group-toggle").first().click();
+    await page.getByTestId("activity-step").filter({ hasText: "spec.pdf" }).click();
+    // The marker is only in the file: seeing it in the step means the tool read the file.
+    await expect(page.getByText(pdf.toString().split("\n")[1]).first()).toBeVisible();
   });
 
   test("shows a visible failure for a rejected file type", async ({ page, request }) => {

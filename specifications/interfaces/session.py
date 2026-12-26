@@ -563,6 +563,21 @@ class SessionFilesProtocol(ABC):
 PUBLIC_THREAD_KEY = "public_thread"
 # Where a fork comes from (session metadata, ``{"session_id", "turn"}``).
 FORKED_FROM_KEY = "forked_from"
+# The turn the conversation went back to, once per rewind, oldest first (session metadata). A
+# checkpoint names the rewinds that came before it, which tells the turns still in the
+# conversation from removed ones that had the same number.
+REWOUND_TO_KEY = "rewound_to"
+
+
+# Sandboxes of the session's subagents (session metadata, sandbox ids), from before one is created
+# until it is deleted: a child still works in it, it holds work that is not in the session's
+# repository yet, or its replica died. They are deleted with the session's own workspace.
+KEPT_SANDBOXES_KEY = "kept_subagent_sandboxes"
+
+
+def rewinds_of(metadata: Any) -> list[int]:
+    stored = metadata.get(REWOUND_TO_KEY) if isinstance(metadata, dict) else None
+    return [int(kept) for kept in stored] if isinstance(stored, list) else []
 
 
 def add_collaborators(record: SessionRecord, members: list[str]) -> None:

@@ -1,6 +1,7 @@
 """Unit tests for K8sSandboxDriver verifying lifecycle, PVCs, node-affinity pinning, and exec."""
 
 import json
+from collections.abc import Sequence
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,7 +24,9 @@ def mock_clients():
 
     # Async mock methods
     core_v1.read_namespaced_persistent_volume_claim = AsyncMock()
+    core_v1.list_namespaced_persistent_volume_claim = AsyncMock(return_value=MagicMock(items=[]))
     core_v1.create_namespaced_persistent_volume_claim = AsyncMock()
+    core_v1.patch_namespaced_persistent_volume_claim = AsyncMock()
     core_v1.delete_namespaced_persistent_volume_claim = AsyncMock()
     core_v1.read_namespaced_pod = AsyncMock()
     core_v1.create_namespaced_pod = AsyncMock()
@@ -607,14 +610,14 @@ async def test_purge_never_touches_the_workspace_of_a_live_session(mock_clients,
     core_v1.read_namespaced_pod.side_effect = ApiException(status=404)
     core_v1.read_namespaced_persistent_volume_claim.return_value = MagicMock()
 
-    async def live(_session_id: str) -> bool:
-        return True
+    async def live(session_ids: Sequence[str]) -> set[str]:
+        return set(session_ids)
 
     assert await driver.cleanup_inactive_sandboxes(threshold_seconds=3600, is_live=live) == []
     core_v1.delete_namespaced_persistent_volume_claim.assert_not_called()
 
-    async def gone(_session_id: str) -> bool:
-        return False
+    async def gone(session_ids: Sequence[str]) -> set[str]:
+        return set()
 
     assert await driver.cleanup_inactive_sandboxes(threshold_seconds=3600, is_live=gone) == [
         spec.session_id
@@ -663,12 +666,12 @@ def test_exec_output_routes_each_channel_and_reads_the_exit_status() -> None:
     seen: list[str] = []
     output = _ExecOutput(seen.append)
 
-    output.feed(bytes([ws_client.STDOUT_CHANNEL]) + b"out ")
-    output.feed(chr(ws_client.STDOUT_CHANNEL) + "more")
-    output.feed(bytes([ws_client.STDERR_CHANNEL]) + b"warn")
-    output.feed(None)
-    output.feed(b"")
-    output.feed(bytes([ws_client.ERROR_CHANNEL]) + b'{"status":"Success"}')
+    output.feed_frame(bytes([ws_client.STDOUT_CHANNEL]) + b"out ")
+    output.feed_frame(chr(ws_client.STDOUT_CHANNEL) + "more")
+    output.feed_frame(bytes([ws_client.STDERR_CHANNEL]) + b"warn")
+    output.feed_frame(None)
+    output.feed_frame(b"")
+    output.feed_frame(bytes([ws_client.ERROR_CHANNEL]) + b'{"status":"Success"}')
 
     assert output.stdout.text() == "out more" and seen == ["out ", "more", "warn"]
     assert output.stderr.text() == "warn"
@@ -684,10 +687,10 @@ def test_exec_output_reports_a_failing_exit_code_and_survives_garbage() -> None:
         b'"details":{"causes":[{"reason":"ExitCode","message":"3"}]}}'
     )
 
-    output.feed(bytes([ws_client.ERROR_CHANNEL]) + failure)
+    output.feed_frame(bytes([ws_client.ERROR_CHANNEL]) + failure)
     assert output.exit_code == 3
 
-    output.feed(bytes([ws_client.ERROR_CHANNEL]) + b"not json")
+    output.feed_frame(bytes([ws_client.ERROR_CHANNEL]) + b"not json")
     assert output.exit_code == 3
 
 

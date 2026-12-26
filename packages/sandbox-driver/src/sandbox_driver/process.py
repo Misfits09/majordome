@@ -15,6 +15,7 @@ import struct
 from typing import Any
 
 from sandbox_driver.blocking import run_blocking
+from sandbox_driver.channel_processes import ChannelProcesses
 from specifications.interfaces.sandbox import ProcessChannel
 
 # Docker multiplexes a non-TTY exec's streams: an 8-byte header (stream, 0, 0, 0, size) per chunk.
@@ -35,7 +36,14 @@ def shell_command(argv: list[str], workdir: str, env: dict[str, str], prelude: s
 class DockerProcess(ProcessChannel):
     """A Docker exec with stdin attached and no TTY, over its raw socket."""
 
-    def __init__(self, client: Any, exec_id: str, sock: socket.socket) -> None:
+    def __init__(
+        self,
+        client: Any,
+        exec_id: str,
+        sock: socket.socket,
+        processes: ChannelProcesses | None = None,
+    ) -> None:
+        self._processes = processes
         self._client = client
         self._exec_id = exec_id
         self._sock = sock
@@ -74,12 +82,20 @@ class DockerProcess(ProcessChannel):
             self._sock.shutdown(socket.SHUT_WR)
 
     async def close(self) -> None:
+        processes, self._processes = self._processes, None
+        if processes is not None:
+            await processes.end()
         with contextlib.suppress(Exception):
             self._sock.close()
 
     @classmethod
     async def start(
-        cls, client: Any, container_id: str, command: str, env: dict[str, str]
+        cls,
+        client: Any,
+        container_id: str,
+        command: str,
+        env: dict[str, str],
+        processes: ChannelProcesses | None = None,
     ) -> DockerProcess:
         def _start() -> tuple[str, socket.socket]:
             exec_instance = client.api.exec_create(
@@ -98,13 +114,14 @@ class DockerProcess(ProcessChannel):
             return exec_id, raw
 
         exec_id, raw = await run_blocking(_start)
-        return cls(client, exec_id, raw)
+        return cls(client, exec_id, raw, processes)
 
 
 class K8sProcess(ProcessChannel):
     """A Kubernetes exec without a TTY over the channel-prefixed WebSocket."""
 
-    def __init__(self, ws: Any) -> None:
+    def __init__(self, ws: Any, processes: ChannelProcesses | None = None) -> None:
+        self._processes = processes
         self._ws = ws
         self._ended = False
 
@@ -136,6 +153,9 @@ class K8sProcess(ProcessChannel):
 
     async def close(self) -> None:
         self._ended = True
+        processes, self._processes = self._processes, None
+        if processes is not None:
+            await processes.end()
         with contextlib.suppress(Exception):
             await self._ws.close()
 
