@@ -24,6 +24,9 @@ class _FakeRegistry:
         self.active = 0
         self.max_active = 0
 
+    def only_reads(self, name: str, args: dict[str, Any]) -> bool:
+        return True
+
     async def call_tool(self, name: str, args: dict[str, Any]) -> str:
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -79,7 +82,7 @@ async def test_per_tool_timeout_is_recorded_in_the_completed_event() -> None:
 
 
 async def test_a_failing_tool_is_tagged_error_not_timeout() -> None:
-    class _BoomRegistry:
+    class _BoomRegistry(_FakeRegistry):
         async def call_tool(self, name: str, args: dict[str, Any]) -> str:
             raise RuntimeError("permission denied")
 

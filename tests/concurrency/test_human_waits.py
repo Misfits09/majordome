@@ -32,6 +32,9 @@ class _Registry:
         self.parked_target = parked_target
         self.all_parked = asyncio.Event()
 
+    def only_reads(self, name: str, arguments: dict[str, Any]) -> bool:
+        return True  # these calls run beside each other, which is what the limits are about
+
     async def call_tool(self, name: str, args: dict[str, Any]) -> str:
         if name == "ask":
             await asyncio.sleep(float(args.get("before", 0)))

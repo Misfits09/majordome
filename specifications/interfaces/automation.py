@@ -92,7 +92,13 @@ def forge_of_source(source: str) -> str:
 
 MODEL_TIERS: tuple[str, ...] = ("", "fast", "default", "frontier")
 
-OUTBOUND_EVENTS: tuple[str, ...] = ("turn.completed", "turn.failed", "pr.opened", "budget.blocked")
+OUTBOUND_EVENTS: tuple[str, ...] = (
+    "turn.completed",
+    "turn.failed",
+    "turn.cancelled",
+    "pr.opened",
+    "budget.blocked",
+)
 
 
 @dataclass(frozen=True)

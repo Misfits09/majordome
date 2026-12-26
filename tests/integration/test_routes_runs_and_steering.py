@@ -308,9 +308,10 @@ def test_signing_out_ends_the_browsers_session(
 
 
 def test_only_the_operator_takes_a_replica_out_of_service(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     token = "invented-drain-token-0000000000"
+    session_id = tenant.session(client)
     monkeypatch.setenv("MAJORDOME_DRAIN_TOKEN", token)
     try:
         assert client.post("/v1/drain").status_code == 403
@@ -319,6 +320,12 @@ def test_only_the_operator_takes_a_replica_out_of_service(
         drained = client.post("/v1/drain", headers={"Authorization": f"Bearer {token}"})
         assert drained.status_code == 200, drained.text
         assert client.get("/v1/ready").status_code == 503
+        refused = client.post(
+            f"/v1/sessions/{session_id}/turns", json={"prompt": "Go"}, headers=tenant.owner
+        )
+        assert refused.status_code == 503 and refused.headers["Retry-After"]
+        kept = tenant.run(client, lambda: app.state.session_store.get_session(session_id))
+        assert kept.conversation_history == [], "refused, so its sender keeps the message"
     finally:
         app.state.draining = False
         shutdown.reset_for_tests()

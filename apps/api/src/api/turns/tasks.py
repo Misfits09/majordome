@@ -2,215 +2,197 @@
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import fields, replace
-from typing import Any
+from typing import Any, cast
 
-from agent_core.orchestrator import AsyncReActOrchestrator
-from agent_core.tools.registry import ToolRegistry
+from agent_core.turn_stop import TurnStop, TurnStoppedError
 from chat_bridges import turn_overlay
 from fastapi import (
     FastAPI,
 )
-from git_engine.engine import GitEngine
 
-from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.db.session import current_tenant_org_id
 from api.db.store import ResumableTurn, TurnTraceStore
-from api.services.attachments import AttachmentService
+from api.services.accepted_turns import (
+    AcceptedTurn,
+    AcceptedTurnStore,
+    TurnChoices,
+    live_accepted,
+)
 from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
-from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_records import RUN_ID_KEY, RunStore
 from api.services.queued_messages import MergedMessage, QueuedMessage, QueuedMessageStore
-from api.services.turn_resume import RESUME_NOTICE
-from api.services.turn_trace import user_turn_index
-from api.turns.context import TurnRequest, TurnSelection, WorkspaceStep
+from api.services.shutdown import is_draining
+from api.services.turn_resume import RESUME_NOTICE, resume_id
+from api.turns.context import TurnRequest, WorkspaceStep
 from api.turns.limits import (
     is_guest,
-    join_refusal,
     last_guest_limits,
     last_limits,
     limits_of,
     strictest,
 )
-from api.turns.runner import execute_turn_background
+from api.turns.runner import TurnRunner, run_traced
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import (
     TurnOverlay,
 )
 from specifications.interfaces.chat import CHAT_PLATFORMS, ChatMember
-from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
-from specifications.interfaces.llm import ChatMessage
-from specifications.interfaces.sandbox import (
-    SandboxDriverProtocol,
-)
-from specifications.interfaces.session import (
-    SessionRecord,
-    SessionStoreProtocol,
-)
+from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
 
 
-async def run_guarded_turn(
-    session_id: str,
-    prompt: str,
-    orchestrator: AsyncReActOrchestrator,
-    event_bus: EventBusProtocol,
-    driver: SandboxDriverProtocol | None,
-    registry: ToolRegistry | None,
-    store: SessionStoreProtocol,
-    model: str | None = None,
-    git_engine: GitEngine | None = None,
-    db_mgr: DatabaseSessionManager | None = None,
-    message_id: str | None = None,
-    author_user_id: str | None = None,
-    attachment_service: AttachmentService | None = None,
-    attachment_ids: list[str] | None = None,
-    concurrency_gate: GlobalConcurrencyGate | None = None,
-    session_locks: SessionWriteLocks | None = None,
-    overlay: TurnOverlay | None = None,
-    resume_attempt: int = 0,
-    selection: TurnSelection | None = None,
-    synthetic_prompt: bool = False,
-    reasoning_effort: str | None = None,
-    workspace_step: WorkspaceStep | None = None,
-) -> None:
-    """Run one turn under process-wide backpressure and a per-session single-writer lock.
+# What a turn is run with, whoever asks for it; the rest of a ``TurnRequest`` is about the turn.
+_SERVICES = (
+    "orchestrator",
+    "event_bus",
+    "driver",
+    "registry",
+    "store",
+    "git_engine",
+    "db_mgr",
+    "attachment_service",
+    "concurrency_gate",
+    "session_locks",
+)
+
+
+def _services_of(state: Any) -> dict[str, Any]:
+    """The services the application holds (``app.state``): the one place that knows their names,
+    so no caller can miss the session's lock or the concurrency gate."""
+    return {
+        "orchestrator": state.orchestrator,
+        "event_bus": state.event_bus,
+        "driver": getattr(state, "sandbox_driver", None),
+        "registry": getattr(state, "tool_registry", None),
+        "store": state.session_store,
+        "git_engine": getattr(state, "git_engine", None),
+        "db_mgr": getattr(state, "db_manager", None),
+        "attachment_service": getattr(state, "attachment_service", None),
+        "concurrency_gate": getattr(state, "global_concurrency_gate", None),
+        "session_locks": getattr(state, "session_write_locks", None),
+    }
+
+
+async def _accept(req: TurnRequest, ends_waits: Sequence[str] = ()) -> TurnRequest | None:
+    """``req`` with its stop switch and its durable record; ``None`` when there is nothing to
+    run (see ``AcceptedTurnStore.accept``).
+
+    The switch comes first: a Stop pressed while the record is written reaches the turn."""
+    if req.stop is None:
+        req = replace(req, stop=TurnStop())
+        req.orchestrator.stops.register(req.session_id, cast(TurnStop, req.stop))
+    if req.accepted is not None:
+        return req
+    record = await req.store.get_session(req.session_id, include_history=False)
+    if record is None:
+        return req  # Its first phase says so, or creates it in development.
+    accepted = await AcceptedTurnStore(req.db_mgr).accept(
+        record.tenant_org_id,
+        req.session_id,
+        req.prompt,
+        message_id=req.message_id,
+        author_user_id=req.author_user_id,
+        limits={"overlay": None if req.overlay is None else req.overlay.stored()},
+        choices=TurnChoices.of(
+            model=req.model,
+            selection=req.selection,
+            reasoning_effort=req.reasoning_effort,
+            attachment_ids=req.attachment_ids,
+            overlay=req.overlay,
+            synthetic=req.synthetic_prompt,
+            pre_checks=req.workspace_step is not None,
+        ),
+        ends_waits=ends_waits,
+    )
+    return replace(req, accepted=accepted) if accepted is not None else None
+
+
+async def run_guarded_turn(**request: Any) -> None:
+    """Run one turn (the fields of ``TurnRequest``) under process-wide backpressure and a
+    per-session single-writer lock, once it is recorded as accepted.
 
     The shared entry point for every transport (web, Slack, webhooks): the lock makes a
     second message in the same session wait for the first instead of racing it. Without an
     injected gate (unit tests, in-memory store) the turn runs unguarded.
     """
-
-    async def _execute() -> None:
-        await execute_turn_background(
-            session_id=session_id,
-            prompt=prompt,
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            driver=driver,
-            registry=registry,
-            store=store,
-            model=model,
-            git_engine=git_engine,
-            db_mgr=db_mgr,
-            message_id=message_id,
-            author_user_id=author_user_id,
-            attachment_service=attachment_service,
-            attachment_ids=attachment_ids,
-            overlay=overlay,
-            resume_attempt=resume_attempt,
-            selection=selection,
-            synthetic_prompt=synthetic_prompt,
-            concurrency_gate=concurrency_gate,
-            session_locks=session_locks,
-            reasoning_effort=reasoning_effort,
-            workspace_step=workspace_step,
-        )
-
-    if concurrency_gate is not None and session_locks is not None:
-        async with concurrency_gate.slot():
-            async with session_locks.lock(session_id):
-                await _execute()
+    req = await _accept(TurnRequest(**request))
+    if req is None:
         return
-    await _execute()
+    runner = TurnRunner(req)
+    if req.concurrency_gate is None or req.session_locks is None:
+        await run_traced(req.session_id, runner)
+        await runner.aftercare()
+        return
+    reached = False
+    try:
+        # The session's lock first: a turn waiting behind another of its session works on
+        # nothing, so it must not keep a slot from the other sessions.
+        async with req.session_locks.lock(req.session_id):
+            if not await runner.may_run():
+                if req.accepted is not None and not is_draining():
+                    await follow_turn(req, req.accepted.org_id)
+                return
+            async with AsyncExitStack() as held:
+                try:
+                    with runner.stop.interrupts():
+                        await held.enter_async_context(req.concurrency_gate.slot())
+                except TurnStoppedError:
+                    pass  # ``run`` records that the turn was stopped.
+                reached = True
+                await run_traced(req.session_id, runner)
+    except BaseException:
+        if not reached:
+            await runner.give_back()
+        raise
+    # A suggestion, a title and a summary call a model: the next turn does not wait for them.
+    await runner.aftercare()
 
 
-def _spawn_background_turn(
-    session_id: str,
-    prompt: str,
-    orchestrator: AsyncReActOrchestrator,
-    event_bus: EventBusProtocol,
-    driver: SandboxDriverProtocol | None,
-    registry: ToolRegistry | None,
-    store: SessionStoreProtocol,
-    model: str | None = None,
-    git_engine: GitEngine | None = None,
-    db_mgr: DatabaseSessionManager | None = None,
-    message_id: str | None = None,
-    author_user_id: str | None = None,
-    attachment_service: AttachmentService | None = None,
-    attachment_ids: list[str] | None = None,
-    concurrency_gate: GlobalConcurrencyGate | None = None,
-    session_locks: SessionWriteLocks | None = None,
-    overlay: TurnOverlay | None = None,
-    resume_attempt: int = 0,
-    selection: TurnSelection | None = None,
-    synthetic_prompt: bool = False,
-    reasoning_effort: str | None = None,
-    workspace_step: WorkspaceStep | None = None,
-) -> asyncio.Task[None]:
-    task = asyncio.create_task(
-        run_guarded_turn(
-            session_id=session_id,
-            prompt=prompt,
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            driver=driver,
-            registry=registry,
-            store=store,
-            model=model,
-            git_engine=git_engine,
-            db_mgr=db_mgr,
-            message_id=message_id,
-            author_user_id=author_user_id,
-            attachment_service=attachment_service,
-            attachment_ids=attachment_ids,
-            concurrency_gate=concurrency_gate,
-            session_locks=session_locks,
-            overlay=overlay,
-            resume_attempt=resume_attempt,
-            selection=selection,
-            synthetic_prompt=synthetic_prompt,
-            reasoning_effort=reasoning_effort,
-            workspace_step=workspace_step,
-        )
-    )
+def _spawn_background_turn(**request: Any) -> asyncio.Task[None]:
+    task = asyncio.create_task(run_guarded_turn(**request))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return task
 
 
-def start_turn(state: Any, session_id: str, prompt: str, **choices: Any) -> asyncio.Task[None]:
-    """Start a turn with the services the application holds (``app.state``): the one place that
-    knows their names, so no caller can miss the session's lock or the concurrency gate."""
-    return _spawn_background_turn(
-        session_id=session_id,
-        prompt=prompt,
-        orchestrator=state.orchestrator,
-        event_bus=state.event_bus,
-        driver=getattr(state, "sandbox_driver", None),
-        registry=getattr(state, "tool_registry", None),
-        store=state.session_store,
-        git_engine=getattr(state, "git_engine", None),
-        db_mgr=getattr(state, "db_manager", None),
-        attachment_service=getattr(state, "attachment_service", None),
-        concurrency_gate=getattr(state, "global_concurrency_gate", None),
-        session_locks=getattr(state, "session_write_locks", None),
-        **choices,
-    )
+async def _start(req: TurnRequest, ends_waits: Sequence[str] = ()) -> asyncio.Task[None] | None:
+    accepted = await _accept(req, ends_waits)
+    if accepted is None:
+        return None
+    return _spawn_background_turn(**{f.name: getattr(accepted, f.name) for f in fields(accepted)})
 
 
-def spawn_follow_up(req: TurnRequest, prompt: str, **changes: Any) -> asyncio.Task[None]:
+async def start_turn(
+    state: Any, session_id: str, prompt: str, *, ends_waits: Sequence[str] = (), **choices: Any
+) -> asyncio.Task[None] | None:
+    """Accept a turn and start it with the application's services. ``None`` when there is nothing
+    to run: its message is known already, or the waits it follows were cancelled."""
+    request = TurnRequest(session_id=session_id, prompt=prompt, **_services_of(state), **choices)
+    return await _start(request, ends_waits)
+
+
+async def spawn_follow_up(
+    req: TurnRequest, prompt: str, *, ends_waits: Sequence[str] = (), **changes: Any
+) -> asyncio.Task[None] | None:
     """Start a turn that carries on from ``req``: same services, same requester, same limits.
 
     What belonged to that turn alone stays with it: its message, its files, its choices."""
-    following = replace(
-        req,
-        **{
-            "prompt": prompt,
-            "model": None,
-            "message_id": None,
-            "attachment_ids": None,
-            "resume_attempt": 0,
-            "selection": None,
-            "synthetic_prompt": True,
-            "workspace_step": None,
-            "overlay": replace(req.overlay, attachments=()) if req.overlay else None,
-            **changes,
-        },
-    )
-    return _spawn_background_turn(**{f.name: getattr(following, f.name) for f in fields(following)})
+    following = {
+        "author_user_id": req.author_user_id,
+        "overlay": replace(req.overlay, attachments=(), dynamic="", others_wrote="")
+        if req.overlay
+        else None,
+        "synthetic_prompt": True,
+        **changes,
+    }
+    services = {name: getattr(req, name) for name in _SERVICES}
+    request = TurnRequest(session_id=req.session_id, prompt=prompt, **services, **following)
+    return await _start(request, ends_waits)
 
 
 async def owner_overlay(db_mgr: Any, record: SessionRecord) -> TurnOverlay | None:
@@ -283,58 +265,137 @@ async def start_turn_on_session(
     synthetic_prompt: bool = False,
     message_id: str | None = None,
     author_user_id: str | None = None,
-    held: QueuedMessage | None = None,
+    accepted: AcceptedTurn | None = None,
+    ends_waits: Sequence[str] = (),
 ) -> bool:
-    """Start a turn on an existing session that nobody typed into; False when it is gone.
-
-    ``held`` is the stored message the turn runs, whose own limits then apply."""
+    """Start a turn on an existing session that nobody typed into; False when it is gone, or when
+    what the turn follows was withdrawn. ``accepted``: its record, when it has one."""
     state = app.state
     token = current_tenant_org_id.set(org_id)
     try:
         record = await state.session_store.get_session(session_id)
         if record is None:
             return False
-        start_turn(
+        started = await start_turn(
             state,
             session_id,
             prompt,
+            ends_waits=ends_waits,
             resume_attempt=resume_attempt,
             synthetic_prompt=synthetic_prompt,
             message_id=message_id,
             author_user_id=author_user_id,
-            overlay=await queued_overlay(getattr(state, "db_manager", None), record, held)
-            if held is not None
-            else await overlay_after_restart(state, record, author_user_id),
+            accepted=accepted,
+            overlay=await overlay_after_restart(state, record, author_user_id),
         )
     finally:
         current_tenant_org_id.reset(token)
-    return True
+    return started is not None
+
+
+@asynccontextmanager
+async def _or_given_back(db_mgr: Any, accepted: AcceptedTurn) -> AsyncIterator[None]:
+    """While the start of a kept turn is prepared: a failure leaves the turn for a later try,
+    instead of accepted by a process that will never run it."""
+    try:
+        yield
+    except BaseException:
+        await AcceptedTurnStore(db_mgr).release(accepted)
+        raise
+
+
+async def start_next_turn(
+    services: Mapping[str, Any], org_id: str, session_id: str, app: FastAPI | None = None
+) -> MergedMessage | None:
+    """Start the turn of the session's oldest message that no turn took; what it runs. One that
+    was to carry on an interrupted turn is returned without being started: ``start_queued_turns``
+    knows how. Without the ``app``, a mission run that has pre-checks is left to the sweeper."""
+    db_mgr, sessions = services["db_mgr"], services["store"]
+    record = await sessions.get_session(session_id, include_history=False)
+    if record is None:
+        return None
+    group = await QueuedMessageStore(db_mgr).claim_next_turn(
+        org_id, session_id, services["event_bus"]
+    )
+    if group is None or group.message.choices.resumes:
+        return group
+    message, choices = group.message, group.message.choices
+    pre_checks: WorkspaceStep | None = None
+    if choices.pre_checks and app is None:
+        await AcceptedTurnStore(db_mgr).release(group.accepted)
+        return group
+    async with _or_given_back(db_mgr, group.accepted):
+        if choices.pre_checks and app is not None:
+            pre_checks = await _pre_checks_of(app, record)
+        await _start(
+            TurnRequest(
+                session_id=session_id,
+                prompt=message.content,
+                **services,
+                message_id=message.id,
+                author_user_id=message.author_user_id,
+                model=choices.model,
+                selection=choices.selection,
+                reasoning_effort=choices.reasoning_effort,
+                attachment_ids=list(choices.attachment_ids),
+                synthetic_prompt=choices.synthetic,
+                workspace_step=pre_checks,
+                overlay=choices.onto(await queued_overlay(db_mgr, record, message)),
+                accepted=group.accepted,
+            )
+        )
+    return group
+
+
+async def _pre_checks_of(app: FastAPI, record: SessionRecord) -> WorkspaceStep | None:
+    """The pre-checks of the mission run the session works for, as its start would run them."""
+    from api.services.mission_delayed import event_from_json
+    from api.services.mission_delivery import mission_store
+    from api.services.mission_pre_checks import pre_check_step
+
+    run_id = str(record.metadata.get(RUN_ID_KEY) or "")
+    found = await RunStore(getattr(app.state, "db_manager", None)).get(record.tenant_org_id, run_id)
+    event = found[1].get("event") if found is not None else None
+    if found is None or not isinstance(event, dict):
+        return None
+    mission = await mission_store(app).get(record.tenant_org_id, found[0].mission_id)
+    return pre_check_step(app, mission, event_from_json(event), run_id) if mission else None
+
+
+async def follow_turn(req: TurnRequest, org_id: str) -> bool:
+    """Start, as a turn of ``req``'s session ends, the next of the messages no turn took."""
+    services = {name: getattr(req, name) for name in _SERVICES}
+    while (group := await start_next_turn(services, org_id, req.session_id)) is not None:
+        if not group.message.choices.resumes:
+            return True
+        # The person's later turn has ended meanwhile: the old work is not taken up behind it.
+        await AcceptedTurnStore(req.db_mgr).withdraw(group.accepted)
+    return False
 
 
 async def start_queued_turns(app: FastAPI, org_id: str, session_id: str) -> int:
-    """Start, in order, the turns for the messages of ``session_id`` that no turn took.
-
-    For a message whose replica restarted (the sweeper); a turn that ends here starts them
-    itself (``TurnRunner._start_queued_turns``).
+    """Start the turn of the oldest message of ``session_id`` that no turn took (the sweeper, for
+    one whose replica stopped). That turn starts the next as it ends (``follow_turn``). One that
+    cannot start is kept for the next pass, and does not keep other sessions from starting theirs.
     """
-    store = QueuedMessageStore(getattr(app.state, "db_manager", None))
     token = current_tenant_org_id.set(org_id)
     try:
-        claimed = await store.claim_merged_turns(org_id, session_id, app.state.event_bus)
+        group = await start_next_turn(_services_of(app.state), org_id, session_id, app)
+        resumes = group.message.choices.resumes if group is not None else None
+        if group is not None and resumes is not None:
+            turn = ResumableTurn(
+                trace_id=resumes,
+                session_id=session_id,
+                org_id=org_id,
+                resume_attempt=group.message.choices.resume_attempt - 1,
+            )
+            await resume_claimed_turn(app, turn)
+    except Exception:
+        logger.exception("The kept message of session %s could not start its turn", session_id)
+        return 0
     finally:
         current_tenant_org_id.reset(token)
-    for group in claimed:
-        message = group.message
-        await start_turn_on_session(
-            app,
-            org_id,
-            session_id,
-            message.content,
-            message_id=message.id,
-            author_user_id=message.author_user_id,
-            held=message,
-        )
-    return len(claimed)
+    return 0 if group is None else 1
 
 
 async def _resume_instruction(app: FastAPI, turn: ResumableTurn) -> str:
@@ -354,67 +415,6 @@ async def _resume_instruction(app: FastAPI, turn: ResumableTurn) -> str:
         return RESUME_NOTICE
 
 
-SENT_DURING_INTERRUPTION_NOTICE = (
-    "While the work was interrupted the person sent the message(s) that end the conversation. "
-    "Take them into account together with the original task."
-)
-
-
-async def _claim_what_may_join(state: Any, turn: ResumableTurn) -> list[MergedMessage]:
-    """The held messages the resumed turn may take; the others get a turn of their own."""
-    db_mgr = getattr(state, "db_manager", None)
-    store = QueuedMessageStore(db_mgr)
-    record = await state.session_store.get_session(turn.session_id, include_history=False)
-    if record is None:
-        return []
-    running = last_limits(record)
-    joining = []
-    for message in await store.pending(turn.org_id, turn.session_id):
-        overlay = await queued_overlay(db_mgr, record, message)
-        if join_refusal(running, message.author_user_id, overlay) is None:
-            joining.append(message.id)
-    return await store.claim_merged_turns(turn.org_id, turn.session_id, state.event_bus, joining)
-
-
-async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableTurn) -> bool:
-    """Put what the person sent while the turn waited to be resumed into the conversation.
-
-    They follow the interrupted work in the history, in the order the model will read them, and
-    cockpits show them as sent; the resumed turn then answers them with the task.
-    """
-    state = app.state
-    token = current_tenant_org_id.set(turn.org_id)
-    try:
-        claimed = await _claim_what_may_join(state, turn)
-        for group in claimed:
-            message = ChatMessage(
-                role="user",
-                content=group.message.content,
-                author_user_id=group.message.author_user_id,
-            )
-            saved = await state.session_store.mutate_session(
-                turn.session_id,
-                turn.org_id,
-                lambda record, message=message: record.conversation_history.append(message),
-            )
-            await state.event_bus.publish(
-                SessionEvent(
-                    session_id=turn.session_id,
-                    event_type=EventType.USER_MESSAGE,
-                    payload={
-                        "message_id": group.message.id,
-                        "role": "user",
-                        "content": group.message.content,
-                        "author_user_id": group.message.author_user_id,
-                        "turn_index": user_turn_index(saved.conversation_history if saved else []),
-                    },
-                )
-            )
-    finally:
-        current_tenant_org_id.reset(token)
-    return bool(claimed)
-
-
 async def _waits_for_its_caller(app: FastAPI, turn: ResumableTurn) -> bool:
     """Whether the turn's session works for a live mission run that was paused: its caller
     resumes it, or nobody does."""
@@ -432,26 +432,45 @@ async def _waits_for_its_caller(app: FastAPI, turn: ResumableTurn) -> bool:
     return found is not None and found[0].status == "paused"
 
 
-async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
-    """Start the follow-up turn for an interrupted turn this replica has claimed."""
-    if await _waits_for_its_caller(app, turn):
-        return
-    instruction = await _resume_instruction(app, turn)
-    # Before what others sent meanwhile joins the conversation.
-    token = current_tenant_org_id.set(turn.org_id)
-    try:
-        record = await app.state.session_store.get_session(turn.session_id)
-        author = _who_asked(record) if record is not None else None
-    finally:
-        current_tenant_org_id.reset(token)
-    if await _take_messages_sent_during_interruption(app, turn):
-        instruction = f"{instruction}\n\n{SENT_DURING_INTERRUPTION_NOTICE}"
-    await start_turn_on_session(
-        app,
+async def _resume_record(state: Any, turn: ResumableTurn) -> AcceptedTurn:
+    """The record of the turn that carries ``turn`` on: written with the claim, or now."""
+    row_id = resume_id(turn.trace_id)
+    written = await AcceptedTurnStore(getattr(state, "db_manager", None)).accept(
         turn.org_id,
         turn.session_id,
-        instruction,
-        resume_attempt=turn.resume_attempt + 1,
-        synthetic_prompt=True,
-        author_user_id=author,
+        RESUME_NOTICE,
+        message_id=row_id,
+        author_user_id=None,
+        limits=None,
+        choices=TurnChoices(
+            synthetic=True, resumes=turn.trace_id, resume_attempt=turn.resume_attempt + 1
+        ),
     )
+    live_accepted.add(row_id)
+    return written or AcceptedTurn(row_id, turn.org_id, turn.session_id, turn.trace_id)
+
+
+async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
+    """Start the follow-up turn for an interrupted turn this replica has claimed. What people
+    sent meanwhile joins it at its first step (``TurnRunner``), as it would have joined that one."""
+    token = current_tenant_org_id.set(turn.org_id)
+    try:
+        db_mgr = getattr(app.state, "db_manager", None)
+        accepted = await _resume_record(app.state, turn)
+        async with _or_given_back(db_mgr, accepted):
+            record = await app.state.session_store.get_session(turn.session_id)
+            if record is None or await _waits_for_its_caller(app, turn):
+                await AcceptedTurnStore(db_mgr).withdraw(accepted)
+                return
+            await start_turn_on_session(
+                app,
+                turn.org_id,
+                turn.session_id,
+                await _resume_instruction(app, turn),
+                resume_attempt=turn.resume_attempt + 1,
+                synthetic_prompt=True,
+                author_user_id=_who_asked(record),
+                accepted=accepted,
+            )
+    finally:
+        current_tenant_org_id.reset(token)

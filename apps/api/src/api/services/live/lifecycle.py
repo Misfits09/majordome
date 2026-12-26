@@ -230,7 +230,7 @@ async def _work_on(app: FastAPI, run: LiveRun, prompt: str, *, synthetic: bool) 
     mission = await mission_store(app).get(run.org_id, run.mission_id)
     if record is None or mission is None:
         return
-    task = start_turn(
+    task = await start_turn(
         app.state,
         run.session_id,
         prompt,
@@ -238,7 +238,8 @@ async def _work_on(app: FastAPI, run: LiveRun, prompt: str, *, synthetic: bool) 
         author_user_id=record.tenant_user_id,
         synthetic_prompt=synthetic,
     )
-    task.add_done_callback(lambda _done: run_turn_ended(app, run.org_id, run.run_id))
+    if task is not None:
+        task.add_done_callback(lambda _done: run_turn_ended(app, run.org_id, run.run_id))
 
 
 async def tell(app: FastAPI, run: LiveRun, text: str) -> bool:

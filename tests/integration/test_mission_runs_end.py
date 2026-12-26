@@ -18,19 +18,25 @@ from typing import Any
 
 import pytest
 from api.routers.webhooks import github_webhook_endpoint
-from api.services import mission_delivery
+from api.services import mission_delivery, shutdown
 from api.services.github_watches import GithubWatchStore
+from api.services.mission_checks import PRE_CHECKS_KEY
 from api.services.mission_records import RunStore
 from api.services.mission_runs import session_id_for, start_run
 from api.services.mission_settling import settle_ended_runs
+from api.services.settings import save_org_config
 from api.services.waits import InMemoryWaitStore, get_wait_store
+from api.turns.stop import stop_turn
+from api.turns.tasks import start_queued_turns
 
 from specifications.interfaces.automation import (
     Delivery,
     Mission,
     MissionTrigger,
+    PreCheck,
     TriggerEvent,
 )
+from specifications.interfaces.llm import StreamChunk
 from specifications.interfaces.session import SessionRecord
 from tests.support.missions import WEBHOOK_SECRET, MissionDeployment
 
@@ -100,6 +106,84 @@ async def test_a_review_that_failed_leaves_its_commit_to_review(
     after = await start_run(deployment.app, mission, opened)
 
     assert (again.status, after.status) == ("resumed", "ignored")
+
+
+PARTIAL = "The audit so far: three findings, and I am still checking the rest. " * 4
+
+
+@pytest.mark.parametrize(
+    ("ending", "status"), [("stopped", "cancelled"), ("cost", "failed"), ("broken", "failed")]
+)
+async def test_a_run_that_did_not_finish_delivers_no_half_result(
+    deployment: MissionDeployment,
+    posted: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    status: str,
+) -> None:
+    mission = await deployment.mission()
+    monkeypatch.setattr("agent_core.retry_policy.DEFAULT_RETRY_DELAYS", (0.0,))
+
+    async def cut_short(request: Any) -> Any:
+        if not request.tools:
+            yield StreamChunk(text_delta="A title", is_finished=True)
+            return
+        yield StreamChunk(text_delta=PARTIAL)
+        if ending == "broken":
+            raise RuntimeError("the provider closed the connection")
+        if ending == "stopped":
+            running = await deployment.run_of(mission)
+            await stop_turn(deployment.state, deployment.org, running.session_id)
+            await asyncio.sleep(5)
+        yield StreamChunk(
+            tool_call_delta={
+                "index": 0,
+                "id": "c1",
+                "function": {"name": "list_dir", "arguments": '{"path": "."}'},
+            }
+        )
+        yield StreamChunk(
+            is_finished=True,
+            finish_reason="tool_calls",
+            token_usage={"prompt_tokens": 1000, "completion_tokens": 900_000},
+        )
+
+    monkeypatch.setattr(deployment.model, "chat_stream", cut_short)
+    if ending == "cost":
+        await save_org_config(None, deployment.org, "budgets", {"max_turn_cost_usd": 0.5}, [])
+    await start_run(deployment.app, mission, NIGHTLY)
+    await deployment.quiet()
+    await asyncio.sleep(0.1)
+
+    run = await deployment.run_of(mission)
+    assert run.status == status and posted == []
+    assert run.error and ("cost limit" in run.error) is (ending == "cost")
+
+
+async def test_a_run_accepted_by_a_server_that_stops_keeps_its_pre_checks(
+    deployment: MissionDeployment,
+) -> None:
+    mission = await deployment.mission(
+        mode="review",
+        triggers=(MissionTrigger("github_pr"),),
+        deliveries=(Delivery("session"),),
+        pre_checks=(PreCheck("lint", "make lint"),),
+    )
+    opened = TriggerEvent(
+        source="github_pr", repository="acme/api", number=7, head_sha="abc123", trusted=True
+    )
+    shutdown.begin_shutdown()
+    outcome = await start_run(deployment.app, mission, opened)
+    await deployment.quiet()
+    assert deployment.model.requests == []
+    assert (await deployment.run_of(mission)).status == "running", "it is still to run"
+
+    shutdown.reset_for_tests()  # The next server.
+    assert await start_queued_turns(deployment.app, deployment.org, outcome.session_id) == 1
+    await deployment.quiet()
+    _, item = RunStore._MEMORY[outcome.run_id]
+    assert [check["name"] for check in item[PRE_CHECKS_KEY]] == ["lint"]
+    assert "lint" in str(deployment.model.requests[0].messages)
 
 
 def test_two_merge_requests_of_a_deep_project_are_two_sessions() -> None:

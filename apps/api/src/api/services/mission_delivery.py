@@ -71,6 +71,7 @@ from api.services.missions import MissionStore
 from api.services.outbound_webhooks import next_attempt_delay, sign
 from api.services.run_credentials import RunCredentialStore
 from api.services.settings import effective_settings
+from api.turns.attention import LAST_TURN_STATUS_KEY
 from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.agent import GithubAccess
 from specifications.interfaces.automation import (
@@ -95,6 +96,8 @@ logger = logging.getLogger(__name__)
 MAX_OUTPUT_CHARS = 60_000
 MAX_ATTEMPTS = 6
 SEND_TIMEOUT_SECONDS = 15
+STOPPED_REASON = "The run's turn was stopped before it had a result."
+COST_LIMIT_REASON = "The run reached the turn's cost limit before it had a result."
 _cipher = CredentialCipher()
 _memory: dict[str, dict[str, Any]] = {}
 _background: set[asyncio.Task[None]] = set()
@@ -234,6 +237,11 @@ def _answer_of(record: SessionRecord | None) -> str:
     return str(answers[-1].content or "") if answers else ""
 
 
+def _how_its_turn_ended(record: SessionRecord | None) -> str:
+    metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
+    return str(metadata.get(LAST_TURN_STATUS_KEY) or "")
+
+
 async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
     """Queue the run's deliveries and send them; the run's status afterwards."""
     token = current_tenant_org_id.set(org_id)
@@ -247,6 +255,15 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         mission = await missions.get(org_id, run.mission_id)
         record = await app.state.session_store.get_session(run.session_id)
         answer = _answer_of(record)
+        ended = _how_its_turn_ended(record)
+        if ended == "cancelled":
+            # What was written until then is not a result: nothing is delivered.
+            await _end_without_result(app, mission, run, item, "cancelled", STOPPED_REASON)
+            await missions.mark_run(org_id, run.mission_id, run.session_id, "cancelled")
+            return "cancelled"
+        if ended == "cost_limit":
+            failure = RunFailure(COST_LIMIT_REASON, "cost_limit")
+            return await _settle_failure(app, mission, run, item, failure)
         if mission is None or not answer or answer.startswith(FAILED_ANSWER_PREFIX):
             return await _settle_failure(app, mission, run, item, failure_of(record, run, answer))
         metadata = record.metadata if record and isinstance(record.metadata, dict) else {}
@@ -366,12 +383,23 @@ async def end_run(
     if found is None or not await runs.claim_end(mission.org_id, run_id, ("running", "paused")):
         return None
     run, item = found
+    await _end_without_result(app, mission, run, item, status, reason)
+    return run
+
+
+async def _end_without_result(
+    app: FastAPI,
+    mission: Mission | None,
+    run: MissionRun,
+    item: dict[str, Any],
+    status: MissionRunStatus,
+    reason: str,
+) -> None:
     if status == "cancelled":
         await _forget_review(app, run, item)
     checked = await _fail_check(app, mission, run, item, reason)
-    await runs.finish(mission.org_id, run_id, status, checked, error=reason)
+    await RunStore(_db(app)).finish(run.org_id, run.id, status, checked, error=reason)
     await _forget_credentials(app, run)
-    return run
 
 
 async def _fail_check(

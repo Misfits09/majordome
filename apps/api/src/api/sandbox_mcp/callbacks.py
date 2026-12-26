@@ -84,7 +84,7 @@ def model_free_callbacks(
 
 
 def _ensure_sandbox(scope: CallScope) -> Callable[[str], Awaitable[None]]:
-    platform, record = scope.platform, scope.record
+    platform = scope.platform
     binding = requester_binding(scope.requester_id)
 
     async def ensure(session_id: str) -> None:
@@ -97,8 +97,6 @@ def _ensure_sandbox(scope: CallScope) -> Callable[[str], Awaitable[None]]:
             session_id=session_id,
             binding=binding,
             egress=scope.governance.egress,
-            fallback_user=record.tenant_user_id,
-            fallback_org=record.tenant_org_id,
         )
 
     return ensure

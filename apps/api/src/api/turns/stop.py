@@ -1,12 +1,16 @@
-"""Stopping a session for good: what would start its work again goes first."""
+"""Stopping a session's work, from any transport: what would start it again goes first."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
+from api.db.session import current_tenant_org_id
+from api.services.accepted_turns import AcceptedTurnStore
 from api.services.queued_messages import QueuedMessageStore
-from api.services.waits import WaitStoreProtocol, settle_waits
+from api.services.waits import WaitStoreProtocol, get_wait_store, settle_waits
 from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.session import SessionStoreProtocol
 
 
 async def withdraw_what_follows(
@@ -35,4 +39,40 @@ async def withdraw_what_follows(
                 payload={"message_id": message.id},
             )
         )
-    return withdrawn + await settle_waits(waits, session_id, org_id, status="cancelled")
+    withdrawn += await settle_waits(waits, session_id, org_id, status="cancelled")
+    if await AcceptedTurnStore(db_mgr).is_expected(org_id, session_id):
+        # A turn about to begin, which nothing shows as running yet.
+        await orchestrator.cancel_turn(session_id)
+        withdrawn += 1
+    return withdrawn
+
+
+def stop_recorder(db_mgr: Any, sessions: SessionStoreProtocol) -> Callable[[str], Awaitable[None]]:
+    """What the orchestrator awaits before it stops a session's turns (``record_stop``)."""
+
+    async def record(session_id: str) -> None:
+        org_id = current_tenant_org_id.get()
+        if not org_id:
+            session = await sessions.get_session(session_id, include_history=False)
+            if session is None:
+                raise LookupError(f"No session {session_id} in this context")
+            org_id = session.tenant_org_id
+        await AcceptedTurnStore(db_mgr).stop(org_id, session_id)
+
+    return record
+
+
+async def stop_turn(state: Any, org_id: str, session_id: str) -> None:
+    """A person stops the turn, from the cockpit or the API. What they queued runs next, but the
+    waits go, first: one that ended a moment later would start the work again."""
+    db_mgr = getattr(state, "db_manager", None)
+    waits = getattr(state, "wait_store", None) or get_wait_store(db_mgr)
+    await settle_waits(waits, session_id, org_id, status="cancelled")
+    await state.orchestrator.cancel_turn(session_id)
+    await state.event_bus.publish(
+        SessionEvent(
+            session_id=session_id,
+            event_type=EventType.STATUS_CHANGED,
+            payload={"status": "cancelled", "message": "Turn interrupted by user."},
+        )
+    )

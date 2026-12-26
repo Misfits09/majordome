@@ -8,11 +8,12 @@ failed — turn can be inspected after the fact instead of vanishing with the so
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from api.db.store import (
     TURN_STATUS_ERROR,
     TURN_STATUS_INTERRUPTED,
     TURN_STATUS_RUNNING,
+    TurnStanding,
     TurnTraceRecord,
     TurnTraceStore,
 )
@@ -36,6 +38,7 @@ __all__ = [
     "LEASE_TTL_SECONDS",
     "MAX_REASONING_SUMMARY_CHARS",
     "PROCESS_INSTANCE_ID",
+    "TAKEN_OVER_TURN_ERROR",
     "TURN_STATUS_COMPLETED",
     "TURN_STATUS_ERROR",
     "TURN_STATUS_INTERRUPTED",
@@ -62,6 +65,10 @@ LEASE_TTL_SECONDS = 45
 # The terminal error recorded for a turn whose process died before it could finish. It is
 # the only signal the cockpit has to explain why a turn has no result and to offer a retry.
 INTERRUPTED_TURN_ERROR = "Turn interrupted: the API process stopped before the turn completed."
+# Not resumed automatically: the process that has the session now is already working on it.
+TAKEN_OVER_TURN_ERROR = (
+    "Turn interrupted: this server lost its lock on the conversation and another one took it over."
+)
 
 # Reasoning is anchored context, not a transcript: the cockpit turn inspector only
 # needs the shape of the plan, so the summary is bounded (deterministic head clamp)
@@ -343,9 +350,10 @@ class TurnTraceAccumulator:
         status: str,
         error: str | None = None,
         reasoning: str | None = None,
+        outcome: str | None = None,
     ) -> TurnTraceRecord:
         """Freeze the accumulated trace. Call exactly once, in the turn's ``finally``."""
-        tokens: dict[str, Any] = {}
+        tokens: dict[str, Any] = {"outcome": outcome} if outcome else {}
         if self._routing is not None:
             tokens.update(self._routing)
         if self._usage:
@@ -397,9 +405,17 @@ def user_turn_index(conversation_history: Sequence[Any]) -> int:
     return sum(1 for message in conversation_history if getattr(message, "role", "") == "user") or 1
 
 
+# The turns this process runs, by trace, with how to stop each: the lease loop renews these and no
+# others, so a turn whose end could not be recorded is not taken for a running one for ever.
+_live_turns: dict[str, Callable[[], object]] = {}
+_retries: set[asyncio.Task[None]] = set()
+PERSIST_RETRY_SECONDS = (1.0, 5.0, 15.0, 60.0, 120.0)
+
+
 async def begin_turn_trace(
     db_manager: DatabaseSessionManager | None,
     accumulator: TurnTraceAccumulator,
+    stop: Callable[[], object] = lambda: None,
 ) -> None:
     """Write the turn's ``running`` marker, never letting a failure abort the turn.
 
@@ -413,6 +429,7 @@ async def begin_turn_trace(
             accumulator.trace_id,
         )
         return
+    _live_turns[accumulator.trace_id] = stop
     try:
         await TurnTraceStore(db_manager).begin(accumulator.start_record())
     except Exception:
@@ -430,25 +447,68 @@ async def persist_turn_trace(
     """Finalize one trace, never letting a persistence failure mask the turn's outcome.
 
     Called from a ``finally``: raising here would replace the original error of a
-    failed turn with a secondary one. The turn's chat history remains authoritative,
-    so a lost trace is logged loudly rather than propagated.
+    failed turn with a secondary one. It is tried again in the background: a turn left
+    ``running`` would be taken for one that was cut off, and run a second time.
     """
     if db_manager is None:
         logger.debug("No database manager configured; turn trace %s not persisted", trace.id)
         return
+    if await _persisted(db_manager, trace):
+        return
+
+    async def retry() -> None:
+        for seconds in PERSIST_RETRY_SECONDS:
+            await asyncio.sleep(seconds)
+            if await _persisted(db_manager, trace):
+                return
+        _live_turns.pop(trace.id, None)
+
+    task = asyncio.create_task(retry())
+    _retries.add(task)
+    task.add_done_callback(_retries.discard)
+
+
+async def _persisted(db_manager: DatabaseSessionManager, trace: TurnTraceRecord) -> bool:
     try:
-        await TurnTraceStore(db_manager).complete(trace)
+        if not await TurnTraceStore(db_manager).complete(trace):
+            logger.warning("Turn %s was carried on by another; its end is not kept", trace.id)
     except Exception:
         logger.exception(
             "Failed to persist turn trace %s for session %s", trace.id, trace.session_id
         )
+        return False
+    _live_turns.pop(trace.id, None)
+    return True
 
 
-async def beat_turn_leases(db_manager: DatabaseSessionManager | None) -> int:
-    """Refresh the heartbeat of the turns this process is running (administrative connection)."""
+async def beat_turn_leases(db_manager: DatabaseSessionManager | None) -> None:
+    """Refresh the heartbeat of the turns this process is running (administrative connection),
+    and stop those that are no longer its own, or that a person stopped on another replica."""
     if db_manager is None:
-        return 0
-    return await TurnTraceStore(db_manager).beat(PROCESS_INSTANCE_ID)
+        return
+    for trace_id in await TurnTraceStore(db_manager).beat(PROCESS_INSTANCE_ID, list(_live_turns)):
+        if stop := _live_turns.get(trace_id):
+            stop()
+
+
+async def turn_standing(
+    db_manager: DatabaseSessionManager | None, accumulator: TurnTraceAccumulator
+) -> TurnStanding:
+    """Whether this process may still write the turn's answer (see ``TurnTraceStore.hold``)."""
+    if db_manager is None:
+        return "ours"
+    return await TurnTraceStore(db_manager).hold(
+        accumulator.trace_id, accumulator.org_id, PROCESS_INSTANCE_ID
+    )
+
+
+async def discard_turn_trace(
+    db_manager: DatabaseSessionManager | None, accumulator: TurnTraceAccumulator
+) -> None:
+    """Forget a turn that did not begin and will be run afresh."""
+    _live_turns.pop(accumulator.trace_id, None)
+    if db_manager is not None:
+        await TurnTraceStore(db_manager).discard(accumulator.trace_id, accumulator.org_id)
 
 
 async def recover_interrupted_turns(

@@ -75,7 +75,6 @@ async def test_the_reaper_keeps_a_live_session_and_purges_a_deleted_one(
     driver.inactivity_cleanup_seconds = 60
     driver.inactivity_pause_seconds = 10**9
     driver._last_activity = {live: time.time() - 3600, deleted: time.time() - 3600}
-    monkeypatch.setattr(background, "cluster_bus_enabled", lambda: False)
     app = SimpleNamespace(state=SimpleNamespace(session_store=store))
     core = SimpleNamespace(sandbox_driver=driver, db_manager=app_manager, cluster_dsn="")
 

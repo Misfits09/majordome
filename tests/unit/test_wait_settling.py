@@ -6,6 +6,7 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
+from api.events import AsyncIOEventBus
 from api.main import app
 from api.services.waits import InMemoryWaitStore, SessionWait, settle_waits
 from api.store import InMemorySessionStore
@@ -48,6 +49,7 @@ async def test_stopping_a_session_cancels_its_pending_waits(
     monkeypatch.setattr(app.state, "wait_store", waits, raising=False)
     orchestrator = AsyncMock()
     monkeypatch.setattr(app.state, "orchestrator", orchestrator, raising=False)
+    monkeypatch.setattr(app.state, "event_bus", AsyncIOEventBus(), raising=False)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post("/v1/sessions", json={"title": "CI"}, headers=HEADERS)
         session_id = created.json()["session_id"]

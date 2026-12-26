@@ -28,6 +28,15 @@ class TranscriptStoreProtocol(ABC):
     async def latest_seq(self, session_id: str, org_id: str) -> int | None:
         """The sequence number of the session's latest message, or ``None`` when empty."""
 
+    async def head(self, session_id: str, org_id: str) -> str | None:
+        """What identifies the session's latest message, ``None`` when there is none.
+
+        Another one whenever the log changed, also when it was cut and then grew back to the same
+        length: a process compares it to know whether its copy of the conversation is current.
+        """
+        seq = await self.latest_seq(session_id, org_id)
+        return None if seq is None else str(seq)
+
     @abstractmethod
     async def append(self, session_id: str, org_id: str, messages: Sequence[ChatMessage]) -> None:
         """Append ``messages`` after the session's current last message."""

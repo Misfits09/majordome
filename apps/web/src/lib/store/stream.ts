@@ -126,7 +126,8 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       return { flightLog: logs };
     }),
   startWait: (wait, entry) => {
-    const { flightLog, appendFlightLog } = get();
+    const { flightLog, appendFlightLog, updateWait } = get();
+    if (updateWait(wait.waitId, wait)) return;
     const index = recordedWaitIndex(flightLog, wait.waitType, wait.target);
     if (index < 0) {
       appendFlightLog({ ...entry, role: "SYSTEM", wait });

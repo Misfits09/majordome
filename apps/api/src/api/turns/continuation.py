@@ -10,6 +10,7 @@ from agent_core.checklist import OPEN_STATUSES, unfinished_notice
 
 from api.services.goals import InMemoryGoalStore, PostgresGoalStore
 from api.services.settings import effective_settings
+from api.turns.outcome import Outcome
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import GoalStatus, GoalStoreProtocol, SessionGoal
 
@@ -40,7 +41,7 @@ def has_unfinished_work(ctx: TurnContext) -> bool:
 
 async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
     """If turn budget exceeded with unfinished work, schedule the next turn within safety budgets."""
-    if not ctx.state.had_post_failure_synthesis:
+    if ctx.state.outcome is not Outcome.STEP_LIMIT:
         return False
     if not has_unfinished_work(ctx):
         goal_store = get_goal_store(ctx.req.db_mgr)
@@ -111,7 +112,7 @@ async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
     )
     from api.turns.tasks import spawn_follow_up
 
-    spawn_follow_up(
+    await spawn_follow_up(
         ctx.req,
         "Continue execution of unfinished tasks from .majordome/PLAN.md and .majordome/PROGRESS.md.",
         model=ctx.effective_model,

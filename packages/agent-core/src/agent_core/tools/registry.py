@@ -19,11 +19,11 @@ from sandbox_driver.workspace import (
     resolve_repository_dir,
 )
 
-from agent_core.context import current_execution_ctx
+from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import awaiting_read, put_in_effect
 from agent_core.permissions import (
     ACTION_CLASSIFIED_TOOLS,
-    SLACK_READ_TOOLS,
+    READ_TOOLS,
     ApprovalNeed,
     approval_details,
     approval_needed,
@@ -100,6 +100,13 @@ def _hook_json(arguments: dict[str, Any]) -> str:
     return _SURROGATE.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
 
 
+# Tools that act on nothing outside the conversation: where an agent has no sandbox to run the
+# organization's hooks in, a hook matching them does not stop them.
+HOOKLESS_WITHOUT_SANDBOX = ESSENTIAL_TOOLS | frozenset(
+    {"ask_question", "think", "update_task_checklist"}
+)
+
+
 class ToolRegistry:
     """Two-tier tool registry registering FastMCP tools for LLM agent execution."""
 
@@ -145,48 +152,20 @@ class ToolRegistry:
         """The bound SandboxDriverProtocol, if any."""
         return self._driver
 
-    # Tools that remain permitted while the session is in read-only plan mode.
-    PLAN_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    # Tools that remain permitted while the session is in read-only plan mode: every read, save
+    # those that record something or ask for a change to be made.
+    PLAN_EXCLUDED_READS: frozenset[str] = frozenset(
         {
-            "file_read",
-            "list_dir",
-            "grep_search",
-            "glob_files",
-            "code_search",
-            "git_status",
-            "git_diff",
-            "git_log",
-            "kb_search",
-            "clone_repository",
-            "set_active_repository",
-            "github_find_repositories",
-            "github_read_file",
-            "github_search",
-            "forge_read_file",
-            *SLACK_READ_TOOLS,
-            "recall",
-            "web_fetch",
-            "web_search",
-            "browser_inspect",
-            "view_image",
-            "update_task_checklist",
-            "ask_question",
-            "session_rename",
-            "create_artifact",
-            "update_artifact",
-            "read_artifact",
-            "list_artifacts",
-            "think",
-            "wait_for",
-            "workspace_status",
-            "git_status_all",
-            "delegate_subagents_parallel",
-            "exit_plan_mode",
-            "search_tools",
-            "load_tools",
-            "deliver",
+            "git_checkpoint",
+            "github_unwatch",
+            "github_watch",
+            "propose_change",
+            "remember",
+            "request_approval",
+            "subagent_cancel",
         }
     )
+    PLAN_READ_ONLY_TOOLS: frozenset[str] = READ_TOOLS - PLAN_EXCLUDED_READS
 
     def _turn_callback(self, name: str) -> Any:
         """The per-turn collaborator ``name`` for the executing turn.
@@ -446,12 +425,23 @@ class ToolRegistry:
         ctx = current_execution_ctx.get()
         if not ctx or not ctx.plan_mode:
             return False
-        if name in ACTION_CLASSIFIED_TOOLS:
-            return not is_read_call(name, arguments)
-        provider = self._external_provider()
-        if provider is not None and provider.owns(name) and provider.read_only(name):
+        if name not in ACTION_CLASSIFIED_TOOLS and name in self.PLAN_READ_ONLY_TOOLS:
             return False
-        return name not in self.PLAN_READ_ONLY_TOOLS
+        return not (self._external_read(name) or self._action_read(name, arguments))
+
+    def only_reads(self, name: str, arguments: dict[str, Any]) -> bool:
+        """Whether the call changes nothing, so it may run beside others (``call_order``)."""
+        if name in ACTION_CLASSIFIED_TOOLS:
+            return self._action_read(name, arguments)
+        return self._external_read(name) or is_read_call(name, arguments)
+
+    def _external_read(self, name: str) -> bool:
+        provider = self._external_provider()
+        return provider is not None and provider.owns(name) and provider.read_only(name)
+
+    @staticmethod
+    def _action_read(name: str, arguments: dict[str, Any]) -> bool:
+        return name in ACTION_CLASSIFIED_TOOLS and is_read_call(name, arguments)
 
     @staticmethod
     def _active_repository() -> str | None:
@@ -535,11 +525,21 @@ class ToolRegistry:
         """
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
-        if ctx is None or ctx.checkpointed or target is None:
+        if ctx is None or target is None or not self._touches_sandbox(name, arguments):
             return
-        if not self._touches_sandbox(name, arguments):
-            return
-        driver, session_id = target
+        # One snapshot, finished before any of the calls that wait for it changes something.
+        owner = ctx.checkpoint_owner or ctx
+        async with owner.checkpoint_lock:
+            if not owner.checkpointed:
+                await self._take_checkpoint(owner, *target, name)
+
+    async def _take_checkpoint(
+        self,
+        ctx: ExecutionContext,
+        driver: SandboxDriverProtocol,
+        session_id: str,
+        name: str,
+    ) -> None:
         try:
             await self._ensure_sandbox(session_id)
         except Exception as err:
@@ -586,8 +586,9 @@ class ToolRegistry:
             return None
         mode = ctx.policy.permission_mode if ctx is not None else DEFAULT_PERMISSION_MODE
         always_gated = ctx is not None and asked_every_time(ctx.policy.gated_tools, name, arguments)
-        need = approval_needed(mode, name, arguments) or (
-            gated_call(name, arguments) if always_gated else None
+        repository = self._active_repository() or ""
+        need = approval_needed(mode, name, arguments, repository) or (
+            gated_call(name, arguments, repository) if always_gated else None
         )
         if need is None:
             return None
@@ -899,6 +900,16 @@ class ToolRegistry:
         hooks = [h for h in ctx.policy.hooks if h.event == event and fnmatch(name, h.match)]
         if not hooks:
             return None
+        if not ctx.policy.sandbox_enabled:
+            # A hook runs in the sandbox. A call that only loads or notes something in the
+            # harness goes on; any other stays refused: the organization's check cannot be made.
+            if name in HOOKLESS_WITHOUT_SANDBOX:
+                return None
+            return (
+                f"hook '{hooks[0].command}' (matching '{hooks[0].match}') covers '{name}' and "
+                "runs in a sandbox, which this agent does not have. Do not retry; tell the "
+                "user an administrator must narrow the hook or give the agent a sandbox."
+            )
         driver, session_id = target
         await self._ensure_sandbox(session_id)
         env = {

@@ -188,10 +188,12 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
         output = with_toolchain_hint(_with_tool_tip(registry, command, output))
 
         after = await workspace_changes.snapshot(driver, session_id, workdir)
+        after = await workspace_changes.settle(driver, session_id, before, after)
         changed = workspace_changes.changed_paths(before, after)
         for diff in await workspace_changes.diffs_for(driver, session_id, after[0], changed):
             emit_file_diff(registry, diff)
-        return output
+        # Read by the gates of the loop: a shell edit counts as a change like an edit tool's.
+        return f"{output}\n\n[workspace changes: {len(changed)} files]" if changed else output
 
     @registry._tool(
         description=(

@@ -77,6 +77,23 @@ class SessionEvent:
     seq: int = 0
 
 
+# How far a subscriber may fall behind before it loses events.
+SUBSCRIBER_QUEUE_SIZE = 500
+
+
+class SubscriberQueue(asyncio.Queue[SessionEvent]):
+    """One subscriber's events. ``overflowed`` once one did not fit: what the subscriber reads
+    is then no longer the whole stream, and it must start again from a replay or a snapshot."""
+
+    overflowed: bool = False
+
+    def offer(self, event: SessionEvent) -> None:
+        try:
+            self.put_nowait(event)
+        except asyncio.QueueFull:
+            self.overflowed = True
+
+
 class EventBusProtocol(ABC):
     """
     Contract for broadcasting session events across API WebSockets,
@@ -122,17 +139,24 @@ class EventBusProtocol(ABC):
         Returns the retained events published after ``last_seq`` together with whether the
         replay is continuous.
 
-        ``continuous=False`` means the requested point has already been evicted from the
-        bounded history, so the caller must fall back to a full session snapshot instead
-        of trusting an incomplete stream.
+        ``continuous=False`` means some event after ``last_seq`` is not in the returned list
+        (evicted from the bounded history, published before this process served the session,
+        or lost on the way here), so the caller must fall back to a full session snapshot
+        instead of trusting an incomplete stream.
         """
         pass
 
-    def open_queue(self, session_id: str) -> tuple[asyncio.Queue[SessionEvent], Callable[[], None]]:
+    def open_queue(
+        self, session_id: str, *, maxsize: int = SUBSCRIBER_QUEUE_SIZE
+    ) -> tuple[SubscriberQueue, Callable[[], None]]:
         """Register a subscriber queue *synchronously* and return ``(queue, close)``.
 
         ``subscribe`` registers lazily on the first ``__anext__``, which leaves a window in
         which an event published right after the call is missed. Transports that start a
         turn and then watch it (Slack) need the registration to be in place first.
+
+        A transport to a person's device keeps the default bound and disconnects an
+        ``overflowed`` subscriber. A consumer in this process that must see the end of a turn
+        passes ``maxsize=0`` (unbounded).
         """
         raise NotImplementedError

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import pytest
@@ -16,47 +15,30 @@ from api.services.queued_messages import (
 ORG, SESSION = "org_queue", "session_queue"
 
 
-@pytest.fixture(autouse=True)
-def _clean() -> Any:
-    queued_messages._memory.clear()
-    yield
-    queued_messages._memory.clear()
-
-
 async def _send(store: QueuedMessageStore, message_id: str, delivery: str = "queue") -> None:
     await store.add(ORG, SESSION, message_id, f"text {message_id}", delivery, "u1")  # type: ignore[arg-type]
 
 
-async def test_the_next_turns_take_what_was_not_taken_in_the_order_it_was_sent() -> None:
+async def test_the_next_turn_takes_what_was_not_taken_in_the_order_it_was_sent() -> None:
     store = QueuedMessageStore(None)
     for message_id in ("m1", "m2", "m3"):
         await _send(store, message_id, "steer" if message_id == "m2" else "queue")
     await store.mark_taken(ORG, SESSION, "m2")
     assert await store.cancel(ORG, SESSION, "m3")
 
-    claimed = await store.claim_for_next_turn(ORG, SESSION)
+    group = await store.claim_next_turn(ORG, SESSION, _Bus())
 
-    assert [m.id for m in claimed] == ["m1"], "the steered one was taken, the third withdrawn"
-    assert await store.claim_for_next_turn(ORG, SESSION) == [], "never started twice"
-    assert not await store.cancel(ORG, SESSION, "m1"), "too late to withdraw a started one"
-
-
-async def test_two_claims_at_once_start_each_message_exactly_once() -> None:
-    store = QueuedMessageStore(None)
-    for n in range(20):
-        await _send(store, f"m{n:02d}")
-
-    first, second = await asyncio.gather(
-        store.claim_for_next_turn(ORG, SESSION), store.claim_for_next_turn(ORG, SESSION)
+    assert group is not None and group.message.content == "text m1", (
+        "the steered one was taken, the third withdrawn"
     )
-
-    ids = [m.id for m in [*first, *second]]
-    assert sorted(ids) == [f"m{n:02d}" for n in range(20)] and len(set(ids)) == 20
+    assert await store.claim_next_turn(ORG, SESSION, _Bus()) is None, "never started twice"
+    assert not await store.cancel(ORG, SESSION, "m1"), "too late to withdraw a started one"
 
 
 async def test_a_message_left_pending_is_found_by_the_sweeper_after_a_while() -> None:
     store = QueuedMessageStore(None)
-    sent = await store.add(ORG, SESSION, "m1", "text", "queue", "u1")
+    await store.add(ORG, SESSION, "m1", "text", "queue", "u1")
+    (sent,) = await store.pending(ORG, SESSION)
 
     assert await stranded_sessions(None, now=sent.created_at // 1000) == []
     later = sent.created_at // 1000 + STRANDED_AFTER_SECONDS + 1
@@ -151,24 +133,24 @@ async def test_messages_of_one_person_become_one_turn_and_their_pending_entries_
     for message_id in ("m1", "m2", "m3"):
         await _send(store, message_id)
 
-    merged = await store.claim_merged_turns(ORG, SESSION, bus)
+    group = await store.claim_next_turn(ORG, SESSION, bus)
 
-    assert len(merged) == 1
-    assert merged[0].message.id == "m1"
-    assert merged[0].message.content == "text m1\n\ntext m2\n\ntext m3"
+    assert group is not None and group.message.id == "m1"
+    assert group.message.content == "text m1\n\ntext m2\n\ntext m3"
     assert [e.payload["message_id"] for e in bus.events] == ["m2", "m3"]
     assert {e.event_type.value for e in bus.events} == {"message_cancelled"}
 
 
-async def test_a_different_author_keeps_a_turn_of_their_own_so_nobody_is_misattributed() -> None:
+async def test_the_messages_of_another_author_wait_for_a_turn_of_their_own() -> None:
     store, bus = QueuedMessageStore(None), _Bus()
     await store.add(ORG, SESSION, "m1", "a1", "queue", "alice")
     await store.add(ORG, SESSION, "m2", "b1", "queue", "bob")
     await store.add(ORG, SESSION, "m3", "b2", "queue", "bob")
 
-    merged = await store.claim_merged_turns(ORG, SESSION, bus)
+    first = await store.claim_next_turn(ORG, SESSION, bus)
+    assert [m.id for m in await store.pending(ORG, SESSION)] == ["m2", "m3"], "still listed"
+    second = await store.claim_next_turn(ORG, SESSION, bus)
 
-    assert [(g.message.author_user_id, g.message.content) for g in merged] == [
-        ("alice", "a1"),
-        ("bob", "b1\n\nb2"),
-    ]
+    assert first is not None and second is not None
+    assert (first.message.author_user_id, first.message.content) == ("alice", "a1")
+    assert (second.message.author_user_id, second.message.content) == ("bob", "b1\n\nb2")

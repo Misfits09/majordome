@@ -2,13 +2,15 @@
 
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from sqlalchemy import (
     CursorResult,
     and_,
+    case,
+    delete,
     false,
     func,
     literal_column,
@@ -25,6 +27,7 @@ from sqlalchemy.orm import aliased, defer
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.elements import ColumnElement
 
+from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
@@ -41,18 +44,27 @@ from specifications.interfaces.session import (
     encode_session_cursor,
 )
 
-from .models import OrganizationModel, SessionModel, TurnTraceModel, UserModel
+from .models import (
+    OrganizationModel,
+    SessionModel,
+    SessionQueuedMessageModel,
+    TurnTraceModel,
+    UserModel,
+)
 from .session import DatabaseSessionManager
 
 AUTO_PROVISION_ENV_FLAG = "MAJORDOME_AUTO_PROVISION_TENANTS"
 
 # Canonical terminal/intermediate states of a turn trace row. A turn is inserted as
 # `running` and updated in place to one of the terminal states, so the row's lifecycle is
-# exactly: running -> completed | error | interrupted.
+# exactly: running -> completed | cancelled | error | interrupted. ``cancelled``: a person stopped
+# it. How it ended in more detail is in its ``tokens["outcome"]`` (``turns/outcome.py``).
 TURN_STATUS_RUNNING = "running"
 TURN_STATUS_COMPLETED = "completed"
+TURN_STATUS_CANCELLED = "cancelled"
 TURN_STATUS_ERROR = "error"
 TURN_STATUS_INTERRUPTED = "interrupted"
+TurnStanding = Literal["ours", "stopped", "gone"]
 
 
 def auto_provision_tenants_enabled() -> bool:
@@ -120,6 +132,29 @@ class ResumableTurn:
     resume_attempt: int
 
 
+def may_be_continued(trace: TurnTraceModel) -> bool:
+    """Whether another turn may still carry this one on: it was cut off, nobody stopped it, and
+    nothing has taken it over."""
+    return (
+        trace.status == TURN_STATUS_INTERRUPTED
+        and trace.continued_by is None
+        and trace.stop_requested_at is None
+    )
+
+
+def _not_begun() -> ColumnElement[bool]:
+    """A trace whose turn was still preparing: its message is run afresh instead
+    (``accepted_turns.reclaim_orphans``)."""
+    return (
+        select(1)
+        .where(
+            SessionQueuedMessageModel.turn_id == TurnTraceModel.id,
+            SessionQueuedMessageModel.status.in_(("accepted", "pending")),
+        )
+        .exists()
+    )
+
+
 class TurnTraceStore:
     """PostgreSQL repository for durable turn traces, scoped by tenant RLS."""
 
@@ -178,53 +213,99 @@ class TurnTraceStore:
         async with self.manager.session(tenant_org_id=trace.org_id) as session:
             session.add(self._to_model(trace))
 
-    async def complete(self, trace: TurnTraceRecord) -> None:
-        """Finalize the row begun for this turn, updating it in place.
+    async def complete(self, trace: TurnTraceRecord) -> bool:
+        """Finalize the row begun for this turn; ``False`` when another turn carries it on, whose
+        account of the work then stands.
 
-        The terminal write is authoritative and single: when ``begin`` landed, the same
-        row is updated so a turn never leaves two traces. The insert fallback covers only
-        the case where the begin write was skipped (database unavailable at turn start),
-        preserving "exactly one trace per turn" without a blind upsert that could clobber
-        a concurrently-recovered ``interrupted`` row.
+        The same row is updated, so a turn never leaves two traces. The insert fallback covers
+        only the case where the begin write was skipped (database unavailable at turn start).
         """
         async with self.manager.session(tenant_org_id=trace.org_id) as session:
-            result = await session.execute(
+            row = await session.get(TurnTraceModel, trace.id, with_for_update=True)
+            if row is None:
+                session.add(self._to_model(trace))
+                return True
+            if row.continued_by is not None:
+                return False
+            status, error = trace.status, trace.error
+            if status == TURN_STATUS_INTERRUPTED and row.stop_requested_at is not None:
+                # Stopped by a person while the server was stopping: nothing is to be resumed.
+                status, error = TURN_STATUS_CANCELLED, None
+            row.status, row.error = status, error
+            for name in (
+                "ended_at",
+                "reasoning_summary",
+                "tool_calls",
+                "diff_paths",
+                "approvals",
+                "tokens",
+                "attachments",
+            ):
+                setattr(row, name, getattr(trace, name))
+            if status != TURN_STATUS_INTERRUPTED:
+                # A finished turn is waiting on nobody. An interrupted one keeps its question:
+                # the person can still answer it after the restart.
+                row.pending_decision = None
+            return True
+
+    async def hold(self, trace_id: str, tenant_org_id: str, owner_instance: str) -> TurnStanding:
+        """Make sure the turn is still this replica's before it writes its answer. ``gone``: it
+        was silent for too long and another turn carries it on. ``stopped``: a person stopped it
+        on a replica this one did not hear."""
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            row = await session.get(TurnTraceModel, trace_id, with_for_update=True)
+            if row is None:
+                return "ours"
+            if row.continued_by is not None:
+                return "gone"
+            if row.stop_requested_at is not None:
+                return "stopped"
+            if row.status == TURN_STATUS_INTERRUPTED:
+                row.status, row.ended_at, row.error = TURN_STATUS_RUNNING, None, None
+            row.owner_instance, row.heartbeat_at = owner_instance, int(time.time())
+            return "ours"
+
+    async def discard(self, trace_id: str, tenant_org_id: str) -> None:
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            await session.execute(delete(TurnTraceModel).where(TurnTraceModel.id == trace_id))
+
+    async def beat(
+        self, owner_instance: str, live: Sequence[str], now: int | None = None
+    ) -> list[str]:
+        """Refresh the heartbeat of the turns this replica runs (``live``), and return those it
+        must stop: a person asked for it, or another replica, which believed this one dead,
+        carries them on (administrative connection)."""
+        if not live:
+            return []
+        mine = and_(
+            TurnTraceModel.id.in_(list(live)), TurnTraceModel.owner_instance == owner_instance
+        )
+        async with self.manager.session() as session:
+            await session.execute(
                 update(TurnTraceModel)
-                .where(TurnTraceModel.id == trace.id)
+                .where(
+                    mine,
+                    TurnTraceModel.continued_by.is_(None),
+                    TurnTraceModel.status.in_((TURN_STATUS_RUNNING, TURN_STATUS_INTERRUPTED)),
+                )
                 .values(
-                    ended_at=trace.ended_at,
-                    status=trace.status,
-                    reasoning_summary=trace.reasoning_summary,
-                    tool_calls=trace.tool_calls,
-                    diff_paths=trace.diff_paths,
-                    approvals=trace.approvals,
-                    tokens=trace.tokens,
-                    attachments=trace.attachments,
-                    error=trace.error,
-                    # A finished turn is waiting on nobody. An interrupted one keeps its
-                    # question: the person can still answer it after the restart.
-                    **(
-                        {}
-                        if trace.status == TURN_STATUS_INTERRUPTED
-                        else {"pending_decision": None}
+                    heartbeat_at=now if now is not None else int(time.time()),
+                    # It was only slow: the turn goes on.
+                    status=TURN_STATUS_RUNNING,
+                    ended_at=None,
+                    error=None,
+                )
+            )
+            lost = await session.execute(
+                select(TurnTraceModel.id).where(
+                    TurnTraceModel.id.in_(list(live)),
+                    or_(
+                        TurnTraceModel.continued_by.is_not(None),
+                        TurnTraceModel.stop_requested_at.is_not(None),
                     ),
                 )
             )
-            if not cast(CursorResult[Any], result).rowcount:
-                session.add(self._to_model(trace))
-
-    async def beat(self, owner_instance: str, now: int | None = None) -> int:
-        """Refresh the heartbeat of this replica's running turns (administrative connection)."""
-        async with self.manager.session() as session:
-            result = await session.execute(
-                update(TurnTraceModel)
-                .where(
-                    TurnTraceModel.status == TURN_STATUS_RUNNING,
-                    TurnTraceModel.owner_instance == owner_instance,
-                )
-                .values(heartbeat_at=now if now is not None else int(time.time()))
-            )
-            return int(cast(CursorResult[Any], result).rowcount or 0)
+            return [str(trace_id) for trace_id in lost.scalars()]
 
     async def running_count(self, owner_instance: str) -> int:
         """How many turns this replica is running (administrative connection)."""
@@ -257,14 +338,16 @@ class TurnTraceStore:
                     TurnTraceModel.heartbeat_at < stale_before,
                 )
             )
+        stopped = TurnTraceModel.stop_requested_at.is_not(None)
         async with self.manager.session() as session:
             result = await session.execute(
                 update(TurnTraceModel)
                 .where(*condition)
                 .values(
-                    status=TURN_STATUS_INTERRUPTED,
+                    # A person had stopped it: its process died before it could say so.
+                    status=case((stopped, TURN_STATUS_CANCELLED), else_=TURN_STATUS_INTERRUPTED),
                     ended_at=int(time.time()),
-                    error=error,
+                    error=case((stopped, None), else_=error),
                 )
             )
             return int(cast(CursorResult[Any], result).rowcount or 0)
@@ -276,6 +359,7 @@ class TurnTraceStore:
         max_attempts: int,
         interrupted_after: int,
         error: str,
+        record: Callable[[AsyncSession, ResumableTurn], Awaitable[None]] | None = None,
     ) -> list[ResumableTurn]:
         """Atomically claim interrupted turns this replica should resume (administrative connection).
 
@@ -298,6 +382,9 @@ class TurnTraceStore:
                 .where(
                     TurnTraceModel.status == TURN_STATUS_INTERRUPTED,
                     TurnTraceModel.error == error,
+                    TurnTraceModel.stop_requested_at.is_(None),
+                    TurnTraceModel.continued_by.is_(None),
+                    ~_not_begun(),
                     TurnTraceModel.resumed_by.is_(None),
                     TurnTraceModel.resume_attempt < max_attempts,
                     TurnTraceModel.ended_at >= interrupted_after,
@@ -314,7 +401,7 @@ class TurnTraceStore:
                     TurnTraceModel.resume_attempt,
                 )
             )
-            return [
+            claimed = [
                 ResumableTurn(
                     trace_id=row.id,
                     session_id=row.session_id,
@@ -323,6 +410,11 @@ class TurnTraceStore:
                 )
                 for row in result.all()
             ]
+            if record is not None:
+                # With the claim: were this replica to stop here, a peer finds the turn to run.
+                for turn in claimed:
+                    await record(session, turn)
+            return claimed
 
     async def awaiting_resume(
         self,
@@ -351,6 +443,7 @@ class TurnTraceStore:
             and latest.resume_attempt < max_attempts
             and (latest.ended_at or 0) >= interrupted_after
             and latest.pending_decision is None
+            and may_be_continued(latest)
         )
 
     async def active_running_sessions(self) -> set[str]:
@@ -422,9 +515,13 @@ class TurnTraceStore:
             return dict(row[0]) if row and row[0] else None
 
     async def take_pending_decision(
-        self, session_id: str, tenant_org_id: str, question_id: str
+        self, session_id: str, tenant_org_id: str, question_id: str, *, alive_since: int
     ) -> dict[str, Any] | None:
-        """Atomically lock, retrieve, and clear the pending decision if matching question_id."""
+        """Atomically lock, retrieve, and clear the pending decision if matching question_id.
+
+        A turn still running that has shown a sign of life since ``alive_since`` keeps its
+        question: ``AnswerNotTakenError``, or the answer would start a second turn beside it.
+        """
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             result = await session.execute(
                 select(TurnTraceModel)
@@ -442,6 +539,11 @@ class TurnTraceStore:
             decision = dict(model.pending_decision)
             if str(decision.get("question_id")) != question_id:
                 return None
+            if model.status == TURN_STATUS_RUNNING and (model.heartbeat_at or 0) >= alive_since:
+                raise AnswerNotTakenError(
+                    "The turn that asked is still running on another server and did not take "
+                    "your answer. The question stays open: send it again in a moment."
+                )
             model.pending_decision = None
             await session.commit()
             return decision
@@ -472,8 +574,16 @@ class TurnTraceStore:
             result = await session.execute(
                 select(TurnTraceModel)
                 .where(
-                    TurnTraceModel.status == TURN_STATUS_INTERRUPTED,
                     TurnTraceModel.ended_at >= since,
+                    ~_not_begun(),
+                    or_(
+                        TurnTraceModel.status == TURN_STATUS_INTERRUPTED,
+                        # Stopped, and its process died before it saved what it had done.
+                        and_(
+                            TurnTraceModel.status == TURN_STATUS_CANCELLED,
+                            TurnTraceModel.tokens["outcome"].as_string().is_(None),
+                        ),
+                    ),
                 )
                 .order_by(TurnTraceModel.started_at)
             )

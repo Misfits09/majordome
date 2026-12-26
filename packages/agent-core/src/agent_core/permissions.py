@@ -10,11 +10,12 @@ organization's approval policy as a model-initiated request.
 from __future__ import annotations
 
 import json
-import re
+import posixpath
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agent_core.destructive import WORKSPACE, wipes_workspace
 from agent_core.edit_preview import CUT_NOTICE, clamp_text, edit_preview
 from agent_core.tools.forge import CHANGE_READ_ACTIONS, CI_READ_ACTIONS, ISSUE_READ_ACTIONS
 from agent_core.tools.github_ci import ACTIONS_READ, RELEASES_READ
@@ -146,15 +147,19 @@ _CRITICAL_FORGE_ACTIONS = frozenset(
     {("github_pull_request", "merge"), ("forge_change_request", "merge")}
 )
 ACTION_CLASSIFIED_TOOLS = frozenset({*_FORGE_READ_ACTIONS, "github_issues", "github_api"})
-# Tools whose ``command`` runs in a shell, where a destructive command is critical.
+# Shell tools: their ``command`` is what a remembered approval matches.
 _SHELL_TOOLS = frozenset({"bash_exec", "process_start", "repo_foreach"})
-# Commands that wipe the workspace or the machine: no checkpoint brings them back. Deliberately
-# narrow (absolute roots only): deleting a build directory, or `.` in one, is ordinary work.
-_DESTRUCTIVE_COMMAND = re.compile(
-    r"\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*"
-    r"(/|/\*|~|~/|\$HOME|/workspace|/workspace/|/workspace/\*)(\s|;|&|\||$)"
-    r"|\bmkfs(\.\w+)?\b|\bdd\s+[^|;&]*\bof=/dev/"
-)
+# Every tool that runs a command the model wrote, where a destructive one is critical.
+_COMMAND_TOOLS = _SHELL_TOOLS | {"run_tests", "build", "lint", "typecheck"}
+
+
+def _runs_in(name: str, arguments: Mapping[str, Any], active_repository: str) -> str:
+    """The folder a command tool's command starts in: relative paths are the workspace's."""
+    if name == "repo_foreach":
+        return WORKSPACE  # every repository in turn: wiping "here" wipes them all
+    named = str(arguments.get("cwd") or arguments.get("path") or "").strip()
+    return posixpath.join(WORKSPACE, named or active_repository.strip())
+
 
 MODES_GATING_EDITS: frozenset[str] = frozenset({"ask"})
 MODES_GATING_COMMANDS: frozenset[str] = frozenset({"ask", "auto_edit"})
@@ -236,7 +241,7 @@ def changes_forge(name: str, arguments: dict[str, Any]) -> bool:
     return name in ACTION_CLASSIFIED_TOOLS and _classify_forge(name, arguments)[0] == "publish"
 
 
-def _classify(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
+def _classify(name: str, arguments: dict[str, Any], active_repository: str = "") -> tuple[str, str]:
     """(kind, risk_level) of a tool call; unknown tools are treated as commands."""
     if name in ACTION_CLASSIFIED_TOOLS:
         return _classify_forge(name, arguments)
@@ -248,7 +253,9 @@ def _classify(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
         return "publish", "critical"
     if name in PUBLISH_TOOLS:
         return "publish", "high"
-    if name in _SHELL_TOOLS and _DESTRUCTIVE_COMMAND.search(str(arguments.get("command") or "")):
+    if name in _COMMAND_TOOLS and wipes_workspace(
+        str(arguments.get("command") or ""), _runs_in(name, arguments, active_repository)
+    ):
         return "command", "critical"
     return "command", "medium"
 
@@ -259,9 +266,11 @@ def permission_class(name: str) -> str:
     return _classify(name, {})[0]
 
 
-def approval_needed(mode: str, name: str, arguments: dict[str, Any]) -> ApprovalNeed | None:
+def approval_needed(
+    mode: str, name: str, arguments: dict[str, Any], active_repository: str = ""
+) -> ApprovalNeed | None:
     """The human gate ``mode`` raises before this call runs, or ``None`` to run it."""
-    kind, risk = _classify(name, arguments)
+    kind, risk = _classify(name, arguments, active_repository)
     if kind == "read" or name in SELF_GATED_EDIT_TOOLS:
         return None
     gated = (
@@ -286,9 +295,9 @@ def asked_every_time(gated: Collection[str], name: str, arguments: dict[str, Any
     )
 
 
-def gated_call(name: str, arguments: dict[str, Any]) -> ApprovalNeed:
+def gated_call(name: str, arguments: dict[str, Any], active_repository: str = "") -> ApprovalNeed:
     """The gate of a tool the transport always gates (``TurnPolicy.gated_tools``)."""
-    _, risk = _classify(name, arguments)
+    _, risk = _classify(name, arguments, active_repository)
     return ApprovalNeed(
         action_type=name,
         description=_summarise(name, arguments),

@@ -26,10 +26,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL_DOC = ROOT / "doc" / "api" / "websocket.md"
 
 # Control frames are deliberately not session events: the state sync pushed on
-# connect, the keepalive reply, the reconnect replay envelope, and the graceful-drain
-# notice sent before a draining pod closes the socket. Every other documented server
+# connect, the keepalive reply, the reconnect replay envelope, the graceful-drain
+# notice sent before a draining pod closes the socket, and the answers to a client's own
+# frames (taken, or refused). Every other documented server
 # frame must map onto a real EventType member.
-CONTROL_FRAMES = {"sync", "pong", "replay", "draining"}
+CONTROL_FRAMES = {"sync", "pong", "replay", "draining", "ack", "error"}
 
 _JSON_BLOCK = re.compile(r"```json\n(.*?)```", re.DOTALL)
 _WS_URL = re.compile(r"ws://<host>:\d+(\S+)")

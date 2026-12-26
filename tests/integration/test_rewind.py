@@ -47,6 +47,12 @@ HEADERS = {
 }
 
 
+async def _run(state: Any, session_id: str, prompt: str, **choices: Any) -> None:
+    turn = await start_turn(state, session_id, prompt, **choices)
+    assert turn is not None
+    await turn
+
+
 class GitSandbox(LocalGitDriver, FakeSandboxDriver):
     """Commands and files are real; the sandbox's life cycle is the fake driver's."""
 
@@ -92,7 +98,7 @@ class Platform:
         self.model.issued = 0
         self.model.final_text = f"Answer to: {prompt}"
         self.asked.append(prompt)
-        await start_turn(app.state, self.session_id, prompt, author_user_id="dev_user")
+        await _run(app.state, self.session_id, prompt, author_user_id="dev_user")
 
     async def rewind(self, turn: int, **body: Any) -> Any:
         return await self.http.post(
@@ -239,7 +245,7 @@ async def test_the_agents_memory_is_cut_where_the_conversation_is(
 ) -> None:
     await platform.turn("one")
     platform.model.final_text = "Answer to the wake-up"
-    await start_turn(app.state, platform.session_id, "The checks passed.", synthetic_prompt=True)
+    await _run(app.state, platform.session_id, "The checks passed.", synthetic_prompt=True)
 
     def refused(record: Any) -> None:
         # A turn refused before it reached the model (a spending limit) is in the conversation only.
@@ -558,7 +564,7 @@ async def test_the_conversation_says_which_files_came_with_a_message(platform: P
     assert uploaded.status_code in (200, 201), uploaded.text
     file_id = uploaded.json()["attachment_id"]
     platform.model.script = []
-    await start_turn(
+    await _run(
         app.state,
         platform.session_id,
         "read it",

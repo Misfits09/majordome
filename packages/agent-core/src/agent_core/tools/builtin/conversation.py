@@ -218,7 +218,7 @@ def _register_dialogue_tools(registry: ToolRegistry) -> None:
                 AgentEvent(
                     event_type="thought",
                     session_id=ctx.session_id,
-                    payload={"content": thought},
+                    payload={"delta": f"{thought}\n", "is_reasoning": True},
                 )
             )
         return "Reasoning checkpoint recorded."

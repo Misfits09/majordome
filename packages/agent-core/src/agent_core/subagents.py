@@ -26,6 +26,7 @@ from llm_gateway.tokens import estimated_usage
 
 from agent_core import subagent_worktree as isolation
 from agent_core.argument_redaction import redact_arguments
+from agent_core.call_order import run_in_order
 from agent_core.context import ContextManager, ExecutionContext, current_execution_ctx
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.leaked_calls import (
@@ -63,7 +64,11 @@ from agent_core.tools.live_output import LiveOutput, current_live_output
 from agent_core.tools.offload import offload_tool_output
 from agent_core.tools.registry import ToolRegistry
 from agent_core.truncation import (
+    CUT_REASONS,
+    MAX_CUT_RETRIES,
     MAX_EMPTY_RETRIES,
+    cut_answer_note,
+    cut_calls_give_up,
     empty_reply_give_up,
     empty_reply_notice,
     split_truncated,
@@ -217,6 +222,7 @@ class SubagentRunner:
         self.configs: dict[str, SubagentConfig] = configs or dict(DEFAULT_SUBAGENT_CONFIGS)
         self.context_manager = ContextManager(catalogue=catalogue)
         self._background: dict[str, asyncio.Task[SubagentTaskResult]] = {}
+        self._sessions: dict[str, str] = {}  # the session each of them works for
         self._finished: dict[str, SubagentTaskResult] = {}
         self.branches: dict[str, _BranchInfo] = {}
 
@@ -343,6 +349,7 @@ class SubagentRunner:
         await runs.save_run(record)
         task = asyncio.create_task(self._run_background(record, request, session_id, default_model))
         self._background[subagent_id] = task
+        self._sessions[subagent_id] = session_id
         return (
             f"Started {resolved.id} subagent {subagent_id} in the background. Check it with "
             f"`subagent_status` (subagent_id {subagent_id}) or `wait_for` target=subagent; "
@@ -368,6 +375,7 @@ class SubagentRunner:
             raise
         finally:
             self._background.pop(record.subagent_id, None)
+            self._sessions.pop(record.subagent_id, None)
             if result is not None:
                 self._finished[record.subagent_id] = result
             if runs is not None:
@@ -439,6 +447,12 @@ class SubagentRunner:
             )
         return f"Asked subagent {subagent_id} to stop; it stops at its next step."
 
+    async def cancel_session(self, session_id: str) -> None:
+        """Cancel the background children this process runs for a session that is deleted. One on
+        another replica finds its run gone at its next step, and stops."""
+        for subagent_id in [known for known, of in self._sessions.items() if of == session_id]:
+            await self.cancel(subagent_id)
+
     async def is_active(self, subagent_id: str) -> bool:
         """Whether a background child of that id has not ended yet."""
         if subagent_id in self._background:
@@ -485,6 +499,7 @@ class _SubagentExecution:
         self._tool_calls_count = 0
         self._empty_retries = 0
         self._leaked_retries = 0
+        self._cut_retries = 0
         self._nudged_for_report = False
         self._progress_tracker = ProgressTracker()
         self._status = "completed"
@@ -601,6 +616,8 @@ class _SubagentExecution:
             skill_texts={},
             standing_pending=[],
             subagent=frame,
+            checkpoint_owner=None if self._isolated else parent.checkpoint_owner or parent,
+            checkpoint_lock=asyncio.Lock(),
             callbacks=child_callbacks(parent.callbacks, frame, isolated=self._isolated),
             event_queue=self._child_queue(parent),
         )
@@ -782,7 +799,10 @@ class _SubagentExecution:
             if generation.text:
                 self._final_summary = generation.text
                 self._empty_retries = 0
-            if self._handle_step_tool_calls(generation):
+            retry = self._handle_step_tool_calls(generation)
+            if self._cut_retries > MAX_CUT_RETRIES:
+                return
+            if retry:
                 continue
             if not generation.tool_calls:
                 if self._should_continue_without_tools(generation):
@@ -810,6 +830,9 @@ class _SubagentExecution:
             self._say(ChatMessage(role="assistant", content=generation.text))
             self._say(ChatMessage(role="user", content=REPORT_NUDGE))
             return True
+        if generation.finish_reason in CUT_REASONS:
+            self._status = "partial"
+            self._final_summary = generation.text + cut_answer_note(generation.finish_reason)
         return False
 
     async def _over_budget(self) -> str:
@@ -827,8 +850,18 @@ class _SubagentExecution:
         return ""
 
     async def _cancel_requested(self) -> bool:
-        stored = await self._runner._stored_run(self._subagent_id)
-        return stored is not None and stored.status == "cancelled"
+        """Whether it was cancelled on another replica, or its session deleted (its run with it)."""
+        ctx = current_execution_ctx.get()
+        if ctx is None or ctx.callbacks.subagent_runs is None:
+            return False
+        try:
+            stored = await ctx.callbacks.subagent_runs.get_run(
+                ctx.tenant_org_id, ctx.session_id, self._subagent_id
+            )
+        except Exception:
+            _count_error("reading the background run", self._subagent_id)
+            return False
+        return stored is None or stored.status == "cancelled"
 
     def _handle_step_tool_calls(self, generation: _Generation) -> bool:
         """Process truncation/leaked calls and check if tools should run; True if retry step."""
@@ -838,10 +871,17 @@ class _SubagentExecution:
         if generation.tool_calls and contains_leaked_calls(generation.text):
             generation.text = strip_leaked_calls(generation.text)
             self._final_summary = generation.text
+        if cut and not generation.tool_calls:
+            self._say(
+                ChatMessage(role="user", content=truncation_notice(cut, again=self._cut_retries))
+            )
+            self._cut_retries += 1
+            if self._cut_retries > MAX_CUT_RETRIES:
+                self._status, self._final_summary = "partial", cut_calls_give_up(cut)
+            return True
+        self._cut_retries = 0
         if cut:
             self._say(ChatMessage(role="user", content=truncation_notice(cut)))
-            if not generation.tool_calls:
-                return True
         if not generation.tool_calls and contains_leaked_calls(generation.text):
             self._final_summary = strip_leaked_calls(generation.text)
             if self._leaked_retries < MAX_LEAK_RETRIES:
@@ -1076,6 +1116,8 @@ class _SubagentExecution:
             feed_chunk=self._feed_generation_chunk,
             session_id=self._session_id,
             event_queue=None,
+            health=turn_ctx.provider_health if turn_ctx else None,
+            stopped=self._cancel_requested if self._request.background else None,
         )
         generation.model = model_used
         await self._events.flush()
@@ -1084,7 +1126,9 @@ class _SubagentExecution:
 
     async def _feed_generation_chunk(self, generation: _Generation, chunk: Any) -> None:
         if getattr(chunk, "error", None):
-            raise ModelExecutionError(chunk.error, getattr(chunk, "refusal", None))
+            raise ModelExecutionError(
+                chunk.error, getattr(chunk, "refusal", None), getattr(chunk, "retry_after", None)
+            )
         if getattr(chunk, "token_usage", None):
             generation.usage = chunk.token_usage
             generation.cost_usd = getattr(chunk, "cost_usd", None)
@@ -1199,13 +1243,8 @@ class _SubagentExecution:
         )
         reports = [c for c in calls if c.get("name") == self._report_tool.name]
         others = [c for c in calls if c.get("name") != self._report_tool.name]
-        results = dict(
-            zip(
-                [c["id"] for c in others],
-                await asyncio.gather(*(self._execute(call) for call in others)),
-                strict=True,
-            )
-        )
+        outputs = await run_in_order(self._runner.registry, others, self._execute)
+        results = dict(zip([c["id"] for c in others], outputs, strict=True))
         for call in reports:
             results[call["id"]] = self._accept_report(call)
         self._record_results(calls, results, prior_messages)

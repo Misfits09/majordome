@@ -171,3 +171,5 @@ CLOSE_UNANSWERED = 4408
 CLOSE_REPLACED = 4409
 CLOSE_TOO_LARGE = 1009
 CLOSE_DRAINING = 1001
+# The caller read too slowly and missed events: it resumes.
+CLOSE_FELL_BEHIND = 1013

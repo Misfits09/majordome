@@ -1,9 +1,10 @@
 """Durable waits of a turn: registering one, and waking the session once when it ends.
 
 A wait ends through whichever comes first: this process's timer or poll, a webhook
-(``services/github_events.py``), or the sweeper, which covers a server that stopped
-(``bootstrap/background.py``). Each of them must claim the stored wait before it wakes the
-session, so the session is woken once, and never for a wait a person cancelled.
+(``services/github_events.py``), or the sweeper (``bootstrap/background.py``), which wakes the
+overdue ones and, when the process watching a wait stopped, takes the watch over from the stored
+row. Each of them must claim the stored wait before it wakes the session, so the session is woken
+once, and never for a wait a person cancelled.
 """
 
 from __future__ import annotations
@@ -19,21 +20,28 @@ from typing import Any
 
 from agent_core.subagent_report import render_for_parent
 from agent_core.subagents import result_from_dict
+from fastapi import FastAPI
 
-from api.services.git_credentials import GitCredentialBundle
+from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.services import waits as waits_service
+from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from api.services.github_read_access import github_read_access
 from api.services.github_watches import pushed_head
+from api.services.settings import effective_settings
 from api.services.subagent_runs import get_subagent_run_store
-from api.services.waits import SessionWait, get_wait_store, settle_waits
-from api.turns.context import TurnContext
+from api.services.waits import SessionWait, claim_unwatched_waits, get_wait_store, settle_waits
+from api.turns.context import TurnContext, TurnRequest
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import SUBAGENT_RUN_ACTIVE, WaitOutcome
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git_host import ForgeError
+from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
 
 PROCESS_POLL_SECONDS = 2.0
+# A minute of polls that read nothing: the agent is told the state is unknown.
+PROCESS_UNREADABLE_POLLS = 30
 SUBAGENT_POLL_SECONDS = 3.0
 # Webhooks report CI and reviews at once; the poll covers a deployment that receives none.
 FORGE_POLL_SECONDS = 300.0
@@ -62,10 +70,26 @@ class _Target:
     sha: str = ""
 
 
+@dataclass(frozen=True)
+class _Adopted:
+    """What watching a wait needs, rebuilt from its stored row: the turn that asked is gone."""
+
+    session_id: str
+    session: SessionRecord
+    req: TurnRequest
+
+
+_Watching = TurnContext | _Adopted
+# Starts the turn that follows a wait, given its prompt and the wait it settles.
+_FollowUp = Callable[[str, str], Awaitable[object]]
+
+
 # -- waking ----------------------------------------------------------------------------------
 
 
-async def _wake(ctx: TurnContext, wait_id: str, target: _Target, ended: _Ended) -> None:
+async def _wake(
+    ctx: _Watching, wait_id: str, target: _Target, ended: _Ended, follow_up: _FollowUp
+) -> None:
     """Wake the session for a wait that ended, unless something else already did."""
     org, store = ctx.session.tenant_org_id, get_wait_store(ctx.req.db_mgr)
     if not await store.claim_wait(ctx.session_id, wait_id, org):
@@ -83,21 +107,45 @@ async def _wake(ctx: TurnContext, wait_id: str, target: _Target, ended: _Ended) 
             },
         )
     )
-    from api.turns.tasks import spawn_follow_up
+    # The wait is settled with the turn's record: a crash in between leaves both or neither, and
+    # a person who stops the session meanwhile cancelled the wait, so nothing starts.
+    await follow_up(ended.prompt, wait_id)
 
-    spawn_follow_up(ctx.req, ended.prompt, model=ctx.effective_model)
-    await store.resolve_wait(ctx.session_id, wait_id, org, status="completed")
+
+async def _while_watched(
+    ctx: _Watching, wait_id: str, until: Coroutine[Any, Any, _Ended | None]
+) -> _Ended | None:
+    """What ``until`` returns, renewing the watch meanwhile; None once the wait is closed."""
+    store, org = get_wait_store(ctx.req.db_mgr), ctx.session.tenant_org_id
+    watching = asyncio.create_task(until)
+    try:
+        while True:
+            done, _ = await asyncio.wait({watching}, timeout=waits_service.WATCH_BEAT_SECONDS)
+            if done:
+                return watching.result()
+            lease = int(time.time()) + waits_service.WATCH_LEASE_SECONDS
+            try:
+                if not await store.watch_wait(ctx.session_id, wait_id, org, lease):
+                    return None
+            except Exception as err:
+                logger.warning("Could not renew the watch of wait %s: %s", wait_id, err)
+    finally:
+        watching.cancel()
 
 
 def _arm(
-    ctx: TurnContext, wait_id: str, target: _Target, until: Coroutine[Any, Any, _Ended | None]
+    ctx: _Watching,
+    wait_id: str,
+    target: _Target,
+    until: Coroutine[Any, Any, _Ended | None],
+    follow_up: _FollowUp,
 ) -> None:
     """Run ``until`` in the background and wake the session with what it returns."""
 
     async def run() -> None:
-        ended = await until
+        ended = await _while_watched(ctx, wait_id, until)
         if ended is not None:
-            await _wake(ctx, wait_id, target, ended)
+            await _wake(ctx, wait_id, target, ended, follow_up)
 
     task = asyncio.create_task(run())
     _background_tasks.add(task)
@@ -110,7 +158,7 @@ async def _timer(target: _Target) -> _Ended:
     return _Ended("completed", summary, f"{summary} Resuming execution.")
 
 
-async def _process_exit(ctx: TurnContext, target: _Target) -> _Ended | None:
+async def _process_exit(ctx: _Watching, target: _Target) -> _Ended | None:
     from agent_core.tools.processes import get_process, is_valid_id
 
     driver, process = ctx.req.driver, target.identifier
@@ -118,19 +166,30 @@ async def _process_exit(ctx: TurnContext, target: _Target) -> _Ended | None:
         logger.warning("Nothing to watch for process %s of %s", process, ctx.session_id)
         return None
     deadline = time.monotonic() + target.seconds
+    unreadable = 0
     while time.monotonic() < deadline:
         await asyncio.sleep(PROCESS_POLL_SECONDS)
         try:
             info = await get_process(driver, ctx.session_id, process)
         except Exception as err:
             logger.warning("Error inspecting process %s: %s", process, err)
-            break
+            info = None
         if info is not None and not info.running:
             return _Ended(
                 "completed",
                 f"Background process {process} completed.",
                 f"Background process {process} completed. Resuming execution.",
             )
+        unreadable = unreadable + 1 if info is None else 0
+        if unreadable >= PROCESS_UNREADABLE_POLLS:
+            break
+    if unreadable:
+        summary = f"The state of background process {process} could not be read."
+        return _Ended(
+            "failed",
+            summary,
+            f"{summary} It may still be running: check it before doing anything about it.",
+        )
     return _Ended(
         "timeout",
         f"Wait timeout of {target.seconds}s expired for process {process}.",
@@ -138,7 +197,7 @@ async def _process_exit(ctx: TurnContext, target: _Target) -> _Ended | None:
     )
 
 
-async def _subagent_report(ctx: TurnContext, target: _Target) -> _Ended:
+async def _subagent_report(ctx: _Watching, target: _Target) -> _Ended:
     """The child's rendered report once its run ends."""
     store, child = get_subagent_run_store(ctx.req.db_mgr), target.identifier
     deadline = time.monotonic() + target.seconds
@@ -164,14 +223,20 @@ async def _subagent_report(ctx: TurnContext, target: _Target) -> _Ended:
 
 
 async def _forge_result(
-    ctx: TurnContext, wait_id: str, target: _Target, git_bundle: GitCredentialBundle | None
+    ctx: _Watching,
+    wait_id: str,
+    target: _Target,
+    git_bundle: GitCredentialBundle | None,
+    first_after: float | None = None,
 ) -> _Ended | None:
     """CI or a review, read now and then. The session keeps following the pull request
     afterwards: only the wait is over."""
     store, org = get_wait_store(ctx.req.db_mgr), ctx.session.tenant_org_id
     deadline = time.monotonic() + target.seconds
+    pause = FORGE_POLL_SECONDS if first_after is None else first_after
     while (left := deadline - time.monotonic()) > 0:
-        await asyncio.sleep(min(FORGE_POLL_SECONDS, left))
+        await asyncio.sleep(min(pause, left))
+        pause = FORGE_POLL_SECONDS
         wait = await store.get_wait(ctx.session_id, wait_id, org)
         if wait is None or wait.status != "waiting":
             return None
@@ -191,7 +256,7 @@ async def _forge_result(
 
 
 async def _read_state(
-    ctx: TurnContext, git_bundle: GitCredentialBundle | None, target: _Target
+    ctx: _Watching, git_bundle: GitCredentialBundle | None, target: _Target
 ) -> tuple[str, str, bool]:
     assert target.number is not None
     if target.kind == "review":
@@ -212,7 +277,7 @@ NO_CHECKS_ATTEMPTS = 4
 
 
 async def _ci_already_settled(
-    ctx: TurnContext, git_bundle: GitCredentialBundle | None, target: _Target
+    ctx: _Watching, git_bundle: GitCredentialBundle | None, target: _Target
 ) -> str | None:
     """What to tell the agent instead of waiting, when CI has already finished or never runs.
 
@@ -240,7 +305,7 @@ async def _ci_already_settled(
     )
 
 
-async def _expected_head(ctx: TurnContext, repo: str, branch: str, sha: str | None) -> str:
+async def _expected_head(ctx: _Watching, repo: str, branch: str, sha: str | None) -> str:
     """The commit a CI wait is about: the one named, else the one the session last pushed.
 
     Read from the stored session, not the turn's snapshot: the push happened during this turn.
@@ -256,7 +321,7 @@ def _is_other_commit(head_sha: str, expected: str) -> bool:
 
 
 async def _check_forge_ci(
-    ctx: TurnContext, git_bundle: GitCredentialBundle | None, target: _Target
+    ctx: _Watching, git_bundle: GitCredentialBundle | None, target: _Target
 ) -> tuple[str, str, bool]:
     """(status, summary, settled) of CI on GitLab or Bitbucket, like ``_check_github_ci_poll``."""
     engine, token = ctx.req.git_engine, (git_bundle.forge_tokens if git_bundle else {})
@@ -282,7 +347,7 @@ async def _check_forge_ci(
 
 
 async def _check_github_ci_poll(
-    ctx: TurnContext,
+    ctx: _Watching,
     git_bundle: GitCredentialBundle | None,
     repo: str,
     pr_num: int,
@@ -362,7 +427,7 @@ async def _check_github_ci_poll(
 
 
 async def _check_github_review_poll(
-    ctx: TurnContext,
+    ctx: _Watching,
     git_bundle: GitCredentialBundle | None,
     repo: str,
     pr_num: int,
@@ -409,7 +474,7 @@ def _parse_repo_pr(identifier: str, default_repo: str = "") -> tuple[str, int | 
     return clean.lower(), None
 
 
-def _forge_kind(ctx: TurnContext | None, identifier: str, repo: str) -> str:
+def _forge_kind(ctx: _Watching | None, identifier: str, repo: str) -> str:
     """Which forge the pull request is on: named by its address or GitLab's ``!``, else the one
     of the session's own repository when that is the one meant."""
     engine = ctx.req.git_engine if ctx is not None else None
@@ -470,22 +535,139 @@ async def _persist(ctx: TurnContext, wait_id: str, target: _Target) -> None:
             metadata={
                 "requester": ctx.req.author_user_id or "",
                 **({"sha": target.sha} if target.sha else {}),
+                **({"forge": target.forge} if target.kind in FORGE_TARGETS else {}),
             },
+            watched_until=int(time.time()) + waits_service.WATCH_LEASE_SECONDS,
         )
     )
 
 
 def _start_watching(
-    ctx: TurnContext, wait_id: str, target: _Target, git_bundle: GitCredentialBundle | None
+    ctx: _Watching,
+    wait_id: str,
+    target: _Target,
+    git_bundle: GitCredentialBundle | None,
+    follow_up: _FollowUp,
+    *,
+    first_forge_poll: float | None = None,
 ) -> None:
     if target.kind in FORGE_TARGETS:
-        _arm(ctx, wait_id, target, _forge_result(ctx, wait_id, target, git_bundle))
+        until = _forge_result(ctx, wait_id, target, git_bundle, first_forge_poll)
     elif target.kind == "time":
-        _arm(ctx, wait_id, target, _timer(target))
+        until = _timer(target)
     elif target.kind == "subagent":
-        _arm(ctx, wait_id, target, _subagent_report(ctx, target))
+        until = _subagent_report(ctx, target)
     elif target.kind == "process_exit":
-        _arm(ctx, wait_id, target, _process_exit(ctx, target))
+        until = _process_exit(ctx, target)
+    else:
+        return
+    _arm(ctx, wait_id, target, until, follow_up)
+
+
+def _follow_up_of(ctx: TurnContext) -> _FollowUp:
+    """A turn that carries on from ``ctx``'s: same services, same requester, same limits."""
+
+    async def follow_up(prompt: str, wait_id: str) -> None:
+        from api.turns.tasks import spawn_follow_up
+
+        await spawn_follow_up(ctx.req, prompt, model=ctx.effective_model, ends_waits=(wait_id,))
+
+    return follow_up
+
+
+# -- taking over the watch of a process that stopped ------------------------------------------
+
+# A timer needs nobody to watch it: the sweeper ends it at its deadline.
+WATCHED_KINDS = ("process_exit", "subagent", *FORGE_TARGETS)
+
+
+async def adopt_unwatched_waits(app: FastAPI, admin_db: DatabaseSessionManager | None) -> None:
+    """Watch, from their stored rows, the waits whose watcher stopped (a restart, a dead pod)."""
+    store = getattr(app.state, "wait_store", None)
+    if store is None:
+        return
+    for wait in await claim_unwatched_waits(admin_db, store, WATCHED_KINDS):
+        token = current_tenant_org_id.set(wait.tenant_org_id)
+        try:
+            await _adopt(app, wait)
+        except Exception:
+            logger.exception("Could not take over wait %s of %s", wait.id, wait.session_id)
+        finally:
+            current_tenant_org_id.reset(token)
+
+
+async def _adopt(app: FastAPI, wait: SessionWait) -> None:
+    state, org = app.state, wait.tenant_org_id
+    record = await state.session_store.get_session(wait.session_id, org)
+    if record is None:
+        return
+    requester = str(wait.metadata.get("requester") or "") or None
+    ctx = _Adopted(
+        wait.session_id,
+        record,
+        TurnRequest(
+            session_id=wait.session_id,
+            prompt="",
+            orchestrator=state.orchestrator,
+            event_bus=state.event_bus,
+            driver=getattr(state, "sandbox_driver", None),
+            registry=getattr(state, "tool_registry", None),
+            store=state.session_store,
+            git_engine=getattr(state, "git_engine", None),
+            db_mgr=getattr(state, "db_manager", None),
+            author_user_id=requester,
+            session_locks=getattr(state, "session_write_locks", None),
+        ),
+    )
+    target = _stored_target(ctx, wait)
+    git_bundle = await _adopted_git(ctx, target) if target.kind in FORGE_TARGETS else None
+
+    async def follow_up(prompt: str, wait_id: str) -> None:
+        from api.turns.tasks import start_turn_on_session
+
+        await start_turn_on_session(
+            app,
+            org,
+            wait.session_id,
+            prompt,
+            synthetic_prompt=True,
+            author_user_id=requester,
+            ends_waits=(wait_id,),
+        )
+
+    # What CI or a reviewer said while nobody watched is read at once.
+    _start_watching(ctx, wait.id, target, git_bundle, follow_up, first_forge_poll=0)
+
+
+def _stored_target(ctx: _Watching, wait: SessionWait) -> _Target:
+    seconds = max(1, wait.deadline - int(time.time()))
+    if wait.kind not in FORGE_TARGETS:
+        return _Target(wait.kind, wait.target, seconds)
+    repo, number = _parse_repo_pr(wait.target)
+    return _Target(
+        wait.kind,
+        wait.target,
+        seconds,
+        forge=str(wait.metadata.get("forge") or "") or _forge_kind(ctx, wait.target, repo),
+        repo=repo,
+        number=number,
+        sha=str(wait.metadata.get("sha") or ""),
+    )
+
+
+async def _adopted_git(ctx: _Watching, target: _Target) -> GitCredentialBundle:
+    """The requester's git credentials, resolved again as for a turn of theirs."""
+    org = ctx.session.tenant_org_id
+    member = ctx.req.author_user_id or ctx.session.tenant_user_id
+    preferences = await effective_settings(ctx.req.db_mgr, org, "user_preferences", member)
+    return await resolve_session_git_credentials(
+        user_id=member,
+        org_id=org,
+        git_engine=ctx.req.git_engine,
+        db_mgr=ctx.req.db_mgr,
+        user_overrides=preferences,
+        repo=target.repo,
+    )
 
 
 _ARMED = {
@@ -552,7 +734,7 @@ def build_wait_for(
             ctx.state.is_waiting = True
             ctx.state.wait_target = reason
             ctx.state.wait_summary = f"Waiting for {reason}. Durable wait registered; turn paused."
-            _start_watching(ctx, wait_id, target, git_bundle)
+            _start_watching(ctx, wait_id, target, git_bundle, _follow_up_of(ctx))
         text = _ARMED.get(kind, _ARMED_FORGE).format(
             kind=kind, identifier=target.identifier, seconds=target.seconds
         )

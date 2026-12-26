@@ -230,14 +230,13 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   };
 
   const handleApprove = (actionId: string, remember?: ApprovalRememberScope) => {
-    wsRef.current?.submitApproval(actionId, true, remember);
-    // Clear the gate optimistically; the server confirms via decision_submitted.
-    useMissionStore.getState().setActiveApproval(null);
+    // Clear the gate optimistically; the server confirms via decision_submitted, or refuses and
+    // the card comes back.
+    if (wsRef.current?.submitApproval(actionId, true, remember)) useMissionStore.getState().setActiveApproval(null);
   };
 
   const handleReject = (actionId: string) => {
-    wsRef.current?.submitApproval(actionId, false);
-    useMissionStore.getState().setActiveApproval(null);
+    if (wsRef.current?.submitApproval(actionId, false)) useMissionStore.getState().setActiveApproval(null);
   };
 
   if (missing) return <SessionMissing />;

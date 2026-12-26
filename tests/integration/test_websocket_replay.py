@@ -10,12 +10,15 @@ from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
 from api.main import app
+from api.services import shutdown
 from api.store import InMemorySessionStore
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -196,3 +199,26 @@ def test_sync_includes_running_turn_and_completed_steps() -> None:
             assert sync["running_turn"]["steps"][0]["result"] == "/workspace"
     finally:
         _active_running_turns.pop(session_id, None)
+
+
+@pytest.mark.parametrize("bus", ["postgres", "memory"])
+def test_a_draining_replica_sends_its_open_clients_to_another_one(
+    monkeypatch: pytest.MonkeyPatch, bus: str
+) -> None:
+    session_id = "session_drained_socket"
+    _wire_app(session_id)
+    monkeypatch.setenv("MAJORDOME_EVENT_BUS", bus)
+    monkeypatch.setattr(shutdown, "DRAIN_CHECK_SECONDS", 0.01)
+    with TestClient(app).websocket_connect(f"/v1/sessions/{session_id}/ws?token=dev_token") as ws:
+        assert ws.receive_json()["type"] == "sync"
+        shutdown.begin_shutdown()
+        if bus == "postgres":
+            assert ws.receive_json() == {"type": "draining"}
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == 1001
+        else:
+            # Alone, it has nowhere to send them: the conversation goes on here.
+            time.sleep(0.1)
+            ws.send_json({"type": "ping"})
+            assert _read_type(ws, "pong")

@@ -33,16 +33,15 @@ async def _provision(org: str, image: str | None = None, **binding: Any) -> Any:
     driver = FakeSandboxDriver()
     driver.ensure_workspace = AsyncMock(wraps=driver.ensure_workspace)  # type: ignore[method-assign]
     store = InMemorySessionStore()
-    if image is not None:
-        await store.create_session(
-            SessionRecord(
-                session_id=f"session_{org}",
-                tenant_org_id=org,
-                tenant_user_id="u1",
-                title="t",
-                container_image=image,
-            )
+    await store.create_session(
+        SessionRecord(
+            session_id=f"session_{org}",
+            tenant_org_id=org,
+            tenant_user_id="u1",
+            title="t",
+            container_image=image,
         )
+    )
     await provision_session_sandbox(
         store=store,
         driver=driver,
@@ -60,8 +59,6 @@ async def _provision(org: str, image: str | None = None, **binding: Any) -> Any:
             }
         ),
         egress=EgressPolicy(),
-        fallback_user="u1",
-        fallback_org=org,
     )
     return driver
 
@@ -323,15 +320,19 @@ async def test_an_organization_at_its_running_sandbox_cap_cannot_start_another()
     org = "wire_running_cap"
     await save_org_config(None, org, "sandboxes", {"max_running_sandboxes": 1}, [])
     store, driver = InMemorySessionStore(), FakeSandboxDriver()
-    await store.create_session(
-        SessionRecord(
-            session_id="already_running",
-            tenant_org_id=org,
-            tenant_user_id="u1",
-            title="t",
-            sandbox_status=SandboxStatus.RUNNING,
+    for session_id, status in (
+        ("already_running", SandboxStatus.RUNNING),
+        ("one_too_many", SandboxStatus.NON_EXISTENT),
+    ):
+        await store.create_session(
+            SessionRecord(
+                session_id=session_id,
+                tenant_org_id=org,
+                tenant_user_id="u1",
+                title="t",
+                sandbox_status=status,
+            )
         )
-    )
     await driver.start_sandbox("already_running")
 
     with pytest.raises(SandboxQuotaExceededError):
@@ -352,6 +353,4 @@ async def test_an_organization_at_its_running_sandbox_cap_cannot_start_another()
                 ),
             ),
             egress=EgressPolicy(),
-            fallback_user="u1",
-            fallback_org=org,
         )

@@ -163,9 +163,9 @@ lifecycle:
       command: ["/bin/sh", "-c", "curl -fsS -X POST http://127.0.0.1:8000/v1/drain || true; sleep 10"]
 ```
 
-`POST /v1/drain` flips the pod into draining mode, which makes `/v1/ready` fail so Kubernetes removes it from Service endpoints **before** SIGTERM; in-flight turns then finish within the grace period. It is accepted only from the pod itself: a call from another address, or through a proxy, is refused. To drain a replica from elsewhere, or outside Kubernetes, set `MAJORDOME_DRAIN_TOKEN` and send it as `Authorization: Bearer <token>`.
+`POST /v1/drain` flips the pod into draining mode, which makes `/v1/ready` fail so Kubernetes removes it from Service endpoints **before** SIGTERM; in-flight turns then finish within the grace period. From then on the pod starts no turn: a message sent over REST is refused with `503` and `Retry-After`, open conversations move to another pod, and what was accepted already (a queued message, an event, a scheduled run) is left, stored, to another pod or to the next one. It is accepted only from the pod itself: a call from another address, or through a proxy, is refused. To drain a replica from elsewhere, or outside Kubernetes, set `MAJORDOME_DRAIN_TOKEN` and send it as `Authorization: Bearer <token>`.
 
-A turn can run for hours, far longer than any grace period. By default a turn still running when the pod stops is interrupted and resumed on another pod with a recap of what it had done. To let turns finish instead, set `backend.env.MAJORDOME_DRAIN_WAIT_SECONDS` (shutdown waits that long for the turns this replica runs, then stops) and raise `backend.terminationGracePeriodSeconds` above it, `preStop` included. Use it with several replicas or the cluster bus: a single replica's successor marks every turn it finds running at start-up as interrupted, which would take the turn from the pod that is still finishing it.
+A turn can run for hours, far longer than any grace period. By default a turn still running when the pod stops is interrupted and resumed on another pod with a recap of what it had done. To let turns finish instead, set `backend.env.MAJORDOME_DRAIN_WAIT_SECONDS` (shutdown waits that long for the turns this replica runs, then stops) and raise `backend.terminationGracePeriodSeconds` above it, `preStop` included. A new pod leaves alone the turns whose process still shows a sign of life, so this holds with one replica too: with PostgreSQL, processes coordinate through the database (`MAJORDOME_CLUSTER_COORDINATION`, on by default), and a turn cut off by a crash is recovered once its 45-second lease expires.
 
 ### Running more than one replica
 
@@ -195,6 +195,7 @@ The backend exposes Prometheus text metrics at `GET /metrics` (no scrape sidecar
 | `majordome_code_index_{sessions,bytes}` | gauge | Code-index cache footprint |
 | `majordome_code_index_{hits,misses,evictions,refusals}_total` | counter | Cache events |
 | `majordome_quota_rejections_total{scope}` | counter | Quota/rate-limit denials |
+| `majordome_event_broadcast_failures_total` | counter | Events and decisions that did not reach the other replicas |
 | `majordome_auth_failures_total{reason}` | counter | Requests rejected for missing / invalid credentials |
 | `majordome_turn_{queue_depth,active,concurrency_limit}` | gauge | Backpressure |
 | `majordome_docker_blocking_calls` | gauge | Docker SDK calls running or queued on the driver's own thread pool |

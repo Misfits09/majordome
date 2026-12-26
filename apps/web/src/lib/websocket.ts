@@ -28,6 +28,20 @@ import { isCoveredText, planSync, type SyncPlan } from "./sync-plan";
 import { sessionUpdateFrom } from "./session-update";
 import { isArtifactCall } from "./artifact-calls";
 import { noticeEntry, noticeText } from "./system-notices";
+import { UnackedTurns } from "./unacked-turns";
+
+/** The control frame that says the server did not act on a frame of this client. */
+interface RefusalFrame {
+  detail?: string;
+  code?: string;
+  frame?: string;
+  message_id?: string;
+  action_id?: string;
+  retry?: boolean;
+}
+
+/** Frames a person sent on purpose: failing to handle one is worth telling them. */
+const NOTICED_FRAMES = new Set(["turn", "approval", "answer_question", "cancel"]);
 
 /**
  * The transport boundary. Server frames are untyped JSON whose payload shape is
@@ -223,6 +237,13 @@ export class MissionWebSocket {
   private pendingRefusal: Pick<TurnErrorInfo, "limit" | "agent"> | null = null;
   /** Cursor this connection asked the server to replay from, if any. */
   private resumeRequestedSeq: number | null = null;
+  /** True between noticing a missing sequence number and the replay that fills it. */
+  private isFillingGap = false;
+  /** This connection's snapshot came with a turn still running. */
+  private syncedRunningTurn = false;
+  private readonly unackedTurns = new UnackedTurns();
+  /** The approval card last answered, put back if the server says the answer reached no turn. */
+  private answeredApproval: ReturnType<typeof useMissionStore.getState>["activeApproval"] = null;
   /** True while the transcript is being rebuilt from the session snapshot. */
   private isResyncingFromSnapshot = false;
   /** Streamed text up to this sequence is in the running turn's snapshot (see `planSync`). */
@@ -263,7 +284,10 @@ export class MissionWebSocket {
       this.ws.onopen = () => {
         useMissionStore.getState().setConnected(true);
         this.reconnectAttempts = 0;
+        this.isFillingGap = false;
+        this.syncedRunningTurn = false;
         this.requestMissedEvents();
+        if (this.ws) this.unackedTurns.resend(this.ws);
       };
 
       this.ws.onclose = (event: CloseEvent) => {
@@ -319,6 +343,17 @@ export class MissionWebSocket {
     this.connect();
   }
 
+  /** Drops the connection and opens a new one, which starts from a fresh snapshot. */
+  private reopen(): void {
+    const socket = this.ws;
+    if (socket) {
+      socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
+      socket.close();
+      this.ws = null;
+    }
+    this.connect();
+  }
+
   private attachWakeListeners(): void {
     if (this.detachWakeListeners || typeof window === "undefined") return;
     const wake = () => this.reconnectNow();
@@ -352,16 +387,36 @@ export class MissionWebSocket {
       return;
     }
     if (data.type === "pong") return;
+    if (data.type === "ack") {
+      this.unackedTurns.taken(String(data.message_id ?? ""));
+      return;
+    }
+    if (data.type === "error") {
+      this.handleRefusal(data as unknown as RefusalFrame);
+      return;
+    }
 
     const seq = typeof data.seq === "number" ? data.seq : null;
     // Frames published while the snapshot refetch is in flight are superseded by that
     // snapshot, and a frame whose seq we already applied is a replay overlap or a
     // redelivery of the same event.
-    if (this.isResyncingFromSnapshot) return;
+    // While a gap is being filled, what arrives is in the replay that was asked for.
+    if (this.isResyncingFromSnapshot || (this.isFillingGap && seq !== null)) return;
     if (seq !== null && isAlreadyApplied(this.sessionId, seq)) return;
     // Published before the running turn's snapshot was taken (on another replica, it may still
-    // be on its way): that snapshot already shows it.
-    if (isCoveredText({ event_type: String(data.event_type || ""), seq: seq ?? undefined }, this.textCoveredThrough)) return;
+    // be on its way): that snapshot already shows it, and everything published before it.
+    if (isCoveredText({ event_type: String(data.event_type || ""), seq: seq ?? undefined }, this.textCoveredThrough)) {
+      if (seq !== null) advanceCursor(this.sessionId, seq);
+      return;
+    }
+    // Sequence numbers are contiguous: a jump means events were lost on the way. Applying this
+    // one would move the cursor past them for good.
+    const cursor = readCursor(this.sessionId);
+    if (seq !== null && cursor !== null && seq > cursor + 1) {
+      this.isFillingGap = true;
+      this.requestMissedEvents();
+      return;
+    }
 
     const timestampMs = typeof data.timestamp_ms === "number" ? data.timestamp_ms : undefined;
     this.applyEvent(
@@ -392,6 +447,32 @@ export class MissionWebSocket {
     }
   }
 
+  /** The server did not act on something this tab sent: say so, and take back what assumed it had. */
+  private handleRefusal(frame: RefusalFrame): void {
+    const store = useMissionStore.getState();
+    this.unackedTurns.taken(frame.message_id);
+    if (frame.code === "approval_unanswered" && frame.retry && this.answeredApproval?.action_id === frame.action_id) {
+      store.setActiveApproval(this.answeredApproval);
+    }
+    if (frame.code === "not_handled" && frame.frame === "resume" && this.isFillingGap) {
+      // No replay will come for the missed events: a new connection starts from a snapshot.
+      this.reopen();
+      return;
+    }
+    // Other background traffic (a resume, terminal keystrokes) is retried by itself.
+    if (frame.code === "not_handled" && !NOTICED_FRAMES.has(frame.frame ?? "")) return;
+    const text = frame.detail || "The server did not act on that request.";
+    const notice =
+      frame.frame === "turn" ? { kind: "send_failed" as const, message: text } : { kind: "alert" as const, text };
+    this.addNotice(notice);
+  }
+
+  private addNotice(notice: Parameters<typeof noticeEntry>[1]): void {
+    const store = useMissionStore.getState();
+    const entry = noticeEntry(`refusal-${Date.now()}-${store.flightLog.length}`, notice, new Date().toLocaleTimeString());
+    if (store.flightLog[store.flightLog.length - 1]?.content !== entry.content) store.appendFlightLog(entry);
+  }
+
   /**
    * Adopts the handshake snapshot. `sync.session` is the full session record, so when
    * this connection did not ask for a replay it is the cockpit's baseline and the
@@ -417,6 +498,7 @@ export class MissionWebSocket {
         store.noteTurnProgress({ startedAt: startedAt * 1000, lastActivityAt: Date.now() });
       }
     }
+    this.syncedRunningTurn = Boolean(frame.running_turn);
     this.applySyncPlan(planSync(frame));
     // A turn paused on a person before this tab connected: show the card it is waiting on.
     if (frame.pending_approval) {
@@ -530,12 +612,23 @@ export class MissionWebSocket {
 
   /** Applies a `replay` frame's events in order, exactly once, then resumes live delivery. */
   private handleReplayFrame(frame: ReplayFrame): void {
+    const fillingGap = this.isFillingGap;
+    this.isFillingGap = false;
     if (frame.continuous === false) {
-      void this.resyncFromSnapshot(frame.last_seq ?? null);
+      if (fillingGap) {
+        this.reopen();
+      } else if (this.syncedRunningTurn) {
+        // This connection's snapshot is newer than what the server can replay, and the session
+        // record does not hold the running turn: rebuilding from it would blank the turn.
+        if (typeof frame.last_seq === "number") adoptCursor(this.sessionId, frame.last_seq);
+      } else {
+        void this.resyncFromSnapshot(frame.last_seq ?? null);
+      }
       return;
     }
     const events = Array.isArray(frame.events) ? frame.events : [];
     for (const event of selectUnseenEvents(events, readCursor(this.sessionId))) {
+      if (isCoveredText(event, this.textCoveredThrough)) continue;
       this.applyEvent(
         event.event_type,
         event.payload || {},
@@ -545,6 +638,8 @@ export class MissionWebSocket {
       );
       if (typeof event.seq === "number") advanceCursor(this.sessionId, event.seq);
     }
+    // Everything through `last_seq` is now accounted for, so a gap is never asked for twice.
+    if (fillingGap && typeof frame.last_seq === "number") advanceCursor(this.sessionId, frame.last_seq);
   }
 
   /**
@@ -1148,6 +1243,7 @@ export class MissionWebSocket {
       }
 
       case "message_pending": {
+        this.unackedTurns.taken(payload.message_id);
         if (typeof payload.message_id === "string" && typeof payload.content === "string") {
           store.addPendingMessage({
             messageId: payload.message_id,
@@ -1165,6 +1261,7 @@ export class MissionWebSocket {
       }
 
       case "user_message": {
+        this.unackedTurns.taken(payload.message_id);
         const content = payload.content;
         // Taken by a turn: it leaves the pending list and enters the conversation here.
         if (typeof payload.message_id === "string") store.removePendingMessage(payload.message_id);
@@ -1237,18 +1334,18 @@ export class MissionWebSocket {
     // If WebSocket is open and ready, transmit through WebSocket frame
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
-        this.ws.send(
-          JSON.stringify({
-            type: "turn",
-            content,
-            model,
-            message_id: messageId,
-            attachment_ids: ids,
-            delivery,
-            reasoning_effort: reasoningEffort,
-            ...choice,
-          })
-        );
+        const turn = JSON.stringify({
+          type: "turn",
+          content,
+          model,
+          message_id: messageId,
+          attachment_ids: ids,
+          delivery,
+          reasoning_effort: reasoningEffort,
+          ...choice,
+        });
+        this.unackedTurns.remember(messageId, turn);
+        this.ws.send(turn);
         return;
       } catch (err) {
         console.warn("[MissionWebSocket] Failed to send via socket, falling back to HTTP:", err);
@@ -1290,6 +1387,7 @@ export class MissionWebSocket {
   }
 
   public async cancelTurn(): Promise<void> {
+    this.unackedTurns.clear();
     const store = useMissionStore.getState();
     store.setIsExecuting(false);
     store.setIsReasoningActive(false);
@@ -1318,31 +1416,34 @@ export class MissionWebSocket {
     }
   }
 
-  public answerQuestion(questionId: string, selectedOptions: string[], customText?: string): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "answer_question",
-          question_id: questionId,
-          selected_options: selectedOptions,
-          custom_text: customText,
-        })
-      );
-    }
+  public answerQuestion(questionId: string, selectedOptions: string[], customText?: string): boolean {
+    return this.sendAnswer({
+      type: "answer_question",
+      question_id: questionId,
+      selected_options: selectedOptions,
+      custom_text: customText,
+    });
   }
 
   /** Answer an approval; ``remember`` saves a "yes" for the session or the repository. */
-  public submitApproval(actionId: string, approved: boolean, remember?: ApprovalRememberScope): void {
+  public submitApproval(actionId: string, approved: boolean, remember?: ApprovalRememberScope): boolean {
+    this.answeredApproval = useMissionStore.getState().activeApproval;
+    return this.sendAnswer({
+      type: "approval",
+      action_id: actionId,
+      approved,
+      ...(approved && remember ? { remember } : {}),
+    });
+  }
+
+  /** False, and said in the conversation, when there is no connection to send the answer on. */
+  private sendAnswer(frame: Record<string, unknown>): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "approval",
-          action_id: actionId,
-          approved,
-          ...(approved && remember ? { remember } : {}),
-        })
-      );
+      this.ws.send(JSON.stringify(frame));
+      return true;
     }
+    this.addNotice({ kind: "alert", text: "Not connected: your answer was not sent. Try again in a moment." });
+    return false;
   }
 
   public sendTerminalInput(data: string): void {

@@ -10,15 +10,16 @@ from typing import Any
 
 from config_engine.crypto import CredentialCipher
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from api.bootstrap.core import CoreServices
-from api.bootstrap.runtime import cluster_bus_enabled
+from api.bootstrap.runtime import cluster_coordination_enabled
 from api.db.models import McpServerEntityModel
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.sandbox_mcp.activity import latest_activity, sandbox_mcp_activity
 from api.services import mission_delivery, outbound_webhooks
+from api.services.accepted_turns import live_accepted, reclaim_orphans, renew_accepted
 from api.services.audit import RetentionPolicy, RetentionSweeper
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
@@ -36,6 +37,7 @@ from api.services.queued_messages import stranded_sessions
 from api.services.run_credentials import RunCredentialStore, caller_value_names
 from api.services.sandbox_sessions import live_sessions
 from api.services.settings import load_org_config
+from api.services.shutdown import is_draining
 from api.services.source_management import SWEEP_SECONDS, synchronise_due
 from api.services.subagent_runs import supervise_subagent_runs
 from api.services.trigger_intake import forget_old_deliveries
@@ -52,7 +54,6 @@ from api.services.turn_trace import (
 from api.services.waits import (
     SWEEP_GRACE_SECONDS,
     SessionWait,
-    WaitStoreProtocol,
     claim_due_waits,
     group_waits_by_session,
     wake_prompt_for,
@@ -64,6 +65,7 @@ from api.services.workspace_release import (
 )
 from api.services.workspace_snapshots import before_pause_hook
 from api.turns.tasks import resume_claimed_turn, start_queued_turns, start_turn_on_session
+from api.turns.waits import adopt_unwatched_waits
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.events import EventType, SessionEvent
 
@@ -90,14 +92,18 @@ async def _run_periodically(
     *,
     run_immediately: bool = False,
     failure_level: int = logging.WARNING,
+    starts_turns: bool = False,
 ) -> None:
-    """Run ``action`` forever; one failing round is logged and never ends the loop."""
+    """Run ``action`` forever; one failing round is logged and never ends the loop. One that
+    ``starts_turns`` rests while this process drains: another replica does it, or the next one."""
     wait_first = not run_immediately
     while True:
         try:
             if wait_first:
                 await asyncio.sleep(interval_seconds)
             wait_first = True
+            if starts_turns and is_draining():
+                continue
             await action()
         except asyncio.CancelledError:
             break
@@ -168,10 +174,10 @@ class BackgroundServices:
             return 0
         store = TurnTraceStore(self._admin_manager)
         deadline = time.monotonic() + seconds
-        remaining = await store.running_count(PROCESS_INSTANCE_ID)
+        remaining = await store.running_count(PROCESS_INSTANCE_ID) + len(live_accepted)
         while remaining and time.monotonic() < deadline:
             await asyncio.sleep(DRAIN_POLL_SECONDS)
-            remaining = await store.running_count(PROCESS_INSTANCE_ID)
+            remaining = await store.running_count(PROCESS_INSTANCE_ID) + len(live_accepted)
         if remaining:
             logger.warning("Stopping with %d turn(s) still running", remaining)
         return remaining
@@ -233,7 +239,7 @@ class BackgroundServices:
 
         async def _reaper() -> None:
             cluster_dsn = self._core.cluster_dsn
-            if cluster_bus_enabled() and cluster_dsn:
+            if cluster_dsn:
                 await LeaderElection(cluster_dsn, "sandbox-reaper").run(
                     _reap_loop, _nothing_to_release
                 )
@@ -256,27 +262,16 @@ class BackgroundServices:
     def _start_turn_recovery(self, admin_manager: DatabaseSessionManager) -> None:
         """Continue turns the previous process left interrupted, and keep recovering in a cluster."""
 
-        async def _settle_interrupted_turns() -> None:
-            """Show what interrupted turns did, and free the sessions they left looking busy."""
-            sessions = getattr(self._app.state, "session_store", None)
-            if sessions is None:
-                return
-            transcripts = getattr(self._app.state, "transcript_store", None)
-            await save_interrupted_turns(admin_manager, sessions, transcripts)
-            await clear_stuck_processing(admin_manager, sessions)
-
         async def _resume_claimed_turns() -> None:
-            await _settle_interrupted_turns()
-            await resume_interrupted_turns(
-                admin_manager,
-                self._core.db_manager,
-                lambda turn: resume_claimed_turn(self._app, turn),
-            )
+            await take_over_lost_turns(self._app, self._core.db_manager, admin_manager)
 
         async def _heartbeat_and_recover() -> None:
-            # Replicas prove they are alive and recover turns whose replica went silent. A
-            # single replica has no peers to recover, so the loop only runs in a cluster.
+            # Processes prove they are alive and recover turns whose process went silent: a peer
+            # replica, or the one this process replaced.
             await beat_turn_leases(admin_manager)
+            await renew_accepted(admin_manager)
+            if is_draining():
+                return
             await recover_interrupted_turns(admin_manager, stale_after_seconds=LEASE_TTL_SECONDS)
             await _resume_claimed_turns()
 
@@ -286,7 +281,7 @@ class BackgroundServices:
             except Exception as err:
                 logger.warning("Resuming interrupted turns after restart failed: %s", err)
 
-        if cluster_bus_enabled():
+        if cluster_coordination_enabled():
             self._spawn(
                 _run_periodically(
                     "Turn lease loop", LEASE_HEARTBEAT_SECONDS, _heartbeat_and_recover
@@ -330,7 +325,11 @@ class BackgroundServices:
 
         async def _poll() -> None:
             await _run_periodically(
-                "Mission scheduler", MISSION_POLL_SECONDS, _fire_due_missions, run_immediately=True
+                "Mission scheduler",
+                MISSION_POLL_SECONDS,
+                _fire_due_missions,
+                run_immediately=True,
+                starts_turns=True,
             )
 
         async def _nothing_to_release() -> None:
@@ -338,7 +337,7 @@ class BackgroundServices:
 
         async def _scheduler() -> None:
             cluster_dsn = self._core.cluster_dsn
-            if cluster_bus_enabled() and cluster_dsn:
+            if cluster_dsn:
                 # Claiming is atomic, so any replica could fire missions; electing one keeps
                 # the polling load and the logs to a single replica.
                 await LeaderElection(cluster_dsn, "mission-scheduler").run(
@@ -422,11 +421,22 @@ class BackgroundServices:
         async def _refresh() -> None:
             await _refresh_remote_mcp_servers(admin_manager, cipher)
 
-        self._spawn(
-            _run_periodically(
+        async def _loop() -> None:
+            await _run_periodically(
                 "MCP refresh loop", MCP_REFRESH_SECONDS, _refresh, failure_level=logging.DEBUG
             )
-        )
+
+        async def _nothing_to_release() -> None:
+            return None
+
+        async def _on_one_replica() -> None:
+            cluster_dsn = self._core.cluster_dsn
+            if cluster_dsn:
+                await LeaderElection(cluster_dsn, "mcp-refresh").run(_loop, _nothing_to_release)
+            else:
+                await _loop()
+
+        self._spawn(_on_one_replica())
 
     def _start_queued_messages_sweeper(self, admin_manager: DatabaseSessionManager | None) -> None:
         """Start the turns for messages no turn took because their replica stopped.
@@ -440,6 +450,7 @@ class BackgroundServices:
             if admin_manager is not None and store is not None:
                 # Without this a session whose process died stays "busy" and queues for nothing.
                 await clear_stuck_processing(admin_manager, store)
+                await reclaim_orphans(admin_manager, _silent_since())
             for org_id, session_id in await stranded_sessions(admin_manager):
                 record = await self._session_record(org_id, session_id)
                 if record is None or record.is_processing:
@@ -448,7 +459,11 @@ class BackgroundServices:
                     continue
                 await start_queued_turns(self._app, org_id, session_id)
 
-        self._spawn(_run_periodically("Queued messages sweeper", QUEUED_SWEEP_SECONDS, _sweep))
+        self._spawn(
+            _run_periodically(
+                "Queued messages sweeper", QUEUED_SWEEP_SECONDS, _sweep, starts_turns=True
+            )
+        )
 
     async def _session_record(self, org_id: str, session_id: str) -> Any:
         store = getattr(self._app.state, "session_store", None)
@@ -463,8 +478,33 @@ class BackgroundServices:
     def _start_waits_sweeper(self, admin_manager: DatabaseSessionManager | None) -> None:
         async def _sweep_waits() -> None:
             await wake_due_waits(self._app, admin_manager)
+            await adopt_unwatched_waits(self._app, admin_manager)
 
-        self._spawn(_run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits))
+        self._spawn(
+            _run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits, starts_turns=True)
+        )
+
+
+def _silent_since() -> int | None:
+    """Since when a peer must have shown no life to be gone; ``None`` when there are no peers."""
+    return int(time.time()) - LEASE_TTL_SECONDS if cluster_coordination_enabled() else None
+
+
+async def take_over_lost_turns(
+    app: FastAPI, db_manager: DatabaseSessionManager | None, admin_manager: DatabaseSessionManager
+) -> None:
+    """Start or resume the turns of replicas that stopped, and show what those had done."""
+    # First, as a turn that never began is run afresh and leaves nothing to show.
+    reclaimed = await reclaim_orphans(admin_manager, _silent_since())
+    if (sessions := getattr(app.state, "session_store", None)) is not None:
+        transcripts = getattr(app.state, "transcript_store", None)
+        await save_interrupted_turns(admin_manager, sessions, transcripts)
+        await clear_stuck_processing(admin_manager, sessions)
+    for org_id, session_id in reclaimed:
+        await start_queued_turns(app, org_id, session_id)
+    await resume_interrupted_turns(
+        admin_manager, db_manager, lambda turn: resume_claimed_turn(app, turn)
+    )
 
 
 async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | None) -> None:
@@ -476,12 +516,12 @@ async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | N
     claimed = await claim_due_waits(admin_manager, store, time.time() - SWEEP_GRACE_SECONDS)
     for session_id, waits in group_waits_by_session(claimed).items():
         try:
-            await _wake_for_waits(app, store, waits)
+            await _wake_for_waits(app, waits)
         except Exception:
             logger.exception("Failed to wake session %s for its waits", session_id)
 
 
-async def _wake_for_waits(app: FastAPI, store: WaitStoreProtocol, waits: list[SessionWait]) -> None:
+async def _wake_for_waits(app: FastAPI, waits: list[SessionWait]) -> None:
     first = waits[0]
     for wait in waits:
         await app.state.event_bus.publish(
@@ -504,9 +544,8 @@ async def _wake_for_waits(app: FastAPI, store: WaitStoreProtocol, waits: list[Se
         wake_prompt_for(waits),
         synthetic_prompt=True,
         author_user_id=str(first.metadata.get("requester") or "") or None,
+        ends_waits=[wait.id for wait in waits],
     )
-    for wait in waits:
-        await store.resolve_wait(wait.session_id, wait.id, wait.tenant_org_id)
 
 
 async def retention_policy_for(manager: DatabaseSessionManager, org_id: str) -> RetentionPolicy:
@@ -521,24 +560,34 @@ async def retention_policy_for(manager: DatabaseSessionManager, org_id: str) -> 
 async def _refresh_remote_mcp_servers(
     manager: DatabaseSessionManager, cipher: CredentialCipher
 ) -> None:
-    """Re-probe every remote MCP server; stdio commands are never spawned on a timer."""
+    """Re-probe every remote MCP server; stdio commands are never spawned on a timer.
+
+    No transaction is open while a server is asked: a slow one would hold a connection."""
     async with manager.session() as session:
-        servers = (
-            (
-                await session.execute(
-                    select(McpServerEntityModel).where(McpServerEntityModel.is_builtin.is_(False))
-                )
+        query = select(McpServerEntityModel).where(McpServerEntityModel.is_builtin.is_(False))
+        servers = (await session.execute(query)).scalars().all()
+    for server in servers:
+        if canonical_transport(server.transport) in REMOTE_TRANSPORTS:
+            if await _refresh_one(server, cipher):
+                await _store_probe(manager, server)
+
+
+async def _store_probe(manager: DatabaseSessionManager, probed: McpServerEntityModel) -> None:
+    """Keep what a probe found, unless the server was pointed elsewhere meanwhile."""
+    async with manager.session() as session:
+        await session.execute(
+            update(McpServerEntityModel)
+            .where(
+                McpServerEntityModel.id == probed.id,
+                McpServerEntityModel.endpoint_or_command == probed.endpoint_or_command,
+                McpServerEntityModel.transport == probed.transport,
             )
-            .scalars()
-            .all()
+            .values(status=probed.status, last_probed=probed.last_probed, tools=probed.tools)
         )
-        for server in servers:
-            if canonical_transport(server.transport) in REMOTE_TRANSPORTS:
-                await _refresh_one(server, cipher)
-        await session.commit()
 
 
-async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -> None:
+async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -> bool:
+    """Put what the server answers on ``server``; False when it did not answer."""
     try:
         status, tools, _ = await probe_and_fetch_tools(
             transport=server.transport,
@@ -548,10 +597,11 @@ async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -
         )
     except Exception as err:
         logger.debug("MCP refresh of %s failed: %s", server.id, err)
-        return
+        return False
     if status != "connected" and caller_value_names(server.encrypted_auth or {}):
         status = AWAITS_CALLER
     server.status = status
     server.last_probed = datetime.now(UTC).isoformat(timespec="seconds")
     if tools:
         server.tools = tools
+    return True

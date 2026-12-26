@@ -4,6 +4,7 @@ Interface definitions for Agent Workflow & Sub-Agent Orchestration.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -420,11 +421,18 @@ class RunningTurnLive(TypedDict):
     step_ids: list[str]
 
 
+class AnswerNotTakenError(RuntimeError):
+    """A person's decision reached no turn although one may still wait for it; says why. It was
+    not acted on and never will be, so the request stays open."""
+
+
 class ClusterRelayProtocol(Protocol):
     """Reaches the API replica that holds a turn's pending gate or running task.
 
     A decision (approval, answer, cancel) can arrive at a different replica than the one
     running the turn. The orchestrator tries its own state first and falls back to this relay.
+    A ``False`` from either forwarding method is final: no replica will act on the decision
+    afterwards. They raise ``AnswerNotTakenError`` for one they cannot carry.
     """
 
     async def forward_approval(self, session_id: str, action_id: str, approved: bool) -> bool:
@@ -569,6 +577,15 @@ class AgentSessionsProtocol(ABC):
         """A window of one session's conversation, or None when the agent may not read it."""
 
 
+class TurnStopProtocol(Protocol):
+    """One turn's own stop switch, taken when the turn is accepted (``agent_core.turn_stop``)."""
+
+    stopped: bool
+
+    def mark(self) -> None: ...
+    def cancels(self, task: asyncio.Task[Any]) -> None: ...
+
+
 @dataclass
 class TurnCallbacks:
     """Collaborators one turn's tools need, scoped to that turn (never shared state).
@@ -578,6 +595,14 @@ class TurnCallbacks:
     and sandbox provisioning.
     """
 
+    # The turn's stop switch (None: the orchestrator makes one).
+    stop: TurnStopProtocol | None = None
+    # Called once the turn's opening message is stored and before the model is asked anything:
+    # the host records that the turn started. ``False``: it was stopped, or is no longer needed.
+    opened: Callable[[], Awaitable[bool]] | None = None
+    # Asked before anything of the turn is written to the conversation's log. ``False``: another
+    # replica, which took this one for dead, carries the turn on, and only its account counts.
+    holds: Callable[[], Awaitable[bool]] | None = None
     ensure_sandbox: Callable[[str], Awaitable[None]] | None = None
     rename: Callable[[str, str], Awaitable[None]] | None = None
     kb_search: Callable[[str, str | None, int], Awaitable[str]] | None = None

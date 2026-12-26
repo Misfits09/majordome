@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.agent import AnswerNotTakenError, TurnOverlay
 from specifications.interfaces.chat import (
     CHAT_LABELS,
     ChatMember,
@@ -146,6 +146,8 @@ class _Turn:
     error: str = ""
     # The turn paused for something (CI, a timer): it carries on by itself in a later turn.
     waiting: bool = False
+    # A person stopped it: what it had written is no answer, and the stored one is older.
+    stopped: bool = False
     # Started by no message here: its steps are not shown, only how it ends.
     followed: bool = False
 
@@ -332,7 +334,7 @@ class ChatBridge:
         )
         turn = _Turn(message, session_id, placeholder)
         # Opened before the turn starts, so none of its events is missed.
-        queue, close = self.callbacks.event_bus.open_queue(session_id)
+        queue, close = self.callbacks.event_bus.open_queue(session_id, maxsize=0)
         runner: asyncio.Task[None] = asyncio.create_task(
             self.callbacks.run_turn(
                 session_id=session_id,
@@ -354,7 +356,7 @@ class ChatBridge:
         if not conversation:
             return
         self.platform.restore_address(conversation, str(metadata.get("chat_address") or ""))
-        queue, close = self.callbacks.event_bus.open_queue(session_id)
+        queue, close = self.callbacks.event_bus.open_queue(session_id, maxsize=0)
         try:
             events = _latest_turn(self.callbacks.event_bus.replay_since(session_id, 0)[0])
             if not events or str(events[0].payload.get("message_id") or "").startswith(
@@ -429,6 +431,7 @@ class ChatBridge:
             await self._ask_approval(turn, payload)
         elif kind == EventType.STATUS_CHANGED and payload.get("final"):
             turn.waiting = payload.get("status") == "waiting"
+            turn.stopped = payload.get("status") == "cancelled"
             return True
         return False
 
@@ -510,6 +513,8 @@ class ChatBridge:
             return await self._answer_question(session_id, gate, message)
         except KeyError:
             await self._say(message, "That was already answered or expired.")
+        except AnswerNotTakenError as err:
+            await self._say(message, str(err))
         return True
 
     async def _answer_approval(
@@ -552,6 +557,8 @@ class ChatBridge:
 
     async def _answer_text(self, turn: _Turn) -> str:
         streamed = "".join(turn.chunks).strip()
+        if turn.stopped:
+            return f"{streamed}\n\nStopped.".strip()
         # A turn no message started may have said nothing: the stored answer is then an older one.
         stored = None if turn.followed else await self.callbacks.stored_answer(turn.session_id)
         text = (stored or streamed).strip()

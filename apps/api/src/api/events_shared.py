@@ -6,6 +6,11 @@ two things: a database-backed per-session sequence (so every replica numbers eve
 identically) and a broadcast channel carrying published events - and a few control messages
 such as "resolve this approval" or "cancel that turn" - to the other replicas.
 
+A sequence number is taken and its event announced in one transaction. The counter's row stays
+locked until that transaction commits, and PostgreSQL delivers notifications in commit order, so
+every replica hears a session's events in the order they are numbered. The publishing replica
+hands its own events to its clients when it hears them too, in their place among its peers'.
+
 Delivery is at-most-once, like the in-process bus: a replica that is disconnected from the
 database misses events, and clients recover through the existing resume/snapshot protocol.
 """
@@ -22,19 +27,34 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
-from sqlalchemy import text
+from sqlalchemy import make_url, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.session import DatabaseSessionManager
-from api.events import AsyncIOEventBus
+from api.events import AsyncIOEventBus, remember
+from api.services.metrics import record_broadcast_failure
 from specifications.interfaces.events import EventType, SessionEvent
 
 logger = logging.getLogger(__name__)
 
 CHANNEL = "majordome_events"
-# NOTIFY payloads are capped at 8000 bytes; stay well under it and chunk anything larger.
-MAX_CHUNK_CHARS = 6000
+# A NOTIFY payload must be under 8000 bytes. The envelope is ASCII JSON and putting a part of it
+# into a frame escapes its quotes and backslashes again, which at most doubles it.
+MAX_CHUNK_CHARS = 3800
+# Above this a message is not broadcast: peers see a gap and resync from the stored session.
+MAX_BROADCAST_CHARS = 8_000_000
 CHUNK_REASSEMBLY_TTL_SECONDS = 30.0
 RECONNECT_DELAY_SECONDS = 2.0
+# How long a publisher waits to hear its own event before delivering it out of turn.
+ECHO_TIMEOUT_SECONDS = 2.0
+CONNECT_TIMEOUT_SECONDS = 10.0
+# Read by SQLAlchemy's asyncpg dialect itself; asyncpg does not take them.
+_ENGINE_ONLY_ARGUMENTS = (
+    "prepared_statement_cache_size",
+    "prepared_statement_name_func",
+    "async_fallback",
+    "async_creator_fn",
+)
 
 ControlHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -64,8 +84,24 @@ def decode_event(document: str) -> SessionEvent:
 
 
 def asyncpg_dsn(sqlalchemy_url: str) -> str:
-    """The plain ``postgresql://`` form asyncpg expects, from a SQLAlchemy URL."""
+    """A SQLAlchemy URL without its driver, as :func:`connect_postgres` is given it."""
     return sqlalchemy_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+async def connect_postgres(url: str) -> asyncpg.Connection:
+    """A raw connection made with the arguments the application's engine would use.
+
+    asyncpg reads a URL differently from SQLAlchemy: ``ssl=`` would reach the server as a
+    setting it refuses, and a ``#`` left bare in the password would cut the URL short.
+    """
+    parsed = make_url(url).set(drivername="postgresql+asyncpg")
+    _, arguments = parsed.get_dialect()().create_connect_args(parsed)
+    for name in _ENGINE_ONLY_ARGUMENTS:
+        arguments.pop(name, None)
+    connection: asyncpg.Connection = await asyncpg.connect(
+        **{**arguments, "timeout": CONNECT_TIMEOUT_SECONDS}
+    )
+    return connection
 
 
 class PostgresEventBus(AsyncIOEventBus):
@@ -87,14 +123,19 @@ class PostgresEventBus(AsyncIOEventBus):
         self._chunks: dict[str, tuple[float, dict[int, str]]] = {}
         self._listener: asyncpg.Connection | None = None
         self._supervisor: asyncio.Task[None] | None = None
+        self._consumer: asyncio.Task[None] | None = None
+        self._inbox: asyncio.Queue[str] = asyncio.Queue()
         self._listening = asyncio.Event()
         self._dropped = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
+        # This replica's events announced but not heard back yet, by message id.
+        self._unheard: dict[str, tuple[SessionEvent, asyncio.Future[None]]] = {}
 
     # -- lifecycle -----------------------------------------------------------------------
 
     async def start(self) -> None:
         """Begin listening; returns once the first subscription is active."""
+        self._consumer = asyncio.create_task(self._consume())
         self._supervisor = asyncio.create_task(self._supervise())
         await asyncio.wait_for(self._listening.wait(), timeout=10)
 
@@ -105,13 +146,18 @@ class PostgresEventBus(AsyncIOEventBus):
                 await self._supervisor
             self._supervisor = None
         await self._drop_listener()
+        if self._consumer is not None:
+            self._consumer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._consumer
+            self._consumer = None
 
     async def _supervise(self) -> None:
         """Keep one LISTEN connection alive, reconnecting if it drops."""
         while True:
             try:
                 self._dropped = asyncio.Event()
-                self._listener = await asyncpg.connect(self._listen_dsn)
+                self._listener = await connect_postgres(self._listen_dsn)
                 self._listener.add_termination_listener(self._on_listener_closed)
                 await self._listener.add_listener(CHANNEL, self._on_notification)
                 self._listening.set()
@@ -130,6 +176,10 @@ class PostgresEventBus(AsyncIOEventBus):
 
     async def _drop_listener(self) -> None:
         listener, self._listener = self._listener, None
+        self._listening.clear()
+        for _, heard in self._unheard.values():
+            if not heard.done():
+                heard.set_result(None)  # nothing more will be heard: deliver directly
         if listener is not None and not listener.is_closed():
             with contextlib.suppress(Exception):
                 await listener.close(timeout=2)
@@ -138,37 +188,47 @@ class PostgresEventBus(AsyncIOEventBus):
 
     async def attach(self, session_id: str) -> None:
         """Adopt the shared sequence for a session this replica is about to serve."""
+        # Interested first: a peer's event published while the counter is read is buffered too.
+        self._history.setdefault(session_id, self._new_history())
         shared = await self._read_counter(session_id)
         async with self._lock:
             if shared > self._last_seq.get(session_id, 0):
                 self._last_seq[session_id] = shared
-            # From here this replica is interested in the session: it buffers peers' events for
-            # replay even in the instant before the client's subscription opens.
-            self._history.setdefault(session_id, self._new_history())
 
     async def publish(self, event: SessionEvent) -> None:
-        event.seq = await self._next_seq(event.session_id)
-        await self._deliver_locally(event)
-        await self._broadcast({"k": "event", "d": encode_event(event)})
-
-    async def _next_seq(self, session_id: str) -> int:
+        message_id = uuid.uuid4().hex[:12]
+        heard: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        announced = False
         try:
             async with self._manager.session() as session:
-                value = await session.scalar(
-                    text(
-                        "INSERT INTO session_event_counters (session_id, last_seq, updated_at) "
-                        "VALUES (:sid, 1, :now) ON CONFLICT (session_id) DO UPDATE "
-                        "SET last_seq = session_event_counters.last_seq + 1, "
-                        "updated_at = EXCLUDED.updated_at RETURNING last_seq"
-                    ),
-                    {"sid": session_id, "now": int(time.time())},
-                )
-            return int(value)
+                event.seq = await self._next_seq(session, event.session_id)
+                # Before the commit: the notification can arrive before the commit returns.
+                self._unheard[message_id] = (event, heard)
+                document = {"k": "event", "d": encode_event(event)}
+                announced = await self._notify(session, document, message_id)
         except Exception as err:
             # Streaming must survive a database blip; the local counter keeps this replica's
             # clients coherent and the resume protocol heals any cross-replica divergence.
-            logger.warning("Shared event sequence unavailable (%s); using local counter.", err)
-            return self._last_seq.get(session_id, 0) + 1
+            self._broadcast_failed(err)
+            event.seq = self._last_seq.get(event.session_id, 0) + 1
+            announced = False
+        if announced and self._listening.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(heard), ECHO_TIMEOUT_SECONDS)
+        if self._unheard.pop(message_id, None) is not None:
+            await self._deliver_locally(event)
+
+    async def _next_seq(self, session: AsyncSession, session_id: str) -> int:
+        value = await session.scalar(
+            text(
+                "INSERT INTO session_event_counters (session_id, last_seq, updated_at) "
+                "VALUES (:sid, 1, :now) ON CONFLICT (session_id) DO UPDATE "
+                "SET last_seq = session_event_counters.last_seq + 1, "
+                "updated_at = EXCLUDED.updated_at RETURNING last_seq"
+            ),
+            {"sid": session_id, "now": int(time.time())},
+        )
+        return int(value or 0)
 
     async def _read_counter(self, session_id: str) -> int:
         try:
@@ -188,13 +248,10 @@ class PostgresEventBus(AsyncIOEventBus):
                 self._last_seq.get(event.session_id, 0), event.seq
             )
             history = self._history.setdefault(event.session_id, self._new_history())
-            history.append(event)
+            remember(history, event)
             queues = list(self._subscribers.get(event.session_id, set()))
         for queue in queues:
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+            queue.offer(event)
 
     def evict(self, session_id: str) -> None:
         super().evict(session_id)
@@ -215,6 +272,10 @@ class PostgresEventBus(AsyncIOEventBus):
 
     # -- control messages ----------------------------------------------------------------
 
+    @property
+    def database(self) -> DatabaseSessionManager:
+        return self._manager
+
     def on_control(self, kind: str, handler: ControlHandler) -> None:
         """Run ``handler`` for control messages of ``kind`` sent by any replica."""
         self._control_handlers[kind] = handler
@@ -226,34 +287,55 @@ class PostgresEventBus(AsyncIOEventBus):
     # -- transport -----------------------------------------------------------------------
 
     async def _broadcast(self, message: dict[str, Any]) -> None:
-        envelope = json.dumps({**message, "o": self.instance_id}, default=str)
-        parts = [
-            envelope[i : i + MAX_CHUNK_CHARS] for i in range(0, len(envelope), MAX_CHUNK_CHARS)
-        ] or [""]
-        message_id = uuid.uuid4().hex[:12]
         try:
             async with self._manager.session() as session:
-                for index, part in enumerate(parts):
-                    frame = json.dumps({"m": message_id, "i": index, "n": len(parts), "p": part})
-                    await session.execute(
-                        text("SELECT pg_notify(:channel, :payload)"),
-                        {"channel": CHANNEL, "payload": frame},
-                    )
+                await self._notify(session, message)
         except Exception as err:
-            logger.warning("Could not broadcast to other replicas: %s", err)
+            self._broadcast_failed(err)
+
+    def _broadcast_failed(self, err: Exception) -> None:
+        record_broadcast_failure()
+        logger.warning("Could not broadcast to other replicas: %s", err)
+
+    async def _notify(
+        self, session: AsyncSession, message: dict[str, Any], message_id: str | None = None
+    ) -> bool:
+        """Announce ``message`` to the replicas when ``session`` commits; whether it will."""
+        envelope = json.dumps({**message, "o": self.instance_id}, default=str)
+        if len(envelope) > MAX_BROADCAST_CHARS:
+            record_broadcast_failure()
+            logger.warning("Not broadcasting a message of %d characters", len(envelope))
+            return False
+        parts = [
+            envelope[i : i + MAX_CHUNK_CHARS] for i in range(0, len(envelope), MAX_CHUNK_CHARS)
+        ]
+        message_id = message_id or uuid.uuid4().hex[:12]
+        for index, part in enumerate(parts):
+            frame = json.dumps({"m": message_id, "i": index, "n": len(parts), "p": part})
+            await session.execute(
+                text("SELECT pg_notify(:channel, :payload)"),
+                {"channel": CHANNEL, "payload": frame},
+            )
+        return True
 
     def _on_notification(
         self, _connection: object, _pid: int, _channel: str, payload: object
     ) -> None:
-        task = asyncio.get_running_loop().create_task(self._handle_frame(str(payload)))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._inbox.put_nowait(str(payload))
+
+    async def _consume(self) -> None:
+        """Handle notifications one at a time, so events keep the order they arrived in."""
+        while True:
+            await self._handle_frame(await self._inbox.get())
 
     async def _handle_frame(self, payload: str) -> None:
         try:
             frame = json.loads(payload)
             envelope = self._reassemble(frame)
-            if envelope is None or envelope.get("o") == self.instance_id:
+            if envelope is None:
+                return
+            if envelope.get("o") == self.instance_id:
+                await self._heard_own(str(frame["m"]))
                 return
             if envelope["k"] == "event":
                 event = decode_event(envelope["d"])
@@ -264,9 +346,31 @@ class PostgresEventBus(AsyncIOEventBus):
             elif envelope["k"] == "control":
                 handler = self._control_handlers.get(envelope["t"])
                 if handler is not None:
-                    await handler(json.loads(envelope["d"]))
+                    self._run_control(handler, json.loads(envelope["d"]))
         except Exception:
             logger.exception("Dropped a malformed cluster message")
+
+    async def _heard_own(self, message_id: str) -> None:
+        unheard = self._unheard.pop(message_id, None)
+        if unheard is None:
+            return
+        event, heard = unheard
+        await self._deliver_locally(event)
+        if not heard.done():
+            heard.set_result(None)
+
+    def _run_control(self, handler: ControlHandler, body: dict[str, Any]) -> None:
+        """A handler may wait on the database or a turn: it must not hold up the stream."""
+
+        async def run() -> None:
+            try:
+                await handler(body)
+            except Exception:
+                logger.exception("A cluster control message failed")
+
+        task = asyncio.create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _reassemble(self, frame: dict[str, Any]) -> dict[str, Any] | None:
         now = time.monotonic()

@@ -2,6 +2,7 @@
 pending question kept with its turn (it survives a restart)."""
 
 import logging
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -14,9 +15,13 @@ from api.services.approval_rules import (
 )
 from api.services.audit import AuditService
 from api.services.decision_answer import decision_answer_prompt
-from api.services.turn_trace import TurnTraceAccumulator
+from api.services.turn_trace import LEASE_TTL_SECONDS, TurnTraceAccumulator
 from api.turns.limits import TurnLimits, last_limits
-from specifications.interfaces.agent import APPROVAL_RULE_SCOPES, TurnOverlay
+from specifications.interfaces.agent import (
+    APPROVAL_RULE_SCOPES,
+    AnswerNotTakenError,
+    TurnOverlay,
+)
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.session import SessionStoreProtocol
 
@@ -149,8 +154,9 @@ async def answer_question(
     """Answer the agent's question from the web app or the API: the waiting turn goes on with it,
     else a new one carries on from the question's stored copy.
 
-    Raises ``KeyError`` when nothing waits for it and ``NotTheirsError`` when the turn does not
-    take this person's words.
+    Raises ``KeyError`` when nothing waits for it, ``NotTheirsError`` when the turn does not
+    take this person's words and ``AnswerNotTakenError`` when the turn that asked could not be
+    reached.
     """
     await require_their_turn(state.session_store, org_id, session_id, answered_by)
     try:
@@ -188,14 +194,15 @@ async def continue_from_stored_question(
     )
     if stored is None:
         return False
-    await publish_question_answer(state.event_bus, session_id, question_id, options, text)
-    start_turn(
+    # Announced once the turn that has it is stored: no server that stops now loses the answer.
+    await start_turn(
         state,
         session_id,
         decision_answer_prompt(str(stored.get("question_text") or "your question"), options, text),
         author_user_id=answered_by,
         synthetic_prompt=True,
     )
+    await publish_question_answer(state.event_bus, session_id, question_id, options, text)
     return True
 
 
@@ -215,11 +222,16 @@ async def take_stored_question(
     """The stored question, if it is the one still pending, cleared so it is answered once.
 
     The turn that asked it died with its server; answering it starts a continuation instead.
+    While that turn's lease still holds, ``AnswerNotTakenError``.
     """
     if db_mgr is None:
         return None
     try:
-        return await TurnTraceStore(db_mgr).take_pending_decision(session_id, org_id, question_id)
+        return await TurnTraceStore(db_mgr).take_pending_decision(
+            session_id, org_id, question_id, alive_since=int(time.time()) - LEASE_TTL_SECONDS
+        )
+    except AnswerNotTakenError:
+        raise
     except Exception as err:
         logger.warning("Could not take stored question %s: %s", question_id, err)
         return None

@@ -157,3 +157,34 @@ async def test_a_remnant_beside_a_real_call_is_dropped_from_the_step() -> None:
     )
     assert REMNANT not in tokens
     assert outcome.session.conversation_history[-1].content == "All good."
+
+
+def test_an_answer_about_call_markup_is_not_markup() -> None:
+    answers = [
+        "Fixed: the parser now strips `<tool_call>` tags. All 12 tests pass.",
+        "Fixed: the parser now strips <tool_call> tags.",
+        'The fixture:\n```xml\n<tool_call>{"name": "x"}</tool_call>\n<invoke name="x">\n```\nDone.',
+        f"DeepSeek writes `<{BAR}DSML{BAR}` before a call.",
+    ]
+    for answer in answers:
+        assert not contains_leaked_calls(answer), answer
+        for size in (1, 7, len(answer)):
+            stream = LeakFilter()
+            shown = "".join(stream.feed(answer[i : i + size]) for i in range(0, len(answer), size))
+            assert shown + stream.finish() == answer, (size, answer)
+
+
+def test_a_call_after_some_code_is_still_markup() -> None:
+    text = 'Run `ls`:\n```\nls\n```\n<tool_call>\n{"name": "bash_exec"}\n</tool_call>'
+    assert strip_leaked_calls(text) == "Run `ls`:\n```\nls\n```"
+    stream = LeakFilter()
+    shown = "".join(stream.feed(c) for c in text) + stream.finish()
+    assert "tool_call" not in shown
+
+
+async def test_leaks_apart_from_each_other_do_not_end_a_long_turn() -> None:
+    call = ("call", "file_read", {"path": "a"})
+    steps = [("say", DSML), call] * 3 + [("say", "Done.")]
+    outcome = await run_turn("leaks_apart", steps=steps)
+
+    assert outcome.session.conversation_history[-1].content == "Done."

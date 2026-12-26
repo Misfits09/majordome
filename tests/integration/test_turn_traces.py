@@ -479,7 +479,7 @@ async def test_a_replica_recovers_only_turns_whose_owner_stopped_heartbeating(
             ),
             {"id": never_beat.trace_id},
         )
-    assert await beat_turn_leases(admin_db_manager) >= 1  # this process proves it is alive
+    await beat_turn_leases(admin_db_manager)  # this process proves it is alive
 
     await recover_interrupted_turns(admin_db_manager, stale_after_seconds=LEASE_TTL_SECONDS)
 

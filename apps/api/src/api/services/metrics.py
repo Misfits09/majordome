@@ -29,6 +29,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -368,6 +369,10 @@ QUOTA_REJECTIONS = METRICS.counter(
     "Requests rejected by a quota or rate-limit gate, labelled by scope.",
     ("scope",),
 )
+BROADCAST_FAILURES = METRICS.counter(
+    "majordome_event_broadcast_failures_total",
+    "Events and control messages that did not reach the other replicas.",
+)
 AUTH_FAILURES = METRICS.counter(
     "majordome_auth_failures_total",
     "Requests rejected for missing or invalid credentials, labelled by reason.",
@@ -438,6 +443,11 @@ def record_auth_failure(reason: str) -> None:
 def record_quota_rejection(scope: str = "slack") -> None:
     """Record a request rejected by a quota or rate-limit gate."""
     QUOTA_REJECTIONS.inc({"scope": scope})
+
+
+def record_broadcast_failure() -> None:
+    """Record a message the other replicas did not get."""
+    BROADCAST_FAILURES.inc()
 
 
 def websocket_connection_opened() -> None:
@@ -743,6 +753,15 @@ async def drain_endpoint(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _Slot:
+    """A turn's place in the gate: given back while any of its calls waits for a person."""
+
+    held: bool = True
+    waiting: int = 0
+    closed: bool = False
+
+
 class GlobalConcurrencyGate:
     """Bounds concurrent turns for the whole process.
 
@@ -757,7 +776,8 @@ class GlobalConcurrencyGate:
         self._semaphore = asyncio.Semaphore(self.limit)
         self.active = 0
         self.queued = 0
-        self._held: ContextVar[bool] = ContextVar("concurrency_slot_held", default=False)
+        # Shared by the tasks a turn starts: whichever of them waits, it is the turn's one slot.
+        self._slot: ContextVar[_Slot | None] = ContextVar("concurrency_slot", default=None)
 
     async def _acquire(self) -> None:
         self.queued += 1
@@ -774,13 +794,15 @@ class GlobalConcurrencyGate:
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
         await self._acquire()
-        token = self._held.set(True)
+        slot = _Slot()
+        token = self._slot.set(slot)
         try:
             yield
         finally:
-            if self._held.get():
+            slot.closed = True
+            if slot.held:
                 self._release()
-            self._held.reset(token)
+            self._slot.reset(token)
 
     @asynccontextmanager
     async def suspended(self) -> AsyncIterator[None]:
@@ -789,16 +811,29 @@ class GlobalConcurrencyGate:
         A turn paused on an approval or question can wait for hours; holding its slot would
         let ``limit`` such turns starve every other session. No-op outside a slot.
         """
-        if not self._held.get():
+        slot = self._slot.get()
+        if slot is None or slot.closed:
             yield
             return
-        self._held.set(False)
-        self._release()
+        slot.waiting += 1
+        if slot.held:
+            slot.held = False
+            self._release()
+        stopped = False
         try:
             yield
+        except asyncio.CancelledError:
+            # Stopped while it waited: it ends now, not when another turn frees a slot.
+            stopped = True
+            raise
         finally:
-            await self._acquire()
-            self._held.set(True)
+            slot.waiting -= 1
+            if not (stopped or slot.waiting or slot.held or slot.closed):
+                await self._acquire()
+                if slot.closed:
+                    self._release()
+                else:
+                    slot.held = True
 
 
 class SessionWriteLocks:

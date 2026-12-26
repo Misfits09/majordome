@@ -11,6 +11,7 @@ from api.services.github_watches import GithubWatchStore
 from api.services.missions import MissionStore
 from api.services.process_tracker import ProcessStore
 from api.services.sandbox_catalogue import SandboxCatalogue
+from api.services.session_templates import TemplateStore
 from fastapi.testclient import TestClient
 
 
@@ -28,6 +29,7 @@ def client() -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         app.state.db_manager = None
         app.state.mission_store = MissionStore(None)
+        app.state.template_store = TemplateStore(None)
         # Keys, spend limits and usage too: with a test database configured the app starts on
         # it, and a key or limit written there would name an organization that exists only here.
         _bind_spend_tracking(app, app.state.llm_gateway, None)

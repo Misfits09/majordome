@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import bootstrap_initial_admin
-from api.bootstrap.runtime import cluster_bus_enabled
+from api.bootstrap.runtime import cluster_coordination_enabled
 from api.db.maintenance import check_maintenance_access
 from api.db.models import OrganizationModel, UserModel
 from api.db.schema import assert_schema_current
@@ -111,11 +111,11 @@ async def _run_startup_maintenance(database_url: str) -> None:
         async with recovery_manager.session() as session:
             await check_maintenance_access(session, required=is_production())
         await reseal_at_start(recovery_manager)
-        # One replica: every `running` trace is a dead process's. Several: only turns whose
-        # owner stopped heartbeating, so a joining replica leaves peers' turns be.
+        # Only turns whose owner stopped heartbeating: another process (a peer, or the pod this
+        # one replaces) may still be running them. Uncoordinated, every `running` trace is dead.
         await recover_interrupted_turns(
             recovery_manager,
-            stale_after_seconds=LEASE_TTL_SECONDS if cluster_bus_enabled() else None,
+            stale_after_seconds=LEASE_TTL_SECONDS if cluster_coordination_enabled() else None,
         )
     finally:
         await recovery_manager.close()

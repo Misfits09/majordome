@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,8 +15,6 @@ from tests.turn_harness import run_turn
 
 def _ctx(pushed: dict[str, str] | None = None) -> Any:
     """A turn context whose stored session says which heads it pushed."""
-    from types import SimpleNamespace
-
     record = SimpleNamespace(metadata={"pushed_heads": pushed or {}})
 
     async def get_session(_session_id: str) -> Any:
@@ -343,3 +342,48 @@ async def test_ci_on_gitlab_that_already_ended_is_a_result_not_a_wait(
 
     assert (answer is not None) is settled
     assert says in (answer or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreadable", ["raises", "unknown"])
+async def test_a_poll_that_reads_nothing_does_not_end_the_watch_of_a_process(
+    monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    from api.turns import waits
+
+    polls: list[int] = []
+
+    async def get_process(*_: Any) -> Any:
+        polls.append(len(polls))
+        if len(polls) < 3:
+            if unreadable == "raises":
+                raise ConnectionError("the sandbox did not answer")
+            return None
+        return SimpleNamespace(running=False)
+
+    monkeypatch.setattr(waits, "PROCESS_POLL_SECONDS", 0.001)
+    monkeypatch.setattr("agent_core.tools.processes.get_process", get_process)
+    ctx: Any = SimpleNamespace(session_id="s", req=SimpleNamespace(driver=object()))
+
+    ended = await waits._process_exit(ctx, waits._Target("process_exit", "p0a1b2c", 60))
+
+    assert ended is not None and ended.status == "completed" and len(polls) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_can_no_longer_be_read_is_reported_as_such(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.turns import waits
+
+    async def get_process(*_: Any) -> Any:
+        raise ConnectionError("the sandbox is gone")
+
+    monkeypatch.setattr(waits, "PROCESS_POLL_SECONDS", 0.001)
+    monkeypatch.setattr("agent_core.tools.processes.get_process", get_process)
+    ctx: Any = SimpleNamespace(session_id="s", req=SimpleNamespace(driver=object()))
+
+    ended = await waits._process_exit(ctx, waits._Target("process_exit", "p0a1b2c", 60))
+
+    assert ended is not None and ended.status == "failed"
+    assert "could not be read" in ended.prompt

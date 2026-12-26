@@ -48,6 +48,9 @@ class StatusPayload(TypedDict):
     max_turns: NotRequired[int]
     # The model call a running turn is on, counted from 1.
     step: NotRequired[int]
+    # How the turn ended, on its closing status (and on the engine's own, for a cost limit):
+    # ``completed``, ``step_limit``, ``cost_limit``, ``waiting``, ``cancelled`` or ``failed``.
+    outcome: NotRequired[str]
     # On a failed turn's closing status: what failed (see ``TurnErrorKind``).
     error_kind: NotRequired[str]
     # On the runner's first "running" status of a turn, with the id of the message that
@@ -67,7 +70,7 @@ class StatusPayload(TypedDict):
     context_source: NotRequired[str]
     context_tier2_tokens: NotRequired[int]
     context_tier3_tokens: NotRequired[int]
-    # On the closing status of a completed or waiting turn: what its model calls cost.
+    # On the closing status of a turn that did not fail: what its model calls cost.
     cost_usd: NotRequired[float]
     # The external harness running the turn (``claude_code``, ``codex``); absent: the native loop.
     runtime: NotRequired[str]

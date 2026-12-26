@@ -200,6 +200,40 @@ async def test_an_ordinary_owner_migrates_every_row_a_superuser_does(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary", [False, True])
+async def test_going_back_before_accepted_turns_leaves_nothing_an_older_version_cannot_read(
+    make_database: MakeDatabase, ordinary: bool
+) -> None:
+    db = await make_database(ordinary)
+    await db.alembic("upgrade", "091_turn_lifecycle")
+    await db.seed("organizations", id="o1", name="O", slug="o", settings={})
+    await db.seed("users", id="u1", org_id="o1", email="u@o.test", name="U")
+    await db.seed("sessions", id="s1", org_id="o1", user_id="u1", title="T")
+    for message_id, delivery, status in (
+        ("sent", "queue", "accepted"),
+        ("resume", "turn", "accepted"),
+        ("read", "steer", "started"),
+    ):
+        await db.seed(
+            "session_queued_messages", id=message_id, session_id="s1", org_id="o1",
+            content="Go", delivery=delivery, status=status,
+        )  # fmt: skip
+    await db.seed("turn_traces", id="t2", session_id="s1", org_id="o1", status="cancelled")
+
+    await db.alembic("downgrade", "090_session_message_turn")
+    async with db.admin.session() as session:
+        rows = await session.execute(text("SELECT id, status FROM session_queued_messages"))
+        assert {row.id: row.status for row in rows} == {
+            "sent": "pending",
+            "resume": "cancelled",
+            "read": "started",
+        }
+        trace = await session.scalar(text("SELECT status FROM turn_traces WHERE id = 't2'"))
+        assert trace == "completed"
+    await db.alembic("upgrade", "head")
+
+
+@pytest.mark.asyncio
 async def test_maintenance_sees_every_organization_and_the_application_role_none(
     make_database: MakeDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -268,8 +268,6 @@ def _sandbox_provisioner(
             session_id=target_session_id,
             binding=ctx.binding,
             egress=ctx.governance.egress,
-            fallback_user=session.tenant_user_id,
-            fallback_org=session.tenant_org_id,
             parent_session_id=ctx.session_id,
         )
         publisher = publisher_of(ctx)

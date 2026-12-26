@@ -75,10 +75,12 @@ The permission mode, shown in the composer's status line (a green dot for the ca
 | **Read-only** | Plan only. The agent investigates and proposes a plan; nothing changes. |
 | **Ask first** | Every edit, command and publish (commit, branch, pull request) needs your approval. |
 | **Auto-edit** | Edits run freely; commands and publishing need approval. |
-| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging (a pull request or a branch), forcing a ref or deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine. |
+| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging (a pull request or a branch), forcing a ref or deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine (see below). |
 | **No approvals** | Nothing waits, not even those irreversible actions. Only if your organization allows it; otherwise it runs as *Ask*. |
 
 In **Read-only** the agent ends its investigation by proposing a plan. The plan card shows the plan and its checklist: **Approve plan** in the mode the work should continue in (*Ask*, *Auto-edit*, *Auto*, or *No approvals* when allowed), edit the checklist first if you like, or **Send back** with notes. Approving changes the session's mode; it takes the session's owner or an administrator. With **Review plans before approval** on (*Settings → Organization*), a reviewer subagent reads the plan first and its notes appear on the card.
+
+A command counts as wiping when it deletes recursively a whole root (the workspace, `/`, a home folder, a system folder) or everything in one, or formats a device, in `bash_exec`, a background process, a repository loop or a test, build, lint or type-check command. Deleting a build or dependency folder, or files a `find` picks by name, does not. This catches accidents, not intent: a script or a variable can delete anything unseen, so keep work committed.
 
 Your organization can also set a policy that approves or denies by risk level, and can lock the mode. Reading files, searching, cloning and looking at an image never need approval.
 
@@ -94,7 +96,7 @@ The sidebar groups conversations by **Needs you** (a turn waits for your approva
 
 ## The composer
 
-One status line under the message reads left to right: how closely the agent is supervised, which agent and model answer, and the state of the sandbox (*starts when needed*, *ready*, *asleep, wakes on send*). The field grows as you type. Type `/` for the composer's own commands and your skills (arrow keys and Enter pick one): `/compact` compacts the conversation's context now, `/model <name>` and `/agent <name>` switch, `/plan` turns on read-only planning, `/clear` starts a new conversation and `/cost` says what the conversation has cost. Type `@` for files and repositories of the workspace (`@api/src/main.py`); drop or paste files to attach them (sent during a turn, they wait in the tray with the message). The brain icon sets how much the model reasons in this conversation; the choice is kept with the conversation. **⌘K** (Ctrl+K) opens the command palette: conversations, agents, settings and actions. While the agent works, **Send** reaches it at its next step and **Stop** ends the turn. The keyboard shortcuts show once by themselves, then under the keyboard icon.
+One status line under the message reads left to right: how closely the agent is supervised, which agent and model answer, and the state of the sandbox (*starts when needed*, *ready*, *asleep, wakes on send*). The field grows as you type. Type `/` for the composer's own commands and your skills (arrow keys and Enter pick one): `/compact` compacts the conversation's context now (between turns: a running one compacts by itself when its context fills up), `/model <name>` and `/agent <name>` switch, `/plan` turns on read-only planning, `/clear` starts a new conversation and `/cost` says what the conversation has cost. Type `@` for files and repositories of the workspace (`@api/src/main.py`); drop or paste files to attach them (sent during a turn, they wait in the tray with the message). The brain icon sets how much the model reasons in this conversation; the choice is kept with the conversation. **⌘K** (Ctrl+K) opens the command palette: conversations, agents, settings and actions. While the agent works, **Send** reaches it at its next step and **Stop** ends the turn. The keyboard shortcuts show once by themselves, then under the keyboard icon.
 
 ## Reading a session
 
@@ -118,7 +120,7 @@ A build, a test run or an install shows what it prints **while it runs**: the la
 
 ## Steering a running turn
 
-You do not have to wait for the agent to finish. Send a message while it works (**Send**, or Enter) and it reads it at its next step, as if you had said it between two of its actions: "skip the migration for now", "use the staging database". Until the agent reads it, the message waits above the composer, marked *delivered at the next step*; it then appears in the conversation where the agent read it. **Queue** (or Alt+Enter) keeps a message for after the turn instead: it runs as a turn of its own when the current one ends, in the order you sent it. Either kind can be withdrawn with the cross before a turn takes it. **Stop** ends the turn; a message changes its direction. If the turn ends before the agent reads a message, it runs as the next turn. In a shared session, your message waits for a turn of its own, and says why, when the running one is not yours to steer: it works on a colleague's own runner or subscription, publishes in their name, or may do more than you may. Messages are kept by the server, so reloading the page, or a restart of the platform, loses none.
+You do not have to wait for the agent to finish. Send a message while it works (**Send**, or Enter) and it reads it at its next step, as if you had said it between two of its actions: "skip the migration for now", "use the staging database". Until the agent reads it, the message waits above the composer, marked *delivered at the next step*; it then appears in the conversation where the agent read it. **Queue** (or Alt+Enter) keeps a message for after the turn instead: it runs as a turn of its own when the current one ends, in the order you sent it. Either kind can be withdrawn with the cross before a turn takes it. **Stop** ends the turn, at any moment of it: what the agent had written stays in the conversation, for you and for the agent, and what you queued runs next. A stopped turn is not taken up again, not even after a restart of the server, and nothing that was only waiting (a wait, a continuation) starts the work again. **A message changes the direction** instead. A message with files waits for a turn of its own, in the same list. If the turn ends before the agent reads a message, it runs as the next turn. In a shared session, your message waits for a turn of its own, and says why, when the running one is not yours to steer: it works on a colleague's own runner or subscription, publishes in their name, or may do more than you may. Messages are kept by the server, so reloading the page, or a restart of the platform, loses none.
 
 ## Changes
 
@@ -140,6 +142,8 @@ When the agent produces something meant to be read (a design, a migration plan, 
 
 `bash` waits for its command to finish and stops it on a timeout, so servers, watchers and slow builds run as **background processes**: the agent starts them, reads their output, waits for them and stops them. You see them in the **Processes** tab with a log tail, a Stop button and, for a server, an **Open** button that jumps to **Preview**. If one ends while the agent is away, it is told at the start of its next turn. A session may run a limited number at once (the default is 5).
 
+**Stop**, and a tool that runs out of time, end the command that is running in the sandbox together with everything it started. What an earlier command left running, background processes, terminals and anything detached with `setsid` keep running.
+
 ![The Processes tab](../assets/screenshots/processes.png)
 
 ## Images
@@ -148,9 +152,10 @@ Attach a screenshot, or ask the agent to look at an image it created (`view_imag
 
 ## Reliability
 
+* A model that fails for a passing reason is retried, then the fail-over models are tried. If none answers, the turn waits for the provider (about ten minutes by default), says so in the session, and continues where it was once it answers. **Stop** ends the wait at once.
 * The live connection resumes after a drop without losing or repeating anything, and opening a session mid-turn shows the answer as it is being written.
 * A question that was waiting when the server restarted is still waiting; answering it continues the work.
-* A turn the server lost mid-flight is flagged and continued automatically (up to twice by default), so it does not simply vanish. What it had done (tool calls, their results and the thoughts between them) stays in the conversation, followed by a note that the server restarted, and the agent is told where it stopped. A call that was running when the server stopped is shown as interrupted; the step the model was writing at that moment is the only part that is not kept.
+* A turn the server lost mid-flight is flagged and continued automatically (up to twice by default), so it does not simply vanish. What it had done (tool calls, their results and the thoughts between them) stays in the conversation, followed by a note that the server restarted, and the agent is told where it stopped. A call that was running when the server stopped is shown as interrupted, and the agent is told to check what it did before running it again; the text the model was writing at that moment is the only part that is not kept. A message the server had accepted but not begun runs once it is back, once.
 
 ## Limits you may meet
 

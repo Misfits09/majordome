@@ -12,6 +12,11 @@ from __future__ import annotations
 
 import re
 
+from specifications.interfaces.agent import AgentEvent
+
+# Internal to the engine and its host: never published.
+GATE_SETTLED = "gate_settled"
+
 # Only the end of the answer matters: a decision asked mid-report and then settled is not open.
 TAIL_CHARS = 2500
 MIN_OPTIONS = 2
@@ -48,4 +53,14 @@ def unasked_decision_notice(answer: str) -> str | None:
         "turn. Ask it with `ask_question` instead: the decision as the question (with what is "
         "blocked, in a sentence or two), each option as an entry, and your recommended default. "
         "Then continue with the answer."
+    )
+
+
+def gate_settled(session_id: str, gate_id: str, answered: bool) -> AgentEvent:
+    """The event of a question or an approval no longer waited for: ``answered``, or given up
+    on with the call that asked. Only the host reads it, to stop showing that gate as open."""
+    return AgentEvent(
+        event_type=GATE_SETTLED,
+        session_id=session_id,
+        payload={"gate_id": gate_id, "answered": answered},
     )

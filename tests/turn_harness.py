@@ -181,6 +181,22 @@ class ScriptedModel(LLMGatewayProtocol):
                     yield StreamChunk(text_delta=text)
                     yield StreamChunk(is_finished=True, finish_reason="stop", token_usage=usage)
                     return
+                if kind == "part":
+                    # Text whose stream ends for the given reason ("length", "incomplete").
+                    yield StreamChunk(text_delta=step[1])
+                    yield StreamChunk(is_finished=True, finish_reason=step[2])
+                    return
+                if kind == "cut_call":
+                    # A call still being written when the reply ended.
+                    yield StreamChunk(
+                        tool_call_delta={
+                            "index": 0,
+                            "id": f"call_{self.step_index}",
+                            "function": {"name": step[1], "arguments": '{"path": "a", "conte'},
+                        }
+                    )
+                    yield StreamChunk(is_finished=True, finish_reason="length")
+                    return
                 if kind == "empty":
                     finish_reason = step[1]
                     usage = step[2] if len(step) > 2 else None

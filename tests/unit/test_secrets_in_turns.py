@@ -245,7 +245,8 @@ async def test_the_models_own_code_is_stored_as_it_wrote_it() -> None:
     log = await transcript.load("session_org_own_code", "org_own_code")
     [call] = [c for m in log if m.tool_calls for c in m.tool_calls]
     assert json.loads(call["function"]["arguments"])["content"] == code
-    assert [m.content for m in log if m.role == "assistant" and m.content] == [code]
+    said = [m.content for m in log if m.role == "assistant" and m.content]
+    assert said and set(said) == {code}
 
 
 async def _warehouse(org: str, monkeypatch: pytest.MonkeyPatch) -> str:

@@ -29,6 +29,9 @@ class _NewProcess:
     async def submit_question_answer(self, **_: Any) -> None:
         raise KeyError("no such gate")
 
+    def is_running(self, session_id: str) -> bool:
+        return False
+
 
 THREAD_REQUEST = {"role": "user", "content": "[Speaker: Ada] deploy", "author_user_id": "guest"}
 WEB_REQUEST = {"role": "user", "content": "carry on", "author_user_id": "member-bob"}

@@ -1376,7 +1376,8 @@ sign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into
 
 ### `POST /v1/sessions/{session_id}/compact`
 
-Manually compact a session's history into a durable summary checkpoint.
+Manually compact a session's history into a durable summary checkpoint. Skipped while a
+turn runs, which compacts its own context as it fills up.
 
 **Parameters**
 
@@ -3342,6 +3343,7 @@ Dispatch user prompt to the ReAct engine in the background.
 | :--- | :--- | :--- | :--- |
 | prompt | string | yes | Instruction or steer message for the agent |
 | delivery | `steer` / `queue` | no | While a turn of the session runs: 'steer' joins it at its next step, 'queue' runs after it as a turn of its own. Ignored when no turn runs |
+| message_id | string | no | Your own id for this message. Posting it again to the same session does nothing, so a request whose answer was lost can safely be repeated |
 | model | string | no | Override LLM model name |
 | agent_id | string | no | The agent for this turn; empty keeps the session's |
 | mode | `agent` / `direct` | no | 'direct' runs this turn without an agent, on `model` with every tool; empty keeps the session's mode |

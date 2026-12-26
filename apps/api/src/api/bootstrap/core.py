@@ -19,6 +19,7 @@ from api.bootstrap.runtime import (
     build_llm_gateway,
     build_sandbox_driver,
     cluster_bus_enabled,
+    cluster_coordination_enabled,
     default_model,
 )
 from api.db.session import DatabaseSessionManager
@@ -44,10 +45,12 @@ from api.services.model_catalogue import default_catalogue
 from api.services.model_credentials import CredentialResolver, shared_credential_store
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import load_org_config
+from api.services.shutdown import begin_serving
 from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptStore
 from api.services.turn_limits import deployment_max_turns
 from api.services.usage import UsageLedger
 from api.services.waits import get_wait_store
+from api.turns.stop import stop_recorder
 from specifications.interfaces.compaction import CompactionStoreProtocol
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -77,10 +80,17 @@ class CoreServices:
 
     @property
     def cluster_dsn(self) -> str | None:
-        """asyncpg DSN for cluster-wide locks and leader election; ``None`` on a single replica."""
-        if self.shared_bus is not None and self.database_url:
-            return asyncpg_dsn(self.database_url)
+        """asyncpg DSN for cluster-wide locks and leader election; ``None`` when this process
+        has no peer to coordinate with (no database, or coordination switched off)."""
+        return _coordination_dsn(self.db_manager, self.database_url)
+
+
+def _coordination_dsn(
+    db_manager: DatabaseSessionManager | None, database_url: str | None
+) -> str | None:
+    if db_manager is None or not database_url or not cluster_coordination_enabled():
         return None
+    return asyncpg_dsn(database_url)
 
 
 async def assemble_core(app: FastAPI) -> CoreServices:
@@ -107,11 +117,15 @@ async def assemble_core(app: FastAPI) -> CoreServices:
 
     shared_bus = await _start_shared_bus(orchestrator, db_manager, database_url)
     event_bus: EventBusProtocol = shared_bus or AsyncIOEventBus()
-    gate, session_locks = _build_backpressure(orchestrator, shared_bus, database_url)
+    gate, session_locks = _build_backpressure(
+        orchestrator, _coordination_dsn(db_manager, database_url)
+    )
     attachment_service = AttachmentService(db_manager, sandbox_driver)
     transcript_store = _bind_transcript_store(orchestrator, db_manager)
     compaction_store = _bind_compaction_store(orchestrator, db_manager)
     _bind_long_term_memory(tool_registry, db_manager)
+    orchestrator.record_stop = stop_recorder(db_manager, persistence.session_store)
+    begin_serving()
 
     app.state.sandbox_driver = sandbox_driver
     app.state.llm_gateway = llm_gateway
@@ -217,9 +231,7 @@ async def _start_shared_bus(
 
 
 def _build_backpressure(
-    orchestrator: AsyncReActOrchestrator,
-    shared_bus: PostgresEventBus | None,
-    database_url: str | None,
+    orchestrator: AsyncReActOrchestrator, cluster_dsn: str | None
 ) -> tuple[GlobalConcurrencyGate, SessionWriteLocks]:
     """Process-wide backpressure.
 
@@ -230,9 +242,9 @@ def _build_backpressure(
     """
     gate, locks = build_backpressure()
     orchestrator.human_wait_scope = gate.suspended
-    if shared_bus is not None and database_url:
-        # A session runs one turn at a time cluster-wide, not merely per replica.
-        locks = ClusterSessionLocks(asyncpg_dsn(database_url), capacity=session_lock_capacity())
+    if cluster_dsn is not None:
+        # A session runs one turn at a time across processes, not merely within one.
+        locks = ClusterSessionLocks(cluster_dsn, capacity=session_lock_capacity())
     return gate, locks
 
 

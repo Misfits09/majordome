@@ -20,11 +20,11 @@ from typing import Any
 
 from agent_core.checklist import _VERIFY_COMMAND, EDIT_TOOLS, VERIFY_TOOLS
 from agent_core.context_policy import find_turn_user_index
+from agent_core.outcomes import call_failed
 from specifications.interfaces.llm import ChatMessage
 
 REPEAT_AFTER_FAILURES = 2
 REPEAT_AFTER_UNCHANGED = 2
-_ERROR_MARKERS = ("error", "failed", "blocked", "refused", "invalid", "not found")
 _UNCHANGED_MARKER = "\n\n[Repeated call:"
 # Polling a running process or task legitimately returns the same output until it changes.
 _POLLING_TOOLS = frozenset({"process_output", "process_wait", "process_list", "wait_for"})
@@ -33,11 +33,6 @@ _STRIP_VOLATILE = re.compile(
     r"\s*(?:\bin\s+\d+(?:\.\d+)?(?:s|ms|m\s+\d+s)\b|\[\s*\d+%\s*\]|\b\d+(?:\.\d+)?s\b)",
     re.IGNORECASE,
 )
-
-
-def looks_like_failure(output: str) -> bool:
-    head = output[:200].lower()
-    return any(marker in head for marker in _ERROR_MARKERS)
 
 
 def _canonical(arguments: str) -> str:
@@ -123,7 +118,7 @@ def _verification_stagnation_note(
     stagnant_count = 0
     for _, cname, cargs, res, _ in events:
         if cname == name and cargs == wanted:
-            if looks_like_failure(res) and _failure_digest(res) == current_digest:
+            if call_failed(name, res) and _failure_digest(res) == current_digest:
                 stagnant_count += 1
             else:
                 stagnant_count = 0
@@ -140,7 +135,7 @@ def repeated_failure_note(
     messages: Sequence[ChatMessage], name: str, arguments: str, output: str
 ) -> str | None:
     """A warning for ``output`` when the identical call already failed twice before, else ``None``."""
-    if not looks_like_failure(output):
+    if not call_failed(name, output):
         return None
 
     events = _history_events(messages)
@@ -151,7 +146,7 @@ def repeated_failure_note(
     mutations_since_last_same = False
     prior_same_failures = 0
     for _, cname, cargs, res, is_mutation in events:
-        if cname == name and cargs == wanted and looks_like_failure(res):
+        if cname == name and cargs == wanted and call_failed(cname, res):
             prior_same_failures += 1
             mutations_since_last_same = False
         elif is_mutation:
@@ -170,7 +165,7 @@ def repeated_failure_note(
     for _, cname, cargs, res, is_mutation in reversed(events):
         if is_mutation:
             break
-        if cname == name and cargs == wanted and looks_like_failure(res):
+        if cname == name and cargs == wanted and call_failed(cname, res):
             unmutated_failures += 1
 
     if unmutated_failures < REPEAT_AFTER_FAILURES:
@@ -186,7 +181,7 @@ def unchanged_repeat_note(
     messages: Sequence[ChatMessage], name: str, arguments: str, output: str
 ) -> str | None:
     """A notice when this turn already made the identical call twice and got the same result."""
-    if name in _POLLING_TOOLS or looks_like_failure(output):
+    if name in _POLLING_TOOLS or call_failed(name, output):
         return None
     turn = messages[max(find_turn_user_index(messages), 0) :]
     results = {

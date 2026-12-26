@@ -71,8 +71,6 @@ async def test_turn_cost_cap_stops_execution_at_step_boundary() -> None:
     ):
         events.append(ev)
 
-    # Step 1 costs ~$3.00 (cumulative ~$3.00 >= $2.00) -> halted at step boundary
+    # Step 1 costs ~$3.00 (cumulative ~$3.00 >= $2.00): no second one, and its answer is kept.
     assert gateway.call_count == 1
-    # Verify status changed event mentions cost limit
-    status_events = [e for e in events if e.event_type == "status"]
-    assert any("Turn cost limit" in str(e.payload.get("message")) for e in status_events)
+    assert [e.payload["content"] for e in events if e.event_type == "answer"] == ["Working..."]

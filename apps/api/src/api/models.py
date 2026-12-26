@@ -278,6 +278,10 @@ class SessionResponse(BaseModel):
     )
 
 
+# What a client may name a message with.
+MESSAGE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
+
+
 class UserTurnRequest(BaseModel):
     """Payload to trigger an autonomous agent ReAct turn."""
 
@@ -288,6 +292,12 @@ class UserTurnRequest(BaseModel):
             "While a turn of the session runs: 'steer' joins it at its next step, 'queue' runs "
             "after it as a turn of its own. Ignored when no turn runs"
         ),
+    )
+    message_id: str | None = Field(
+        default=None,
+        pattern=MESSAGE_ID_PATTERN,
+        description="Your own id for this message. Posting it again to the same session does "
+        "nothing, so a request whose answer was lost can safely be repeated",
     )
     model: str | None = Field(default=None, description="Override LLM model name")
     agent_id: str | None = Field(

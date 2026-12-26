@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from agent_core.repeats import repeat_note, repeated_failure_note, unchanged_repeat_note
 
 from specifications.interfaces.llm import ChatMessage
@@ -114,6 +115,7 @@ def test_verification_calls_across_edits_flag_stagnant_failure_if_error_digest_i
 ):
     test_args = json.dumps({"path": "/workspace/repo"})
     stagnant_err = (
+        "[python/pytest] FAILED (exit 1)\n\n"
         "FAILED tests/test_core.py::test_login - AssertionError: 401 != 200\n"
         "AssertionError: Expected status code 200 but received 401 Unauthorized"
     )
@@ -154,7 +156,9 @@ def test_verification_calls_across_edits_flag_stagnant_failure_if_error_digest_i
 
 def test_verification_calls_without_edits_are_flagged_as_repeated_failure() -> None:
     test_args = json.dumps({"path": "/workspace/repo"})
-    err = "FAILED tests/test_core.py::test_login - AssertionError"
+    err = (
+        "[python/pytest] FAILED (exit 1)\n\nFAILED tests/test_core.py::test_login - AssertionError"
+    )
 
     history = _attempt("t1", err, test_args, name="run_tests") + _attempt(
         "t2", err, test_args, name="run_tests"
@@ -163,3 +167,40 @@ def test_verification_calls_without_edits_are_flagged_as_repeated_failure() -> N
     assert note is not None
     assert "failed 3 times" in note
     assert "Do not send it again" in note
+
+
+@pytest.mark.parametrize(
+    ("name", "output"),
+    [
+        ("run_tests", "[python/pytest] PASSED — 12 passed, 0 failed\n\n12 passed, 0 failed"),
+        ("file_read", "     1\tclass ProviderError(Exception):"),
+        ("git_log", "a1b2c3 refuse an invalid token"),
+        ("bash_exec", "Error: this line is what the command printed"),
+    ],
+)
+def test_a_call_that_succeeded_is_never_said_to_have_failed(name: str, output: str) -> None:
+    arguments = "{}"
+    history = _attempt("a", output, arguments, name=name) + _attempt(
+        "b", output, arguments, name=name
+    )
+
+    assert repeated_failure_note(history, name, arguments, output) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "output"),
+    [
+        ("bash_exec", "Command failed with exit code 2\n\nSTDERR:\nboom"),
+        ("bash_exec", "[Setup of repo ran (3 s)]\nCommand timed out after 120s and was stopped."),
+        ("git_push", "Error: could not publish the branch: refused"),
+        ("repo_foreach", "=== api (exit 0) ===\nok\n=== web (exit 1) ===\nno"),
+        ("mcp__logs__query", "MCP tool error: bad query"),
+    ],
+)
+def test_a_call_that_failed_three_times_is_called_out(name: str, output: str) -> None:
+    arguments = "{}"
+    history = _attempt("a", output, arguments, name=name) + _attempt(
+        "b", output, arguments, name=name
+    )
+
+    assert "failed 3 times" in (repeated_failure_note(history, name, arguments, output) or "")

@@ -10,7 +10,7 @@ render the event stream.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from fnmatch import fnmatch
 from types import EllipsisType
@@ -608,7 +608,7 @@ class TurnService:
         settings and governance flags are applied identically regardless of transport.
         """
         toolsets = enabled_toolsets if enabled_toolsets is not None else plan.enabled_toolsets
-        async for event in orchestrator.process_user_turn(
+        events = orchestrator.process_user_turn(
             session_id,
             prompt,
             model=plan.model,
@@ -630,5 +630,11 @@ class TurnService:
             callbacks=callbacks,
             policy=policy if policy is not None else plan.policy,
             synthetic_prompt=synthetic_prompt,
-        ):
-            yield event
+        )
+        try:
+            async for event in events:
+                yield event
+        finally:
+            # Not left to the garbage collector: closing the stream is what stops the agent.
+            if isinstance(events, AsyncGenerator):
+                await events.aclose()

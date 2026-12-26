@@ -36,6 +36,7 @@ from agent_core.compaction_summary import (
     valid_summary,
 )
 from agent_core.notes import REMINDER_CLOSE, REMINDER_OPEN, render_notes
+from agent_core.retry_policy import ProviderHealth
 from agent_core.skill_blocks import is_skill_result, skill_blocks
 from agent_core.subagent_scope import SubagentFrame, TurnSpend
 from agent_core.transcript import repair_tool_pairs
@@ -134,6 +135,12 @@ class ExecutionContext:
     # The message the turn is answering, which its checkpoints name (``message_taken``).
     turn: TurnMark | None = None
     checkpoint_label: str = "turn"
+    # Held while the snapshot is taken. ``checkpoint_owner`` is the context that records it, for
+    # a subagent working in its parent's tree: they share one snapshot.
+    checkpoint_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    checkpoint_owner: ExecutionContext | None = None
+    # Which models failed during the turn, shared with its subagents' contexts.
+    provider_health: ProviderHealth = field(default_factory=ProviderHealth)
     # Shell commands this turn that a dedicated tool covers (see ``tools/shell_intent.py``).
     shell_file_operations: int = 0
     # The checklist as the agent last sent it this turn, so an unchanged re-send is a no-op.
@@ -209,6 +216,9 @@ class ExecutionContext:
     subagent: SubagentFrame | None = None
     # Roles a repository defines in ``.majordome/agents/*.md``, found when it was cloned.
     repository_subagents: dict[str, SubagentConfig] = field(default_factory=dict)
+
+    # The text of the reply being streamed, until it joins the conversation.
+    partial_reply: Callable[[], str] | None = None
 
     def message_taken(self) -> None:
         """A message sent during the turn joined the conversation: the next change is snapshotted

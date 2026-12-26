@@ -182,7 +182,7 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
         if self.event_bus is None or session_id in self._watchers:
             return
         # The queue is open before this returns, so a turn started next misses nothing.
-        queue, close = self.event_bus.open_queue(session_id)
+        queue, close = self.event_bus.open_queue(session_id, maxsize=0)
         task = asyncio.create_task(self._watch_session(session_id, org_id, queue, close, running))
         self._watchers[session_id] = task
         self._background.add(task)
@@ -340,7 +340,7 @@ class SlackDeliveryMixin(SlackTurnStreamMixin):
             return
         for org_id in org_ids:
             if org_id and org_id not in self._org_watchers:
-                queue, close = self.event_bus.open_queue(organization_channel(org_id))
+                queue, close = self.event_bus.open_queue(organization_channel(org_id), maxsize=0)
                 self._org_watchers[org_id] = asyncio.create_task(
                     self._watch_organization(org_id, queue, close)
                 )

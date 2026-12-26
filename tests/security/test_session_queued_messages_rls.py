@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from api.db.models import (
@@ -46,8 +47,9 @@ async def test_queued_messages_are_isolated_in_postgres() -> None:
     await store.add(org_a, session_id, message_id, "secret plan", "queue", f"u_{org_a}")
 
     assert await store.pending(org_b, session_id) == []
-    assert await store.claim_for_next_turn(org_b, session_id) == []
+    assert await store.claim_next_turn(org_b, session_id, AsyncMock()) is None
     assert not await store.cancel(org_b, session_id, message_id)
     async with db.session(tenant_org_id=org_b) as s:
         assert (await s.execute(select(SessionQueuedMessageModel))).scalars().all() == []
-    assert [m.id for m in await store.claim_for_next_turn(org_a, session_id)] == [message_id]
+    claimed = await store.claim_next_turn(org_a, session_id, AsyncMock())
+    assert claimed is not None and claimed.message.id == message_id

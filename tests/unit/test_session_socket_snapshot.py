@@ -204,3 +204,53 @@ async def test_a_turn_that_ends_after_the_read_began_is_closed_by_its_own_event(
     # The record may predate the stored answer: the page replays the turn's end instead.
     assert frame["session"]["is_processing"] is True
     assert frame["catch_up"]["events"][-1]["payload"].get("final") is True
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ended_waiting_is_not_sent_again_to_each_connection() -> None:
+    bus = AsyncIOEventBus()
+    for event in (_status("running"), _token("Waiting on CI."), _status("waiting")):
+        await bus.publish(event)
+
+    frame, _ = _socket(bus, None)._snapshot(seq_before_read=bus.latest_seq(SESSION_ID))
+
+    assert frame["catch_up"] is None
+
+
+class _SlowClient:
+    """A WebSocket whose sends block until the client reads again."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.sent: list[int] = []
+        self.closed_with: int | None = None
+        self.application_state = None
+
+    async def send_json(self, frame: dict[str, Any]) -> None:
+        await self.reading.wait()
+        self.sent.append(frame["seq"])
+
+    async def close(self, code: int, reason: str = "") -> None:
+        self.closed_with = code
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_falls_behind_is_disconnected_so_it_resumes_without_a_gap() -> None:
+    bus = AsyncIOEventBus()
+    socket = _socket(bus, None)
+    socket._ws = client = _SlowClient()  # type: ignore[assignment]
+    queue, close = bus.open_queue(SESSION_ID)
+    stream = asyncio.create_task(socket._stream_events(queue, 0))
+    try:
+        for n in range(599):
+            await bus.publish(_token(str(n)))
+        await bus.publish(_status("completed"))
+        client.reading.set()
+        await asyncio.wait_for(stream, 2)
+    finally:
+        close()
+
+    assert client.closed_with == 1013
+    resumed, continuous = bus.replay_since(SESSION_ID, max(client.sent, default=0))
+    assert continuous
+    assert client.sent + [event.seq for event in resumed] == list(range(1, 601))

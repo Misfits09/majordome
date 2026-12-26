@@ -29,7 +29,6 @@ from api.services.turn_trace import (
     recover_interrupted_turns,
 )
 from api.turns.runner import execute_turn_background
-from api.turns.tasks import resume_claimed_turn
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from sqlalchemy import text
 
@@ -351,41 +350,3 @@ async def test_a_turn_that_will_not_be_resumed_does_not_hold_the_follow_up(
     await tenant.interrupted_turn(admin_db, resume_attempt=2)  # attempts used up
 
     assert not await _send_follow_up(tenant, app_db)
-
-
-async def test_the_resumed_turn_takes_what_was_sent_while_it_waited(
-    tenant: _Tenant, app_db: DatabaseSessionManager, admin_db: DatabaseSessionManager
-) -> None:
-    from types import SimpleNamespace
-    from unittest.mock import patch
-
-    token = current_tenant_org_id.set(tenant.org_id)
-    try:
-        await tenant.interrupted_turn(admin_db)
-        await _send_follow_up(tenant, app_db, "you can continue")
-        await _send_follow_up(tenant, app_db, "run it again please")
-        app = SimpleNamespace(
-            state=SimpleNamespace(
-                db_manager=app_db, session_store=tenant.store, event_bus=AsyncIOEventBus()
-            )
-        )
-        started: list[str] = []
-
-        async def start(_app: Any, _org: str, _session: str, prompt: str, **_: Any) -> bool:
-            started.append(prompt)
-            return True
-
-        turn = ResumableTurn(
-            trace_id="t", session_id=tenant.session_id, org_id=tenant.org_id, resume_attempt=0
-        )
-        with patch("api.turns.tasks.start_turn_on_session", start):
-            await resume_claimed_turn(app, turn)  # type: ignore[arg-type]
-        history = (await tenant.store.get_session(tenant.session_id)).conversation_history  # type: ignore[union-attr]
-    finally:
-        current_tenant_org_id.reset(token)
-
-    assert [m.content for m in history if m.role == "user"] == [
-        "you can continue\n\nrun it again please"
-    ]
-    assert len(started) == 1 and "sent the message" in started[0]
-    assert await QueuedMessageStore(app_db).pending(tenant.org_id, tenant.session_id) == []

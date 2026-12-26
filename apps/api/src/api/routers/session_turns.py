@@ -17,12 +17,13 @@ from api.models import (
     ApprovalRequestModel,
     UserTurnRequest,
 )
+from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
 from api.services.metrics import (
     record_quota_rejection,
 )
 from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
 from api.services.session_support import _new_message_id
-from api.services.waits import get_wait_store, settle_waits
+from api.services.shutdown import is_draining
 from api.turns.context import TurnSelection
 from api.turns.gates import (
     NotTheirsError,
@@ -30,11 +31,16 @@ from api.turns.gates import (
 )
 from api.turns.gates import answer_question as answer_pending_question
 from api.turns.shared import _api_rate_limiter
+from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
+from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.session import SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
+# How soon a client may try again: another replica, or this one restarted, answers then.
+DRAIN_RETRY_SECONDS = 5
+
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
 
 
@@ -49,7 +55,6 @@ async def start_session_turn(
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol = request.app.state.event_bus
     db_mgr = getattr(request.app.state, "db_manager", None)
-
     req_org, req_user, roles = _get_request_identity(request)
     # Authenticated-path rate limit: bound turns per user and per
     # org before any work is dispatched, so an abusive caller cannot exhaust the pod or
@@ -75,26 +80,47 @@ async def start_session_turn(
         )
     _check_session_access(record, req_user, roles, require_write=True)
 
-    message_id = _new_message_id()
-    held = None
-    if not req.attachment_ids:
-        held = await hold_for_running_turn(
-            session_store=store,
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            db_mgr=db_mgr,
-            org_id=record.tenant_org_id,
-            session_id=session_id,
-            prompt=req.prompt,
-            delivery=req.delivery,
-            message_id=message_id,
-            author_user_id=req_user,
-            overlay=None,
+    if is_draining():
+        raise HTTPException(
+            status_code=503,
+            detail="This server is stopping: send the message again in a moment.",
+            headers={"Retry-After": str(DRAIN_RETRY_SECONDS)},
         )
+
+    message_id = req.message_id or _new_message_id()
+    known = {"status": "duplicate", "session_id": session_id, "message_id": message_id}
+    if req.message_id and await AcceptedTurnStore(db_mgr).knows(
+        record.tenant_org_id, session_id, message_id
+    ):
+        return known
+    selection = (
+        TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct")
+        if req.mode is not None or req.agent_id
+        else None
+    )
+    held = await hold_for_running_turn(
+        session_store=store,
+        orchestrator=orchestrator,
+        event_bus=event_bus,
+        db_mgr=db_mgr,
+        org_id=record.tenant_org_id,
+        session_id=session_id,
+        prompt=req.prompt,
+        delivery=req.delivery,
+        message_id=message_id,
+        author_user_id=req_user,
+        overlay=None,
+        choices=TurnChoices.of(
+            model=req.model,
+            selection=selection,
+            reasoning_effort=req.reasoning_effort,
+            attachment_ids=req.attachment_ids,
+        ),
+    )
     if held is not None:
         status = "steering" if held.delivery == "steer" else "queued"
         return {"status": status, "session_id": session_id, "message_id": message_id}
-    start_turn(
+    started = await start_turn(
         request.app.state,
         session_id,
         req.prompt,
@@ -102,13 +128,11 @@ async def start_session_turn(
         message_id=message_id,
         author_user_id=req_user,
         attachment_ids=req.attachment_ids,
-        selection=(
-            TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct")
-            if req.mode is not None or req.agent_id
-            else None
-        ),
+        selection=selection,
         reasoning_effort=req.reasoning_effort,
     )
+    if started is None:
+        return known
     return {"status": "started", "session_id": session_id, "message_id": message_id}
 
 
@@ -134,6 +158,8 @@ async def answer_question(
         )
     except NotTheirsError as err:
         raise HTTPException(status_code=403, detail=str(err)) from err
+    except AnswerNotTakenError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
     except KeyError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     return {"status": "submitted", "question_id": question_id}
@@ -181,26 +207,7 @@ async def submit_approval(
 async def cancel_turn(session_id: str, request: Request) -> dict[str, str]:
     """Halt current autonomous execution immediately."""
     record, _ = await session_for_caller(request, session_id, write=True, steers=False)
-
-    orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
-    await orchestrator.cancel_turn(session_id)
-    # Stopping means stopping: a pending wait would otherwise restart the work at its deadline.
-    await settle_waits(
-        getattr(request.app.state, "wait_store", None)
-        or get_wait_store(getattr(request.app.state, "db_manager", None)),
-        session_id,
-        record.tenant_org_id,
-        status="cancelled",
-    )
-    event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
-    if event_bus:
-        await event_bus.publish(
-            SessionEvent(
-                session_id=session_id,
-                event_type=EventType.STATUS_CHANGED,
-                payload={"status": "cancelled", "message": "Turn interrupted by user."},
-            )
-        )
+    await stop_turn(request.app.state, record.tenant_org_id, session_id)
     return {"status": "cancelled", "session_id": session_id}
 
 

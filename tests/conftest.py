@@ -24,6 +24,8 @@ from tests.route_coverage import RouteHits
 # identities (foreign key). Development/E2E/CI enable on-demand tenant provisioning;
 # enabling it here keeps local runs identical to CI.
 os.environ.setdefault("MAJORDOME_AUTO_PROVISION_TENANTS", "true")
+# A scripted provider that fails stays failed: no test waits out its "outage" for real.
+os.environ.setdefault("MAJORDOME_PROVIDER_WAIT_SECONDS", "0")
 # The suite impersonates tenants with headers and relies on the anonymous development
 # identity; production mode (see tests/security) turns both off explicitly.
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")
@@ -294,6 +296,18 @@ def _reset_process_local_settings() -> Iterator[None]:
     reset_memory_settings()
     yield
     reset_memory_settings()
+
+
+@pytest.fixture(autouse=True)
+def _accepts_work_again() -> Iterator[None]:
+    """An application that stopped in an earlier test leaves the process draining."""
+    from api.services import accepted_turns, shutdown
+
+    shutdown.reset_for_tests()
+    yield
+    shutdown.reset_for_tests()
+    accepted_turns.memory_rows.clear()
+    accepted_turns.live_accepted.clear()
 
 
 @pytest.fixture(autouse=True)

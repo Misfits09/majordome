@@ -208,7 +208,7 @@ def _results(contents: list[str]) -> list[ChatMessage]:
 
 
 def test_a_turn_that_keeps_failing_on_its_environment_is_asked_to_hand_back() -> None:
-    refused = "fatal: Invalid or expired git gateway credential"
+    refused = "Command failed with exit code 128\n\nSTDERR:\nfatal: Invalid or expired credential"
     steps = [refused] * ENVIRONMENT_REMINDER_EVERY
 
     notice = pace_notice(_results(steps))
@@ -241,3 +241,20 @@ def test_working_around_the_git_gateway_is_called_out_once() -> None:
     assert pace_notice(workaround + step("git config --local --get-regexp insteadof")) is None, (
         "said once is enough"
     )
+
+
+def test_reading_code_about_authentication_is_not_an_environment_failure() -> None:
+    code = "     1\traise HTTPException(401, 'unauthorized: token expired, permission denied')"
+
+    assert pace_notice(_results([code] * ENVIRONMENT_REMINDER_EVERY)) is None
+
+
+def test_the_stop_researching_note_is_not_repeated_while_the_count_stands_still() -> None:
+    turn = [ChatMessage(role="user", content="Why is it slow?")]
+    for index in range(RESEARCH_REMINDER_EVERY):
+        turn += _step("grep_search", call_id=index)
+    assert "without changing anything" in (pace_notice(turn) or "")
+
+    turn += _step("mcp__logs__query", call_id=99)
+
+    assert "without changing anything" not in (pace_notice(turn) or "")

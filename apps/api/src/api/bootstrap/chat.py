@@ -30,7 +30,7 @@ from api.services import chat_links
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
 from api.services.pending_gates import pending_gates
-from api.services.queued_messages import hold_for_running_turn
+from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.slack_link import chat_guest_id, ensure_chat_guest
 from api.services.waits import get_wait_store
 from api.turns.gates import answer_approval, publish_question_answer, take_stored_question
@@ -173,7 +173,13 @@ class _Callbacks:
             org_id=self.org_id,
             session_id=session_id,
         )
-        if record.is_processing:
+        if await turn_running(
+            self._core.session_store,
+            self._core.orchestrator,
+            self._core.db_manager,
+            self.org_id,
+            session_id,
+        ):
             await self._core.orchestrator.cancel_turn(session_id)
             return "running"
         return "paused" if withdrawn else "nothing"
@@ -445,7 +451,7 @@ async def _follow_sessions(core: CoreServices, bridges: ChatBridges) -> None:
         current_tenant_org_id.set(bridges.org_id)
         channel = organization_channel(bridges.org_id)
         await core.event_bus.attach(channel)
-        queue, close = core.event_bus.open_queue(channel)
+        queue, close = core.event_bus.open_queue(channel, maxsize=0)
         try:
             while True:
                 event = await queue.get()

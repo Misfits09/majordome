@@ -19,6 +19,10 @@ import os
 import time
 from collections.abc import Awaitable, Callable
 
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.db.models import SessionQueuedMessageModel
 from api.db.session import DatabaseSessionManager
 from api.db.store import ResumableTurn, TurnTraceStore
 from api.services.settings import load_org_config
@@ -47,6 +51,11 @@ def auto_resume_attempts() -> int:
 async def _org_allows_resume(db_manager: DatabaseSessionManager, org_id: str) -> bool:
     settings, _ = await load_org_config(db_manager, org_id, "governance")
     return bool(settings.get("auto_resume_turns", True))
+
+
+def resume_id(trace_id: str) -> str:
+    """The record of the turn that carries an interrupted one on: one per interruption."""
+    return f"resume:{trace_id}"[:64]
 
 
 async def awaiting_resume(
@@ -88,11 +97,33 @@ async def resume_interrupted_turns(
     attempts = auto_resume_attempts()
     if admin_manager is None or attempts < 1:
         return 0
+
+    async def record(session: AsyncSession, turn: ResumableTurn) -> None:
+        # The organization and limits are read, and the instruction written, as it starts.
+        session.add(
+            SessionQueuedMessageModel(
+                id=resume_id(turn.trace_id),
+                session_id=turn.session_id,
+                org_id=turn.org_id,
+                content=RESUME_NOTICE,
+                delivery="turn",
+                status="accepted",
+                request={
+                    "synthetic": True,
+                    "resumes": turn.trace_id,
+                    "resume_attempt": turn.resume_attempt + 1,
+                },
+                owner_instance=PROCESS_INSTANCE_ID,
+                owner_seen_at=int(time.time()),
+            )
+        )
+
     claimed = await TurnTraceStore(admin_manager).claim_resumable(
         PROCESS_INSTANCE_ID,
         max_attempts=attempts,
         interrupted_after=int(time.time()) - RESUME_WINDOW_SECONDS,
         error=INTERRUPTED_TURN_ERROR,
+        record=record,
     )
     resumed = 0
     for turn in claimed:
@@ -102,6 +133,12 @@ async def resume_interrupted_turns(
                 turn.org_id,
                 turn.trace_id,
             )
+            async with admin_manager.session() as session:
+                await session.execute(
+                    update(SessionQueuedMessageModel)
+                    .where(SessionQueuedMessageModel.id == resume_id(turn.trace_id))
+                    .values(status="cancelled")
+                )
             continue
         try:
             await resume(turn)

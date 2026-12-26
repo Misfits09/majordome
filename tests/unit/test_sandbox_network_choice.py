@@ -149,8 +149,6 @@ async def test_the_sandbox_of_a_missions_pre_checks_is_narrowed_too() -> None:
                 ),
             ),
             egress=EgressPolicy(),
-            fallback_user="u1",
-            fallback_org="net_checks",
         )
         seen.extend(driver._specs[sandbox_id].egress_allowlist)
 

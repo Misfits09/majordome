@@ -477,7 +477,7 @@ export interface TurnTrace {
   last_turn_index: number;
   started_at: number;
   ended_at: number | null;
-  status: "completed" | "error" | "running" | "interrupted" | string;
+  status: "completed" | "cancelled" | "error" | "running" | "interrupted" | string;
   reasoning_summary: string | null;
   tool_calls: Array<Record<string, unknown>>;
   diff_paths: string[];

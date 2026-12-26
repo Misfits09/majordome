@@ -7,21 +7,20 @@ from typing import Any
 
 from agent_core.context import threshold
 
+from api.services.interrupted_work import drop_saved_work
 from api.services.memory import MemoryService, write_session_summary
 from api.services.metrics import record_turn
 from api.services.settings import effective_settings
-from api.services.shutdown import is_shutting_down
 from api.services.title import apply_ai_title
 from api.services.turn_trace import (
     INTERRUPTED_TURN_ERROR,
-    TURN_STATUS_COMPLETED,
-    TURN_STATUS_ERROR,
-    TURN_STATUS_INTERRUPTED,
+    TAKEN_OVER_TURN_ERROR,
     persist_turn_trace,
     user_turn_index,
 )
 from api.turns.context import TurnContext, TurnRequest, TurnState
 from api.turns.followup import EARLIER_REQUESTS, suggest_followup
+from api.turns.outcome import ENDINGS, Outcome
 from api.turns.shared import platform_default_model
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.harness import HARNESS_ERROR_KINDS, HarnessUnavailableError
@@ -64,69 +63,80 @@ async def _extract_turn_context_stats(
     }
 
 
-async def record_answer(ctx: TurnContext) -> str:
-    """Append the assistant's answer to the session history and announce completion.
+STOPPED_NOTE = "The turn was stopped. What the agent had done until then is kept."
+STOPPED_BEFORE_NOTE = "The turn was stopped before the agent started on it."
 
-    Raises when the orchestrator failed before producing anything usable: that is a failed
-    turn, not an empty answer.
-    """
-    state, req = ctx.state, ctx.req
+
+def failure_of_stream(state: TurnState) -> Exception:
+    """The error the orchestrator reported, as the exception it was."""
+    error = state.orchestrator_error or "The turn failed"
+    if state.orchestrator_refusal is not None:
+        return ModelExecutionError(error, state.orchestrator_refusal)
+    if state.orchestrator_error_kind in HARNESS_ERROR_KINDS:
+        return HarnessUnavailableError(
+            state.orchestrator_error_kind, error, resets_at=state.orchestrator_resets_at
+        )
+    if state.orchestrator_error_kind == "provider":
+        return ModelExecutionError(error)
+    return RuntimeError(error)
+
+
+def work_entries(
+    state: TurnState, ctx: TurnContext | None, *, always: bool = False
+) -> list[ChatMessage]:
+    """The assistant entry of what the turn said and did; none when it did nothing, unless the
+    turn is one that answers (``always``)."""
     streamed = "".join(state.assistant_parts).strip()
     content = state.final_answer if state.final_answer is not None else streamed
-    # An external agent reads its own command output unfiltered: what it quotes is filtered
-    # here. No generic pattern, so an answer's code is never rewritten.
-    content = ctx.redactor.scrub(content) if ctx.redactor else content
-    if state.orchestrator_error:
-        failure: Exception = (
-            ModelExecutionError(state.orchestrator_error, state.orchestrator_refusal)
-            if state.orchestrator_refusal is not None
-            else HarnessUnavailableError(
-                state.orchestrator_error_kind,
-                state.orchestrator_error,
-                resets_at=state.orchestrator_resets_at,
-            )
-            if state.orchestrator_error_kind in HARNESS_ERROR_KINDS
-            else RuntimeError(state.orchestrator_error)
-        )
-        # A harness refusal (a forbidden model, a spent limit) fails the turn whatever it
-        # streamed before it was stopped: that text is not an answer to keep.
-        if not content or isinstance(failure, HarnessUnavailableError):
-            raise failure
-        state.turn_error = failure
     # What came before each call is saved with that call; the answer keeps what followed.
     reasoning = "".join(state.reasoning_parts[state.reasoning_attached :]).strip()
-    reasoning = ctx.redactor.scrub(reasoning) if ctx.redactor else reasoning
+    if ctx is not None and ctx.redactor:
+        # An external agent reads its own command output unfiltered: what it quotes is filtered
+        # here. No generic pattern, so an answer's code is never rewritten.
+        content, reasoning = ctx.redactor.scrub(content), ctx.redactor.scrub(reasoning)
+    if not (always or content or reasoning or state.executed_tools):
+        return []
+    return [
+        ChatMessage(
+            role="assistant",
+            content=content,
+            reasoning=reasoning or None,
+            tool_calls=state.executed_tools or None,
+        )
+    ]
 
+
+def _remark(state: TurnState, outcome: Outcome) -> str:
+    """The platform's own line under the turn's work, for an ending that needs one."""
+    if outcome is Outcome.WAITING:
+        return state.wait_summary or (
+            f"Waiting for {state.wait_target or 'external event'}. Durable wait registered; "
+            "turn paused."
+        )
+    return STOPPED_NOTE if outcome is Outcome.CANCELLED else ""
+
+
+async def record_answer(ctx: TurnContext, outcome: Outcome) -> str:
+    """Append what the turn came to to the session history and announce how it ended."""
+    state, req = ctx.state, ctx.req
+    work = work_entries(state, ctx, always=outcome is not Outcome.CANCELLED)
+    remark = _remark(state, outcome)
     ctx_stats = await _extract_turn_context_stats(ctx, ctx.session.conversation_history)
 
     # Atomic: the title task writes the same record while the turn is finishing.
 
     def append_answer(record: SessionRecord) -> None:
-        if state.had_post_failure_synthesis:
+        drop_saved_work(record, ctx.trace.trace_id)
+        if outcome is Outcome.STEP_LIMIT:
             record.conversation_history.append(
                 ChatMessage(
                     role="system",
                     content=f"⚡ Turn Budget Exceeded ({state.synthesis_turns} turns) — Synthesizing final answer from gathered context...",
                 )
             )
-        record.conversation_history.append(
-            ChatMessage(
-                role="assistant",
-                content=content,
-                reasoning=reasoning or None,
-                tool_calls=state.executed_tools or None,
-            )
-        )
-        if getattr(state, "is_waiting", False):
-            wait_msg = getattr(state, "wait_summary", None) or (
-                f"Waiting for {getattr(state, 'wait_target', 'external event')}. Durable wait registered; turn paused."
-            )
-            record.conversation_history.append(
-                ChatMessage(
-                    role="system",
-                    content=wait_msg,
-                )
-            )
+        record.conversation_history.extend(work)
+        if remark:
+            record.conversation_history.append(ChatMessage(role="system", content=remark))
         if not isinstance(record.metadata, dict):
             record.metadata = {}
         record.metadata["active_context"] = {
@@ -142,26 +152,37 @@ async def record_answer(ctx: TurnContext) -> str:
         }
 
     await req.store.mutate_session(ctx.session_id, ctx.session.tenant_org_id, append_answer)
-    status = "waiting" if getattr(state, "is_waiting", False) else "completed"
-    msg = (
-        "Paused waiting for external condition."
-        if getattr(state, "is_waiting", False)
-        else "Agent turn complete."
-    )
+    await _announce_end(req, outcome, {**ctx_stats, "cost_usd": round(ctx.trace.cost_usd, 6)})
+    return str(work[0].content or "") if work else ""
+
+
+async def record_stop(
+    req: TurnRequest, state: TurnState, org_id: str, ctx: TurnContext | None
+) -> None:
+    """Say, in the history and to the clients, that a turn was stopped before it began."""
+    if not (req.synthetic_prompt or req.resume_attempt):
+        note = ChatMessage(role="system", content=STOPPED_BEFORE_NOTE)
+        await req.store.mutate_session(
+            req.session_id, org_id, lambda record: record.conversation_history.append(note)
+        )
+    await _announce_end(req, Outcome.CANCELLED, {})
+
+
+async def _announce_end(req: TurnRequest, outcome: Outcome, figures: dict[str, Any]) -> None:
+    ending = ENDINGS[outcome]
     await req.event_bus.publish(
         SessionEvent(
-            session_id=ctx.session_id,
+            session_id=req.session_id,
             event_type=EventType.STATUS_CHANGED,
             payload={
-                "status": status,
-                "message": msg,
+                "status": ending.status,
+                "outcome": outcome.value,
+                "message": ending.message,
                 "final": True,
-                **ctx_stats,
-                "cost_usd": round(ctx.trace.cost_usd, 6),
+                **figures,
             },
         )
     )
-    return content
 
 
 async def publish_followup(ctx: TurnContext, answer: str) -> None:
@@ -189,6 +210,8 @@ async def publish_followup(ctx: TurnContext, answer: str) -> None:
     def keep_suggestion(record: SessionRecord) -> None:
         if not isinstance(record.metadata, dict):
             record.metadata = {}
+        if record.is_processing:
+            return  # The next turn runs already, and will have its own.
         if suggestion:
             record.metadata["suggested_followup"] = suggestion
         else:
@@ -227,24 +250,24 @@ async def persist_trace(state: TurnState, db_mgr: Any) -> None:
     trace = state.trace
     if trace is None:
         return
-    reasoning = "".join([*state.earlier_reasoning, *state.reasoning_parts])
-    if state.open_decision is not None and is_shutting_down():
-        # Cancelled by a restart while waiting on a person: this turn did not complete. It
-        # stays interrupted with its question, which the cockpit shows again.
-        finished = trace.finish(
-            status=TURN_STATUS_INTERRUPTED, error=INTERRUPTED_TURN_ERROR, reasoning=reasoning
-        )
-    else:
-        finished = trace.finish(
-            status=TURN_STATUS_ERROR if state.turn_error else TURN_STATUS_COMPLETED,
-            error=str(state.turn_error) if state.turn_error else None,
-            reasoning=reasoning,
-        )
+    outcome = state.outcome or Outcome.FAILED
+    interrupted = outcome is Outcome.INTERRUPTED
+    error = str(state.turn_error) if state.turn_error else None
+    if interrupted:
+        # It stays with its question, which the cockpit shows again, or is resumed when it had none.
+        error = INTERRUPTED_TURN_ERROR
+    elif outcome is Outcome.SUPERSEDED:
+        error = TAKEN_OVER_TURN_ERROR
+    finished = trace.finish(
+        status=ENDINGS[outcome].trace_status,
+        error=error,
+        reasoning="".join([*state.earlier_reasoning, *state.reasoning_parts]),
+        outcome=None if interrupted else outcome.value,
+    )
     await persist_turn_trace(db_mgr, finished)
 
 
-async def housekeeping(req: TurnRequest, state: TurnState) -> None:
-    """Turn metrics, then (for a turn that did not fail) memory distillation and AI titling."""
+def record_metrics(state: TurnState) -> None:
     # TTFT / turn-class histogram: a turn that ran any tool is sandbox-class;
     # a pure-answer turn is conversational.
     record_turn(
@@ -252,6 +275,10 @@ async def housekeeping(req: TurnRequest, state: TurnState) -> None:
         max(0.0, time.monotonic() - state.started_at),
         (state.first_token_at - state.started_at) if state.first_token_at is not None else None,
     )
+
+
+async def housekeeping(req: TurnRequest, state: TurnState) -> None:
+    """Memory distillation and AI titling, for a turn that reached an answer."""
     if state.turn_error or getattr(state, "is_continuation", False):
         return
     session = await req.store.get_session(req.session_id)

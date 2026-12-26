@@ -39,6 +39,9 @@ data:
   {{- if .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS }}
   MAJORDOME_CODE_INDEX_TTL_SECONDS: {{ .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS | quote }}
   {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_CLUSTER_COORDINATION" }}
+  MAJORDOME_CLUSTER_COORDINATION: {{ .Values.backend.env.MAJORDOME_CLUSTER_COORDINATION | quote }}
+  {{- end }}
   {{- if .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS }}
   MAJORDOME_DRAIN_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS | quote }}
   {{- end }}
@@ -60,6 +63,7 @@ data:
   {{- if .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS }}
   MAJORDOME_TOOL_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS | quote }}
   {{- end }}
+  MAJORDOME_PROVIDER_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_PROVIDER_WAIT_SECONDS | quote }}
   # Migrations run in the init container (or the operator's pipeline), never from replicas.
   MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}

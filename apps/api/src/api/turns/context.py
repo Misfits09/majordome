@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.permissions import changes_forge
@@ -25,11 +25,20 @@ from api.services.mcp_runtime import McpToolProvider
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.redaction import Redactor
 from api.services.turn_trace import TurnTraceAccumulator
-from specifications.interfaces.agent import AgentBinding, SystemPrompt, TurnOverlay
+from api.turns.outcome import Outcome
+from specifications.interfaces.agent import (
+    AgentBinding,
+    SystemPrompt,
+    TurnOverlay,
+    TurnStopProtocol,
+)
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.llm import CallRefusal
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
+
+if TYPE_CHECKING:
+    from api.services.accepted_turns import AcceptedTurn
 
 # A platform step a turn runs in its sandbox before the model's first request (a mission's
 # pre-checks): it gets the driver, the turn's way to bring the sandbox up and the session, and
@@ -76,6 +85,9 @@ class TurnRequest:
     reasoning_effort: str | None = None
     # Run once, by this turn only: a follow-up turn does not repeat it.
     workspace_step: WorkspaceStep | None = None
+    # The turn's durable record and its stop switch, both taken when it is accepted.
+    accepted: AcceptedTurn | None = None
+    stop: TurnStopProtocol | None = None
 
 
 @dataclass
@@ -125,6 +137,9 @@ class TurnState:
     effective_model: str | None = None
     router: ModelRouter | None = None
     is_continuation: bool = False
+    cost_limit_reached: bool = False
+    # How the turn ended (``turns/outcome.py``); None while it runs.
+    outcome: Outcome | None = None
     is_waiting: bool = False
     wait_target: str | None = None
     wait_summary: str | None = None

@@ -17,6 +17,7 @@ from slack_assistant.block_kit import (
 )
 from slack_assistant.shortcuts import is_stop_request
 from slack_assistant.state import SlackAssistantState
+from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import (
     SessionRecord,
@@ -214,22 +215,25 @@ class SlackGatesMixin(SlackAssistantState):
             await _tell(respond, "Only the person who asked can answer this question.")
             return
         chosen = ", ".join(f"*{option}*" for option in options)
-        if await self._answer_question(session_id, question_id, options, None, body):
-            await _decided(respond, f"Selected {chosen} (<@{clicker}>)")
-        elif await self._continue_after_restart(
-            session_id,
-            question_id,
-            options,
-            None,
-            channel_id=str((body.get("channel") or {}).get("id", "")),
-            thread_ts=self._gate_context(body)[2],
-            user_id=clicker,
-            team_id=str((body.get("team") or {}).get("id", "")),
-            say=say,
-        ):
-            await _decided(respond, f"Selected {chosen} — picking the work back up.")
-        else:
-            await _decided(respond, "This question has already been answered or expired.")
+        try:
+            if await self._answer_question(session_id, question_id, options, None, body):
+                await _decided(respond, f"Selected {chosen} (<@{clicker}>)")
+            elif await self._continue_after_restart(
+                session_id,
+                question_id,
+                options,
+                None,
+                channel_id=str((body.get("channel") or {}).get("id", "")),
+                thread_ts=self._gate_context(body)[2],
+                user_id=clicker,
+                team_id=str((body.get("team") or {}).get("id", "")),
+                say=say,
+            ):
+                await _decided(respond, f"Selected {chosen} — picking the work back up.")
+            else:
+                await _decided(respond, "This question has already been answered or expired.")
+        except AnswerNotTakenError as err:
+            await _tell(respond, str(err))  # the card stays, to be answered again
 
     async def _answer_question(
         self,
@@ -314,19 +318,24 @@ class SlackGatesMixin(SlackAssistantState):
         if not (answer and session_id and await self._may_answer(question_id, session_id, clicker)):
             return
         channel, message_ts = str(meta.get("channel_id", "")), str(meta.get("message_ts", ""))
-        if not await self._answer_question(
-            session_id, question_id, [], answer, {"team": {"id": meta.get("team_id")}}
-        ) and not await self._continue_after_restart(
-            session_id,
-            question_id,
-            [],
-            answer,
-            channel_id=channel,
-            thread_ts=str(meta.get("thread_ts") or message_ts),
-            user_id=clicker,
-            team_id=str(meta.get("team_id") or ""),
-            say=self._thread_say(channel),
-        ):
+        thread_ts = str(meta.get("thread_ts") or message_ts)
+        try:
+            if not await self._answer_question(
+                session_id, question_id, [], answer, {"team": {"id": meta.get("team_id")}}
+            ) and not await self._continue_after_restart(
+                session_id,
+                question_id,
+                [],
+                answer,
+                channel_id=channel,
+                thread_ts=thread_ts,
+                user_id=clicker,
+                team_id=str(meta.get("team_id") or ""),
+                say=self._thread_say(channel),
+            ):
+                return
+        except AnswerNotTakenError as err:
+            await self._thread_say(channel)(text=str(err), thread_ts=thread_ts)
             return
         if channel and message_ts:
             try:
@@ -357,6 +366,8 @@ class SlackGatesMixin(SlackAssistantState):
             return False
         try:
             prompt = await self._answer_stored_question_fn(session_id, question_id, options, text)
+        except AnswerNotTakenError:
+            raise
         except Exception as err:
             logger.warning("Continuing from stored question %s failed: %s", question_id, err)
             return False

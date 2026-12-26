@@ -7,6 +7,7 @@ log (durable per-turn traces are a separate concern).
 """
 
 import asyncio
+import bisect
 import os
 from collections import deque
 from collections.abc import AsyncIterator, Callable
@@ -14,7 +15,12 @@ from collections.abc import AsyncIterator, Callable
 from pydantic import ConfigDict, TypeAdapter
 
 from specifications.interfaces.event_payloads import PAYLOAD_TYPES
-from specifications.interfaces.events import EventBusProtocol, SessionEvent
+from specifications.interfaces.events import (
+    SUBSCRIBER_QUEUE_SIZE,
+    EventBusProtocol,
+    SessionEvent,
+    SubscriberQueue,
+)
 
 DEFAULT_HISTORY_SIZE = 2000
 
@@ -50,7 +56,7 @@ class AsyncIOEventBus(EventBusProtocol):
     """Broadcaster distributing session events to active WebSocket connections."""
 
     def __init__(self, history_size: int = DEFAULT_HISTORY_SIZE) -> None:
-        self._subscribers: dict[str, set[asyncio.Queue[SessionEvent]]] = {}
+        self._subscribers: dict[str, set[SubscriberQueue]] = {}
         self._history: dict[str, deque[SessionEvent]] = {}
         self._last_seq: dict[str, int] = {}
         self._history_size = history_size
@@ -74,11 +80,8 @@ class AsyncIOEventBus(EventBusProtocol):
             history.append(event)
             queues = list(self._subscribers.get(event.session_id, set()))
 
-        for q in queues:
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+        for queue in queues:
+            queue.offer(event)
 
     def _new_history(self) -> deque[SessionEvent]:
         return deque(maxlen=self._history_size)
@@ -93,32 +96,28 @@ class AsyncIOEventBus(EventBusProtocol):
     def replay_since(self, session_id: str, last_seq: int) -> tuple[list[SessionEvent], bool]:
         """Events published after ``last_seq``, plus whether the replay is continuous.
 
-        Continuity fails in two cases: the requested point predates the oldest retained
-        event (the buffer wrapped), or the client's cursor is *ahead* of this bus (the
-        process restarted and lost its history). Either way the caller must refetch the
-        session snapshot rather than trust an incomplete stream.
+        Continuity fails when any event after ``last_seq`` is not held here (the buffer
+        wrapped, this process started serving the session later, or a peer's message was
+        lost), or when the client's cursor is *ahead* of this bus (the process restarted and
+        lost its history). The caller must then refetch the session snapshot.
         """
         latest = self.latest_seq(session_id)
         if last_seq > latest:
             return [], False
 
-        history = self._history.get(session_id)
-        if not history:
-            # Nothing to replay and the cursor is within range: already up to date.
-            return [], True
-
-        oldest_seq = history[0].seq
+        history = self._history.get(session_id) or ()
         events = [event for event in history if event.seq > last_seq]
-        continuous = last_seq >= oldest_seq - 1
-        return events, continuous
+        return events, len(events) == latest - last_seq
 
     def evict(self, session_id: str) -> None:
         """Drop a session's history and sequence counter (session deleted/archived)."""
         self._history.pop(session_id, None)
         self._last_seq.pop(session_id, None)
 
-    def open_queue(self, session_id: str) -> tuple[asyncio.Queue[SessionEvent], Callable[[], None]]:
-        queue: asyncio.Queue[SessionEvent] = asyncio.Queue(maxsize=500)
+    def open_queue(
+        self, session_id: str, *, maxsize: int = SUBSCRIBER_QUEUE_SIZE
+    ) -> tuple[SubscriberQueue, Callable[[], None]]:
+        queue = SubscriberQueue(maxsize=maxsize)
         self._subscribers.setdefault(session_id, set()).add(queue)
 
         def close() -> None:
@@ -135,20 +134,22 @@ class AsyncIOEventBus(EventBusProtocol):
         session_id: str,
         client_id: str | None = None,
     ) -> AsyncIterator[SessionEvent]:
-        """Subscribe to real-time events for a specific session."""
-        queue: asyncio.Queue[SessionEvent] = asyncio.Queue(maxsize=500)
-        async with self._lock:
-            if session_id not in self._subscribers:
-                self._subscribers[session_id] = set()
-            self._subscribers[session_id].add(queue)
-
+        """Subscribe to real-time events for a specific session, until it falls behind."""
+        queue, close = self.open_queue(session_id)
         try:
-            while True:
-                event = await queue.get()
-                yield event
+            while not queue.overflowed:
+                yield await queue.get()
         finally:
-            async with self._lock:
-                if session_id in self._subscribers:
-                    self._subscribers[session_id].discard(queue)
-                    if not self._subscribers[session_id]:
-                        del self._subscribers[session_id]
+            close()
+
+
+def remember(history: deque[SessionEvent], event: SessionEvent) -> None:
+    """Keep ``history`` in sequence order: a peer's event can arrive after a later one of ours."""
+    if not history or history[-1].seq < event.seq:
+        history.append(event)
+        return
+    if len(history) == history.maxlen:
+        if event.seq < history[0].seq:
+            return
+        history.popleft()
+    history.insert(bisect.bisect_right(history, event.seq, key=lambda held: held.seq), event)
