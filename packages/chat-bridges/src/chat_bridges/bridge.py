@@ -146,6 +146,8 @@ class _Turn:
     error: str = ""
     # The turn paused for something (CI, a timer): it carries on by itself in a later turn.
     waiting: bool = False
+    # A person stopped it: what it had written is no answer, and the stored one is older.
+    stopped: bool = False
     # Started by no message here: its steps are not shown, only how it ends.
     followed: bool = False
 
@@ -429,6 +431,7 @@ class ChatBridge:
             await self._ask_approval(turn, payload)
         elif kind == EventType.STATUS_CHANGED and payload.get("final"):
             turn.waiting = payload.get("status") == "waiting"
+            turn.stopped = payload.get("status") == "cancelled"
             return True
         return False
 
@@ -552,6 +555,8 @@ class ChatBridge:
 
     async def _answer_text(self, turn: _Turn) -> str:
         streamed = "".join(turn.chunks).strip()
+        if turn.stopped:
+            return f"{streamed}\n\nStopped.".strip()
         # A turn no message started may have said nothing: the stored answer is then an older one.
         stored = None if turn.followed else await self.callbacks.stored_answer(turn.session_id)
         text = (stored or streamed).strip()
