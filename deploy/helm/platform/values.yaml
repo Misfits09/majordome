@@ -71,11 +71,37 @@ backend:
     repository: ghcr.io/misfits09/majordome-backend
     tag: "0.18.0"
     pullPolicy: IfNotPresent
+  # More than one replica (here or by autoscaling) needs attachments.s3.bucket: uploaded files
+  # are otherwise on one pod's volume, and the chart refuses to install.
   # Events, sequence numbers, approvals/answers and cancels are shared between replicas
   # through PostgreSQL (see eventBus), so a WebSocket on one pod follows a turn on another.
   # Some state is still per-pod (code index, pending OAuth states, rate-limit counters), which
   # is why ClientIP session affinity below stays on as a safety net.
   replicas: 1
+  # Where uploaded files are kept: an S3-compatible bucket, else a volume of the one replica.
+  attachments:
+    s3:
+      bucket: "" # setting it selects S3
+      # These four win over the MAJORDOME_ATTACHMENTS_S3_* of the same name in backend.env.
+      prefix: "" # empty: attachments/
+      region: ""
+      endpointUrl: "" # for MinIO and other S3-compatible stores; empty for AWS
+      addressingStyle: "" # auto (when empty) | path | virtual
+      # Keys, in the chart or from a Secret. Leave all empty to use the pod's own AWS
+      # identity (for example a role bound to the backend service account).
+      accessKeyId: ""
+      secretAccessKey: ""
+      existingSecret: ""
+      existingSecretAccessKeyIdKey: "AWS_ACCESS_KEY_ID"
+      existingSecretSecretAccessKeyKey: "AWS_SECRET_ACCESS_KEY"
+    # The volume used without a bucket. The backend then restarts by recreating its pod, since
+    # one volume cannot be attached to the old and the new one. "enabled: false" keeps files in
+    # the container, where every restart or upgrade loses them.
+    persistence:
+      enabled: true
+      existingClaim: ""
+      storageClass: "" # empty: the cluster's default
+      size: 10Gi
   # "auto" shares the bus through PostgreSQL when more than one replica can run (replicas > 1
   # or autoscaling enabled); "postgres" forces it; "memory" keeps it in-process.
   eventBus: "auto"
@@ -114,9 +140,7 @@ backend:
     MAJORDOME_TOOL_MAX_CONCURRENCY: "8"
     MAJORDOME_TOOL_PROCESS_CONCURRENCY: "64"
     MAJORDOME_TOOL_TIMEOUT_SECONDS: "600"
-    # Attachments. Blobs are content-addressed on disk; mount a volume at
-    # this path in production so uploads survive a pod restart. The signing key is
-    # optional (an ephemeral per-process key is used when unset).
+    # Attachments (see backend.attachments). The folder is where the volume is mounted.
     MAJORDOME_ATTACHMENTS_DIR: "/var/lib/majordome/attachments"
     MAJORDOME_ATTACHMENT_MAX_BYTES: "26214400"
     MAJORDOME_ATTACHMENT_INLINE_BYTES: "65536"
@@ -241,12 +265,14 @@ backend:
           - >-
             curl -fsS -X POST http://127.0.0.1:8000/v1/drain || true; sleep 10
   autoscaling:
-    enabled: true
+    # true | false. Empty: on as soon as one of the settings below is given, off otherwise.
+    # It needs attachments.s3.bucket once it can run more than one replica.
+    enabled: ""
     # Replicas share events and decisions through PostgreSQL (eventBus); raise minReplicas
     # for availability.
-    minReplicas: 1
-    maxReplicas: 4
-    targetCPUUtilizationPercentage: 70
+    minReplicas: "" # empty: 1
+    maxReplicas: "" # empty: 4
+    targetCPUUtilizationPercentage: "" # empty: 70
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
@@ -444,6 +470,8 @@ ingress:
     kubernetes.io/ingress.class: "nginx"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # Uploaded files (MAJORDOME_ATTACHMENT_MAX_BYTES, 25 MB) pass through the ingress.
+    nginx.ingress.kubernetes.io/proxy-body-size: "30m"
     nginx.ingress.kubernetes.io/websocket-services: "majordome-backend"
   hosts:
     - host: "" # empty: global.domain

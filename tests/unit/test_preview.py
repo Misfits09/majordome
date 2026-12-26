@@ -164,6 +164,10 @@ class _AppDriver(FakeSandboxDriver):
             return ExecResult(
                 0, base64.b64encode(data[skip * size : (skip + 1) * size]).decode(), "", 1
             )
+        match = re.match(r"if \[ -d '?(\S+?)'? \];", command)
+        if match:
+            # An empty file is read to its end, as ``cat`` does.
+            return ExecResult(0, base64.b64encode(self.files[match.group(1)]).decode(), "", 1)
         return await super().exec_command(session_id, command, *a, **k)
 
     def _curl(self, command: str) -> ExecResult:

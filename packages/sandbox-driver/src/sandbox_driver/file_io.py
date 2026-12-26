@@ -40,6 +40,10 @@ class BlobTooLargeError(SandboxFilesystemError):
     """The file is larger than the caller allowed."""
 
 
+class NotAFileError(FileNotFoundError):
+    """Something is at the path, and it is not a regular file."""
+
+
 def _last_line(result: ExecResult) -> str:
     lines = (result.stderr or result.stdout).strip().splitlines()
     return lines[-1] if lines else f"exit status {result.exit_code}"
@@ -107,7 +111,9 @@ async def write_bytes(
     try:
         for piece in pieces:
             await _checked(run, f"printf %s '{piece}' | base64 -d >> {partial}", path)
-        await _checked(run, f"mv -f {partial} {target}", path)
+        # Another write of the same path may have finished since the first look.
+        taken = f"if [ -e {target} ] || [ -L {target} ]; then exit {_EXISTS}; fi; "
+        await _checked(run, f"{'' if overwrite else taken}mv -f {partial} {target}", path)
     except BaseException:
         # A stopped turn too: the half-built file must not stay in the workspace.
         with contextlib.suppress(Exception):
@@ -131,9 +137,9 @@ async def read_bytes(run: Runner, path: str, *, max_bytes: int = MAX_FILE_BYTES)
     if first.exit_code == _MISSING:
         raise FileNotFoundError(f"File not found in sandbox: {path}")
     if first.exit_code == _FOLDER:
-        raise FileNotFoundError(f"{path} is a folder, not a file.")
+        raise NotAFileError(f"{path} is a folder, not a file.")
     if first.exit_code == _NOT_REGULAR:
-        raise FileNotFoundError(f"{path} is not a regular file.")
+        raise NotAFileError(f"{path} is not a regular file.")
     lines = first.stdout.split()
     if first.exit_code != 0 or not lines or not lines[0].isdigit():
         raise SandboxFilesystemError(f"Failed reading {path}: {_last_line(first)}")

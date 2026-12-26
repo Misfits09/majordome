@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sandbox_driver.blobs import BlobTooLargeError, read_bytes
 from sandbox_driver.exceptions import SandboxError
+from sandbox_driver.workspace import leads_outside
 
 from api.auth.access import _check_session_access, _get_request_identity
 from api.services.untrusted_content import untrusted_response
@@ -64,6 +65,19 @@ def confine(path: str) -> str:
     return candidate
 
 
+async def _confined(driver: SandboxDriverProtocol, session_id: str, raw: str) -> str:
+    """``confine``, and no symbolic link that leaves the workspace: these routes show and change
+    the project, not the sandbox user's home or the environment its processes hold."""
+    target = confine(raw)
+    try:
+        outside = await leads_outside(driver, session_id, target)
+    except SandboxError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    if outside:
+        raise HTTPException(status_code=404, detail="Not found in the workspace")
+    return target
+
+
 async def _driver_for(
     session_id: str, request: Request, *, require_write: bool
 ) -> SandboxDriverProtocol:
@@ -87,7 +101,7 @@ async def list_directory(
     session_id: str, request: Request, path: str = Query(default=".")
 ) -> TreeResponse:
     driver = await _driver_for(session_id, request, require_write=False)
-    directory = confine(path)
+    directory = await _confined(driver, session_id, path)
     try:
         stats = await driver.list_files(session_id, directory, max_depth=1)
     except SandboxError as err:
@@ -116,7 +130,7 @@ async def read_workspace_file(
     session_id: str, request: Request, path: str = Query(..., min_length=1)
 ) -> FileContent:
     driver = await _driver_for(session_id, request, require_write=False)
-    target = confine(path)
+    target = await _confined(driver, session_id, path)
     try:
         # The entry's own stat comes from its parent's listing: that is the same for a file and
         # a directory, which a listing of the path itself is not.
@@ -132,12 +146,23 @@ async def read_workspace_file(
             raise HTTPException(status_code=400, detail="That is a directory")
         if stat.size_bytes > MAX_FILE_BYTES:
             raise HTTPException(status_code=413, detail="File is larger than 512 KiB")
-        content = await driver.read_file(session_id, target)
+        # Byte for byte: what the editor shows is what it saves back.
+        data = await read_bytes(driver, session_id, target, max_bytes=MAX_FILE_BYTES)
+        content = data.decode()
+    except FileNotFoundError as err:
+        # A symbolic link that leads nowhere is listed, but there is no file to open.
+        raise HTTPException(status_code=404, detail="File not found") from err
+    except BlobTooLargeError as err:
+        raise HTTPException(status_code=413, detail="File is larger than 512 KiB") from err
     except SandboxError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
+    except UnicodeDecodeError as err:
+        raise HTTPException(
+            status_code=415, detail="Not UTF-8 text: saving it here would damage it"
+        ) from err
     if "\x00" in content:
         raise HTTPException(status_code=415, detail="Binary files cannot be shown")
-    return FileContent(path=target, content=content, size_bytes=stat.size_bytes)
+    return FileContent(path=target, content=content, size_bytes=len(data))
 
 
 _IMAGE_TYPES = {
@@ -162,7 +187,7 @@ async def read_workspace_image(
     can carry script, and this is content the agent (or the repository) produced.
     """
     driver = await _driver_for(session_id, request, require_write=False)
-    target = confine(path)
+    target = await _confined(driver, session_id, path)
     media_type = _IMAGE_TYPES.get(posixpath.splitext(target)[1].lower())
     if media_type is None:
         raise HTTPException(status_code=415, detail="Only images can be served raw")
@@ -182,13 +207,13 @@ async def write_workspace_file(
     session_id: str, body: WriteFileRequest, request: Request
 ) -> dict[str, str]:
     driver = await _driver_for(session_id, request, require_write=True)
-    target = confine(body.path)
+    target = await _confined(driver, session_id, body.path)
     if target == WORKSPACE_ROOT:
         raise HTTPException(status_code=400, detail="That is the workspace directory")
     if len(body.content.encode("utf-8")) > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="File is larger than 512 KiB")
     try:
-        await driver.write_file(session_id, target, body.content, overwrite=True)
+        await driver.write_file(session_id, target, body.content)
     except SandboxError as err:
         raise HTTPException(status_code=500, detail=str(err)) from err
     return {"status": "saved", "path": target}

@@ -1,6 +1,6 @@
 ---
 title: Kubernetes with Helm
-description: "Run Majordome for many people, with a pod per session and autoscaling."
+description: "Run Majordome for many people, with a pod per session."
 ---
 
 Each conversation's sandbox is a pod with its own volume, in a namespace of its own. It starts on demand, sleeps when idle, and your cluster's autoscaler follows.
@@ -48,6 +48,8 @@ ingress:
     - hosts: [agents.example.com]
       secretName: majordome-tls
 ```
+
+This runs one backend pod, with a volume for uploaded files. To run several, or to autoscale, keep the files in an S3 bucket instead: see [Uploaded files](/operate/helm-chart#uploaded-files).
 
 For production, keep secrets out of this file and use a managed PostgreSQL: the [Helm chart reference](/operate/helm-chart) shows how to point each value at an existing Kubernetes Secret.
 

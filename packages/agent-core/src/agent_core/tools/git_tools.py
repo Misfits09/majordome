@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.tier2 import _sh_quote
+from agent_core.tools.globbing import sh_quote as _sh_quote
 from specifications.interfaces.agent import GitPolicy
 from specifications.interfaces.git import (
     CoAuthor,

@@ -39,6 +39,19 @@ def workspace_path(path: str) -> str:
     return posixpath.normpath(absolute)
 
 
+async def leads_outside(driver: SandboxDriverProtocol, session_id: str, path: str) -> bool:
+    """Whether a symbolic link on the way to ``path`` takes it out of ``/workspace``. For a path
+    that does not exist yet, the closest folder that does decides."""
+    result = await driver.exec_command(
+        session_id,
+        f'p={shlex.quote(path)}; while [ ! -e "$p" ] && [ ! -L "$p" ]; do p=$(dirname "$p"); done; '
+        f'root=$(readlink -f {WORKSPACE}) && real=$(readlink -f "$p") || exit 1; '
+        'case "$real/" in "$root"/*) ;; *) exit 1 ;; esac',
+        timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+    )
+    return result.exit_code != 0
+
+
 async def _is_repository(driver: SandboxDriverProtocol, session_id: str, folder: str) -> bool:
     result = await driver.exec_command(
         session_id,

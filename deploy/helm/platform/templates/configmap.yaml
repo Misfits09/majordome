@@ -64,7 +64,7 @@ data:
   MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}
   {{- if eq $bus "auto" }}
-  MAJORDOME_EVENT_BUS: {{ ternary "postgres" "memory" (or .Values.backend.autoscaling.enabled (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
+  MAJORDOME_EVENT_BUS: {{ ternary "postgres" "memory" (or (ne (include "majordome.backendAutoscaling" .) "") (gt (int (.Values.backend.replicas | default 1)) 1)) | quote }}
   {{- else }}
   MAJORDOME_EVENT_BUS: {{ $bus | quote }}
   {{- end }}
@@ -181,6 +181,16 @@ data:
   {{- end }}
   {{- if .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT }}
   MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: {{ .Values.backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT | quote }}
+  {{- end }}
+  {{- if include "majordome.attachmentsBucket" . }}
+  {{- $s3 := (include "majordome.attachments" . | fromYaml).s3 }}
+  MAJORDOME_ATTACHMENTS_S3_BUCKET: {{ include "majordome.attachmentsBucket" . | quote }}
+  {{- range $name, $value := dict "PREFIX" $s3.prefix "REGION" $s3.region "ENDPOINT_URL" $s3.endpointUrl "ADDRESSING_STYLE" $s3.addressingStyle }}
+  {{- $setting := printf "MAJORDOME_ATTACHMENTS_S3_%s" $name }}
+  {{- with ($value | default (get $.Values.backend.env $setting)) }}
+  {{ $setting }}: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   {{- end }}
   {{- if .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR }}
   MAJORDOME_ATTACHMENTS_DIR: {{ .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | quote }}

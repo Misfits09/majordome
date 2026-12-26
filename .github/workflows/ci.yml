@@ -308,7 +308,9 @@ jobs:
       - name: Probes, drain and resource sizing
         run: |
           set -euo pipefail
-          show() { helm template test-release deploy/helm/platform -f "$VALUES" --show-only "$1"; }
+          show() { helm template test-release deploy/helm/platform -f "$VALUES" --show-only "$@"; }
+          # Several replicas, which need a bucket for the uploaded files, roll out one by one.
+          several=(--set backend.autoscaling.enabled=true --set backend.attachments.s3.bucket=ci)
           backend=$(show templates/backend/deployment.yaml)
           frontend=$(show templates/frontend/deployment.yaml)
           for probe in startupProbe livenessProbe readinessProbe; do
@@ -318,10 +320,12 @@ jobs:
           grep -q "path: /v1/ready" <<<"$backend" || { echo "backend readiness must target /v1/ready"; exit 1; }
           grep -q "terminationGracePeriodSeconds: 60" <<<"$backend" || { echo "backend drain grace drift"; exit 1; }
           grep -q "/v1/drain" <<<"$backend" || { echo "backend preStop must call /v1/drain"; exit 1; }
-          grep -q "maxUnavailable: 0" <<<"$backend" || { echo "backend must set maxUnavailable: 0"; exit 1; }
+          grep -q "type: Recreate" <<<"$backend" || { echo "the backend's volume attaches to one pod at a time"; exit 1; }
+          scaled=$(show templates/backend/deployment.yaml "${several[@]}")
+          grep -q "maxUnavailable: 0" <<<"$scaled" || { echo "backend must set maxUnavailable: 0"; exit 1; }
           grep -q "memory: 2Gi" <<<"$backend" || { echo "backend memory limit drift"; exit 1; }
           show templates/backend/pdb.yaml | grep -q "kind: PodDisruptionBudget" || { echo "PDB missing"; exit 1; }
-          show templates/backend/hpa.yaml | grep -q "kind: HorizontalPodAutoscaler" || { echo "HPA missing"; exit 1; }
+          show templates/backend/hpa.yaml "${several[@]}" | grep -q "kind: HorizontalPodAutoscaler" || { echo "HPA missing"; exit 1; }
 
   # ---- sandbox images and the Kubernetes driver --------------------------------------------
 

@@ -58,7 +58,7 @@ from agent_core.subagent_roles import (
 )
 from agent_core.subagent_scope import SubagentFrame, current_tool_call_id
 from agent_core.summarizer import model_summarizer
-from agent_core.tools.clamp import clamp_output
+from agent_core.tools.clamp import WINDOWED_TOOLS, clamp_tool_result
 from agent_core.tools.live_output import LiveOutput, current_live_output
 from agent_core.tools.offload import offload_tool_output
 from agent_core.tools.registry import ToolRegistry
@@ -1227,7 +1227,7 @@ class _SubagentExecution:
         except Exception as err:
             return f"Tool execution error: {err}", "error"
         output = self._redact(raw_out) if isinstance(raw_out, str) else str(raw_out)
-        if name not in ("file_read", "read_file"):
+        if name not in WINDOWED_TOOLS:
             ctx = current_execution_ctx.get()
             output = await offload_tool_output(
                 output,
@@ -1236,4 +1236,4 @@ class _SubagentExecution:
                 driver=self._runner.registry._driver,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
             )
-        return clamp_output(output), "completed"
+        return clamp_tool_result(name, output), "completed"

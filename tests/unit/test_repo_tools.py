@@ -40,14 +40,6 @@ def test_sh_quote_escapes_single_quotes() -> None:
     assert tier2._sh_quote("it's") == "'it'\\''s'"
 
 
-def test_glob_to_regex_supports_recursion() -> None:
-    assert tier2._glob_to_regex("*.py").endswith("[^/]*\\.py$")
-    regex = tier2._glob_to_regex("src/**/*.py")
-    assert regex.startswith("(^|/)")
-    assert ".*" in regex
-    assert regex.endswith("\\.py$")
-
-
 @pytest.mark.asyncio
 async def test_grep_search_uses_ripgrep_with_grep_fallback() -> None:
     driver = FakeDriver([ExecResult(0, "src/a.py:3:def foo():\n", "", 1)])
@@ -56,7 +48,6 @@ async def test_grep_search_uses_ripgrep_with_grep_fallback() -> None:
     command = driver.commands[0]
     assert "rg " in command
     assert "grep " in command
-    assert "--include='*.py'" in command
     assert "-g '*.py'" in command
 
 
@@ -226,12 +217,10 @@ index 0000000..3333333
 class PatchDriver:
     """Records patch application and replays read_file results for apply_diff_file."""
 
-    def __init__(self, read_results: list[str] | None = None, apply_ok: bool = True) -> None:
+    def __init__(self, read_results: list[str] | None = None) -> None:
         self.reads: list[str] = []
         self.writes: list[tuple[str, str, bool]] = []
-        self.patches: list[tuple[str, str]] = []
         self._read_results = list(read_results or [])
-        self._apply_ok = apply_ok
 
     async def read_file(
         self,
@@ -249,10 +238,6 @@ class PatchDriver:
         self, session_id: str, path: str, content: str, overwrite: bool = True
     ) -> None:
         self.writes.append((path, content, overwrite))
-
-    async def apply_patch(self, session_id: str, path: str, patch_content: str) -> bool:
-        self.patches.append((path, patch_content))
-        return self._apply_ok
 
 
 def test_split_file_patches_handles_git_and_new_files() -> None:
@@ -290,11 +275,10 @@ def test_extract_file_patch_missing_file_returns_none() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_diff_file_only_touches_requested_file() -> None:
-    driver = PatchDriver(read_results=["old a\n", "new a\n"])
+    driver = PatchDriver(read_results=["old a\n"])
     message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "a.py")
     assert "Applied patch to 'a.py'" in message
-    assert driver.patches[0][0] == "a.py"
-    assert "b.py" not in driver.patches[0][1]
+    assert driver.writes == [("a.py", "new a\n", True)]
     assert diff is not None
     assert diff.path == "a.py"
     assert diff.additions == 1
@@ -306,7 +290,6 @@ async def test_apply_diff_file_creates_new_file() -> None:
     message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "b.py")
     assert "Created 'b.py'" in message
     assert driver.writes == [("b.py", "line1\nline2\n", False)]
-    assert driver.patches == []
     assert diff is not None
     assert diff.is_new_file
 
@@ -321,10 +304,10 @@ async def test_apply_diff_file_reports_missing_file() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_diff_file_reports_failed_hunk_match() -> None:
-    driver = PatchDriver(read_results=["old a\n"], apply_ok=False)
+    driver = PatchDriver(read_results=["something else\n"])
     message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "a.py")
-    assert "hunks did not match" in message
-    assert diff is None
+    assert "does not match" in message and "something else" in message
+    assert diff is None and driver.writes == []
 
 
 @pytest.mark.asyncio
@@ -346,6 +329,6 @@ async def test_grep_search_can_list_only_the_files_that_match() -> None:
     driver = FakeDriver([ExecResult(0, "a.py\nb.py\n", "", 1)])
     out = await tier2.grep_search(driver, "s1", "abc", context_lines=3, files_only=True)
     command = driver.commands[0]
-    assert "--files-with-matches" in command and "-rl" in command
+    assert "--files-with-matches" in command and "grep -lE" in command
     assert "-C" not in command and "--line-number" not in command
     assert out == "a.py\nb.py"

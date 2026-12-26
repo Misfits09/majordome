@@ -330,3 +330,56 @@ async def test_a_background_childs_event_does_not_cut_a_secret_in_two() -> None:
     events, _ = bus.replay_since("s_split", 0)
     streamed = "".join(e.payload["delta"] for e in events if "delta" in e.payload)
     assert streamed == "It is [REDACTED:secret_variable] indeed."
+
+
+LOGIN = """def login(user: str, password: str) -> None:
+    client_secret = settings.client_secret
+    connect(
+        password=password2,
+        secret=secretV2,
+    )
+"""
+
+
+async def test_the_agent_reads_ordinary_code_as_it_is_and_never_writes_a_redaction_mark() -> None:
+    stored = "q7Lk2-Warehouse-93ab"
+    driver = FakeSandboxDriver(seed_files={"auth.py": LOGIN, ".env": f"DB_PASSWORD={stored}\n"})
+
+    outcome = await run_turn(
+        "org_login_code",
+        driver=driver,
+        script=[
+            ("file_read", {"path": "auth.py", "line_numbers": False}),
+            (
+                "file_edit",
+                {
+                    "path": "auth.py",
+                    "target_block": "def login(user: str, password: str) -> None:",
+                    "replacement_block": "def login(user: str, password: str) -> bool:",
+                },
+            ),
+            ("file_read", {"path": ".env"}),
+            (
+                "file_write",
+                {"path": ".env", "content": "DB_PASSWORD=[REDACTED:assignment]\nDEBUG=1\n"},
+            ),
+            (
+                "file_edit",
+                {
+                    "path": ".env",
+                    "target_block": "DB_PASSWORD=[REDACTED:assignment]",
+                    "replacement_block": "DB_PASSWORD=[REDACTED:assignment]\nDEBUG=1",
+                },
+            ),
+        ],
+    )
+
+    last = [r for r in outcome.model.requests if r.tools][-1]
+    results = [m.content or "" for m in last.messages if m.role == "tool"]
+    assert results[0] == LOGIN
+    assert "Successfully edited" in results[1]
+    assert stored not in results[2] and "[REDACTED:assignment]" in results[2]
+    assert "nothing was written" in results[3] and "mark that hides a secret" in results[4]
+    session = "session_org_login_code"
+    assert await driver.read_file(session, "auth.py") == LOGIN.replace("-> None", "-> bool")
+    assert await driver.read_file(session, ".env") == f"DB_PASSWORD={stored}\n"

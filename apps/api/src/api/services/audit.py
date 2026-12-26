@@ -43,6 +43,8 @@ from api.db.models import (
     TurnTraceModel,
 )
 from api.db.session import DatabaseSessionManager
+from api.services.attachment_retention import delete_expired_bytes
+from api.services.blob_store import BlobStore, blob_store_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -607,7 +609,8 @@ _SWEEP_TABLES: tuple[tuple[str, Any, str], ...] = (
 
 
 class RetentionSweeper:
-    """Deletes tenant rows older than each org's configured retention windows.
+    """Deletes tenant rows older than each org's configured retention windows, and the uploaded
+    files that nothing names afterwards.
 
     Runs on the administrative connection: RLS is FORCEd, so a cross-tenant purge must
     use the schema-owner role, exactly as migrations and the interrupted-turn recovery
@@ -618,9 +621,11 @@ class RetentionSweeper:
         self,
         manager: DatabaseSessionManager,
         policy_provider: Callable[[str], Awaitable[RetentionPolicy]] | None = None,
+        blobs: BlobStore | None = None,
     ) -> None:
         self._manager = manager
         self._policy_provider = policy_provider
+        self._blobs = blobs or blob_store_from_env()
 
     async def _policy_for(self, org_id: str) -> RetentionPolicy:
         if self._policy_provider is None:
@@ -637,6 +642,15 @@ class RetentionSweeper:
 
         for org_id in org_ids:
             policy = await self._policy_for(org_id)
+            kept = await delete_expired_bytes(
+                self._manager,
+                self._blobs,
+                org_id,
+                org_ids,
+                attachments_before=policy.cutoff("attachments", effective_now),
+                sessions_before=policy.cutoff("sessions", effective_now),
+                now=effective_now,
+            )
             async with self._manager.session(tenant_org_id=org_id) as session:
                 for table, model, time_column in _SWEEP_TABLES:
                     cutoff = policy.cutoff(table, effective_now)
@@ -646,9 +660,12 @@ class RetentionSweeper:
                     # Explicit tenant filter: this connection is the schema owner, which row-level
                     # security does not constrain, so without it one organization's window would
                     # purge every organization's rows.
-                    deleted = await session.execute(
-                        delete(model).where(model.org_id == org_id, column < cutoff)
-                    )
+                    expired = delete(model).where(model.org_id == org_id, column < cutoff)
+                    if kept and model is AttachmentModel:
+                        expired = expired.where(AttachmentModel.id.not_in(kept))
+                    elif kept and model is SessionModel:
+                        expired = expired.where(SessionModel.id.not_in(set(kept.values())))
+                    deleted = await session.execute(expired)
                     rowcount = int(getattr(deleted, "rowcount", 0) or 0)
                     counts[table] = counts.get(table, 0) + rowcount
         if counts:

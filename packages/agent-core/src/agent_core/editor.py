@@ -5,6 +5,15 @@ import re
 
 from specifications.interfaces.agent import FileDiff
 
+_LINE = re.compile(r"[^\n]*\n|[^\n]+\Z")
+_BOM = "\ufeff"
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines of ``text`` with their endings, split on ``\n`` only: ``str.splitlines`` also
+    breaks on form feeds and U+0085, which would then be written back as newlines."""
+    return _LINE.findall(text)
+
 
 def create_file_diff(
     path: str,
@@ -13,8 +22,8 @@ def create_file_diff(
     is_new_file: bool = False,
 ) -> FileDiff:
     """Generate a unified diff between original and modified file contents."""
-    orig_lines = original_content.splitlines(keepends=True)
-    mod_lines = modified_content.splitlines(keepends=True)
+    orig_lines = split_lines(original_content)
+    mod_lines = split_lines(modified_content)
 
     diff_lines = list(
         difflib.unified_diff(
@@ -26,8 +35,9 @@ def create_file_diff(
     )
 
     diff_text = "".join(diff_lines)
-    additions = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
-    deletions = sum(1 for line in diff_lines if line.startswith("-") and not line.startswith("---"))
+    # Past the two header lines: a removed ``-- comment`` reads as ``--- comment`` in the diff.
+    additions = sum(1 for line in diff_lines[2:] if line.startswith("+"))
+    deletions = sum(1 for line in diff_lines[2:] if line.startswith("-"))
 
     return FileDiff(
         path=path,
@@ -69,10 +79,27 @@ _NUMBERED = re.compile(r"^ *\d+\t", re.MULTILINE)
 
 
 def _strip_line_numbers(block: str) -> str:
-    lines = block.splitlines(keepends=True)
+    lines = split_lines(block)
     if not all(_NUMBERED.match(line) for line in lines if line.strip()):
         return block
     return "".join(_NUMBERED.sub("", line, count=1) for line in lines)
+
+
+def _ending(line: str) -> str:
+    return "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+
+
+def _ending_at(text: str, position: int) -> str:
+    """The line ending in use at ``position``: the next one, else the last one before it."""
+    newline = text.find("\n", position)
+    if newline < 0:
+        newline = text.rfind("\n", 0, position)
+    return "\r\n" if newline > 0 and text[newline - 1] == "\r" else "\n"
+
+
+def _block_lines(block: str) -> list[str]:
+    lines = [line.removesuffix("\r") for line in block.split("\n")]
+    return lines[:-1] if lines and not lines[-1] else lines
 
 
 def replace_block(source_text: str, target_block: str, replacement_block: str) -> str:
@@ -80,8 +107,16 @@ def replace_block(source_text: str, target_block: str, replacement_block: str) -
     Replace target_block with replacement_block inside source_text.
 
     Supports exact matching and whitespace-trimmed line matching.
-    Errors if 0 or more than 1 matches are detected.
+    Errors if 0 or more than 1 matches are detected. The replacement takes the line endings of
+    what it replaces, and nothing outside it changes.
     """
+    if source_text.startswith(_BOM):
+        # The mark belongs to the file, not to its first line: set aside, then put back.
+        return _BOM + replace_block(
+            source_text.removeprefix(_BOM),
+            target_block.removeprefix(_BOM),
+            replacement_block.removeprefix(_BOM),
+        )
     # A block copied from ``file_read`` keeps its line-number gutter; it is not file content.
     if _NUMBERED.match(target_block) and not _NUMBERED.search(source_text):
         target_block = _strip_line_numbers(target_block)
@@ -90,7 +125,10 @@ def replace_block(source_text: str, target_block: str, replacement_block: str) -
     # 1. Exact string substitution if unambiguous
     occurrences = source_text.count(target_block)
     if occurrences == 1:
-        return source_text.replace(target_block, replacement_block, 1)
+        at = source_text.index(target_block)
+        ending = _ending_at(source_text, at)
+        replacement = re.sub(r"\r?\n", ending, replacement_block)
+        return source_text[:at] + replacement + source_text[at + len(target_block) :]
 
     if occurrences > 1:
         raise ValueError(
@@ -99,18 +137,13 @@ def replace_block(source_text: str, target_block: str, replacement_block: str) -
         )
 
     # 2. Resilient line-by-line whitespace-trimmed matching
-    source_lines = source_text.splitlines()
-    target_lines = target_block.splitlines()
-    replacement_lines = replacement_block.splitlines()
-
-    match_idx = _find_single_match_index(source_lines, target_lines)
-    new_lines = (
-        source_lines[:match_idx] + replacement_lines + source_lines[match_idx + len(target_lines) :]
-    )
-
-    has_trailing_newline = source_text.endswith("\n") if source_text else True
-    result = "\n".join(new_lines)
-    if has_trailing_newline and not result.endswith("\n"):
-        result += "\n"
-
-    return result
+    source_lines = split_lines(source_text)
+    target_lines = _block_lines(target_block)
+    start = _find_single_match_index(source_lines, target_lines)
+    end = start + len(target_lines)
+    ending = _ending(source_lines[start]) or _ending_at(source_text, 0)
+    replacement_lines = _block_lines(replacement_block)
+    body = ending.join(replacement_lines)
+    if replacement_lines:
+        body += _ending(source_lines[end - 1])
+    return "".join(source_lines[:start]) + body + "".join(source_lines[end:])

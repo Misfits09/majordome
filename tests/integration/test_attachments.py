@@ -27,7 +27,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from sqlalchemy import text
 
 from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, StreamChunk
-from specifications.interfaces.sandbox import ExecResult
+from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 
 
 @pytest.fixture(autouse=True)
@@ -260,6 +260,8 @@ async def test_a_copy_the_sandbox_refused_is_said_and_tried_again(database: bool
             await db.flush()
             db.add(SessionModel(id=session, org_id=org, user_id=f"u_{suffix}", title="t"))
     driver = FakeSandboxDriver()
+    await driver.ensure_workspace(WorkspaceSpec(session, org, "u", "i"))
+    await driver.start_sandbox(session)
     service = AttachmentService(manager, driver=driver)
     working = driver.exec_command
 
@@ -273,16 +275,6 @@ async def test_a_copy_the_sandbox_refused_is_said_and_tried_again(database: bool
     assert first.workspace_path == ""
     manifest = format_attachment_manifest([await service.build_ref(first)])
     assert "not copied into the workspace" in manifest
-
-    async def stopped(*args: object, **kwargs: object) -> None:
-        raise SandboxNotFoundError("not running")
-
-    driver.exec_command = stopped  # type: ignore[assignment]
-    await service.store(
-        session_id=session, org_id=org, file=_upload("a.png", "image/png", _PNG_BYTES)
-    )
-    unchanged = await service.get(first.id, org)
-    assert unchanged is not None and unchanged.workspace_path == "", "nothing was copied"
 
     driver.exec_command = working  # type: ignore[method-assign]
     again = await service.store(
@@ -300,6 +292,8 @@ async def test_a_copy_the_sandbox_refused_is_said_and_tried_again(database: bool
 async def test_a_file_an_earlier_release_failed_to_copy_is_copied_when_sent_again() -> None:
     """It recorded a path for a copy that had failed; a file that is there is left alone."""
     driver = FakeSandboxDriver(seed_files={})
+    await driver.ensure_workspace(WorkspaceSpec("s", "o", "u", "i"))
+    await driver.start_sandbox("s")
     service = AttachmentService(None, driver=driver)
     upload = {"session_id": "s", "org_id": "o"}
     copied: list[str] = []

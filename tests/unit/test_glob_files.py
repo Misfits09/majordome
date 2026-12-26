@@ -74,6 +74,7 @@ async def test_a_capped_listing_says_how_many_there_were(tmp_path: pathlib.Path)
         out.splitlines()[-1]
         == f"[500 of {tier2.GLOB_LIMIT + 20} matches shown; narrow the pattern or the path]"
     )
+    assert len(out.splitlines()) == tier2.GLOB_LIMIT + 1
 
 
 @pytest.mark.skipif(

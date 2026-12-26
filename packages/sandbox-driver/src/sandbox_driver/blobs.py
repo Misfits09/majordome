@@ -57,7 +57,12 @@ async def write_bytes(
     path: str,
     data: bytes,
     *,
+    overwrite: bool = True,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> None:
-    """Write ``data`` to ``path`` in the sandbox, replacing it whole."""
-    await file_io.write_bytes(_runner(driver, session_id), path, data, max_bytes=max_bytes)
+    """Write ``data`` to ``path`` in the sandbox, all of it or nothing; ``FileExistsError`` when
+    it is there and ``overwrite`` is False. Writes of one path at the same time leave one of
+    them whole."""
+    await file_io.write_bytes(
+        _runner(driver, session_id), path, data, overwrite=overwrite, max_bytes=max_bytes
+    )

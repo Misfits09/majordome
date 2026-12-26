@@ -28,10 +28,17 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_CODE_INDEX_MAX_FILES` | int | `300` | Maximum workspace files scanned when building a code index. |
 | `MAJORDOME_CODE_INDEX_MAX_CHUNKS` | int | `1500` | Maximum chunks stored per code index build. |
 | `MAJORDOME_PROMPT_CACHE` | bool | `true` | Emit provider prompt-cache breakpoints on the stable system-prompt prefix and tool schemas (Anthropic-compatible models). |
-| `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Host directory for content-addressed attachment blobs. Mount a persistent volume here in production so uploads survive a pod restart. |
+| `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Folder for uploaded files when no bucket is configured. Put it on a persistent volume, or every restart loses the uploads; the Helm chart and both Compose files do. Read too, after a bucket is configured, for files saved before it. |
+| `MAJORDOME_ATTACHMENTS_S3_BUCKET` | string | `None` | Keeps uploaded files in this S3-compatible bucket. Required to run more than one backend replica. |
+| `MAJORDOME_ATTACHMENTS_S3_PREFIX` | string | `attachments/` | Put before each object's name (`<sha256>/<file name>`, as in the folder). |
+| `MAJORDOME_ATTACHMENTS_S3_REGION` | string | `None` | Region of the bucket. |
+| `MAJORDOME_ATTACHMENTS_S3_ENDPOINT_URL` | URL | `None` | Address of an S3-compatible store (MinIO, Ceph, another cloud). Empty for AWS. |
+| `MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE` | enum | `auto` | `auto`, `path` or `virtual`: how the bucket appears in the address. |
+| `MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID` | secret | `None` | Access key. Without keys the usual AWS sources apply (a role bound to the service account, the environment). |
+| `MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY` | secret | `None` | Secret of that key. |
 | `MAJORDOME_ATTACHMENT_MAX_BYTES` | int | `26214400` (25 MiB) | Per-file upload cap enforced server-side for web and Slack attachments. |
 | `MAJORDOME_ATTACHMENT_INLINE_BYTES` | int | `65536` (64 KiB) | Byte budget for inlining a text attachment's content into the model prompt; longer files are truncated with a marker. |
-| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(ephemeral)* | HMAC key for signed attachment retrieval. When unset, an ephemeral per-process key is generated (tokens do not survive a restart or span replicas). |
+| `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(derived)* | HMAC key for signed attachment retrieval. When unset, it is derived from `SESSION_SECRET`, so a link holds on every replica and after a restart. |
 | `MAJORDOME_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
 | `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |

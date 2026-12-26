@@ -40,7 +40,7 @@ async def test_bytes_arrive_whole_through_several_chunks(tmp_path: Path) -> None
 
     written = await asyncio.to_thread(target.read_bytes)
     assert written == data
-    assert not await asyncio.to_thread(Path(f"{target}.partial").exists)
+    assert await asyncio.to_thread(lambda: list(target.parent.iterdir())) == [target]
     assert all(len(c.encode()) < 128 * 1024 for c in sandbox.commands), "each fits one argument"
 
 

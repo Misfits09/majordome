@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -47,3 +48,129 @@ def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, v
     command += ["--show-only", "templates/configmap.yaml"]
     rendered = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
     assert yaml.safe_load(rendered.stdout)["data"][switch] == value
+
+
+def _render(*settings: str) -> subprocess.CompletedProcess[str]:
+    chart = "deploy/helm/platform"
+    command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml"]
+    for setting in settings:
+        command += ["--set", setting]
+    return subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+
+
+def _backend(rendered: str) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """The backend deployment, what its container reads from the chart, and the claims."""
+    documents = [d for d in yaml.safe_load_all(rendered) if d]
+    named = {(d["kind"], d["metadata"]["name"]): d for d in documents}
+    deployment = named[("Deployment", "t-majordome-backend")]["spec"]
+    environment = {
+        **named[("ConfigMap", "t-majordome-config")]["data"],
+        **named[("Secret", "t-majordome-secrets")]["stringData"],
+    }
+    claims = [n for kind, n in named if kind == "PersistentVolumeClaim" and "attach" in n]
+    return deployment, environment, claims
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_without_a_bucket_uploads_are_on_a_volume_of_the_one_backend() -> None:
+    deployment, environment, claims = _backend(_render().stdout)
+    container = deployment["template"]["spec"]["containers"][0]
+
+    assert claims == ["t-majordome-attachments"]
+    assert container["volumeMounts"] == [
+        {"name": "attachments", "mountPath": environment["MAJORDOME_ATTACHMENTS_DIR"]}
+    ]
+    assert deployment["strategy"] == {"type": "Recreate"}
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_an_upgrade_reusing_values_from_before_attachments_still_renders() -> None:
+    rendered = _render("backend.attachments=null")
+
+    assert rendered.returncode == 0, rendered.stderr
+    assert _backend(rendered.stdout)[2] == ["t-majordome-attachments"]
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+@pytest.mark.parametrize(
+    "several",
+    [
+        "backend.replicas=2",
+        "backend.autoscaling.enabled=true",
+        # Values written when autoscaling was on by default only say how far.
+        "backend.autoscaling.minReplicas=3",
+        "backend.autoscaling.maxReplicas=10",
+    ],
+)
+def test_several_backends_are_refused_without_a_bucket(several: str) -> None:
+    refused = _render(several)
+
+    assert refused.returncode != 0
+    assert "needs S3 for uploaded files" in refused.stderr
+
+    with_bucket = _render(
+        several,
+        "backend.attachments.s3.bucket=uploads",
+        "backend.attachments.s3.endpointUrl=http://minio:9000",
+        "backend.attachments.s3.existingSecret=s3-keys",
+    )
+    deployment, environment, claims = _backend(with_bucket.stdout)
+    container = deployment["template"]["spec"]["containers"][0]
+    from_secret = {v["name"] for v in container["env"] if "valueFrom" in v}
+
+    assert environment["MAJORDOME_ATTACHMENTS_S3_BUCKET"] == "uploads"
+    assert environment["MAJORDOME_ATTACHMENTS_S3_ENDPOINT_URL"] == "http://minio:9000"
+    assert {
+        "MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID",
+        "MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY",
+    } <= from_secret
+    assert ("kind: HorizontalPodAutoscaler" in with_bucket.stdout) == ("autoscaling" in several)
+    assert ("replicas" in deployment) == ("autoscaling" not in several)
+    assert environment["MAJORDOME_EVENT_BUS"] == "postgres"
+    assert claims == [] and "volumeMounts" not in container
+    assert deployment["strategy"]["type"] == "RollingUpdate"
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_autoscaling_switched_off_stays_off_whatever_its_other_settings() -> None:
+    rendered = _render("backend.autoscaling.enabled=false", "backend.autoscaling.minReplicas=3")
+
+    assert _backend(rendered.stdout)[0]["replicas"] == 1
+    assert "kind: HorizontalPodAutoscaler" not in rendered.stdout
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_the_s3_settings_win_over_the_environment_ones() -> None:
+    given = {"PREFIX": "prefix", "REGION": "region", "ENDPOINT_URL": "endpointUrl"}
+    given["ADDRESSING_STYLE"] = "addressingStyle"
+    old = [f"backend.env.MAJORDOME_ATTACHMENTS_S3_{name}=old" for name in ("BUCKET", *given)]
+    new = [f"backend.attachments.s3.{key}=new" for key in ("bucket", *given.values())]
+
+    for settings, expected in ((old, "old"), (old + new, "new")):
+        environment = _backend(_render(*settings).stdout)[1]
+        for name in ("BUCKET", *given):
+            assert environment[f"MAJORDOME_ATTACHMENTS_S3_{name}"] == expected
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_a_bucket_named_in_the_environment_keeps_the_keys_beside_it() -> None:
+    settings = {"BUCKET": "uploads", "ACCESS_KEY_ID": "example-id", "SECRET_ACCESS_KEY": "example"}
+    names = {f"MAJORDOME_ATTACHMENTS_S3_{name}": value for name, value in settings.items()}
+    rendered = _render(*(f"backend.env.{name}={value}" for name, value in names.items()))
+
+    config, _ = rendered.stdout.split("kind: Secret", 1)
+    assert names.items() <= _backend(rendered.stdout)[1].items()
+    assert "SECRET_ACCESS_KEY" not in config, "a key belongs in the Secret"
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_compose_keeps_uploads_on_a_volume_and_passes_the_bucket_settings(name: str) -> None:
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / name).read_text())
+    backend = compose["services"]["backend"]
+    folder = backend["environment"]["MAJORDOME_ATTACHMENTS_DIR"]
+
+    assert f"attachments_data:{folder}" in backend["volumes"]
+    assert "attachments_data" in compose["volumes"]
+    for setting in ("BUCKET", "ENDPOINT_URL", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "PREFIX"):
+        variable = f"MAJORDOME_ATTACHMENTS_S3_{setting}"
+        assert backend["environment"][variable] == f"${{{variable}:-}}"

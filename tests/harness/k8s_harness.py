@@ -26,7 +26,7 @@ _STAT_SHIM = """#!/usr/bin/env python3
 import os, stat, sys
 args = [a for a in sys.argv[1:] if a != "-L"]  # os.stat follows links anyway
 assert args[0] == "-c", "shim only implements GNU 'stat -c'"
-fmt, paths = args[1], args[2:]
+fmt, paths = args[1], [a for a in args[2:] if a != "-L"]
 for path in paths:
     st = os.stat(path)
     kind = "directory" if stat.S_ISDIR(st.st_mode) else "regular file"

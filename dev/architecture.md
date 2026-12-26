@@ -67,7 +67,7 @@ Design choices that shape everything else:
 4. The ReAct tool loop of the current turn (assistant tool calls and tool observation results).
 5. Dynamic tail notices (budget warnings, checklist reminders, truncation notices) and images from `view_image` ride at the tail after the tool results, preventing retro-attachments that would invalidate the cached prefix of earlier steps.
 6. The last stable conversation message carries a rolling cache breakpoint (`with_cache_breakpoint`).
-User attachments are described via lightweight manifest rather than raw content dumping, enabling on-demand inspection via `file_read`. The turn trace records `usage.cache_hit_ratio`.
+User attachments are described via lightweight manifest rather than raw content dumping, enabling on-demand inspection via `file_read`. Their bytes live in one blob store (`api/services/blob_store.py`: an S3-compatible bucket when configured, else a folder on a persistent volume, so a second replica requires S3) and are copied byte for byte into each sandbox that needs them: the running one at upload, and every sandbox that starts later, a subagent's included. The turn trace records `usage.cache_hit_ratio`.
 
 **Reasoning.** A step's reasoning text and, for providers that sign it, its reasoning blocks are kept on the assistant message that carries the step's tool calls (with any text the model wrote before calling). The gateway sends them back as each family requires (`reasoning_replay`): Anthropic-style extended thinking gets its signed `thinking_blocks` (and no `temperature`), DeepSeek gets `reasoning_content` within the current tool loop, other families nothing; Gemini's thought signatures already travel in LiteLLM's tool-call ids, which are kept as given.
 

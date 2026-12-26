@@ -35,6 +35,7 @@ dependencies = [
     "json5>=0.17.3",
     "pypdf>=7.2.0",
     "jsonschema>=4.23",
+    "boto3>=1.40",
 ]
 
 [build-system]

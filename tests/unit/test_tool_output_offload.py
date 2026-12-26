@@ -94,7 +94,7 @@ async def test_tier1_mcp_output_offloaded_without_sandbox_and_read_back() -> Non
         "file_read",
         {"path": "/workspace/.majordome/outputs/1_call_jira.txt", "start_line": 50, "end_line": 60},
     )
-    assert "[lines 50-60 of 300]" in content
+    assert "lines 50-60 of 300;" in content
     assert "Item 049:" in content
     assert "Item 059:" in content
 

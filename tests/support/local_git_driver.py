@@ -8,7 +8,10 @@ import pathlib
 import stat
 from typing import Any
 
-from specifications.interfaces.sandbox import ExecResult
+from sandbox_driver import file_io
+from sandbox_driver.k8s_driver import K8sSandboxDriver
+
+from specifications.interfaces.sandbox import ExecResult, SandboxStatus
 
 # ``base64 -w0`` is what the Debian sandbox runs; this makes it work on any developer machine.
 _BASE64_SHIM = (
@@ -22,11 +25,19 @@ _BASE64_SHIM = (
 )
 
 
-# GNU ``stat -c %s <path>`` (the file's size), which ``sandbox_driver.blobs`` runs; BSD stat
+# GNU ``stat [-L] -c <format> <path>`` with the fields the platform's commands ask for; BSD stat
 # on a developer's Mac spells it differently.
-_STAT_SHIM = (
-    "#!/bin/sh\nexec python3 -c 'import os,sys\nprint(os.path.getsize(sys.argv[-1]))' \"$@\"\n"
-)
+_STAT_SHIM = """#!/bin/sh
+exec python3 -c 'import os,stat,sys
+*options, path = sys.argv[1:]
+s=os.stat(path) if "-L" in options else os.lstat(path)
+kind="directory" if stat.S_ISDIR(s.st_mode) else "regular file"
+shown=options[options.index("-c")+1]
+for field, value in (("%s",s.st_size),("%u",s.st_uid),("%g",s.st_gid),("%Y",int(s.st_mtime)),
+                     ("%a",oct(stat.S_IMODE(s.st_mode))[2:]),("%F",kind)):
+    shown=shown.replace(field,str(value))
+print(shown)' "$@"
+"""
 
 
 class LocalGitDriver:
@@ -128,3 +139,21 @@ class LocalGitDriver:
         if applied:
             target.write_text(patched)
         return applied
+
+
+class LocalShellDriver(LocalGitDriver):
+    """A running sandbox on a real shell and real files: the file methods are the Kubernetes
+    driver's own."""
+
+    read_file = K8sSandboxDriver.read_file
+    write_file = K8sSandboxDriver.write_file
+    list_files = K8sSandboxDriver.list_files
+
+    async def get_status(self, session_id: str) -> SandboxStatus:
+        return SandboxStatus.RUNNING
+
+    def _file_runner(self, session_id: str, *, is_activity: bool = True) -> file_io.Runner:
+        async def run(command: str, timeout_seconds: int) -> ExecResult:
+            return await self.exec_command(session_id, command, timeout_seconds=timeout_seconds)
+
+        return run

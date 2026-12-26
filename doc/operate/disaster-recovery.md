@@ -16,7 +16,7 @@ drill that proves those procedures work on this release. The drill is executable
 | Asset | Where it lives | Backup mechanism | Loss impact |
 | :--- | :--- | :--- | :--- |
 | Tenant data (sessions, traces, memories, audit) | PostgreSQL 16 | Logical `pg_dump` + managed-DB PITR | Conversation history and governance trail lost for the window |
-| Attachment blobs | `MAJORDOME_ATTACHMENTS_DIR` volume / workspace PVC | Volume snapshot (cloud CSI) | Uploaded files unreadable; rows remain and point at missing bytes |
+| Uploaded files | The S3 bucket, else the `<release>-attachments` PVC (Helm) or the `attachments_data` volume (Compose), mounted at `MAJORDOME_ATTACHMENTS_DIR` | Bucket versioning or replication; else volume snapshots | Uploaded files unreadable; rows remain and point at missing bytes |
 | Session workspaces (cloned repositories, work in progress) | One PVC (Kubernetes) or named volume (Docker) per session | `VolumeSnapshot`s: the chart's scheduled backup (`sandbox.snapshots.backup`), and per-session snapshots (before an idle pause with `sandboxes.snapshot_before_hibernate`, or on demand); Docker: archives in `DOCKER_SNAPSHOT_VOLUME` | The session restarts blank; the agent clones again, unpushed work is lost |
 | Model credentials / user credentials | PostgreSQL, AES-256-GCM encrypted | Follows the database | **Unrecoverable without the master key** — see §6 |
 | Container images & Helm chart | GHCR (`ghcr.io/misfits09/majordome-...`) | Immutable tagged artifacts + SBOM | Redeploy the last known-good tag |
@@ -115,9 +115,9 @@ DATABASE_URL="postgresql+asyncpg://…/majordome_restore" uv run alembic current
 
 Then point the control plane at the restored database (update the `DATABASE_URL` /
 `ADMIN_DATABASE_URL` secret), roll the backend deployment, and confirm `/v1/ready` returns
-**200** before shifting traffic. Attachment volume is mounted at the same
-`MAJORDOME_ATTACHMENTS_DIR` path; keep the database snapshot and volume snapshot within the same
-backup window so `attachments.workspace_path` rows resolve.
+**200** before shifting traffic. Restore the uploaded files too: point at the same bucket, or
+restore the attachments volume and mount it at `MAJORDOME_ATTACHMENTS_DIR`. Keep their backup and
+the database's within the same window, so that every row finds its file.
 
 ---
 

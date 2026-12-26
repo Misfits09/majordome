@@ -30,6 +30,7 @@ from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import LocalProcess
 from sandbox_driver.session_env import SessionEnvMixin
 from sandbox_driver.tracing import traced_exec
+from sandbox_driver.utils import slice_lines
 from specifications.interfaces.sandbox import (
     CopiedWorkspace,
     ExecResult,
@@ -350,10 +351,7 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             raise SandboxFilesystemError(f"fake driver: {what}: {key}")
         if start_line is None and end_line is None:
             return content
-        lines = content.splitlines()
-        start = max(1, start_line or 1)
-        end = len(lines) if end_line is None else min(end_line, len(lines))
-        return "\n".join(lines[start - 1 : end]) + ("\n" if lines else "")
+        return slice_lines(content, start_line, end_line)
 
     async def write_file(
         self,
@@ -447,10 +445,12 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             _handle_echo,
             _handle_cat,
             _handle_rm,
+            _handle_leads_outside,
             _handle_file_read,
             _handle_file_write,
             _handle_stat_size,
             _handle_dd_chunk,
+            _handle_write_pieces,
             _handle_find,
             _handle_ls,
             _handle_pwd,
@@ -519,6 +519,12 @@ def _handle_cat(command: str, files: dict[str, str]) -> ExecResult | None:
 _SHELL_WORD = r"('(?:[^']|'\"'\"')*'|[^\s;']+)"
 _FILE_READ = re.compile(rf"p={_SHELL_WORD}; \[ -d ")
 _FILE_WRITE = re.compile(rf"p={_SHELL_WORD}; .*printf %s '([A-Za-z0-9+/=]*)' \| base64 -d > ")
+_FILE_PREPARE = re.compile(rf"p={_SHELL_WORD}; .*printf %s \"\$tmp\" \| base64 ")
+
+
+def _handle_leads_outside(command: str, files: dict[str, str]) -> ExecResult | None:
+    """``workspace.leads_outside``: the fake workspace holds no symbolic link."""
+    return ExecResult(0, "", "", 0) if "root=$(readlink -f /workspace)" in command else None
 
 
 def _handle_file_read(command: str, files: dict[str, str]) -> ExecResult | None:
@@ -534,11 +540,20 @@ def _handle_file_read(command: str, files: dict[str, str]) -> ExecResult | None:
 
 
 def _handle_file_write(command: str, files: dict[str, str]) -> ExecResult | None:
-    """``sandbox_driver.file_io``'s write of a file that fits one command."""
-    match = _FILE_WRITE.match(command)
+    """``sandbox_driver.file_io``'s write: whole when it fits one command, else the file it
+    prepares beside the target, whose pieces ``_handle_write_pieces`` takes."""
+    match = _FILE_WRITE.match(command) or _FILE_PREPARE.match(command)
     if match is None:
         return None
-    target = _normalise(shlex.split(match.group(1))[0])
+    path = shlex.split(match.group(1))[0]
+    target = _normalise(path)
+    if target in files and "exit 17; fi; " in command:
+        return ExecResult(17, "", "", 0)
+    if match.re is _FILE_PREPARE:
+        partial = f"{path}.partial-{uuid.uuid4().hex}"
+        files[_normalise(partial)] = ""
+        names = (base64.b64encode(name.encode()).decode() for name in (path, partial))
+        return ExecResult(0, "\n".join(names), "", 0)
     files[target] = base64.b64decode(match.group(2)).decode("utf-8", errors="replace")
     return ExecResult(0, "", "", 0)
 
@@ -567,6 +582,26 @@ def _handle_dd_chunk(command: str, files: dict[str, str]) -> ExecResult | None:
     size, skip = int(match.group(2)), int(match.group(3))
     chunk = files[target].encode("utf-8")[skip * size : (skip + 1) * size]
     return ExecResult(0, base64.b64encode(chunk).decode(), "", 0)
+
+
+def _handle_write_pieces(command: str, files: dict[str, str]) -> ExecResult | None:
+    """The pieces of a longer file, then its renaming into place."""
+    match = re.match(r"printf %s (\S+) \| base64 -d >> (\S+)$", command)
+    if match:
+        # A piece may end inside a character, which the rename below puts together again.
+        piece = base64.b64decode(match.group(1)).decode("utf-8", "surrogateescape")
+        files[_normalise(match.group(2))] += piece
+        return ExecResult(0, "", "", 0)
+    match = re.match(r"(if \[ -e .*; fi; )?mv -f (\S+) (\S+)$", command)
+    if match:
+        source, target = _normalise(match.group(2)), _normalise(match.group(3))
+        if match.group(1) and target in files:
+            return ExecResult(17, "", "", 0)
+        # The fake workspace holds text only: what is not is kept as it can be shown.
+        written = files.pop(source).encode("utf-8", "surrogateescape")
+        files[target] = written.decode("utf-8", "replace")
+        return ExecResult(0, "", "", 0)
+    return None
 
 
 def _handle_ls(command: str, files: dict[str, str]) -> ExecResult | None:

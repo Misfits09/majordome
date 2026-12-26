@@ -1,5 +1,6 @@
 """Filesystem and resource conversion utilities for DockerSandboxDriver."""
 
+import io
 import os
 import re
 import shlex
@@ -48,10 +49,11 @@ def parse_memory_to_bytes(mem_str: str) -> int:
 
 
 def slice_lines(content: str, start_line: int | None, end_line: int | None) -> str:
-    """The lines ``start_line``..``end_line`` (1-based, inclusive) of ``content``."""
+    """The lines ``start_line``..``end_line`` (1-based, inclusive) of ``content``. A line ends at
+    a newline only, as for ``grep -n``."""
     if start_line is None and end_line is None:
         return content
-    lines = content.splitlines(keepends=True)
+    lines = io.StringIO(content, newline="\n").readlines()
     start = max(0, start_line - 1) if (start_line is not None and start_line > 0) else 0
     end = end_line if end_line is not None else len(lines)
     return "".join(lines[start:end])

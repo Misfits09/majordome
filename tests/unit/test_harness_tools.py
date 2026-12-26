@@ -438,7 +438,7 @@ async def test_grep_search_fallback_uses_extended_regex_and_excludes_git() -> No
         driver, "s1", "MaxBytes|max_bytes", path="/workspace/nats", files_only=False
     )
     assert "MaxBytes = 0" in out
-    assert "grep -rnE -I --binary-files=without-match --exclude-dir=.git" in driver.commands[0]
+    assert "-name .git -prune" in driver.commands[0] and "grep -nE -I" in driver.commands[0]
 
 
 def test_tool_registry_normalizes_common_parameter_aliases() -> None:

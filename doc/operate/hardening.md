@@ -154,7 +154,7 @@ The backend `resources` are sized against the M2 code-index math: each full sess
 
 ### Graceful drain
 
-Rolling updates use `maxUnavailable: 0` / `maxSurge: 1`, and each backend pod has `terminationGracePeriodSeconds: 60` plus a `preStop` hook:
+Rolling updates use `maxUnavailable: 0` / `maxSurge: 1` when uploaded files are in an S3 bucket (a backend that keeps them on its volume is replaced by the new pod instead, with a short interruption), and each backend pod has `terminationGracePeriodSeconds: 60` plus a `preStop` hook:
 
 ```yaml
 lifecycle:

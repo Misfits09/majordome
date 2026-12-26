@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Uploaded files can be kept in an S3-compatible bucket (`MAJORDOME_ATTACHMENTS_S3_BUCKET` and the
+  settings beside it), which several replicas share.
 - `sandbox`: a **trusted** network access (package registries, your forges, the coding CLI's vendor, plus your egress allowlist) an organization or one mission can choose instead of open Internet access, in the cockpit and the API (`governance.network_access`, `network_access` on a mission). Under an organization's own allowlist with open access, a mission on the preset reaches only what is on both.
 - `orchestrator`:
 - `sandboxes`:
@@ -20,17 +22,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- **Helm: the backend no longer autoscales by default**, and more than one replica needs an S3
+  bucket for uploaded files (`backend.attachments.s3.bucket`); the chart refuses to install
+  otherwise. To autoscale as before, name the bucket and set `backend.autoscaling.enabled: true`;
+  values that already set `minReplicas`, `maxReplicas` or the CPU target keep autoscaling.
+  Without a bucket the chart now creates a volume claim and recreates the pod on upgrade; a cluster
+  with no default storage class needs `backend.attachments.persistence.storageClass`, or
+  `persistence.enabled: false` for the earlier, unsaved files. Files uploaded to the earlier
+  containers cannot be recovered.
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
 - `sandbox`: **forks start with the parent's workspace, and subagents with a sandbox of their own start at all.** The whole workspace is copied (binary files, permissions, links, history), under the parent's network limits, also while the parent's tests or watchers create and delete files; a fork whose copy fails says so. Both Compose files pass `DOCKER_SNAPSHOT_HELPER_IMAGE`, the image that copies, for air-gapped installs.
 - `sandbox`: commands report what happened. A lost connection no longer counts as success; running out of memory, a deleted pod and a restarted sandbox are said; long commands and files over 49 KB work; accented text is no longer damaged; a command that leaves a server in the background returns within a few seconds.
-- `sandbox`: file tools follow links, refuse folders, keep permissions and never leave a file half written; files over 32 MB are read by ranges of lines; an odd or vanishing file no longer hides a folder, and the Files panel says when a folder has too many entries to show them all.
+- `sandbox`: file tools follow links, refuse folders, keep permissions and never leave a file half written; an odd or vanishing file no longer hides a folder, and the Files panel says when a folder has too many entries to show them all.
 - `sandbox`: deleting during a start, the proxy clean-up during a start, restoring a missing or damaged snapshot, snapshotting a workspace that does not exist and an image that cannot be pulled no longer leave things behind, lose data or fail silently. Two restores of one session at once no longer lose its workspace: the second is refused (on Kubernetes the API needs `patch` on `persistentvolumeclaims`, which the chart now grants). A restore or a copy whose API process died no longer leaves its helper behind or blocks the next restore. A recreated pod is protected from eviction again, and no network policy outlives its session. **Before rolling back to 0.18 or earlier on Kubernetes**, note that a workspace restored by this release, or one of a session with a long id created by it, is in a volume the older release does not look for: the session starts empty until you upgrade again (see *Disaster recovery*).
 - `sandbox` (Kubernetes): **sessions with long ids** (missions on repositories with long names, some chat threads, their subagents) no longer share a pod, a volume and a network policy when their ids start alike. Their new objects have a name of their own; a running pod and a workspace made before keep the old name and stay with the session they are labelled with, and the other session that was using them starts on a volume of its own.
 - `sandbox` (Kubernetes): git works in `/workspace`, and `git_status` no longer calls a repository git refused "clean" (rebuild custom sandbox images from the new one).
 - `terminal`: closing the page ends what runs in its terminal (not what was detached with `setsid` or `tmux`), and reloading it gets the same shell back; hiding the panel, opening another conversation, typing nothing for a while or restarting the API ends no running command (a duplicated tab gets its own; with several API replicas, see *Hardening* for the ingress setting this needs). `SANDBOX_KEEP_TERMINAL_PROCESSES=true` keeps the processes; `MAJORDOME_TERMINAL_RECONNECT_SECONDS` sets the delay.
 - `api`: with PostgreSQL, the snapshot an organization asks for before an idle sandbox is paused is taken.
+- The cockpit's file editor no longer opens a file that is not UTF-8, which saving would have damaged.
+- Files over 10 MB can be attached in the web app (up to the 25 MB the API accepts) instead of
+  failing with "file field required". With ingress-nginx, the Helm chart now allows 30 MB request
+  bodies.
+- Uploaded files are no longer lost at each restart or upgrade: the Helm chart and both Compose
+  files keep them on a volume (or in an S3 bucket).
+- A file attached before the sandbox runs (on a first message, or while it sleeps) reaches the
+  agent: the sandbox gets the conversation's attachments when it starts, including binary files over
+  10 MB. A long text file cut in the message says where the whole one is.
+- The attachment and session retention windows also delete the uploaded files, not only their
+  records. An S3 key for uploads needs `s3:DeleteObject`.
+- A link to an attachment keeps working after a restart and on another replica, and attaching a
+  file again brings back bytes that were lost.
+- Ordinary code that names a password, secret or key (`connect(api_key=apikey2, …)`,
+  `this.password = password2`, `$_POST['password']`, `process.env.CLIENT_SECRET!`, a type such as
+  `Uint8Array`) is no longer
+  hidden from the agent, and the agent can no longer write
+  the `[REDACTED:…]` mark into a file in place of the value it hides.
+- After a conversation gains a sandbox, `file_read` shows the sandbox's file, not an older copy the
+  agent had saved while it had none.
+- **The agent's file tools keep files as they are.** Editing or patching a file of more than about
+  1 MB on Kubernetes could drop its middle and report success; a file that is not UTF-8 lost its
+  accented characters; a Windows file came back with other line endings. Files are now read byte for
+  byte: a file that is not UTF-8, or larger than 10 MB, is shown but never changed, with a message
+  saying so. A large file is read by ranges of lines.
+- On Docker, changing a file through a symbolic link (`CLAUDE.md -> AGENTS.md`), by the agent or in
+  the cockpit's editor, changes the file it names instead of replacing the link, and writing a file
+  over a folder is refused instead of deleting the folder. The Files panel does not follow a link
+  that leaves the workspace.
+- A long file is no longer shown with lines missing from its middle: `file_read` returns whole lines
+  and says where to read on, for subagents too.
+- `grep_search` and `code_search` find matches with a folder in the file filter (`src/**/*.ts`), and
+  `glob_files` reads `{ts,tsx}` and `[abc]`, keeps `**/foo.py` from matching `barfoo.py`, finds
+  folders named in brackets (`app/[id]/*.tsx`), and says
+  when only ignored files match. A pattern that holds a folder now starts at the searched folder,
+  or at any depth when nothing matches there; it may also be a whole path (`/workspace/repo/**/*.ts`).
+- Applying a patch no longer skips a change or inserts it a line early while reporting success; a
+  patch that cannot be applied whole changes nothing and says which part failed. `apply_patch` refuses
+  a patch of several files, and one with a change above its first `@@` line. `apply_diff_file` refuses
+  a diff that holds the file twice.
+- `grep_search` works in a sandbox image whose `grep` is BusyBox's (Alpine without ripgrep).
+- Uploading a file of over 1 MB with `curl` through the web address no longer answers 502.
 - `api`: **upgrades and background jobs work when the database's schema owner is an ordinary role**, as on many managed databases. Forced row-level security used to hide every organization's rows from it without an error: upgrades dropped scheduled missions and triggers and skipped other data changes, and schedules, turn recovery, retention and Slack bots did nothing. If your `ADMIN_DATABASE_URL` role is neither a superuser nor `BYPASSRLS`, read [Troubleshooting](https://majordome.mintlify.site/operate/troubleshooting) to see whether an earlier upgrade lost data. In production the API now refuses to start when that connection cannot see every row (`MAJORDOME_ALLOW_LIMITED_MAINTENANCE=true` starts it anyway). Tables in the same database that are not Majordome's are neither checked nor changed; the Helm chart and both Compose files pass that switch on.
 - `api`: **rotating `ENCRYPTION_MASTER_KEY` works.** `scripts/rotate_master_key.py` never re-encrypted anything; it now covers every stored secret, can be interrupted and run again, ships in the backend image and reads the keys from the environment instead of the command line. It refuses to write while the master key is one published in the source, and a retired key that ends with a newline (as one read from a file does) still opens what it sealed. The Helm chart (`backend.encryption.previousKeys`) and the Compose files accept `ENCRYPTION_PREVIOUS_KEYS`. See [Rotating the master key](https://majordome.mintlify.site/administer/security#a-rotating-the-master-key).
 - `web`: opening an invitation link and signing in with SSO brings you back to the invitation.

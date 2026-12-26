@@ -104,6 +104,16 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-console}
       DEFAULT_SANDBOX_DRIVER: docker
+      # Uploaded files: on the attachments_data volume, or in an S3-compatible bucket when one
+      # is named (doc/install/configuration.md).
+      MAJORDOME_ATTACHMENTS_DIR: /var/lib/majordome/attachments
+      MAJORDOME_ATTACHMENTS_S3_BUCKET: ${MAJORDOME_ATTACHMENTS_S3_BUCKET:-}
+      MAJORDOME_ATTACHMENTS_S3_PREFIX: ${MAJORDOME_ATTACHMENTS_S3_PREFIX:-}
+      MAJORDOME_ATTACHMENTS_S3_REGION: ${MAJORDOME_ATTACHMENTS_S3_REGION:-}
+      MAJORDOME_ATTACHMENTS_S3_ENDPOINT_URL: ${MAJORDOME_ATTACHMENTS_S3_ENDPOINT_URL:-}
+      MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE: ${MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE:-}
+      MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID: ${MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID:-}
+      MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY: ${MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY:-}
       # Security defaults and their switches back (doc/install/configuration.md).
       MAJORDOME_HARNESS_MCP_PEER_CHECK: ${MAJORDOME_HARNESS_MCP_PEER_CHECK:-true}
       MAJORDOME_CHAT_LINK_ACCESS: ${MAJORDOME_CHAT_LINK_ACCESS:-public}
@@ -174,6 +184,7 @@ services:
     volumes:
       # Local Docker driver requires Docker socket access. In production Kubernetes driver (DEFAULT_SANDBOX_DRIVER=k8s), no host socket is mounted.
       - /var/run/docker.sock:/var/run/docker.sock
+      - attachments_data:/var/lib/majordome/attachments
     depends_on:
       postgres:
         condition: service_healthy
@@ -209,6 +220,7 @@ services:
 volumes:
   postgres_data:
   mcp_runner_data:
+  attachments_data:
 
 configs:
   caddyfile:

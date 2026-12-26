@@ -204,6 +204,36 @@ LITERALS = [
     ('{"password": "Sup3r$ecret!"}', "Sup3r$ecret!"),
     ('{"password": "rootpass123"}', "rootpass123"),
     ("postgres://app:Pa$$w0rd(1)@db/x", "Pa$$w0rd(1)"),
+    # A password that holds "passw", "secret" or "key" before punctuation is not a variable.
+    ("password=Passw0rd123, user=admin", "Passw0rd123"),
+    ("(user=bob password=MyS3cretKey9)", "MyS3cretKey9"),
+    ("password: Passw0rd2024; change it", "Passw0rd2024"),
+    ("{password: hunter2secret}", "hunter2secret"),
+    ("api_key: sk9Key8a7bQz, region: x", "sk9Key8a7bQz"),
+    ("password=Password1, user=a", "Password1"),
+    ("password=password123, user=a", "password123"),
+    # Nor is one spelt like a variable, where a settings file or a mapping may hold it.
+    ("password = adminPassword1", "adminPassword1"),
+    ("     3\tpassword = adminPassword1", "adminPassword1"),
+    ("app.ini:3:password = adminPassword1", "adminPassword1"),
+    ("+password = adminPassword1", "adminPassword1"),
+    ("api_key = prodApiKey1", "prodApiKey1"),
+    ("Server=db;Password=adminPassword1;", "adminPassword1"),
+    ("User(name=bob, password=adminPassword1, id=3)", "adminPassword1"),
+    ("{user: admin, password: welcomePassword1}", "welcomePassword1"),
+    ("secret = topSecret1;", "topSecret1"),
+    ("password=$K7[mQ2xLp9 sent", "$K7[mQ2xLp9"),
+    ("password=$K7[mQ2x]Lp9 sent", "$K7[mQ2x]Lp9"),
+    ("password=$pa55->w0rd!x sent", "$pa55->w0rd!x"),
+    ("DB_PASSWORD=$ecret->pass9", "$ecret->pass9"),
+    ("password: $a::b9Q(", "$a::b9Q("),
+    ("password=$ecret[a1->b2]", "$ecret[a1->b2]"),
+    # An exclamation mark after a name with dots is TypeScript only where nothing else fits.
+    ("password=John.Doe!", "John.Doe!"),
+    ("password: john.Doe2024!", "john.Doe2024!"),
+    ("password=my.Password!", "my.Password!"),
+    ("clientSecret: process.envy.Secret9!", "process.envy.Secret9!"),
+    ('const secret = process.env.SECRET!||"hunter2$x";', 'process.env.SECRET!||"hunter2$x'),
 ]
 
 
@@ -256,6 +286,18 @@ ORDINARY_CODE = [
     'TOKEN: "/oauth2/v2.0/token"',
     "password=/run/secrets/db_password_v2",
     "JWT_KEY=settings.jwt_key\nsecret_key: openrouter-api-key\nmaster_key=load_key()",
+    "connect(\n    password=password2,\n    secret=secret_v2,\n    api_key=apikey2,\n)",
+    "client = Client(api_key=apikey2, timeout=3)",
+    "$password = $_POST['password'];\n$secret = $this->secret;",
+    "$this->password = $config->dbPassword2;\n$api_key = Config::$keys[$env];\n"
+    "    private $secret = $row['secret2'];",
+    "this.password = newPassword1;\n  self.password = password2\nconst secret = secretV2",
+    "auth.py:7:    password=password2,\n     8\t    api_key=apikey2,\n+    secret=secretV2,",
+    "password = user_password2",
+    "type Secret = { secret: Uint8Array }",
+    "GoogleProvider({\n  clientSecret: process.env.GOOGLE_CLIENT_SECRET!,\n})",
+    "const secret = process.env.AUTH_SECRET_V2!;\nAPI_KEY: import.meta.env.VITE_API_KEY!.trim(),",
+    "accessToken: session!.accessToken!,\nconst password = this.form.password!;",
 ]
 
 

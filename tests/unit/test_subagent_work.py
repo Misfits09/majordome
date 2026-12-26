@@ -60,6 +60,36 @@ async def test_a_delegate_searches_the_active_repository_and_reports() -> None:
     assert completed and completed[0].payload["tool_calls_count"] == 1
 
 
+async def test_a_delegate_reading_a_long_file_by_its_footers_misses_no_line() -> None:
+    source = "".join(f"value_{n} = {n}\n" for n in range(1, 1001))
+    driver = FakeSandboxDriver(seed_files={"src/long.py": source})
+    read = {"path": "src/long.py", "line_numbers": False}
+
+    outcome = await run_turn(
+        "org_delegate_reads",
+        script=[
+            ("delegate_subagent", {"role": "researcher", "task": "Review src/long.py."}),
+            ("file_read", read),
+            ("file_read", {**read, "start_line": 401}),
+            ("file_read", {**read, "start_line": 801}),
+        ],
+        driver=driver,
+    )
+
+    windows: dict[str, str] = {}
+    for request in outcome.model.requests:
+        for message in request.messages:
+            if message.role == "tool" and "long.py: lines" in (message.content or ""):
+                windows[str(message.tool_call_id)] = str(message.content)
+    shown = [text.rsplit("\n[", 1) for text in windows.values()]
+    assert [footer.split(": ")[1].split(";")[0] for _, footer in shown] == [
+        "lines 1-400 of 1000",
+        "lines 401-800 of 1000",
+        "lines 801-1000 of 1000",
+    ]
+    assert "".join(body for body, _ in shown) == source
+
+
 class _AlwaysCallsTools:
     """Keeps calling a tool while it may; writes a report when it may not."""
 

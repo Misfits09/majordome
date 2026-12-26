@@ -13,7 +13,8 @@ import re
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.tier2 import _sh_quote
+from agent_core.tools.globbing import search_command, search_from
+from agent_core.tools.globbing import sh_quote as _sh_quote
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 # Declaration keywords per language family, used by the ripgrep fallback.
@@ -86,22 +87,22 @@ async def search_code(
     pattern = build_symbol_query(query, kind_any=False)
     limit = max(1, min(max_results, 500))
 
-    rg_glob = f"-g {_sh_quote(file_glob)} " if file_glob else ""
-    grep_include = f"--include={_sh_quote(file_glob)} " if file_glob else ""
-    command = (
-        "if command -v rg >/dev/null 2>&1; then "
-        f"rg --line-number --no-heading --color=never {rg_glob}"
-        f"-e {_sh_quote(pattern)} {_sh_quote(path)} 2>/dev/null | head -n {limit}; "
-        "else "
-        f"grep -rnI {grep_include}-E -e {_sh_quote(pattern)} "
-        f"{_sh_quote(path)} 2>/dev/null | head -n {limit}; "
-        "fi"
-    )
-    result = await driver.exec_command(session_id=session_id, command=command, timeout_seconds=60)
-    output = (result.stdout or "").strip()
-    if not output:
-        return f"No symbols found matching {query!r} under {path!r}."
-    return clamp_output(output)
+    async def search(glob: str | None) -> str:
+        found = search_command(
+            ["--line-number", "--no-heading", "--color=never"],
+            ["-nI", "-E"],
+            _sh_quote(pattern),
+            path,
+            glob,
+        )
+        command = f"{{ {found}; }} 2>/dev/null | head -n {limit}"
+        result = await driver.exec_command(
+            session_id=session_id, command=command, timeout_seconds=60
+        )
+        return clamp_output((result.stdout or "").strip())
+
+    output = await search_from(search, path, file_glob)
+    return output or f"No symbols found matching {query!r} under {path!r}."
 
 
 def extract_symbols(source: str, language: str) -> list[str]:
