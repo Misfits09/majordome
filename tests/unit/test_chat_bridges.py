@@ -147,6 +147,21 @@ async def test_a_turn_runs_as_the_guest_without_publishing_and_its_answer_replac
     assert seen["turn"]["prompt"].startswith("[Speaker: Ada]")
 
 
+@pytest.mark.parametrize("written", ["", "First I will"])
+async def test_a_stopped_turn_is_not_answered_with_the_answer_of_an_older_one(written: str) -> None:
+    async def script(bus: AsyncIOEventBus, session_id: str) -> None:
+        if written:
+            await _publish(bus, session_id, EventType.TOKEN, {"delta": written})
+        await _publish(
+            bus, session_id, EventType.STATUS_CHANGED, {"status": "cancelled", "final": True}
+        )
+
+    bridge, platform, _ = _bridge(script)
+    await bridge.handle(_message())
+    assert platform.edits[-1].startswith(f"{written}\n\nStopped.".strip())
+    assert "All fixed." not in platform.edits[-1]
+
+
 async def test_the_requester_answers_an_approval_in_the_thread() -> None:
     gate_seen = asyncio.Event()
 
