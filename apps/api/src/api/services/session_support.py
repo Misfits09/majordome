@@ -158,6 +158,7 @@ def _to_response(
             "agent_id": getattr(m, "agent_id", None),
             "agent_name": getattr(m, "agent_name", None),
             "model": getattr(m, "model", None),
+            "files": getattr(m, "files", None),
             "created_at": getattr(m, "created_at", None),
         }
         for m in (source_history or [])

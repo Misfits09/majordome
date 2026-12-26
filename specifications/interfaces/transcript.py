@@ -42,13 +42,17 @@ class TranscriptStoreProtocol(ABC):
     ) -> int:
         """Copy the first ``user_turns`` user turns (all when ``None``) into another session.
 
+        The turns are the conversation's, which the log may hold more or fewer of: each logged
+        message says its own (``ChatMessage.turn``).
+
         Returns the number of messages copied. Used by fork so the child's next model
         request carries the parent's full tool context.
         """
 
     @abstractmethod
     async def truncate_to_turn(self, session_id: str, org_id: str, user_turns: int) -> int:
-        """Truncate the session transcript to the first ``user_turns`` user turns.
+        """Truncate the session transcript to the first ``user_turns`` user turns, found as in
+        ``copy_prefix``.
 
         Returns the number of messages remaining.
         """

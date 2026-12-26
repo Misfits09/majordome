@@ -20,7 +20,7 @@ from typing import Any, cast
 
 from llm_gateway.pricing import estimate_cost_usd
 
-from agent_core.context import ExecutionContext
+from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.harness.bridge import McpBridge
 from agent_core.harness.channel import SupervisorChannel
 from agent_core.harness.claude import ClaudeCodeAdapter
@@ -247,6 +247,7 @@ class _Run:
         self.violation: str | None = None
         self.waiting = False
         self._steering: list[SteeringMessage] = []
+        self._delivering = asyncio.Lock()
         self._live = False
         self._tasks: set[asyncio.Task[None]] = set()
         self._title = HARNESS_TITLES.get(spec.kind, spec.kind)
@@ -434,9 +435,19 @@ class _Run:
         self._steering = [m for m in self._steering if m.message_id != message_id]
 
     async def _deliver_steering(self) -> None:
-        while self._steering and self._live and self.process is not None:
-            message = self._steering.pop(0)
-            if await self.process.adapter.steer(message.content):
+        async with self._delivering:
+            while self._steering and self._live and self.process is not None:
+                message, before = self._steering[0], self.ctx.turn
+                await self._checkpoint_before_message()
+                # The turn may have ended, or the message been withdrawn, during the snapshot.
+                if not self._live or message not in self._steering:
+                    self.ctx.turn = before
+                    continue
+                self._steering.remove(message)
+                if not await self.process.adapter.steer(message.content):
+                    self.ctx.turn = before
+                    self._steering.insert(0, message)
+                    return
                 await self.emit(
                     "user_steer",
                     {
@@ -445,9 +456,14 @@ class _Run:
                         "author_user_id": message.author_user_id,
                     },
                 )
-            else:
-                self._steering.insert(0, message)
-                return
+
+    async def _checkpoint_before_message(self) -> None:
+        """The CLI may act on a message as soon as it has it, so the snapshot comes first."""
+        self.ctx.message_taken()
+        if self.process is not None and self.process.host.name == "sandbox":
+            # Steering is delivered from a task of its own, outside the turn's context.
+            current_execution_ctx.set(self.ctx)
+            await self.engine.registry.checkpoint_turn()
 
     async def return_untaken_steering(self) -> None:
         self._live = False

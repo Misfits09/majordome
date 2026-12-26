@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import docker.errors
 import pytest
+from agent_core.subagent_worktree import child_sandbox_id
 from api.bootstrap import background
 from api.db.maintenance import MaintenanceAccessError
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
@@ -101,6 +102,23 @@ async def test_a_session_known_only_by_its_shortened_label_is_live(managers: Any
     await _create(store, session_id)
 
     assert await live_sessions(admin, store, [session_id[:63], "nobody"]) == {session_id[:63]}
+
+
+async def test_a_subagents_sandbox_lives_as_long_as_its_session(managers: Any) -> None:
+    """Kept after its end, it holds the only copy of its work; without its session, nothing
+    would ever delete it."""
+    app_manager, admin = managers
+    store = PostgresSessionStore(app_manager)
+    short, long = f"s{uuid.uuid4().hex[:12]}", f"m_{uuid.uuid4().hex}{uuid.uuid4().hex}"[:64]
+    for session_id in (short, long):
+        await _create(store, session_id)
+    children = [child_sandbox_id(session_id, "sub_00000001") for session_id in (short, long)]
+    assert not children[1].endswith("sub_00000001"), "the long one had to be cut"
+
+    assert await live_sessions(admin, store, children) == set(children)
+    for session_id in (short, long):
+        await store.delete_session(session_id, tenant_org_id=ORG)
+    assert await live_sessions(admin, store, children) == set()
 
 
 @pytest.mark.setting("sandboxes.snapshot_before_hibernate")

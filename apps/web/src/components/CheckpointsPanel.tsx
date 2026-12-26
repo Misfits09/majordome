@@ -9,7 +9,7 @@ interface Checkpoint {
   created_at: number;
 }
 
-/** Workspace snapshots the agent (or you) took, with a one-click rewind. */
+/** Snapshots of the files the agent (or you) took, each with a way back to it. */
 export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId }) => {
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [available, setAvailable] = useState(true);
@@ -35,7 +35,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
     void load();
   }, [load]);
 
-  const call = async (url: string, body: unknown, success: string) => {
+  const call = async (url: string, body: unknown, success: (answer: { saved_as?: string }) => string) => {
     setBusy(true);
     setMessage(null);
     try {
@@ -48,7 +48,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
         const err = await res.json().catch(() => ({}));
         setMessage(err.detail || `Failed (HTTP ${res.status}).`);
       } else {
-        setMessage(success);
+        setMessage(success(await res.json().catch(() => ({}))));
         await load();
       }
     } finally {
@@ -67,7 +67,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           type="button"
           data-testid="checkpoint-create"
           disabled={busy || !available}
-          onClick={() => void call(`/v1/sessions/${sessionId}/checkpoints`, {}, "Checkpoint created.")}
+          onClick={() => void call(`/v1/sessions/${sessionId}/checkpoints`, {}, () => "Checkpoint created.")}
           className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-surface-border text-[12px] text-neutral-300 hover:bg-surface-elevated disabled:opacity-40 cursor-pointer"
         >
           <Save className="w-3 h-3" /> Save now
@@ -104,7 +104,8 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
                     void call(
                       `/v1/sessions/${sessionId}/checkpoints/rewind`,
                       { reference: c.name, mode: "files" },
-                      "Workspace restored.",
+                      ({ saved_as }) =>
+                        `Files restored.${saved_as ? ` What they were is saved in ${saved_as}.` : ""}`,
                     )
                   }
                   className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 cursor-pointer"
@@ -123,12 +124,12 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
               <button
                 type="button"
                 data-testid="checkpoint-rewind"
-                aria-label={`Rewind to ${c.name}`}
+                aria-label={`Restore the files of ${c.name}`}
                 disabled={busy}
                 onClick={() => setConfirming(c.name)}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-surface-border hover:bg-surface-elevated cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3" /> Rewind
+                <RotateCcw className="w-3 h-3" /> Restore
               </button>
             )}
           </li>

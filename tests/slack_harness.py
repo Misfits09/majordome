@@ -133,6 +133,7 @@ class OrchestratorPipeline:
                     "role": "user",
                     "content": prompt,
                     "author_user_id": author_user_id,
+                    "turn_index": 1,
                 },
             )
         )

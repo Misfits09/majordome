@@ -1,15 +1,15 @@
 """Finding the custom skills a member may see (in memory or in the database)."""
 
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.models import (
-    CustomSkillModel,
-)
+from api.db.models import CustomSkillFileModel, CustomSkillModel
 from api.services.ownership import visible, visible_clause
 from api.services.settings import effective_settings
 from api.services.starter_content import starter_skill
@@ -29,6 +29,30 @@ _memory_skills: dict[str, dict[str, dict[str, Any]]] = {}
 # The files each of those skills carries, keyed the same way (the database holds them in
 # ``custom_skill_files``).
 _memory_skill_files: dict[str, dict[str, list[LinkedFile]]] = {}
+
+
+async def replace_files(
+    session: AsyncSession, org_id: str, skill_id: str, files: list[LinkedFile]
+) -> None:
+    """Replace the files of a skill inside the caller's transaction, so the skill and its files
+    are saved together or not at all (validate them first)."""
+    now = int(time.time())
+    await session.execute(
+        delete(CustomSkillFileModel).where(
+            CustomSkillFileModel.org_id == org_id, CustomSkillFileModel.skill_id == skill_id
+        )
+    )
+    session.add_all(
+        CustomSkillFileModel(
+            skill_id=skill_id,
+            path=file.path,
+            org_id=org_id,
+            content=file.content,
+            executable=file.executable,
+            updated_at=now,
+        )
+        for file in files
+    )
 
 
 @dataclass(frozen=True)

@@ -22,6 +22,7 @@ from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_records import RUN_ID_KEY, RunStore
 from api.services.queued_messages import MergedMessage, QueuedMessage, QueuedMessageStore
 from api.services.turn_resume import RESUME_NOTICE
+from api.services.turn_trace import user_turn_index
 from api.turns.context import TurnRequest, TurnSelection, WorkspaceStep
 from api.turns.limits import (
     is_guest,
@@ -391,7 +392,7 @@ async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableT
                 content=group.message.content,
                 author_user_id=group.message.author_user_id,
             )
-            await state.session_store.mutate_session(
+            saved = await state.session_store.mutate_session(
                 turn.session_id,
                 turn.org_id,
                 lambda record, message=message: record.conversation_history.append(message),
@@ -405,6 +406,7 @@ async def _take_messages_sent_during_interruption(app: FastAPI, turn: ResumableT
                         "role": "user",
                         "content": group.message.content,
                         "author_user_id": group.message.author_user_id,
+                        "turn_index": user_turn_index(saved.conversation_history if saved else []),
                     },
                 )
             )

@@ -102,6 +102,7 @@ from specifications.interfaces.agent import (
     McpGuidance,
     SkillsInEffect,
     TurnCallbacks,
+    TurnMark,
     TurnOverlay,
 )
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
@@ -111,6 +112,7 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStat
 from specifications.interfaces.session import (
     SessionRecord,
     SessionStoreProtocol,
+    rewinds_of,
     session_reasoning_effort,
 )
 
@@ -432,6 +434,7 @@ class TurnRunner:
                 "role": "user",
                 "content": req.prompt,
                 "author_user_id": author,
+                "turn_index": user_turn_index(session.conversation_history),
             },
         )
 
@@ -783,6 +786,7 @@ class TurnRunner:
         )
         return replace(
             ctx.binding.policy,
+            turn=TurnMark(ctx.trace.turn_index, len(rewinds_of(ctx.session.metadata))),
             gated_tools=overlay.gated_tools if overlay is not None else frozenset(),
             git=effective_signing_policy(completed, git_bundle.signing),
             active_repository=active_repository_of(ctx.session),
@@ -836,7 +840,14 @@ class TurnRunner:
             )
         if req.overlay is not None:
             refs = [*refs, *req.overlay.attachments]
-        ctx.trace.record_attachments(refs)
+        if files := ctx.trace.record_attachments(refs):
+
+            def remember(session: SessionRecord) -> None:
+                asked = [m for m in session.conversation_history if m.role == "user"]
+                if asked:
+                    asked[-1].files = files
+
+            await req.store.mutate_session(req.session_id, ctx.session.tenant_org_id, remember)
         return refs
 
     # -- failure and cleanup ---------------------------------------------------------------

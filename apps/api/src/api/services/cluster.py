@@ -44,6 +44,7 @@ class ClusterRelay:
         bus.on_control("gate", self._on_gate_request)
         bus.on_control("gate_ack", self._on_gate_ack)
         bus.on_control("cancel", self._on_cancel)
+        bus.on_control("forget", self._on_forget)
         bus.on_control("running_turn", self._on_running_turn_request)
         bus.on_control("running_turn_reply", self._on_running_turn_reply)
 
@@ -73,6 +74,9 @@ class ClusterRelay:
 
     async def broadcast_cancel(self, session_id: str) -> None:
         await self._bus.publish_control("cancel", {"session_id": session_id})
+
+    async def broadcast_forget(self, session_id: str) -> None:
+        await self._bus.publish_control("forget", {"session_id": session_id})
 
     async def fetch_running_turn(self, session_id: str) -> RunningTurnLive | None:
         request_id = uuid.uuid4().hex
@@ -127,6 +131,9 @@ class ClusterRelay:
     async def _on_cancel(self, body: dict[str, Any]) -> None:
         await self._orchestrator.cancel_turn(body["session_id"], propagate=False)
 
+    async def _on_forget(self, body: dict[str, Any]) -> None:
+        await self._orchestrator.forget_conversation(body["session_id"], propagate=False)
+
     async def _on_running_turn_request(self, body: dict[str, Any]) -> None:
         live = await live_part(str(body["session_id"]))
         if live is None:
@@ -176,7 +183,16 @@ class ClusterSessionLocks(SessionWriteLocks):
                 yield
 
     @asynccontextmanager
-    async def _hold_cluster_lock(self, session_id: str) -> AsyncIterator[None]:
+    async def lock_if_free(self, session_id: str) -> AsyncIterator[bool]:
+        async with super().lock_if_free(session_id) as free_here:
+            if not free_here:
+                yield False
+                return
+            async with self._hold_cluster_lock(session_id, wait=False) as acquired:
+                yield acquired
+
+    @asynccontextmanager
+    async def _hold_cluster_lock(self, session_id: str, wait: bool = True) -> AsyncIterator[bool]:
         connection = await asyncpg.connect(self._dsn)
         acquired = False
         try:
@@ -187,8 +203,10 @@ class ClusterSessionLocks(SessionWriteLocks):
                     )
                 )
                 if not acquired:
+                    if not wait:
+                        break
                     await asyncio.sleep(self._poll_seconds)
-            yield
+            yield acquired
         finally:
             if acquired:
                 with contextlib.suppress(Exception):

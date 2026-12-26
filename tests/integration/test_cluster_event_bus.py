@@ -23,12 +23,13 @@ from agent_core.tools.registry import ToolRegistry
 from api.db.session import DatabaseSessionManager
 from api.events_shared import PostgresEventBus, asyncpg_dsn
 from api.services.cluster import ClusterRelay
+from api.services.transcript import InMemoryTranscriptStore
 from api.turns.running import _active_running_turns
 from sqlalchemy import text
 
 from specifications.interfaces.agent import ApprovalRequest, InteractiveQuestion, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
-from specifications.interfaces.llm import LLMGatewayProtocol
+from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -397,6 +398,26 @@ async def test_cancelling_on_one_replica_halts_the_turn_running_on_another(
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_a_conversation_rewound_on_one_replica_is_read_again_on_another(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+) -> None:
+    rewinding, other = (_orchestrator(bus) for bus in pair)
+    sid = _sid()
+    log = InMemoryTranscriptStore()
+    rewinding.transcript_store = other.transcript_store = log
+    await log.append(sid, "org", [ChatMessage(role="user", content=t) for t in ("one", "two")])
+    assert len(await other._conversation_for(sid, "org")) == 2
+
+    await log.truncate_to_turn(sid, "org", 1)
+    await rewinding.forget_conversation(sid)
+
+    async with asyncio.timeout(5):
+        while sid in other._session_histories:  # noqa: ASYNC110 - waiting for the cluster message
+            await asyncio.sleep(0.02)
+    assert [m.content for m in await other._conversation_for(sid, "org")] == ["one"]
+
+
 async def test_a_replica_does_not_buffer_sessions_it_does_not_serve(
     pair: tuple[PostgresEventBus, PostgresEventBus],
 ) -> None:

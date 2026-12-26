@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "./Button";
 
 export interface ConfirmOptions {
   title: string;
   message?: string;
+  /** What else the person can choose there; `close` answers "no" (another way was taken). */
+  extra?: (close: () => void) => React.ReactNode;
   /** The label of the button that goes ahead ("Delete", "Remove"). */
   confirmLabel?: string;
   /** "danger" for what cannot be undone. */
@@ -24,7 +27,7 @@ const ConfirmDialog: React.FC<{ pending: Pending; onDone: (confirmed: boolean) =
   const titleId = useId();
   const messageId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
@@ -39,17 +42,20 @@ const ConfirmDialog: React.FC<{ pending: Pending; onDone: (confirmed: boolean) =
       onDone(false);
     } else if (event.key === "Tab") {
       event.preventDefault();
-      const next = document.activeElement === cancelRef.current ? confirmRef.current : cancelRef.current;
-      next?.focus();
+      const controls = [...(dialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input") ?? [])];
+      const at = controls.indexOf(document.activeElement as HTMLElement);
+      controls.at((at + (event.shiftKey ? -1 : 1)) % controls.length)?.focus();
     }
   };
 
-  return (
+  // On the body: a confirmation asked from a row that fades out or scrolls is not part of it.
+  return createPortal(
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onMouseDown={(event) => event.target === event.currentTarget && onDone(false)}
     >
       <div
+        ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -66,12 +72,12 @@ const ConfirmDialog: React.FC<{ pending: Pending; onDone: (confirmed: boolean) =
             {pending.message}
           </p>
         )}
+        {pending.extra?.(() => onDone(false))}
         <div className="flex justify-end gap-2">
           <Button ref={cancelRef} size="sm" data-testid="confirm-cancel" onClick={() => onDone(false)}>
             Cancel
           </Button>
           <Button
-            ref={confirmRef}
             size="sm"
             variant={pending.tone === "danger" ? "danger" : "primary"}
             data-testid="confirm-accept"
@@ -81,7 +87,8 @@ const ConfirmDialog: React.FC<{ pending: Pending; onDone: (confirmed: boolean) =
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

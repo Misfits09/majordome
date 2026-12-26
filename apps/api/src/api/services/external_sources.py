@@ -12,9 +12,11 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.models import ExternalSourceLinkModel, ExternalSourceModel
+from api.db.models import CustomSkillModel, ExternalSourceLinkModel, ExternalSourceModel
 from api.db.session import DatabaseSessionManager
+from api.services.skills_lookup import _memory_skill_files, replace_files
 from specifications.interfaces.external_sources import (
     Catalogue,
     CatalogueEntry,
@@ -204,9 +206,11 @@ class InMemoryExternalSourceStore(ExternalSourceStoreProtocol):
     async def delete_source(self, org_id: str, source_id: str) -> bool:
         if await self.get_source(org_id, source_id) is None:
             return False
-        del self._sources[source_id]
         for key in [k for k, link in self._links.items() if link.source_id == source_id]:
-            del self._links[key]
+            link = self._links.pop(key)
+            if link.kind == "skill":
+                _memory_skill_files.setdefault(org_id, {})[link.object_id] = list(link.files)
+        del self._sources[source_id]
         return True
 
     async def sources_following(
@@ -296,12 +300,36 @@ class PostgresExternalSourceStore(ExternalSourceStoreProtocol):
 
     async def delete_source(self, org_id: str, source_id: str) -> bool:
         async with self._db.session(tenant_org_id=org_id) as db:
+            await self._give_files_to_skills(db, org_id, source_id)
             result = await db.execute(
                 delete(ExternalSourceModel).where(
                     ExternalSourceModel.id == source_id, ExternalSourceModel.org_id == org_id
                 )
             )
             return bool(getattr(result, "rowcount", 0))
+
+    @staticmethod
+    async def _give_files_to_skills(db: AsyncSession, org_id: str, source_id: str) -> None:
+        """The links go with the source, and hold the only copy of the files of its skills."""
+        # Locked, so a synchronisation under way cannot change the files between the copy and
+        # the deletion (a new link waits on the source's row).
+        await db.execute(
+            select(ExternalSourceModel.id)
+            .where(ExternalSourceModel.id == source_id, ExternalSourceModel.org_id == org_id)
+            .with_for_update()
+        )
+        links = await db.execute(
+            select(ExternalSourceLinkModel)
+            .join(CustomSkillModel, CustomSkillModel.id == ExternalSourceLinkModel.object_id)
+            .where(
+                ExternalSourceLinkModel.org_id == org_id,
+                ExternalSourceLinkModel.source_id == source_id,
+                ExternalSourceLinkModel.kind == "skill",
+            )
+            .with_for_update(of=ExternalSourceLinkModel)
+        )
+        for link in map(_link_from_row, links.scalars().all()):
+            await replace_files(db, org_id, link.object_id, link.files)
 
     async def sources_following(
         self, org_id: str, repository: str, ref: str

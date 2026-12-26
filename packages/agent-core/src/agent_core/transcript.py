@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
+from agent_core.notes import is_automatic_turn_prompt
 from specifications.interfaces.llm import ChatMessage
 
 INTERRUPTED_TOOL_RESULT = (
@@ -75,15 +76,28 @@ def repair_tool_pairs(messages: Iterable[ChatMessage]) -> list[ChatMessage]:
     return repaired
 
 
+def turn_boundary(messages: Sequence[ChatMessage], user_turns: int) -> int:
+    """Where the first message of a turn after ``user_turns`` stands in the model's log (its
+    length when there is none).
+
+    Each message says which turn it was logged for: a turn refused before it reached the model
+    left none, a turn that ran twice left two, and neither shifts the others. A message logged by
+    an older version has no number and counts as one more turn, unless the platform wrote it.
+    """
+    turn = 0
+    for position, message in enumerate(messages):
+        if message.role != "user":
+            continue
+        if message.turn is not None:
+            turn = message.turn
+        elif not is_automatic_turn_prompt(message):
+            turn += 1
+        if turn > user_turns:
+            return position
+    return len(messages)
+
+
 def slice_user_turns(messages: Iterable[ChatMessage], user_turns: int | None) -> list[ChatMessage]:
-    """The messages up to (excluding) the ``user_turns + 1``-th user message."""
+    """The messages of the first ``user_turns`` turns (all of them when ``None``)."""
     source = list(messages)
-    if user_turns is None:
-        return source
-    seen = 0
-    for position, message in enumerate(source):
-        if message.role == "user":
-            seen += 1
-            if seen > user_turns:
-                return source[:position]
-    return source
+    return source if user_turns is None else source[: turn_boundary(source, user_turns)]

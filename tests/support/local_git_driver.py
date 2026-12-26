@@ -56,7 +56,14 @@ class LocalGitDriver:
         self._path = f"{shim_dir}:{os.environ['PATH']}"
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.session_env: dict[str, str] = {}
-        self.home: pathlib.Path | None = None
+        # Never the developer's own: a turn configures git in its sandbox (`git config --global`,
+        # a hook that refuses pushes) and removes stored credentials there.
+        self.home = shim_dir / "home"
+        self.home.mkdir(exist_ok=True)
+        self.status = SandboxStatus.RUNNING
+
+    async def get_status(self, session_id: str) -> SandboxStatus:
+        return self.status
 
     def take_restart_notice(self, session_id: str) -> str | None:
         return None
@@ -86,7 +93,9 @@ class LocalGitDriver:
             "PATH": self._path,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
-            **({"HOME": str(self.home)} if self.home else {}),
+            "HOME": str(self.home),
+            "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
             **self.session_env,
             **(env or {}),
         }

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from api.auth.access import _check_session_access, _get_request_identity
 from api.db.session import DatabaseSessionManager
 from api.db.store import TurnTraceRecord, TurnTraceStore
+from api.services.session_support import user_turns_in
 from specifications.interfaces.session import SessionStoreProtocol
 
 router = APIRouter(prefix="/v1", tags=["Turn Traces"])
@@ -27,6 +28,11 @@ class TurnTraceResponse(BaseModel):
     id: str = Field(..., description="Trace identifier")
     session_id: str = Field(..., description="Session the turn belongs to")
     turn_index: int = Field(..., description="1-based turn number within the session")
+    last_turn_index: int = Field(
+        ...,
+        description="The number of the last message this turn answered: each message sent while it "
+        "ran has a number of its own. Fork or rewind to it to keep the whole turn",
+    )
     started_at: int = Field(..., description="Turn start, epoch seconds")
     ended_at: int | None = Field(
         default=None, description="Turn end, epoch seconds; null while a turn is still running"
@@ -72,11 +78,12 @@ class TurnTracePage(BaseModel):
     turns: list[TurnTraceResponse] = Field(default_factory=list, description="Traces in the page")
 
 
-def _to_response(trace: TurnTraceRecord) -> TurnTraceResponse:
+def _to_response(trace: TurnTraceRecord, last_turn_index: int) -> TurnTraceResponse:
     return TurnTraceResponse(
         id=trace.id,
         session_id=trace.session_id,
         turn_index=trace.turn_index,
+        last_turn_index=last_turn_index,
         started_at=trace.started_at,
         ended_at=trace.ended_at,
         status=trace.status,
@@ -118,10 +125,16 @@ async def list_session_turns(
     trace_store = TurnTraceStore(db_manager)
     traces = await trace_store.list_for_session(session_id, org_id, limit=limit, offset=offset)
     total = await trace_store.count_for_session(session_id, org_id)
+    starts = sorted({trace.turn_index for trace in traces})
+    following = starts[1:]
+    if starts:
+        beyond = await trace_store.next_turn_index(session_id, org_id, starts[-1])
+        following.append(beyond or user_turns_in(record.conversation_history) + 1)
+    last_of = {start: max(start, after - 1) for start, after in zip(starts, following, strict=True)}
     return TurnTracePage(
         session_id=session_id,
         total=total,
         limit=limit,
         offset=offset,
-        turns=[_to_response(trace) for trace in traces],
+        turns=[_to_response(trace, last_of[trace.turn_index]) for trace in traces],
     )

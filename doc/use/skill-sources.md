@@ -62,7 +62,7 @@ A writer needs no repository for a file or two: **Settings → Skills** attaches
 
 ## Disconnecting
 
-Disconnecting a source keeps its skills: they are no longer synchronised and become ordinary skills you can edit.
+Disconnecting a source keeps its skills: they are no longer synchronised and become ordinary skills you can edit, with the scripts and other files they came with. (Skills disconnected by an earlier version lost those files: import them again, or attach the files in **Settings → Skills**.)
 
 ## API
 

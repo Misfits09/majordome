@@ -550,6 +550,14 @@ class TurnTraceStore:
             )
             return int((await session.execute(stmt)).scalar_one())
 
+    async def next_turn_index(self, session_id: str, tenant_org_id: str, after: int) -> int | None:
+        """The number of the first traced turn after turn ``after``, if there is one."""
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            stmt = select(func.min(TurnTraceModel.turn_index)).where(
+                TurnTraceModel.session_id == session_id, TurnTraceModel.turn_index > after
+            )
+            return (await session.execute(stmt)).scalar_one()
+
 
 class PostgresSessionStore(SessionStoreProtocol):
     """PostgreSQL session repository implementing tenant-isolated persistence."""
@@ -572,7 +580,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             data["author_user_id"] = msg.author_user_id
         if msg.created_at is not None:
             data["created_at"] = msg.created_at
-        for key in ("agent_id", "agent_name", "model"):
+        for key in ("agent_id", "agent_name", "model", "files"):
             if getattr(msg, key) is not None:
                 data[key] = getattr(msg, key)
         return data
@@ -596,6 +604,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             agent_id=data.get("agent_id"),
             agent_name=data.get("agent_name"),
             model=data.get("model"),
+            files=data.get("files"),
             **kwargs,
         )
 

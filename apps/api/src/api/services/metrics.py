@@ -851,6 +851,26 @@ class SessionWriteLocks:
         async with lock:
             yield
 
+    @asynccontextmanager
+    async def lock_if_free(self, session_id: str) -> AsyncIterator[bool]:
+        """Hold the session's lock and yield ``True``; ``False`` at once while a turn has it."""
+        lock = self._lock_for(session_id)
+        # A turn may be queued on a lock that was just released: it goes first.
+        if lock.locked() or not await _acquired_soon(lock):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            lock.release()
+
+
+async def _acquired_soon(lock: asyncio.Lock) -> bool:
+    try:
+        return await asyncio.wait_for(lock.acquire(), timeout=0.5)
+    except TimeoutError:
+        return False
+
 
 def build_backpressure(
     *, limit: int | None = None, lock_capacity: int | None = None

@@ -88,6 +88,23 @@ async def test_loading_the_skill_puts_its_files_in_the_sandbox_and_says_where() 
     assert f"`{FOLDER}/`" in result and "scripts/bq-envs (executable)" in result
 
 
+async def test_a_skill_keeps_its_files_once_its_source_is_disconnected() -> None:
+    org = f"files_{uuid.uuid4().hex[:8]}"
+    await _imported(org)
+    assert await external_source_store(None).delete_source(org, f"src_{org}")
+    driver = FakeSandboxDriver()
+
+    await run_turn(
+        org,
+        driver=driver,
+        script=[("execute_skill", {"skill_name": "bq-envs", "arguments": {}})],
+    )
+
+    written = driver.file_snapshot(f"session_{org}")
+    assert any(path.endswith("skills/bq-envs/scripts/bq-envs") for path in written)
+    assert any("chmod +x" in c and "scripts/bq-envs" in c for _, c in driver.exec_calls)
+
+
 async def test_an_unchanged_skill_with_files_stays_in_effect_at_the_next_turn() -> None:
     org = f"files_{uuid.uuid4().hex[:8]}"
     await _imported(org)

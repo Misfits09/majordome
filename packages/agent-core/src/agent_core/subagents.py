@@ -71,6 +71,7 @@ from agent_core.truncation import (
 )
 from specifications.interfaces.agent import (
     NO_STEP_LIMIT,
+    SUBAGENT_RUN_ACTIVE,
     AgentEvent,
     SubagentChanges,
     SubagentConfig,
@@ -118,7 +119,8 @@ FINAL_REPORT_NOTE = (
 REPORT_NUDGE = "Call `report` now with your result: the main agent reads only that."
 # Errors the runner swallowed so the delegation could finish, by stage (logged each time).
 SUBAGENT_ERRORS: collections.Counter[str] = collections.Counter()
-# How long a cancelled child's clean-up (its worktree, its sandbox) may take.
+# How long bringing a child's work back may take, and then removing its worktree or sandbox.
+COLLECT_TIMEOUT_SECONDS = 600
 CLEANUP_TIMEOUT_SECONDS = 60
 CANCEL_WAIT_SECONDS = 10
 
@@ -437,6 +439,13 @@ class SubagentRunner:
             )
         return f"Asked subagent {subagent_id} to stop; it stops at its next step."
 
+    async def is_active(self, subagent_id: str) -> bool:
+        """Whether a background child of that id has not ended yet."""
+        if subagent_id in self._background:
+            return True
+        run = await self._stored_run(subagent_id)
+        return run is not None and run.status in SUBAGENT_RUN_ACTIVE
+
     def remember_branch(self, subagent_id: str, repository: str, role: str) -> None:
         self.branches[subagent_id] = _BranchInfo(repository=repository, role=role)
 
@@ -490,6 +499,10 @@ class _SubagentExecution:
         self._worktree: isolation.Worktree | None = None
         self._repository = ""
         self._branch: str | None = None
+        # Why the child's work is not in the session's repository, and the sandbox that holds it.
+        self._not_brought_back = ""
+        self._others: list[str] = []
+        self._removed_sandbox = ""
         self._changes: SubagentChanges | None = None
         self._changed: list[str] = []
         self._forward_queue: asyncio.Queue[AgentEvent | None] | None = None
@@ -507,6 +520,7 @@ class _SubagentExecution:
                 "failed",
                 (f"The subagent did not run: {err}. Nothing was written to your tree."),
             )
+            await self._remove_tree()
             return await self._finish(collect=False)
         except (Exception, asyncio.CancelledError):
             await asyncio.shield(asyncio.ensure_future(self._remove_tree()))
@@ -649,7 +663,9 @@ class _SubagentExecution:
             raise isolation.IsolationError(f"no workspace could be prepared for it: {err}") from err
         # Named before it exists: whatever fails or is stopped from here on, it is removed.
         self._sandbox_id = child_id
-        await isolation.provision_child_sandbox(driver, self._session_id, spec)
+        await isolation.provision_child_sandbox(
+            driver, self._session_id, spec, self._repository, self._subagent_id
+        )
         await isolation.start_child_branch(driver, child_id, self._repository, self._subagent_id)
 
     async def _collect_changes(self) -> None:
@@ -675,11 +691,14 @@ class _SubagentExecution:
         stat, files = await isolation.changed_files(
             driver, self._session_id, self._repository, self._subagent_id
         )
+        self._others = await isolation.other_branches(
+            driver, self._session_id, self._repository, self._subagent_id
+        )
         self._branch = isolation.branch_of(self._subagent_id) if files else None
         self._changed = files
         self._changes = SubagentChanges(branch=self._branch, diff_stat=stat, files=files)
-        if self._branch:
-            self._runner.remember_branch(self._subagent_id, self._repository, self._config.id)
+        for name in [self._subagent_id, *self._others] if self._branch else self._others:
+            self._runner.remember_branch(name, self._repository, self._config.id)
 
     async def _cleanup(self) -> None:
         driver = self._runner.registry._driver
@@ -689,6 +708,7 @@ class _SubagentExecution:
             await isolation.remove_worktree(driver, self._session_id, self._worktree)
         if self._sandbox_id != self._session_id:
             await driver.destroy_workspace(self._sandbox_id)
+            self._removed_sandbox = self._sandbox_id
 
     async def _remove_tree(self) -> None:
         try:
@@ -697,15 +717,43 @@ class _SubagentExecution:
         except Exception:
             _count_error("cleaning up its tree", self._subagent_id)
 
+    async def _bring_work_back(self) -> bool:
+        """Whether the child's work is in the session's repository (or there was none). When it
+        is not, its tree is the only copy: it stays, and the result says so."""
+        try:
+            async with asyncio.timeout(COLLECT_TIMEOUT_SECONDS):
+                await self._collect_changes()
+            return True
+        except TimeoutError:
+            reason = f"it took more than {COLLECT_TIMEOUT_SECONDS} s"
+            _count_error("collecting changes", self._subagent_id)
+        except Exception as err:
+            reason = " ".join(str(err).split())[:300] or type(err).__name__
+            _count_error("collecting changes", self._subagent_id)
+        if not self._isolated:
+            return True  # it worked in the session's own tree; only the list of files is unknown
+        self._not_brought_back = reason
+        self._runner.remember_branch(self._subagent_id, self._repository, self._config.id)
+        return False
+
+    async def _keep_tree(self) -> None:
+        """Leave a child's sandbox asleep: its files stay, its compute does not."""
+        driver = self._runner.registry._driver
+        if driver is None or self._sandbox_id == self._session_id:
+            return
+        try:
+            async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+                await driver.hibernate_sandbox(self._sandbox_id)
+        except Exception:
+            _count_error("pausing its sandbox", self._subagent_id)
+
     async def _finish(self, *, collect: bool = True) -> SubagentTaskResult:
         self._changed = list(self._edited)
         if collect:
-            try:
-                async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
-                    await self._collect_changes()
-            except Exception:
-                _count_error("collecting changes", self._subagent_id)
-        await self._remove_tree()
+            if await self._bring_work_back():
+                await self._remove_tree()
+            else:
+                await self._keep_tree()
         await self._events.flush()
         if self._forward_queue is not None:
             await self._forward_queue.put(None)
@@ -881,8 +929,14 @@ class _SubagentExecution:
         if report is not None and status == "completed":
             status = report.status
         summary = (report.summary if report else "") or self._final_summary.strip()
+        if self._not_brought_back:
+            status = "partial" if status == "completed" else status
+            summary = f"{self._kept_note()}\n\n{summary}".strip()
+        elif note := isolation.other_work_note(self._subagent_id, self._others):
+            summary = f"{note}\n\n{summary}".strip()
         if report is not None:
             report.changes = self._changes
+            report.status, report.summary = status, summary
         return SubagentTaskResult(
             role=self._config.id,
             task=self._request.task,
@@ -901,6 +955,14 @@ class _SubagentExecution:
             isolation=self._config.isolation,
             background=self._request.background,
             parent_tool_call_id=self._events.parent_tool_call_id,
+        )
+
+    def _kept_note(self) -> str:
+        where = self._worktree.directory if self._worktree else "a sandbox of its own"
+        return (
+            f"Its changes are not in your repository yet: {self._not_brought_back}. Nothing is "
+            f"lost: they are kept in {where}. Call `merge_subagent_branch` with subagent_id "
+            f"{self._subagent_id} to try again."
         )
 
     async def _announce_started(self) -> None:
@@ -962,6 +1024,7 @@ class _SubagentExecution:
             cost_usd=result.cost,
             changed_files=result.changed_files,
             artefacts=result.artefacts,
+            removed_sandbox=self._removed_sandbox,
             messages=[
                 {
                     "role": m.role,

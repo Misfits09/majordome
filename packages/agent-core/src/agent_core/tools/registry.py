@@ -542,13 +542,22 @@ class ToolRegistry:
         driver, session_id = target
         try:
             await self._ensure_sandbox(session_id)
+        except Exception as err:
+            # Nothing can change without a sandbox: the next call takes the snapshot.
+            logger.debug("Skipping automatic checkpoint for %s: %s", session_id, err)
+            return
+        try:
             # Every repository, not only the active one: a turn may change any clone.
             for repository in await list_repositories(driver, session_id):
-                await git_tools.git_checkpoint(driver, session_id, label="turn", workdir=repository)
-                await git_tools.mark_session_base_from_snapshot(driver, session_id, repository)
+                if await git_tools.checkpoint_message(
+                    driver, session_id, repository, ctx.checkpoint_label, ctx.turn
+                ):
+                    await git_tools.mark_session_base_from_snapshot(driver, session_id, repository)
             ctx.checkpointed = True
         except Exception as err:
-            logger.debug("Skipping automatic checkpoint for %s: %s", session_id, err)
+            # The call goes on, so a snapshot taken at the next one holds its change already.
+            ctx.checkpoint_label = "late"
+            logger.warning("No automatic checkpoint for %s: %s", session_id, err)
 
     async def checkpoint_turn(self) -> None:
         """Snapshot every repository before the turn changes anything (an external harness's

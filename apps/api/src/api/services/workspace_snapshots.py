@@ -33,10 +33,16 @@ class SnapshotsUnavailable(RuntimeError):
 
 
 def snapshots_of(record: SessionRecord | None) -> list[WorkspaceSnapshot]:
+    """The snapshots of the session's own workspace. A fork made by an older version also lists
+    those of the session it came from, which are not its to restore, count or delete."""
     metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
     found = []
     for raw in metadata.get(SNAPSHOTS_KEY) or []:
-        if isinstance(raw, dict):
+        if (
+            record is not None
+            and isinstance(raw, dict)
+            and raw.get("session_id") == record.session_id
+        ):
             try:
                 found.append(WorkspaceSnapshot(**raw))
             except TypeError:

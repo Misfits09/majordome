@@ -38,6 +38,7 @@ test.describe("Cockpit Turn Inspector", () => {
               id: "trace-1",
               session_id: sessionId,
               turn_index: 1,
+              last_turn_index: 1,
               started_at: 1_700_000_000,
               ended_at: 1_700_000_004,
               status: "completed",
@@ -53,6 +54,7 @@ test.describe("Cockpit Turn Inspector", () => {
               id: "trace-2",
               session_id: sessionId,
               turn_index: 2,
+              last_turn_index: 2,
               started_at: 1_700_000_010,
               ended_at: null,
               status: "interrupted",
@@ -67,6 +69,7 @@ test.describe("Cockpit Turn Inspector", () => {
               id: "trace-3",
               session_id: sessionId,
               turn_index: 2,
+              last_turn_index: 2,
               started_at: 1_700_000_020,
               ended_at: 1_700_000_030,
               status: "completed",
@@ -144,7 +147,7 @@ test.describe("Cockpit Turn Inspector", () => {
           limit: 50,
           offset: 0,
           // The trace has no tokens until the turn ends.
-          turns: [{ id: "t1", session_id: sessionId, turn_index: 1, started_at: 1_700_000_000, ended_at: null, status: "running", tool_calls: [], diff_paths: [], approvals: [], tokens: {}, error: null }],
+          turns: [{ id: "t1", session_id: sessionId, turn_index: 1, last_turn_index: 1, started_at: 1_700_000_000, ended_at: null, status: "running", tool_calls: [], diff_paths: [], approvals: [], tokens: {}, error: null }],
         }),
       })
     );

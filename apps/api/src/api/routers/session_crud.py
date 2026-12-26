@@ -10,7 +10,7 @@ from fastapi import (
     Query,
     Request,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.auth.access import (
     _get_request_identity,
@@ -31,7 +31,7 @@ from api.services.agent_access import AgentAccessDenied, require_usable_agent
 from api.services.default_agent import resolve_default_agent
 from api.services.ownership import request_viewer
 from api.services.sandbox_catalogue import SandboxCatalogue
-from api.services.session_purge import purge_session
+from api.services.session_purge import destroy_workspaces, purge_session
 from api.services.session_support import (
     _CLIENT_PATCHABLE_METADATA,
     _to_response,
@@ -197,6 +197,10 @@ class SessionMessagesPage(BaseModel):
     has_more: bool
     start_index: int
     total: int
+    user_turns_before: int = Field(
+        description="Messages the person sent before this page, so a client numbers its turns "
+        "from the start of the conversation"
+    )
 
 
 @router.get("/sessions/{session_id}", response_model=SessionResponse)
@@ -262,6 +266,7 @@ async def get_session_messages(
             "agent_id": getattr(m, "agent_id", None),
             "agent_name": getattr(m, "agent_name", None),
             "model": getattr(m, "model", None),
+            "files": getattr(m, "files", None),
             "created_at": getattr(m, "created_at", None),
         }
         for m in slice_items
@@ -271,6 +276,7 @@ async def get_session_messages(
         has_more=start > 0,
         start_index=start,
         total=total,
+        user_turns_before=user_turns_in(history[:start]),
     )
 
 
@@ -463,7 +469,7 @@ async def cleanup_database_and_sessions(request: Request) -> dict[str, Any]:
     for s in sessions:
         if driver:
             try:
-                await driver.destroy_workspace(s.session_id)
+                await destroy_workspaces(driver, s)
             except Exception:
                 pass
         await store.delete_session(s.session_id)

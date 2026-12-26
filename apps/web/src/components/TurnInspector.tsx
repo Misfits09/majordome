@@ -5,6 +5,8 @@ import { useConfirm } from "./ui/ConfirmDialog";
 import { Badge } from "./ui/Badge";
 import React, { useCallback, useEffect, useState } from "react";
 import { useMissionStore } from "../lib/store";
+import { laterTurns, numberTurns, rewindSession, type RestoredRepository } from "../lib/turns";
+import { CHECKBOX_CLASS } from "./ui/checkbox";
 import { useSessionUsage } from "../lib/useSessionUsage";
 import type { TurnUsage } from "../lib/session-usage";
 import { TurnTrace, TurnTracePage } from "../types/mission";
@@ -83,6 +85,7 @@ const TurnRow: React.FC<{
   const [isForking, setIsForking] = useState(false);
   const [isRewinding, setIsRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
+  const [restored, setRestored] = useState<RestoredRepository[]>([]);
   const statusClass = STATUS_STYLES[turn.status] || "border-surface-border bg-surface-card text-neutral-400";
   const toolCount = turn.tool_calls.length;
   const approvalCount = turn.approvals.length;
@@ -110,7 +113,7 @@ const TurnRow: React.FC<{
       const res = await fetch(`/v1/sessions/${sessionId}/fork`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ up_to_turn: turn.turn_index }),
+        body: JSON.stringify({ up_to_turn: turn.last_turn_index }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -126,37 +129,47 @@ const TurnRow: React.FC<{
   };
 
   const handleRewind = async () => {
+    let restoreFiles = false;
+    // What the conversation on screen holds, which the list here may be behind.
+    const { flightLog, historyUserTurnsBefore } = useMissionStore.getState();
+    const shown = numberTurns(flightLog, historyUserTurnsBefore).total;
+    const later = shown - turn.last_turn_index;
+    const removed = later > 0 ? laterTurns(later) : "Later turns are removed";
     if (
       !(await confirm({
         title: `Rewind to turn #${turn.turn_index}?`,
-        message: "The session and its workspace go back to that turn. Later turns and commits are truncated.",
+        message: `${removed} from the conversation. Files, commits and artifacts stay as they are.`,
         confirmLabel: "Rewind",
         tone: "danger",
+        extra: () => (
+          <label className="flex items-start gap-2 text-xs text-neutral-700 dark:text-neutral-300">
+            <input
+              type="checkbox"
+              data-testid="rewind-restore-files"
+              className={CHECKBOX_CLASS}
+              onChange={(event) => (restoreFiles = event.target.checked)}
+            />
+            <span>
+              Also put the files back as they were after that turn. Their current state is saved as a
+              checkpoint first, and commits stay on their branch. The sandbox must be running.
+            </span>
+          </label>
+        ),
       }))
     ) {
       return;
     }
     setIsRewinding(true);
     setRewindError(null);
-    try {
-      const res = await fetch(`/v1/sessions/${sessionId}/rewind`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_turn: turn.turn_index }),
-      });
-      if (!res.ok) {
-        const detail = ((await res.json().catch(() => ({}))) as { detail?: unknown }).detail;
-        throw new Error(typeof detail === "string" ? detail : `The server answered ${res.status}.`);
-      }
-      // The rewound transcript replaces the one on screen, without reloading the page.
-      const session = await fetch(`/v1/sessions/${sessionId}`).then((r) => (r.ok ? r.json() : null));
-      if (session && session.session_id === sessionId) useMissionStore.getState().setSession(session);
-      onRewound?.();
-    } catch (err) {
-      setRewindError(err instanceof Error ? err.message : "The rewind failed.");
-    } finally {
-      setIsRewinding(false);
+    setRestored([]);
+    const rewound = await rewindSession(sessionId, turn.last_turn_index, { shown, restoreFiles });
+    setIsRewinding(false);
+    if (rewound.problem !== null) {
+      setRewindError(rewound.problem);
+      return;
     }
+    setRestored(rewound.files);
+    onRewound?.();
   };
 
   return (
@@ -356,7 +369,7 @@ const TurnRow: React.FC<{
           disabled={isRewinding}
           onClick={handleRewind}
           className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-surface-elevated hover:bg-amber-500/20 hover:border-amber-500/40 border border-surface-border text-neutral-400 hover:text-amber-200 transition-colors cursor-pointer"
-          title="Rewind this session and workspace back to this turn"
+          title="Remove the turns after this one from the conversation"
         >
           <RotateCcw className="w-3 h-3 text-amber-400" />
           <span>{isRewinding ? "Rewinding..." : "Rewind to here"}</span>
@@ -385,6 +398,15 @@ const TurnRow: React.FC<{
           </button>
         )}
       </div>
+      {restored.length > 0 && (
+        <ul role="status" data-testid={`turn-rewind-files-${turn.turn_index}`} className="space-y-1 text-[12px] text-neutral-700 dark:text-neutral-300">
+          {restored.map((repository) => (
+            <li key={repository.repository}>
+              <span className="font-mono">{repository.repository}</span>: {repository.detail}
+            </li>
+          ))}
+        </ul>
+      )}
     </li>
   );
 };

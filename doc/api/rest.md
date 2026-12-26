@@ -831,7 +831,8 @@ Snapshot the workspace now (including uncommitted work).
 
 ### `POST /v1/sessions/{session_id}/checkpoints/rewind`
 
-Restore the workspace to a checkpoint the platform created.
+Restore the workspace to a checkpoint the platform created. The current state is saved as
+a checkpoint first; when it cannot be, nothing changes.
 
 **Parameters**
 
@@ -844,7 +845,7 @@ Restore the workspace to a checkpoint the platform created.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | reference | string | yes |  |
-| mode | string | no | 'files' restores tracked files; 'hard' also resets the worktree and index |
+| mode | string | no | 'files' restores the checkpoint's files and keeps the ones created since; 'hard' also removes those and moves the branch back to the commit it was on |
 
 **Responses:** `200`
 
@@ -2850,7 +2851,8 @@ placeholder: the web app shows the name the platform gave with each message inst
 
 ### `POST /v1/sessions/{session_id}/rewind`
 
-Time-travel rewind: roll conversation history, transcript, and sandbox back to turn N.
+Remove every turn after ``target_turn`` from the conversation. Files, branches and
+artifacts stay as they are, unless ``restore_files`` asks for the files too.
 
 **Parameters**
 
@@ -2863,6 +2865,8 @@ Time-travel rewind: roll conversation history, transcript, and sandbox back to t
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | target_turn | integer | yes | The turn index (1-indexed user turn) to rewind back to. |
+| expected_turns | integer | no | How many turns the conversation had when the person decided. When it has another number by now (someone else went on, or back), nothing is changed. |
+| restore_files | boolean | no | Also put each repository's files back as they were after that turn. Their current state is saved as a checkpoint first, and branches never move. Needs a running sandbox. |
 
 **Responses:** `200`
 
