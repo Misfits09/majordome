@@ -15,7 +15,7 @@ from api.turns import runner as runner_module
 from api.turns.failure import LAST_TURN_ERROR_KEY
 
 from specifications.interfaces.agent import TurnPolicy
-from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica
+from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica, eventually
 
 PLAN = "The plan: first the tests, then the code. " * 8
 SLOW = ("call", "bash_exec", {"command": "slow migration"})
@@ -406,3 +406,31 @@ async def test_deleting_a_session_stops_its_turn_and_opens_no_sandbox_again(
     )
     assert await deployment.store.get_session(deployment.session_id) is None
     assert deployment.session_id not in deployment.driver._specs, "no workspace is left"
+
+
+class _ChildThatReads(Model):
+    """The parent follows the script; the child it delegates to never finishes reading."""
+
+    async def chat_stream(self, request: Any) -> AsyncIterator[Any]:
+        if any("Read everything" in str(m.content) for m in request.messages if m.role == "user"):
+            await self.hold.wait()
+        async for chunk in super().chat_stream(request):
+            yield chunk
+
+
+async def test_a_stop_leaves_background_subagents_and_a_deletion_ends_them(
+    deployment: Deployment,
+) -> None:
+    delegation = {"role": "explorer", "task": "Read everything", "background": True}
+    deployment.model = _ChildThatReads(("call", "delegate_subagent", delegation), SLOW)
+    replica = Replica(deployment)
+    children = replica.orchestrator.subagent_runner._background
+    with replica.acting():
+        turn = await replica.send("Look around")
+        await asyncio.wait_for(deployment.driver.running.wait(), 5)
+        await replica.stop()
+        await asyncio.wait_for(turn, 10)
+        assert len(children) == 1
+
+        await purge_session(replica.state, await deployment.session())
+        await eventually(lambda: not children)
