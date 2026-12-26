@@ -19,6 +19,7 @@ from unittest.mock import patch
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.bootstrap.background import take_over_lost_turns
+from api.db.models import SessionQueuedMessageModel, TurnTraceModel
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import PostgresSessionStore
 from api.events import AsyncIOEventBus
@@ -36,6 +37,7 @@ from api.turns.runner import outbound_webhooks
 from api.turns.stop import stop_recorder, stop_turn
 from api.turns.tasks import start_turn
 from sandbox_driver.fake_driver import FakeSandboxDriver
+from sqlalchemy import delete
 
 from specifications.interfaces.events import EventType
 from specifications.interfaces.llm import ChatMessage, StreamChunk
@@ -136,7 +138,16 @@ class Deployment:
         )
         self.webhooks: list[tuple[str, dict[str, Any]]] = []
 
+    async def _forget_other_work(self) -> None:
+        """A replica takes over what it finds in the whole database, other tests' too."""
+        if self.admin is None:
+            return
+        async with self.admin.session() as session:
+            await session.execute(delete(SessionQueuedMessageModel))
+            await session.execute(delete(TurnTraceModel))
+
     async def open(self) -> Deployment:
+        await self._forget_other_work()
         await self.store.create_session(
             SessionRecord(
                 session_id=self.session_id,

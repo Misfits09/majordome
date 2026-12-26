@@ -62,7 +62,11 @@ async def _rows(deployment: Deployment, model: Any) -> list[Any]:
 
 async def _statuses(deployment: Deployment) -> list[str]:
     traces = await _rows(deployment, TurnTraceModel)
-    return [t.status for t in sorted(traces, key=lambda t: (t.started_at, t.turn_index))]
+    # Two may start in the same second; the one that was carried on is the earlier.
+    return [
+        t.status
+        for t in sorted(traces, key=lambda t: (t.started_at, t.continued_by is None, t.turn_index))
+    ]
 
 
 async def _sweep(replica: Replica) -> None:

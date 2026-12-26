@@ -188,7 +188,7 @@ async def continue_from_stored_question(
     )
     if stored is None:
         return False
-    await publish_question_answer(state.event_bus, session_id, question_id, options, text)
+    # Announced once the turn that has it is stored: no server that stops now loses the answer.
     await start_turn(
         state,
         session_id,
@@ -196,6 +196,7 @@ async def continue_from_stored_question(
         author_user_id=answered_by,
         synthetic_prompt=True,
     )
+    await publish_question_answer(state.event_bus, session_id, question_id, options, text)
     return True
 
 
