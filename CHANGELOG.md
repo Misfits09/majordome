@@ -68,8 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saying so. A large file is read by ranges of lines.
 - On Docker, changing a file through a symbolic link (`CLAUDE.md -> AGENTS.md`), by the agent or in
   the cockpit's editor, changes the file it names instead of replacing the link, and writing a file
-  over a folder is refused instead of deleting the folder. The Files panel does not follow a link
-  that leaves the workspace.
+  over a folder is refused instead of deleting the folder. The Files panel and the Changes view
+  do not follow a link that leaves the workspace.
 - A long file is no longer shown with lines missing from its middle: `file_read` returns whole lines
   and says where to read on, for subagents too.
 - `grep_search` and `code_search` find matches with a folder in the file filter (`src/**/*.ts`), and
@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`: opening an invitation link and signing in with SSO brings you back to the invitation.
 - `deploy`: both Compose files pass the deployment's GitLab, Bitbucket, Jira and Linear webhook secrets, `GITLAB_URL`, `GITLAB_TOKEN`, `BITBUCKET_TOKEN`, `FORGE_TOKENS_ORG_ID` and `MAJORDOME_WEBHOOK_ORG_ID` from `.env` to the API; they were ignored before. If your `.env` already holds a forge token and you have several organizations, set `FORGE_TOKENS_ORG_ID`: the token then serves that one only.
 - `api`: with PostgreSQL, what a turn noted on its session was often not saved: the task checklist, the next step offered, the size of the context and the plan read back from the workspace. A page opened later, a fork and the next turn now find them, and going back to an earlier turn clears the checklist.
-- `web`, `api`: **editing a message, regenerating an answer and rewinding work again** (they always failed), and now change the conversation only. Files, commits and artifacts stay as they are; before, a rewind was written to reset your files, often to the wrong moment, and to delete new ones and all artifacts. *Rewind to here* offers to put the files back too: their current state is saved first, and you are told what became of each repository, or that there is none (`restore_files` on `POST /v1/sessions/{id}/rewind`). The agent forgets exactly the turns that were removed (migration `092`), and a message's attached files are shown with it after a reload and sent again with it.
+- `web`, `api`: **editing a message, regenerating an answer and rewinding work again** (they always failed), and now change the conversation only. Files, commits and artifacts stay as they are; before, a rewind was written to reset your files, often to the wrong moment, and to delete new ones and all artifacts. *Rewind to here* offers to put the files back too: their current state is saved first, and you are told what became of each repository, or that there is none (`restore_files` on `POST /v1/sessions/{id}/rewind`). The agent forgets exactly the turns that were removed (migration `090`), and a message's attached files are shown with it after a reload and sent again with it.
 - `web`: regenerating an earlier answer first says how many turns it removes and offers to fork instead; the last answer still takes one click.
 - `web`: after loading earlier messages, *Edit*, *Regenerate*, *Fork from here* and ratings act on the turn you chose, not on another one. A page that missed what someone else wrote is refused instead of removing the wrong turns.
 - `git`: checkpoints are no longer overwritten after the 50th, restoring one saves the current state first, and undoing to one no longer leaves the platform's own commit on your branch.

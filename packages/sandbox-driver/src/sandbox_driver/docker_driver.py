@@ -817,6 +817,18 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         except _STREAM_ERRORS as err:
             raise SandboxFilesystemError(f"Cannot access {path}: {_engine_message(err)}") from err
 
+    async def read_file_bytes(self, session_id: str, path: str, max_bytes: int) -> bytes:
+        """The file whole, as the file tools read it: as root when they are switched to it."""
+        self.record_activity(session_id)
+        target = normalize_workspace_path(path)
+        if self._file_tools_as_root():
+            return await self._through_daemon(
+                session_id,
+                target,
+                lambda ctr: root_files.read_bytes(ctr, target, max_bytes=max_bytes),
+            )
+        return await file_io.read_bytes(self._file_runner(session_id), target, max_bytes=max_bytes)
+
     async def read_file(
         self,
         session_id: str,
@@ -824,16 +836,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         start_line: int | None = None,
         end_line: int | None = None,
     ) -> str:
-        self.record_activity(session_id)
         target = normalize_workspace_path(path)
         as_root = self._file_tools_as_root()
         try:
-            if as_root:
-                data = await self._through_daemon(
-                    session_id, target, lambda ctr: root_files.read_bytes(ctr, target)
-                )
-            else:
-                data = await file_io.read_bytes(self._file_runner(session_id), target)
+            data = await self.read_file_bytes(session_id, target, file_io.MAX_FILE_BYTES)
             return slice_lines(data.decode("utf-8", errors="replace"), start_line, end_line)
         except file_io.BlobTooLargeError:
             if start_line is None and end_line is None:

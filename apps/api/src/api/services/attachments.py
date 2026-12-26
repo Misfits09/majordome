@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
+from agent_core.context_policy import NOT_IN_WORKSPACE
 from fastapi import UploadFile
 from sandbox_driver.blobs import file_size, write_bytes
 from sandbox_driver.exceptions import SandboxNotFoundError
@@ -279,17 +280,9 @@ class AttachmentService:
         """Give the session's running sandbox a file just attached. One that is not running is
         not started for it: it gets the session's attachments when it starts
         (``copy_to_sandbox``)."""
-        refused = False
-        if self._driver is not None:
-            try:
-                if await self._driver.get_status(record.session_id) == SandboxStatus.RUNNING:
-                    await self._copy(record.session_id, record, data)
-            except SandboxNotFoundError:
-                logger.info("No sandbox yet to copy attachment %s into", record.name)
-            except Exception:
-                logger.exception("Could not copy attachment %s into the sandbox", record.name)
-                refused = True
-        await self._record_copy(record, refused=refused)
+        await self._record_copy(
+            record, refused=not await self._delivered(record.session_id, record, data)
+        )
 
     async def copy_to_sandbox(self, sandbox_id: str, session_id: str, org_id: str) -> None:
         """Give the sandbox ``sandbox_id``, just started, the files attached to ``session_id``.
@@ -299,16 +292,38 @@ class AttachmentService:
         """
         if self._driver is None:
             return
-        records = await self.list_for_session(session_id, org_id)
-        for record in records[-MAX_COPIED_ATTACHMENTS:]:
-            refused = False
-            try:
-                await self._copy(sandbox_id, record)
-            except Exception:
-                logger.exception("Could not copy %s into the sandbox", record.name)
-                refused = True
-            if sandbox_id == session_id:  # a subagent's own sandbox says nothing of this one
-                await self._record_copy(record, refused=refused)
+        try:
+            records = await self.list_for_session(session_id, org_id)
+            for record in records[-MAX_COPIED_ATTACHMENTS:]:
+                delivered = await self._delivered(sandbox_id, record)
+                if sandbox_id == session_id:  # a subagent's own sandbox says nothing of this one
+                    await self._record_copy(record, refused=not delivered)
+        except Exception:
+            logger.exception("Could not give %s its attachments", sandbox_id)
+
+    async def _delivered(
+        self, sandbox_id: str, record: AttachmentRecord, data: bytes | None = None
+    ) -> bool:
+        """Copy the file; ``False`` only when a running sandbox was left without it. One that is
+        not running gets it when it starts."""
+        if self._driver is None:
+            return True
+        try:
+            if await self._driver.get_status(sandbox_id) == SandboxStatus.RUNNING:
+                await self._copy(sandbox_id, record, data)
+            return True
+        except SandboxNotFoundError:
+            return True
+        except Exception:
+            logger.exception("Could not copy attachment %s into the sandbox", record.name)
+        try:
+            # Only the answer may have been lost, or another start have made the copy.
+            await file_size(self._driver, sandbox_id, _workspace_path(record.sha256, record.name))
+            return True
+        except SandboxNotFoundError:
+            return True
+        except Exception:
+            return False
 
     async def _copy(
         self, sandbox_id: str, record: AttachmentRecord, data: bytes | None = None
@@ -455,10 +470,12 @@ class AttachmentService:
             data = await self._read_blob(record)
             text = data[: self._inline_bytes].decode("utf-8", errors="replace")
             if len(data) > self._inline_bytes:
-                text += (
-                    "\n… [attachment truncated at the inline byte budget; the whole file is at "
-                    f"{record.workspace_path} in the sandbox]"
+                whole = (
+                    f"the whole file is at {record.workspace_path} in the sandbox"
+                    if record.workspace_path
+                    else f"the whole file was {NOT_IN_WORKSPACE}"
                 )
+                text += f"\n… [attachment truncated at the inline byte budget; {whole}]"
             return AttachmentRef(
                 name=record.name,
                 mime=record.mime,

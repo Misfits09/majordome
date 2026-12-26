@@ -130,6 +130,20 @@ async def test_a_link_opens_no_file_the_sandbox_user_cannot_write(
     assert (workspace / "system").read_text() == "old\n"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read any file")
+async def test_a_file_that_cannot_be_read_is_never_said_to_be_new(
+    workspace: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    (workspace / "secret").write_text("old\n")
+    (workspace / "secret").chmod(0o200)
+
+    said, diff = await tier2.file_write(
+        _ClampedShell(workspace, tmp_path / "shim"), "s", "secret", "new\n"
+    )
+
+    assert "Successfully wrote" in said and diff is None
+
+
 @pytest.mark.parametrize("path", ["loop", "docs", "to-docs"])
 async def test_what_is_not_a_file_is_not_written_over(
     registry: ToolRegistry, workspace: pathlib.Path, path: str

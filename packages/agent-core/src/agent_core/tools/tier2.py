@@ -173,10 +173,10 @@ async def file_write(
         if refusal := replacement_refusal(path, content):
             return refusal, None
         comparable = False
-    except UnreadableFileError:
-        comparable = False
-    except Exception:
+    except FileNotFoundError:
         before = None
+    except Exception:
+        comparable = False  # it may be there: never said to be new
     if refusal := redaction_refusal(before or "", content):
         return refusal, None
     try:

@@ -347,9 +347,12 @@ async def test_git_works_in_a_repository_at_the_workspace_itself(live: Live) -> 
     )
 
 
+# Without the group's permissions: Kubernetes gives it all of the user's (``fsGroup``) each time a
+# new pod mounts a volume, the source's and the copy's not at the same moment.
 _TREE = (
     "find . -path ./.git/index -prune -o -type f -exec sha256sum {} + | sort; "
-    "find . -mindepth 1 -printf '%M %l %p\\n' | sort"
+    "find . -mindepth 1 -printf '%M %l %p\\n' "
+    "| sed -E 's/^(.{4}).{3}/\\1---/' | sort"
 )
 
 
@@ -720,6 +723,8 @@ async def test_the_root_file_tools_switch_writes_what_the_shell_can_still_edit(
     await driver.write_file(session, "locked", "changed\n")
     await driver.write_file(session, "link.sh", "#!/bin/sh\necho 2\n")
     await driver.write_file(session, "/etc/majordome-test", "system\n")
+    # The agent's own tools go the same way, for a file its user may not read.
+    assert "root:" in await file_read(driver, session, "/etc/shadow")
 
     assert await driver.read_file(session, "link.sh") == "#!/bin/sh\necho 2\n"
     assert await driver.read_file(session, "new/deep/file.txt") == "one\ntwo\n"

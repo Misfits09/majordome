@@ -358,3 +358,32 @@ async def test_tool_snapshot_hashes_modified_untracked_and_deleted_with_stdin_pa
         "keep.txt",
         "untracked.py",
     ]
+
+
+async def test_a_link_shows_where_it_leads_and_never_what_is_there(
+    repo: tuple[pathlib.Path, _Running],
+) -> None:
+    """A read-only viewer reads this: nothing outside the workspace is theirs to see."""
+    work, driver = repo
+    home = work.parent / "home"
+    home.mkdir()
+    (home / "private.txt").write_text("private\n")
+    (work / "note").symlink_to(home / "private.txt")
+    (work / "folder").symlink_to(home)
+    (work / "alias").symlink_to("keep.txt")
+
+    async def shown(path: str) -> str | None:
+        found = await changes.file_versions(driver, SESSION, REPO, "session", path)  # type: ignore[arg-type]
+        return found.modified
+
+    assert (await shown("note") or "").endswith("/home/private.txt")
+    assert await shown("alias") == "keep.txt"
+    assert await shown("keep.txt") == "one\ntwo\nthree\n"
+    with pytest.raises(changes.ChangesError):
+        await shown("folder/private.txt")
+    with pytest.raises(changes.ChangesError):
+        await changes.revert_file(driver, SESSION, REPO, "session", "folder/private.txt")  # type: ignore[arg-type]
+    assert (home / "private.txt").exists()
+
+    await changes.revert_file(driver, SESSION, REPO, "session", "note")  # type: ignore[arg-type]
+    assert not (work / "note").is_symlink() and (home / "private.txt").exists()

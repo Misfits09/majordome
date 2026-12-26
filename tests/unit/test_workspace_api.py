@@ -270,6 +270,7 @@ def test_no_link_leads_a_person_out_of_the_workspace(
     (workspace / "note.txt").symlink_to(home / "private.txt")
     (workspace / "shot.png").symlink_to(home / "private.png")
     (workspace / "home").symlink_to(home)
+    (workspace / "end\n").symlink_to(home)
     base = f"/v1/sessions/{session_id}/workspace"
 
     for route, path in (
@@ -284,7 +285,7 @@ def test_no_link_leads_a_person_out_of_the_workspace(
         assert answer.status_code == 404, (route, path, answer.text)
         assert "private\n" not in answer.text
 
-    for path in ("note.txt", "home/new.txt"):
+    for path in ("note.txt", "home/new.txt", "end\n/new.txt"):
         saved = client.put(f"{base}/file", json={"path": path, "content": "x"}, headers=OWNER)
         assert saved.status_code == 404, (path, saved.text)
     assert (home / "private.txt").read_text() == "private\n"

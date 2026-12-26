@@ -153,6 +153,41 @@ async def test_a_copy_that_fails_midway_leaves_nothing_and_the_next_start_makes_
     assert stored.workspace_path.endswith("/build.log")
 
 
+async def test_only_a_file_the_sandbox_is_without_is_said_to_be_missing(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A lost answer says nothing of the file, and a sandbox that went away gets it next time."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    driver = _ShellSandbox(workspace, tmp_path / "shim")
+    driver.status = SandboxStatus.RUNNING
+    service = AttachmentService(None, driver)  # type: ignore[arg-type]
+    content = b"a long log line\n" * 40_000
+    stored = await service.store_content(
+        session_id="s_lost", org_id="o", name="build.log", mime="text/plain", content=content
+    )
+    works = driver.exec_command
+    failures: list[Exception] = [ConnectionError("the stream was closed")]
+
+    async def loses_one_answer(*args: Any, **kwargs: Any) -> ExecResult:
+        if failures:
+            raise failures.pop()
+        return await works(*args, **kwargs)
+
+    driver.exec_command = loses_one_answer  # type: ignore[method-assign]
+    await service.copy_to_sandbox("s_lost", "s_lost", "o")
+    assert stored.workspace_path.endswith("/build.log"), "it is there"
+
+    (workspace / stored.workspace_path.removeprefix("/workspace/")).unlink()
+    failures.append(SandboxNotFoundError("deleted meanwhile"))
+    await service.copy_to_sandbox("s_lost", "s_lost", "o")
+    assert stored.workspace_path.endswith("/build.log"), "the next start copies it"
+
+    stored.workspace_path = ""
+    ref = await service.build_ref(stored)
+    assert "not copied into the workspace" in (ref.text or "")
+
+
 async def test_attaching_a_file_again_restores_bytes_that_were_lost(folder: pathlib.Path) -> None:
     service = AttachmentService(None)
     first = await service.store_content(

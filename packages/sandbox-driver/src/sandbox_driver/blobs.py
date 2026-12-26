@@ -8,6 +8,7 @@ same on the Docker and Kubernetes drivers.
 from __future__ import annotations
 
 import shlex
+from typing import Protocol, runtime_checkable
 
 from sandbox_driver import file_io
 from sandbox_driver.file_io import WRITE_CHUNK_BYTES, BlobTooLargeError, Runner
@@ -23,6 +24,13 @@ __all__ = [
     "read_bytes",
     "write_bytes",
 ]
+
+
+@runtime_checkable
+class ReadsFileBytes(Protocol):
+    """A driver whose file tools may read more than a command of the sandbox's user can."""
+
+    async def read_file_bytes(self, session_id: str, path: str, max_bytes: int) -> bytes: ...
 
 
 def _runner(driver: SandboxDriverProtocol, session_id: str) -> Runner:
@@ -48,6 +56,8 @@ async def read_bytes(
     *,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> bytes:
+    if isinstance(driver, ReadsFileBytes):
+        return await driver.read_file_bytes(session_id, path, max_bytes)
     return await file_io.read_bytes(_runner(driver, session_id), path, max_bytes=max_bytes)
 
 
