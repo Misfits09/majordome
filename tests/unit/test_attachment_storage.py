@@ -59,10 +59,11 @@ async def test_a_file_attached_before_the_sandbox_runs_is_there_when_the_agent_l
 
 
 class _ShellSandbox(LocalGitDriver):
-    async def get_status(self, session_id: str) -> SandboxStatus:
-        return self.status
+    """Not started until the test says so."""
 
-    status = SandboxStatus.NON_EXISTENT
+    def __init__(self, workdir: pathlib.Path, shim_dir: pathlib.Path) -> None:
+        super().__init__(workdir, shim_dir)
+        self.status = SandboxStatus.NON_EXISTENT
 
 
 async def test_a_large_binary_file_is_copied_whole_and_an_existing_copy_is_kept(

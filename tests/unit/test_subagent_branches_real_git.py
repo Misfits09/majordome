@@ -20,7 +20,7 @@ from api.services.session_purge import purge_session
 from api.services.workspace_release import IdleWorkspace, release_idle_workspaces
 from api.store import InMemorySessionStore
 from api.turns import subagent_callbacks
-from sandbox_driver.k8s_driver import _sanitize_k8s_name
+from sandbox_driver.k8s_names import object_name
 
 from specifications.interfaces.agent import (
     SubagentConfig,
@@ -649,8 +649,8 @@ def test_every_child_has_a_sandbox_id_of_its_own_that_kubernetes_keeps_whole(len
     twin = isolation.child_sandbox_id(session[:-1] + "t", "sub_00000000")
 
     assert len({session, *children, twin}) == 5
-    # The Kubernetes driver names a pod and its volume from the first 50 characters.
-    assert len({_sanitize_k8s_name(name) for name in (session, *children, twin)}) == 5
+    # What the Kubernetes driver names a pod and its volume.
+    assert len({object_name(name) for name in (session, *children, twin)}) == 5
     # A reaper is told the session the id names, or that it names none: never another one.
     assert {isolation.session_of_sandbox(child) for child in children} <= {session, None}
     assert isolation.session_of_sandbox(session) == session

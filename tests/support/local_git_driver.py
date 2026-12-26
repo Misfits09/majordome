@@ -88,8 +88,16 @@ class LocalGitDriver:
             cwd = self.workdir / workdir.removeprefix("/workspace/")
         elif workdir and workdir != "/workspace":
             cwd = pathlib.Path(workdir)
+        # As in a sandbox, nothing of the developer's git: GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME would
+        # send ``git config --global`` to their file whatever HOME is, GIT_DIR (set in a hook) every
+        # command to their repository.
+        inherited = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("GIT_") and name != "XDG_CONFIG_HOME"
+        }
         environment = {
-            **os.environ,
+            **inherited,
             "PATH": self._path,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -118,6 +126,8 @@ class LocalGitDriver:
         )
 
     def _local(self, path: str) -> pathlib.Path:
+        if path.startswith("/tmp/"):
+            return pathlib.Path(path)  # the sandbox's /tmp is one its commands read too
         relative = path.removeprefix("/workspace").lstrip("/") if path.startswith("/") else path
         return self.workdir / relative
 
@@ -157,9 +167,6 @@ class LocalShellDriver(LocalGitDriver):
     read_file = K8sSandboxDriver.read_file
     write_file = K8sSandboxDriver.write_file
     list_files = K8sSandboxDriver.list_files
-
-    async def get_status(self, session_id: str) -> SandboxStatus:
-        return SandboxStatus.RUNNING
 
     def _file_runner(self, session_id: str, *, is_activity: bool = True) -> file_io.Runner:
         async def run(command: str, timeout_seconds: int) -> ExecResult:
