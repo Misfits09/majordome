@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every session; and a message sent right after an answer no longer waits for the summary and the
   title of the conversation.
 - An error while a turn is cleaned up no longer leaves its session busy.
+- `/compact` typed while the agent works says to wait for the turn to end. It used to tell the
+  agent that the running command was interrupted.
 - A server that is stopping starts no new turn: messages sent to it are refused with 503 or left to
   another server, and open conversations reconnect elsewhere.
 - Deleting a session, or resetting them all, stops its running turn, its subagents and its waits,

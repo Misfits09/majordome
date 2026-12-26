@@ -22087,7 +22087,7 @@
     },
     "/v1/sessions/{session_id}/compact": {
       "post": {
-        "description": "Manually compact a session's history into a durable summary checkpoint.",
+        "description": "Manually compact a session's history into a durable summary checkpoint. Skipped while a\nturn runs, which compacts its own context as it fills up.",
         "operationId": "trigger_session_compaction_v1_sessions__session_id__compact_post",
         "parameters": [
           {

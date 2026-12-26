@@ -1376,7 +1376,8 @@ sign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into
 
 ### `POST /v1/sessions/{session_id}/compact`
 
-Manually compact a session's history into a durable summary checkpoint.
+Manually compact a session's history into a durable summary checkpoint. Skipped while a
+turn runs, which compacts its own context as it fills up.
 
 **Parameters**
 

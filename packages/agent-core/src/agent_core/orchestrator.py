@@ -107,6 +107,7 @@ from agent_core.truncation import (
 )
 from agent_core.turn_end import (
     COST_LIMIT_STATUS,
+    close_unstarted,
     cost_limit_message,
     failed_message,
     is_finished_answer,
@@ -573,20 +574,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # Older versions stored control notices as mid-history system messages; they must not
         # reach a provider again (see notes.py).
         repaired = repair_tool_pairs(without_engine_notes(loaded))
-        if self.transcript_store is not None:
-            existing_ids = {m.tool_call_id for m in loaded if m.role == "tool"}
-            added_repairs = [
-                m for m in repaired if m.role == "tool" and m.tool_call_id not in existing_ids
-            ]
-            if added_repairs:
-                try:
-                    await self.transcript_store.append(session_id, org_id, added_repairs)
-                except Exception:
-                    logger.warning(
-                        "Failed to persist repaired tool placeholders for %s", session_id
-                    )
         conversation = RecordingList(repaired)
         if store is not None:
+            # Written with the turn's own messages, once it is sure to be this process's: the call
+            # may be another replica's, whose result is still to come.
+            existing_ids = {m.tool_call_id for m in loaded if m.role == "tool"}
+            conversation.restore_pending(
+                [m for m in repaired if m.role == "tool" and m.tool_call_id not in existing_ids]
+            )
             self._log_states[session_id] = await log_state(store, compactions, session_id, org_id)
         self._session_histories[session_id] = conversation
         return conversation
@@ -614,8 +609,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         org_id: str,
         model: str | None = None,
     ) -> Any:
-        """Manually trigger compaction for a session's history."""
+        """Compact a session's history on request. Only between its turns (the caller holds the
+        session's lock): a running turn's log has calls without their results yet."""
         conversation = await self._conversation_for(session_id, org_id)
+        await self._flush_transcript(session_id, org_id, conversation)
         if len(conversation) < 3:
             return None
         effective_model = model or self.default_model
@@ -669,11 +666,11 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         if not pending:
             return True
         ctx = current_execution_ctx.get()
-        if ctx is not None and ctx.session_id == session_id and ctx.callbacks.holds is not None:
-            if not await ctx.callbacks.holds():
-                return False
         redact, redact_prose = self._redactions()
         try:
+            if ctx is not None and ctx.session_id == session_id and ctx.callbacks.holds is not None:
+                if not await ctx.callbacks.holds():
+                    return False
             await self.transcript_store.append(
                 session_id,
                 org_id,
@@ -682,6 +679,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         except Exception:
             logger.exception("Transcript flush failed for session %s", session_id)
             conversation.restore_pending(pending)
+        except asyncio.CancelledError:
+            # A Stop in the middle: the turn's last write takes them up again.
+            conversation.restore_pending(pending)
+            raise
         return True
 
     def _evict_idle_sessions(self) -> None:
@@ -1130,10 +1131,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         """Keep a message whose turn was stopped before it began: the next turn must know that it
         was sent, and that nothing was done about it."""
         conversation = await self._conversation_for(session_id, org_id)
-        conversation.append(
-            ChatMessage(role="user", content=user_message, turn=turn.index if turn else None)
-        )
-        conversation.append(stopped_message(""))
+        request = ChatMessage(role="user", content=user_message, turn=turn.index if turn else None)
+        close_unstarted(conversation, request)
         await self._settle_conversation(session_id, org_id, conversation)
 
     @staticmethod

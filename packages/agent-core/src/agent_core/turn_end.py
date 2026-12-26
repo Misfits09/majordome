@@ -26,6 +26,16 @@ def stopped_message(partial_text: str) -> ChatMessage:
     return ChatMessage(role="assistant", content=f"{text}\n\n{STOPPED_NOTE}".strip())
 
 
+def close_unstarted(conversation: list[ChatMessage], request: ChatMessage) -> None:
+    """End ``conversation`` with a request nothing was done about, saying so. A turn stopped just as
+    it began may have written either already."""
+    asked = next((m for m in reversed(conversation) if m.role == "user"), None)
+    if asked is None or request.turn is None or asked.turn != request.turn:
+        conversation.append(request)
+    if conversation[-1].role == "user":
+        conversation.append(stopped_message(""))
+
+
 def failed_message(partial_text: str) -> ChatMessage:
     """The text a failing turn was writing, which the person has read."""
     return ChatMessage(role="assistant", content=f"{partial_text}\n\n{FAILED_NOTE}")

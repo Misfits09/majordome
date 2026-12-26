@@ -9,10 +9,14 @@ from typing import Any
 
 import pytest
 from agent_core.turn_end import STOPPED_NOTE
+from api.routers import goals
+from api.services.accepted_turns import AcceptedTurnStore, live_accepted
 from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.session_purge import purge_session
 from api.turns import runner as runner_module
 from api.turns.failure import LAST_TURN_ERROR_KEY
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
 from specifications.interfaces.agent import TurnPolicy
 from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica, eventually
@@ -57,7 +61,9 @@ async def _hold(replica: Replica, prompt: str, message_id: str, **choices: Any) 
 # -- Stop, at each moment of a turn --------------------------------------------------------
 
 
-@pytest.mark.parametrize("moment", ["at_once", "prompt", "working_memory", "opening"])
+@pytest.mark.parametrize(
+    "moment", ["at_once", "prompt", "working_memory", "opening", "opened", "started"]
+)
 async def test_a_stop_before_the_first_step_leaves_nothing_running(
     deployment: Deployment, moment: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -68,12 +74,24 @@ async def test_a_stop_before_the_first_step_leaves_nothing_running(
         await release.wait()
         raise AssertionError("it went on")
 
+    def then_blocked(step: Any) -> Any:
+        async def wrapped(*args: Any, **choices: Any) -> Any:
+            await step(*args, **choices)
+            return await blocked()
+
+        return wrapped
+
     if moment == "prompt":
         monkeypatch.setattr(runner_module, "build_system_prompt", blocked)
     elif moment == "working_memory":
         monkeypatch.setattr(replica.orchestrator, "_read_working_memory", blocked)
     elif moment == "opening":
         monkeypatch.setattr(replica.orchestrator, "_flush_transcript", blocked)
+    elif moment == "opened":
+        written = then_blocked(replica.orchestrator._flush_transcript)
+        monkeypatch.setattr(replica.orchestrator, "_flush_transcript", written)
+    elif moment == "started":
+        monkeypatch.setattr(AcceptedTurnStore, "start", then_blocked(AcceptedTurnStore.start))
     with replica.acting():
         turn = await replica.send("Deploy it")
         if moment != "at_once":
@@ -90,8 +108,15 @@ async def test_a_stop_before_the_first_step_leaves_nothing_running(
         await asyncio.wait_for(await replica.send("What did I ask?"), 10)
     assert deployment.endings() == ["cancelled", "completed"]
     seen = deployment.model.last_conversation()
-    assert ("user", "Deploy it") in seen
-    assert any(STOPPED_NOTE in text for role, text in seen if role == "assistant")
+    assert seen.count(("user", "Deploy it")) == 1
+    assert [text for role, text in seen if role == "assistant"] == [STOPPED_NOTE]
+    kept = [(m.role, m.content) for m in await deployment.log()]
+    assert kept[:3] == [
+        ("user", "Deploy it"),
+        ("assistant", STOPPED_NOTE),
+        ("user", "What did I ask?"),
+    ]
+    assert not live_accepted
 
 
 async def test_a_failure_while_the_turn_is_set_up_ends_it(
@@ -255,6 +280,53 @@ async def test_the_cost_limit_ends_a_turn_with_words(
         await asyncio.wait_for(await replica.send("continue"), 10)
     roles = [role for role, _ in deployment.model.last_conversation()]
     assert roles[-3:] == ["user", "assistant", "user"], "the reply is in the next request"
+
+
+async def test_a_stop_forgets_the_wake_that_waits_behind_the_turn(deployment: Deployment) -> None:
+    deployment.model = Model(SLOW)
+    replica = Replica(deployment)
+    with replica.acting():
+        turn = await replica.send("Migrate")
+        await asyncio.wait_for(deployment.driver.running.wait(), 5)
+        wake = await replica.send("Your wait is over.", synthetic_prompt=True)
+        await replica.stop()
+        await asyncio.wait_for(asyncio.gather(turn, wake), 10)
+    assert deployment.endings() == ["cancelled"]
+    assert not live_accepted, "a server that stops waits for these"
+
+
+async def test_compacting_while_a_command_runs_leaves_the_turn_alone(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment.model = Model(SLOW)
+    replica = Replica(deployment)
+    app = FastAPI()
+    app.include_router(goals.router)
+    app.state = replica.state
+
+    async def owner(*_: Any, **__: Any) -> Any:
+        return await deployment.session(), None
+
+    monkeypatch.setattr(goals, "session_for_caller", owner)
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as page:
+
+        async def compact() -> dict[str, Any]:
+            answer = await page.post(f"/v1/sessions/{deployment.session_id}/compact")
+            body: dict[str, Any] = answer.json()
+            return body
+
+        with replica.acting():
+            turn = await replica.send("Migrate")
+            await asyncio.wait_for(deployment.driver.running.wait(), 5)
+            refused = await compact()
+            deployment.driver.release.set()
+            await asyncio.wait_for(turn, 10)
+            (result,) = [m.content for m in await deployment.log() if m.role == "tool"]
+            assert "done" in (result or ""), "the command's own result, and only that"
+            assert refused["status"] == "skipped" and "turn is running" in refused["message"]
+            for _ in range(3):
+                await asyncio.wait_for(await replica.send(PLAN), 10)
+            assert (await compact())["status"] == "compacted"
 
 
 # -- the conversation, on several replicas ---------------------------------------------------
