@@ -10,7 +10,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -345,7 +345,13 @@ class ToolDispatcher:
         text: str = "",
         reasoning: str = "",
         reasoning_blocks: list[dict[str, Any]] | None = None,
+        record: Callable[[ChatMessage | None], Awaitable[None]] | None = None,
     ) -> None:
+        """Run the calls of one step side by side and add them, answered, to ``messages``.
+
+        ``record`` makes them durable: awaited with ``None`` once the calls are in ``messages``
+        and before any runs, then with each result as it arrives.
+        """
         ordered = list(tool_calls_raw.values())
         # The assistant message and its results must agree on ids, and providers may omit
         # them, so every call gets a stable id before anything is recorded.
@@ -370,7 +376,13 @@ class ToolDispatcher:
             )
         )
 
-        outputs: dict[str, str] = {}
+        earlier = list(messages)
+        results: dict[str, ChatMessage] = {}
+
+        def result_of(tc: dict[str, Any], content: str) -> ChatMessage:
+            if note := repeat_note(earlier, tc["name"], tc["arguments"], content):
+                content = f"{content}\n\n{note}"
+            return ChatMessage(role="tool", content=content, tool_call_id=tc["id"])
 
         # Fan out emitted tool calls concurrently; each call takes its own slot (bounded per
         # session and per process) and carries its own budget, so a slow tool cannot hold the
@@ -379,17 +391,17 @@ class ToolDispatcher:
             call_id, _name, output, _duration = await self.execute_single_tool(
                 session_id, tc, event_queue
             )
-            outputs[call_id] = output
+            results[call_id] = result_of(tc, output)
+            if record is not None:
+                await record(results[call_id])
 
         try:
+            if record is not None:
+                await record(None)
             await asyncio.gather(*(_bounded(tc) for tc in ordered))
         finally:
             # Always close every call, even when the batch is cancelled or crashes: an
             # assistant message with unanswered tool calls would make every later model
             # request for this session fail.
-            earlier = list(messages)
             for tc in ordered:
-                content = outputs.get(tc["id"], INTERRUPTED_TOOL_RESULT)
-                if note := repeat_note(earlier, tc["name"], tc["arguments"], content):
-                    content = f"{content}\n\n{note}"
-                messages.append(ChatMessage(role="tool", content=content, tool_call_id=tc["id"]))
+                messages.append(results.get(tc["id"]) or result_of(tc, INTERRUPTED_TOOL_RESULT))

@@ -217,6 +217,7 @@ class SubagentRunner:
         self.configs: dict[str, SubagentConfig] = configs or dict(DEFAULT_SUBAGENT_CONFIGS)
         self.context_manager = ContextManager(catalogue=catalogue)
         self._background: dict[str, asyncio.Task[SubagentTaskResult]] = {}
+        self._sessions: dict[str, str] = {}  # the session each of them works for
         self._finished: dict[str, SubagentTaskResult] = {}
         self.branches: dict[str, _BranchInfo] = {}
 
@@ -343,6 +344,7 @@ class SubagentRunner:
         await runs.save_run(record)
         task = asyncio.create_task(self._run_background(record, request, session_id, default_model))
         self._background[subagent_id] = task
+        self._sessions[subagent_id] = session_id
         return (
             f"Started {resolved.id} subagent {subagent_id} in the background. Check it with "
             f"`subagent_status` (subagent_id {subagent_id}) or `wait_for` target=subagent; "
@@ -368,6 +370,7 @@ class SubagentRunner:
             raise
         finally:
             self._background.pop(record.subagent_id, None)
+            self._sessions.pop(record.subagent_id, None)
             if result is not None:
                 self._finished[record.subagent_id] = result
             if runs is not None:
@@ -438,6 +441,12 @@ class SubagentRunner:
                 dataclasses.replace(stored, status="cancelled", updated_at=int(time.time()))
             )
         return f"Asked subagent {subagent_id} to stop; it stops at its next step."
+
+    async def cancel_session(self, session_id: str) -> None:
+        """Cancel the background children this process runs for a session that is deleted. One on
+        another replica finds its run gone at its next step, and stops."""
+        for subagent_id in [known for known, of in self._sessions.items() if of == session_id]:
+            await self.cancel(subagent_id)
 
     async def is_active(self, subagent_id: str) -> bool:
         """Whether a background child of that id has not ended yet."""
@@ -827,8 +836,18 @@ class _SubagentExecution:
         return ""
 
     async def _cancel_requested(self) -> bool:
-        stored = await self._runner._stored_run(self._subagent_id)
-        return stored is not None and stored.status == "cancelled"
+        """Whether it was cancelled on another replica, or its session deleted (its run with it)."""
+        ctx = current_execution_ctx.get()
+        if ctx is None or ctx.callbacks.subagent_runs is None:
+            return False
+        try:
+            stored = await ctx.callbacks.subagent_runs.get_run(
+                ctx.tenant_org_id, ctx.session_id, self._subagent_id
+            )
+        except Exception:
+            _count_error("reading the background run", self._subagent_id)
+            return False
+        return stored is None or stored.status == "cancelled"
 
     def _handle_step_tool_calls(self, generation: _Generation) -> bool:
         """Process truncation/leaked calls and check if tools should run; True if retry step."""

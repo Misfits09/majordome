@@ -23,10 +23,18 @@ class RecordingList(list[ChatMessage]):
     def __init__(self, items: Iterable[ChatMessage] = ()) -> None:
         super().__init__(items)
         self.pending: list[ChatMessage] = []
+        self._written: list[ChatMessage] = []
 
     def append(self, item: ChatMessage) -> None:
         super().append(item)
+        if any(item is written for written in self._written):
+            self._written = [written for written in self._written if written is not item]
+            return
         self.pending.append(item)
+
+    def written_ahead(self, item: ChatMessage) -> None:
+        """``item`` is in the durable log already, before it joins the conversation."""
+        self._written.append(item)
 
     def take_pending(self) -> list[ChatMessage]:
         taken, self.pending = self.pending, []

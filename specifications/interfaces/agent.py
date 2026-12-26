@@ -4,6 +4,7 @@ Interface definitions for Agent Workflow & Sub-Agent Orchestration.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -569,6 +570,15 @@ class AgentSessionsProtocol(ABC):
         """A window of one session's conversation, or None when the agent may not read it."""
 
 
+class TurnStopProtocol(Protocol):
+    """One turn's own stop switch, taken when the turn is accepted (``agent_core.turn_stop``)."""
+
+    stopped: bool
+
+    def mark(self) -> None: ...
+    def cancels(self, task: asyncio.Task[Any]) -> None: ...
+
+
 @dataclass
 class TurnCallbacks:
     """Collaborators one turn's tools need, scoped to that turn (never shared state).
@@ -578,6 +588,11 @@ class TurnCallbacks:
     and sandbox provisioning.
     """
 
+    # The turn's stop switch (None: the orchestrator makes one).
+    stop: TurnStopProtocol | None = None
+    # Called once the turn's opening message is stored and before the model is asked anything:
+    # the host records that the turn started. ``False``: it was stopped, or is no longer needed.
+    opened: Callable[[], Awaitable[bool]] | None = None
     ensure_sandbox: Callable[[str], Awaitable[None]] | None = None
     rename: Callable[[str, str], Awaitable[None]] | None = None
     kb_search: Callable[[str, str | None, int], Awaitable[str]] | None = None

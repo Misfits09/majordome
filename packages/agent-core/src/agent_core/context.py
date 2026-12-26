@@ -210,6 +210,9 @@ class ExecutionContext:
     # Roles a repository defines in ``.majordome/agents/*.md``, found when it was cloned.
     repository_subagents: dict[str, SubagentConfig] = field(default_factory=dict)
 
+    # The text of the reply being streamed, until it joins the conversation.
+    partial_reply: Callable[[], str] | None = None
+
     def message_taken(self) -> None:
         """A message sent during the turn joined the conversation: the next change is snapshotted
         again, so the workspace can go back to just before that message too."""

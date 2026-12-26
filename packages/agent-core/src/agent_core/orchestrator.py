@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import merge_reasoning_blocks
@@ -38,6 +38,12 @@ from agent_core.context import (
     threshold,
 )
 from agent_core.context_policy import assemble_request_messages, format_attachment_manifest
+from agent_core.conversation_log import (
+    ConversationUnavailableError,
+    LogState,
+    load_conversation,
+    log_state,
+)
 from agent_core.decisions import unasked_decision_notice
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.guidance import (
@@ -99,6 +105,14 @@ from agent_core.truncation import (
     split_truncated,
     truncation_notice,
 )
+from agent_core.turn_end import (
+    COST_LIMIT_STATUS,
+    cost_limit_message,
+    failed_message,
+    is_finished_answer,
+    stopped_message,
+)
+from agent_core.turn_stop import TurnStop, TurnStops
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
     DEFAULT_MAX_TURNS,
@@ -116,6 +130,7 @@ from specifications.interfaces.agent import (
     SubagentTaskRequest,
     SystemPrompt,
     TurnCallbacks,
+    TurnMark,
     TurnPolicy,
 )
 from specifications.interfaces.compaction import CompactionCheckpoint, CompactionStoreProtocol
@@ -301,6 +316,7 @@ class _TurnRun:
     # ``.majordome/PLAN.md`` and ``PROGRESS.md`` as last read; ``None`` until read, or once a step
     # may have changed them.
     working_memory: tuple[str | None, str | None] | None = None
+    writing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def effective_context_note(self) -> str:
@@ -315,10 +331,17 @@ class _TurnRun:
             return wm
         return f"{base}\n\n{wm}"
 
+    @property
+    def is_stopped(self) -> bool:
+        stop = self.exec_ctx.callbacks.stop if self.exec_ctx is not None else None
+        return stop is not None and stop.stopped
+
     def on_last_step(self, step: int) -> bool:
         return self.turn_limit != NO_STEP_LIMIT and step >= self.turn_limit - 1
 
 
+# How long a Stop waits for the database before it stops the turn all the same.
+STOP_RECORD_SECONDS = 5.0
 _WORKING_MEMORY_FILES = ("PLAN.md", "PROGRESS.md")
 _WORKING_MEMORY_NOTE_CHARS = 12_000
 
@@ -419,6 +442,22 @@ def _opener(text: str, automatic: bool, exec_ctx: ExecutionContext | None) -> Ch
     return replace(message, turn=_turn_number(exec_ctx))
 
 
+def _remember_reply(collector: _StreamCollector) -> _StreamCollector:
+    """Keep the reply being streamed within reach of the turn: a Stop or a failure in the middle
+    of it leaves what the person has read in the conversation."""
+    ctx = current_execution_ctx.get()
+    if ctx is not None:
+        ctx.partial_reply = lambda: collector.text
+    return collector
+
+
+def _take_partial_reply(ctx: ExecutionContext | None) -> str:
+    if ctx is None or ctx.partial_reply is None:
+        return ""
+    text, ctx.partial_reply = ctx.partial_reply(), None
+    return text
+
+
 class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     """
     Autonomous ReAct execution engine managing reasoning, tool dispatch,
@@ -488,7 +527,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         )
         self._session_histories: OrderedDict[str, list[ChatMessage]] = OrderedDict()
         self._session_states: dict[str, str] = {}
-        self._cancel_flags: dict[str, bool] = {}
+        # What the log held when this process last wrote it (see ``conversation_log``).
+        self._log_states: dict[str, LogState] = {}
+        # The stop switch of every turn accepted here, running or not, and the host's durable
+        # record of a Stop, written before anything is cancelled.
+        self.stops = TurnStops()
+        self.record_stop: Callable[[str], Awaitable[None]] | None = None
+        # Messages handed to the live turn, so none is given to it twice.
+        self._steered: dict[str, set[str]] = {}
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
 
     @asynccontextmanager
@@ -508,28 +554,22 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             await wait_event.wait()
 
     async def _conversation_for(self, session_id: str, org_id: str) -> list[ChatMessage]:
-        """The live conversation for a session, rehydrated from the durable log if needed."""
+        """The live conversation of a session, read from the durable log unless this process's
+        copy is what the log still holds."""
         resident = self._session_histories.get(session_id)
+        store, compactions = self.transcript_store, self.compaction_store
+        loaded: list[ChatMessage] = []
         if resident is not None:
             self._session_histories.move_to_end(session_id)
-            return resident
-
-        loaded: list[ChatMessage] = []
-        if self.transcript_store is not None:
-            try:
-                latest = None
-                if self.compaction_store is not None:
-                    latest = await self.compaction_store.get_latest_compaction(session_id, org_id)
-                if latest is not None:
-                    tail = await self.transcript_store.load(
-                        session_id, org_id, since_seq=latest.boundary_seq
-                    )
-                    loaded = [*latest.compacted_messages, *tail]
-                else:
-                    loaded = await self.transcript_store.load(session_id, org_id)
-            except Exception:
-                # Starting cold is better than failing the turn; the failure is logged.
-                logger.exception("Transcript rehydration failed for session %s", session_id)
+            if store is None:
+                return resident
+            state = await log_state(store, compactions, session_id, org_id)
+            if state == self._log_states.get(session_id):
+                return resident
+            # Another replica ran a turn, or the log was rewritten: this copy is out of date.
+            await self._flush_transcript(session_id, org_id, resident)
+        if store is not None:
+            loaded = await load_conversation(store, compactions, session_id, org_id)
         # Older versions stored control notices as mid-history system messages; they must not
         # reach a provider again (see notes.py).
         repaired = repair_tool_pairs(without_engine_notes(loaded))
@@ -546,8 +586,24 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                         "Failed to persist repaired tool placeholders for %s", session_id
                     )
         conversation = RecordingList(repaired)
+        if store is not None:
+            self._log_states[session_id] = await log_state(store, compactions, session_id, org_id)
         self._session_histories[session_id] = conversation
         return conversation
+
+    async def _settle_conversation(
+        self, session_id: str, org_id: str, conversation: list[ChatMessage]
+    ) -> None:
+        """Write what is left of a turn's conversation, and note the log as this process left it."""
+        await self._flush_transcript(session_id, org_id, conversation)
+        if self.transcript_store is None:
+            return
+        try:
+            self._log_states[session_id] = await log_state(
+                self.transcript_store, self.compaction_store, session_id, org_id
+            )
+        except ConversationUnavailableError:
+            self._log_states.pop(session_id, None)  # the next turn reads the log again
 
     async def compact_history(
         self,
@@ -638,7 +694,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 continue
             del self._session_histories[session_id]
             self._session_states.pop(session_id, None)
-            self._cancel_flags.pop(session_id, None)
+            self._log_states.pop(session_id, None)
 
     @property
     def gateway(self) -> LLMGatewayProtocol:
@@ -740,7 +796,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             finally:
                 answer = self.gates.forget_question(question_id)
 
-            if self._cancel_flags.get(session_id, False):
+            if external is not None and external.stop is not None and external.stop.stopped:
                 return "Execution was cancelled by the user."
 
             selected_options, custom_text = answer
@@ -822,7 +878,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             finally:
                 approved = self.gates.forget_approval(action_id)
 
-            if self._cancel_flags.get(session_id, False):
+            if external is not None and external.stop is not None and external.stop.stopped:
                 return "Approval aborted: execution was cancelled by the user."
 
             self._session_states[session_id] = OrchestratorState.RUNNING.value
@@ -872,6 +928,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     ) -> AsyncIterator[AgentEvent]:
         event_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         effective_model = model or self.default_model
+        callbacks = callbacks or TurnCallbacks()
+        if callbacks.stop is None:
+            callbacks = replace(callbacks, stop=TurnStop())
+            self.stops.register(session_id, cast(TurnStop, callbacks.stop))
 
         # Wire contextvars execution context for multi-session concurrency safety
         exec_ctx = ExecutionContext(
@@ -926,16 +986,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
         )
 
-        self._cancel_flags[session_id] = False
         self._session_states[session_id] = OrchestratorState.RUNNING.value
         harness_spec = exec_ctx.policy.harness
         if harness_spec is not None and self.harness is not None:
-            self._active_tasks[session_id] = asyncio.create_task(
+            harness_task = asyncio.create_task(
                 self._run_harness_turn(
                     session_id, user_message, event_queue, exec_ctx, synthetic_prompt
                 )
             )
-            return self._drain(session_id, event_queue)
+            return self._drain(session_id, event_queue, harness_task, exec_ctx)
         system_prompt, system_prompt_parts = self._defer_tools(
             exec_ctx, whitelisted_tools, system_prompt, system_prompt_parts
         )
@@ -956,21 +1015,43 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 synthetic_prompt=synthetic_prompt,
             )
         )
-        self._active_tasks[session_id] = task
-        return self._drain(session_id, event_queue)
+        return self._drain(session_id, event_queue, task, exec_ctx)
 
-    async def _drain(
-        self, session_id: str, event_queue: asyncio.Queue[AgentEvent | None]
+    def _drain(
+        self,
+        session_id: str,
+        event_queue: asyncio.Queue[AgentEvent | None],
+        task: asyncio.Task[None],
+        exec_ctx: ExecutionContext,
     ) -> AsyncIterator[AgentEvent]:
-        """The turn's events until its task puts the end marker."""
+        """The turn's events until its task ends, however it ends.
+
+        The end marker comes from the task itself, not from code inside it: a task cancelled
+        before its first step runs none of its own, and its reader would wait for ever."""
+        task.add_done_callback(lambda _done: event_queue.put_nowait(None))
+        self._active_tasks[session_id] = task
+        if exec_ctx.callbacks.stop is not None:
+            exec_ctx.callbacks.stop.cancels(task)
+        return self._events_of(session_id, event_queue, task)
+
+    async def _events_of(
+        self,
+        session_id: str,
+        event_queue: asyncio.Queue[AgentEvent | None],
+        task: asyncio.Task[None],
+    ) -> AsyncIterator[AgentEvent]:
         try:
-            while True:
-                event = await event_queue.get()
-                if event is None:
-                    break
+            while (event := await event_queue.get()) is not None:
                 yield event
+            if not task.cancelled() and (err := task.exception()) is not None:
+                raise err
         finally:
-            self._active_tasks.pop(session_id, None)
+            if not task.done():
+                # Its reader failed or left: an agent nobody follows must not go on acting.
+                task.cancel()
+                await asyncio.wait({task})
+            if self._active_tasks.get(session_id) is task:
+                del self._active_tasks[session_id]
 
     async def _run_harness_turn(
         self,
@@ -988,19 +1069,20 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         org_id = exec_ctx.tenant_org_id
         spec = exec_ctx.policy.harness
         assert self.harness is not None and spec is not None
+        stop = exec_ctx.callbacks.stop
+        conversation = await self._conversation_for(session_id, org_id)
         # Before the run: each message sent meanwhile moves the context on to the next number.
-        opener = _opener(user_message, synthetic_prompt, exec_ctx)
+        conversation.append(_opener(user_message, synthetic_prompt, exec_ctx))
         try:
+            if not await self._opened(session_id, org_id, conversation, exec_ctx):
+                return
             end = await self.harness.run_turn(
                 spec=spec, prompt=user_message, exec_ctx=exec_ctx, synthetic=synthetic_prompt
             )
             # The exchange joins the model transcript, so a native turn later in the session
             # (the agent switched back) reads it like any earlier turn.
-            conversation = await self._conversation_for(session_id, org_id)
-            conversation.append(opener)
             if end.answer:
                 conversation.append(ChatMessage(role="assistant", content=end.answer))
-            await self._flush_transcript(session_id, org_id, conversation)
             self._session_states[session_id] = (
                 OrchestratorState.ERROR.value
                 if end.error
@@ -1008,9 +1090,42 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 if end.waiting
                 else OrchestratorState.COMPLETED.value
             )
+        except asyncio.CancelledError:
+            if stop is not None and stop.stopped:
+                conversation.append(stopped_message(""))
+            raise
         finally:
+            await self._settle_conversation(session_id, org_id, conversation)
             self._evict_idle_sessions()
-            await event_queue.put(None)
+
+    async def _opened(
+        self,
+        session_id: str,
+        org_id: str,
+        conversation: list[ChatMessage],
+        exec_ctx: ExecutionContext | None,
+    ) -> bool:
+        """Write the turn's opening message, then have the host record that the turn started;
+        ``False`` when it must not run (it was stopped meanwhile)."""
+        await self._flush_transcript(session_id, org_id, conversation)
+        opened = exec_ctx.callbacks.opened if exec_ctx is not None else None
+        if opened is None or await opened():
+            return True
+        self._session_states[session_id] = OrchestratorState.CANCELLED.value
+        conversation.append(stopped_message(""))
+        return False
+
+    async def record_unstarted_turn(
+        self, session_id: str, org_id: str, user_message: str, turn: TurnMark | None
+    ) -> None:
+        """Keep a message whose turn was stopped before it began: the next turn must know that it
+        was sent, and that nothing was done about it."""
+        conversation = await self._conversation_for(session_id, org_id)
+        conversation.append(
+            ChatMessage(role="user", content=user_message, turn=turn.index if turn else None)
+        )
+        conversation.append(stopped_message(""))
+        await self._settle_conversation(session_id, org_id, conversation)
 
     @staticmethod
     async def _emit_answer_text(
@@ -1098,6 +1213,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         step_cost = await self._report_step_usage(
             stream, eff_model, messages, tools_for_request, role, exec_ctx, session_id, event_queue
         )
+        if exec_ctx is not None:
+            exec_ctx.partial_reply = None
         return stream.reply(cost_usd=step_cost)
 
     async def _execute_stream(
@@ -1110,8 +1227,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         return await execute_stream_with_retry(
             gateway=self._gateway,
             request=request,
-            collector_factory=lambda: _StreamCollector(
-                session_id, event_queue, self._emit_answer_text, reasoning_limit_tokens
+            collector_factory=lambda: _remember_reply(
+                _StreamCollector(
+                    session_id, event_queue, self._emit_answer_text, reasoning_limit_tokens
+                )
             ),
             feed_chunk=lambda collector, chunk: collector.feed(chunk),
             session_id=session_id,
@@ -1697,13 +1816,16 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self._live_turns.add(session_id)
         try:
             await self._drive_turn(run, user_message, synthetic_prompt=synthetic_prompt)
+        except asyncio.CancelledError:
+            if run.is_stopped:
+                run.conversation.append(stopped_message(_take_partial_reply(run.exec_ctx)))
+            raise
         except Exception as err:
             await self._fail_turn(run, err)
         finally:
             await self._return_untaken_steering(run)
-            await self._flush_transcript(run.session_id, run.org_id, run.conversation)
+            await self._settle_conversation(run.session_id, run.org_id, run.conversation)
             self._evict_idle_sessions()
-            await event_queue.put(None)
 
     async def _begin_turn_run(
         self,
@@ -1888,7 +2010,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     ) -> None:
         """Run ReAct steps until the model answers, the user cancels or the budget ends."""
         run.conversation.append(_opener(user_message, synthetic_prompt, run.exec_ctx))
-        await self._flush_transcript(run.session_id, run.org_id, run.conversation)
+        if not await self._opened(run.session_id, run.org_id, run.conversation, run.exec_ctx):
+            return
         await self._emit_status(run, OrchestratorState.RUNNING, "running", "Thinking...")
 
         # Nudge the model to converge before the hard cap so the final answer is
@@ -1897,7 +2020,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         limited = run.turn_limit != NO_STEP_LIMIT
         soft_warn_at = max(1, run.turn_limit - max(1, run.turn_limit // 5)) if limited else -1
         for step in range(run.turn_limit) if limited else itertools.count():
-            if self._cancel_flags.get(run.session_id, False):
+            if run.is_stopped:
                 self._session_states[run.session_id] = OrchestratorState.CANCELLED.value
                 return
             if await self._react_step(run, step, soft_warn_at):
@@ -1923,6 +2046,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             return self.harness.steer(session_id, message)
         if session_id not in self._live_turns:
             return False
+        given = self._steered.setdefault(session_id, set())
+        if message.message_id and message.message_id in given:
+            return True
+        given.add(message.message_id or "")
         self._steering.setdefault(session_id, []).append(message)
         return True
 
@@ -1948,6 +2075,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     async def _return_untaken_steering(self, run: _TurnRun) -> None:
         """Messages that arrived as the turn ended: the host starts them as the next turn."""
         self._live_turns.discard(run.session_id)
+        self._steered.pop(run.session_id, None)
         untaken = self._steering.pop(run.session_id, [])
         if untaken:
             await self._emit(
@@ -1998,14 +2126,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 cost_cap,
                 run.session_id,
             )
-            self._session_states[run.session_id] = OrchestratorState.COMPLETED.value
-            await self._emit_status(
-                run,
-                OrchestratorState.COMPLETED,
-                "completed",
-                f"Turn cost limit (${cost_cap:.2f}) reached.",
-            )
-            return True
+            return await self._end_at_cost_limit(run, reply, cost_cap)
         tool_calls, cut = split_truncated(reply.tool_calls, reply.finish_reason)
         # Beside real calls, call markup in the text is a provider's leftover, not something
         # the model said: kept, it showed as a step's intent and reached the answer.
@@ -2037,8 +2158,58 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             text=assistant_text,
             reasoning=reply.reasoning,
             reasoning_blocks=reply.reasoning_blocks,
+            record=lambda result: self._write_ahead(run, result),
         )
         return await self._after_tool_calls(run, tool_calls)
+
+    async def _write_ahead(self, run: _TurnRun, result: ChatMessage | None) -> None:
+        """Write a step's calls before they run (``None``), and each result as it arrives: a
+        server that stops in between leaves a log that says which calls had begun."""
+        conversation = run.conversation
+        if self.transcript_store is None or not isinstance(conversation, RecordingList):
+            return
+        async with run.writing:  # parallel calls end together, and the log numbers its messages
+            await self._flush_transcript(run.session_id, run.org_id, conversation)
+            if result is None or conversation.pending:
+                return  # the calls themselves could not be written: a result alone is no use
+            ahead = RecordingList()
+            ahead.append(result)
+            await self._flush_transcript(run.session_id, run.org_id, ahead)
+            if not ahead.pending:
+                conversation.written_ahead(result)
+
+    async def _end_at_cost_limit(self, run: _TurnRun, reply: _ModelReply, limit: float) -> bool:
+        """End the turn at its cost limit: with its answer when it has just given one, else saying
+        what stopped it and what was left undone."""
+        said = strip_leaked_calls(reply.text)
+        finished = is_finished_answer(said, reply.tool_calls)
+        if run.draft_answer:
+            said = merge_verified_answers(run.draft_answer, said) if said else run.draft_answer
+            run.draft_answer = None
+        content = said
+        if not finished:
+            content = cost_limit_message(limit, run.cumulative_cost_usd, said, reply.tool_calls)
+            await self._emit_answer_text(
+                run.session_id, run.event_queue, content.removeprefix(said.strip())
+            )
+        run.conversation.append(
+            ChatMessage(
+                role="assistant",
+                content=content,
+                reasoning=(reply.reasoning or None) if finished else None,
+                reasoning_blocks=(reply.reasoning_blocks or None) if finished else None,
+            )
+        )
+        self._session_states[run.session_id] = OrchestratorState.COMPLETED.value
+        await self._emit(run, "answer", {"content": content})
+        await self._emit_status(
+            run,
+            OrchestratorState.COMPLETED,
+            "completed",
+            "Turn complete." if finished else f"Turn cost limit (${limit:.2f}) reached.",
+            **({} if finished else {"outcome": COST_LIMIT_STATUS}),
+        )
+        return True
 
     async def _complete_text_step(
         self, run: _TurnRun, step: int, reply: _ModelReply, assistant_text: str
@@ -2323,7 +2494,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             selected_options[0] if selected_options else (custom_text or "Try a different approach")
         )
         if "abort" in chosen.lower():
-            self._cancel_flags[run.session_id] = True
+            if run.exec_ctx is not None and run.exec_ctx.callbacks.stop is not None:
+                run.exec_ctx.callbacks.stop.mark()
             run.next_notes.append(
                 "The user requested to abort this turn due to repeated loop detection."
             )
@@ -2489,6 +2661,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 else {}
             ),
         )
+        if partial := _take_partial_reply(run.exec_ctx).strip():
+            # The person read it, so the next request holds it too.
+            run.conversation.append(failed_message(partial))
         # A dead provider would fail the synthesis call too, so only other failures
         # (tool or protocol errors) attempt to salvage a partial answer.
         if isinstance(err, ModelExecutionError) or not any(
@@ -2545,27 +2720,40 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             if relay is None or not await relay.forward_approval(session_id, action_id, approved):
                 raise
 
-    def was_cancelled(self, session_id: str) -> bool:
-        """Whether the session's latest turn was stopped."""
-        return self._cancel_flags.get(session_id, False)
-
     async def forget_conversation(self, session_id: str, *, propagate: bool = True) -> None:
         """Drop what this process, and unless this call came from a peer every other one, keeps
         of the conversation: its log was rewritten, so the next turn reads it again."""
         if propagate and self.cluster_relay is not None:
             await self.cluster_relay.broadcast_forget(session_id)
         self._session_histories.pop(session_id, None)
+        self._log_states.pop(session_id, None)
         if self.harness is not None:
             await self.harness.close_session(session_id)
 
     async def cancel_turn(self, session_id: str, *, propagate: bool = True) -> None:
-        """Halt the session's turn here and, unless this call came from a peer, everywhere."""
-        if propagate and self.cluster_relay is not None:
-            await self.cluster_relay.broadcast_cancel(session_id)
-        self._cancel_flags[session_id] = True
+        """Stop the session's turns here and, unless this call came from a peer, everywhere.
+
+        Every turn accepted so far stops, one still waiting or preparing included; one accepted
+        later does not. The Stop is recorded first, so that no restart takes the work up again."""
+        stopping = self.stops.of(session_id)
+        if propagate:
+            await self._record_and_relay_stop(session_id)
         self._session_states[session_id] = OrchestratorState.CANCELLED.value
+        for stop in stopping:
+            stop.stop()
         self.gates.cancel_session_gates(session_id)
 
-        task = self._active_tasks.get(session_id)
-        if task and not task.done():
-            task.cancel()
+    async def _record_and_relay_stop(self, session_id: str) -> None:
+        """Neither may keep this replica from stopping: a failure is logged."""
+        try:
+            async with asyncio.timeout(STOP_RECORD_SECONDS):
+                if self.record_stop is not None:
+                    await self.record_stop(session_id)
+        except Exception:
+            logger.exception("The Stop of session %s could not be recorded", session_id)
+        try:
+            async with asyncio.timeout(STOP_RECORD_SECONDS):
+                if self.cluster_relay is not None:
+                    await self.cluster_relay.broadcast_cancel(session_id)
+        except Exception:
+            logger.exception("The Stop of session %s could not reach the peers", session_id)
