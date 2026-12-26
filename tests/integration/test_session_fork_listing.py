@@ -361,6 +361,8 @@ async def test_a_fork_works_through_its_own_copy_of_the_checklist(
             record.conversation_history = [
                 ChatMessage(role="user", content="find and fix it"),
                 ChatMessage(role="assistant", content="Found it."),
+                ChatMessage(role="user", content="go on"),
+                ChatMessage(role="assistant", content="Fixing it."),
             ]
             record.metadata["suggested_followup"] = "Fix it"
             record.metadata["active_context"] = {"tokens": 1200, "limit": 200_000}
