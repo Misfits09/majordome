@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,6 +34,7 @@ from api.services.missions import MissionStore
 from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
 from api.services.queued_messages import stranded_sessions
 from api.services.run_credentials import RunCredentialStore, caller_value_names
+from api.services.sandbox_sessions import live_sessions
 from api.services.settings import load_org_config
 from api.services.source_management import SWEEP_SECONDS, synchronise_due
 from api.services.subagent_runs import supervise_subagent_runs
@@ -198,11 +199,11 @@ class BackgroundServices:
             return
         if hasattr(driver, "before_idle_pause"):
             driver.before_idle_pause = before_pause_hook(
-                driver, self._app.state.session_store, self._core.db_manager
+                driver, self._app.state.session_store, self._core.db_manager, admin_manager
             )
 
-        async def _session_is_live(session_id: str) -> bool:
-            return await self._app.state.session_store.get_session(session_id) is not None
+        async def _live_sessions(session_ids: Sequence[str]) -> set[str]:
+            return await live_sessions(admin_manager, self._app.state.session_store, session_ids)
 
         async def _reap() -> None:
             active_sessions = (
@@ -217,7 +218,7 @@ class BackgroundServices:
                 else None
             )
             await driver.reconcile_inactivity(
-                is_live=_session_is_live,
+                is_live=_live_sessions,
                 active_sessions=active_sessions,
                 session_idleness=session_idleness,
             )

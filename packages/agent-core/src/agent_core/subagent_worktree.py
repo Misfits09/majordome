@@ -10,6 +10,7 @@ has done since, and nothing is committed on the parent's behalf.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import shlex
 from dataclasses import dataclass
@@ -173,16 +174,20 @@ async def apply_branch(
 
 
 def child_sandbox_id(session_id: str, subagent_id: str) -> str:
-    return f"{session_id}--{subagent_id}"[:64]
+    child_id = f"{session_id}--{subagent_id}"
+    if len(child_id) <= 64:
+        return child_id
+    # Cut, two subagents of a long session, or the session itself, would share one sandbox.
+    return f"{child_id[:47]}-{hashlib.sha256(child_id.encode()).hexdigest()[:16]}"
 
 
 async def provision_child_sandbox(
-    driver: SandboxDriverProtocol, session_id: str, child_id: str, spec: WorkspaceSpec
+    driver: SandboxDriverProtocol, session_id: str, spec: WorkspaceSpec
 ) -> None:
     """A sandbox seeded from the session's workspace (as a fork seeds its own)."""
     try:
-        await seed_workspace_from(driver, session_id, child_id, spec)
-        await driver.start_sandbox(child_id)
+        await seed_workspace_from(driver, session_id, spec)
+        await driver.start_sandbox(spec.session_id)
     except Exception as err:
         raise IsolationError(f"could not start a sandbox of its own: {err}") from err
 

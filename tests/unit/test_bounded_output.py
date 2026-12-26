@@ -7,6 +7,7 @@ from agent_core.editor import replace_block
 from agent_core.tools import tier1, tier2
 from agent_core.tools.clamp import DEFAULT_MAX_BYTES, clamp_output
 from sandbox_driver.fake_driver import FakeSandboxDriver
+from sandbox_driver.file_io import BlobTooLargeError
 
 from specifications.interfaces.sandbox import WorkspaceSpec
 
@@ -52,6 +53,28 @@ async def test_file_read_pages_with_line_numbers() -> None:
         "   403\tvalue_403 = 403",
     ]
     assert plain.startswith("value_999 = 999\nvalue_1000 = 1000\n") and "end of file" in plain
+
+
+async def test_file_read_pages_through_a_file_too_large_to_read_whole() -> None:
+    driver = await _driver("".join(f"{n}%\r{n} done\n" for n in range(1, 1_001)))
+    read = driver.read_file
+
+    async def capped(session_id: str, path: str, start_line: int = 0, end_line: int = 0) -> str:
+        if not (start_line or end_line):
+            raise BlobTooLargeError(f"{path} is 40000000 bytes; the limit is 33554432")
+        lines = (await read(session_id, path)).split("\n")[:-1]
+        return "".join(f"{line}\n" for line in lines[start_line - 1 : end_line])
+
+    driver.read_file = capped  # type: ignore[method-assign, assignment]
+
+    first = await tier2.file_read(driver, "s", "big.py")
+    end = await tier2.file_read(driver, "s", "big.py", 999)
+    beyond = await tier2.file_read(driver, "s", "big.py", 5_000)
+
+    assert "   400\t400%\r400 done\n" in first
+    assert "lines 1-400 of a very large file; call file_read with start_line=401" in first
+    assert "  1000\t1000%" in end and "lines 999-1000; end of file" in end
+    assert "ends before line 5000" in beyond
 
 
 def test_a_block_copied_with_its_line_numbers_still_edits_the_file() -> None:

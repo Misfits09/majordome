@@ -29,3 +29,21 @@ def test_the_content_security_policy_can_be_switched_off_in_a_values_file(
     container = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"][0]
     environment = {variable["name"]: variable.get("value") for variable in container["env"]}
     assert environment["MAJORDOME_CONTENT_SECURITY_POLICY"] == policy
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+@pytest.mark.parametrize(
+    ("switch", "value"),
+    [
+        ("MAJORDOME_TERMINAL_RECONNECT_SECONDS", "0"),  # closes a terminal at once
+        ("SANDBOX_KEEP_TERMINAL_PROCESSES", "true"),
+        ("SANDBOX_FILE_TOOLS_AS_ROOT", "true"),
+    ],
+)
+def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, value: str) -> None:
+    chart = "deploy/helm/platform"
+    command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml"]
+    command += ["--set", f"backend.env.{switch}={value}"]
+    command += ["--show-only", "templates/configmap.yaml"]
+    rendered = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    assert yaml.safe_load(rendered.stdout)["data"][switch] == value

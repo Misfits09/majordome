@@ -105,6 +105,8 @@ class SlackFilesMixin(SlackReadAccessMixin):
         except Exception as err:
             logger.warning("slack_read_file %s failed: %s", file_id, err)
             return f"Error: unable to save {name} ({err})."
+        if not ref.workspace_path:
+            return f"Error: {name} was received but could not be copied into the workspace."
         return f"Saved {name} ({ref.mime}, {_size(ref.size)}) to {ref.workspace_path}."
 
     async def _workspace_ready(self, ctx: Any) -> bool:

@@ -27,7 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import UploadFile
-from sandbox_driver.blobs import write_bytes
+from sandbox_driver.blobs import file_size, write_bytes
+from sandbox_driver.exceptions import SandboxNotFoundError
 from sqlalchemy import select
 
 from api.db.models import AttachmentModel
@@ -205,6 +206,8 @@ class AttachmentService:
         sha256 = hashlib.sha256(data).hexdigest()
         existing = await self._find_by_sha(session_id, org_id, sha256)
         if existing is not None:
+            if not await self._is_in_workspace(existing):
+                await self._copy_again(existing, data)
             return existing
 
         safe = _safe_name(filename)
@@ -212,7 +215,9 @@ class AttachmentService:
         await self._write_blob(blob, data)
 
         workspace_path = f"/workspace/.attachments/{sha256}/{safe}"
-        await self._mirror_to_workspace(session_id, mime, filename, workspace_path, data)
+        workspace_path = await self._mirror_to_workspace(
+            session_id, mime, filename, workspace_path, data, without_sandbox=workspace_path
+        )
 
         record = AttachmentRecord(
             id=f"att_{uuid.uuid4().hex[:16]}",
@@ -297,8 +302,12 @@ class AttachmentService:
         name: str,
         workspace_path: str,
         data: bytes,
-    ) -> None:
-        """Best-effort copy into the sandbox workspace for Tier-2 tools.
+        *,
+        without_sandbox: str,
+    ) -> str:
+        """Best-effort copy into the sandbox workspace for Tier-2 tools; the path to record:
+        ``""`` when the sandbox refused the copy, so that nobody is told the file is there, and
+        ``without_sandbox`` when none is running and nothing was tried.
 
         The driver protocol exposes only a text ``write_file``, so text-like files are
         mirrored there and binary files (images, PDFs) travel as base64 over ``exec``
@@ -306,21 +315,47 @@ class AttachmentService:
         for it: the agent's tools start one, and ``slack_read_file`` starts it first.
         """
         if self._driver is None:
-            return
-        if not _is_text(mime, name):
-            try:
-                await write_bytes(self._driver, session_id, workspace_path, data)
-            except Exception:
-                logger.exception(
-                    "Failed to mirror binary attachment to workspace: %s", workspace_path
-                )
-            return
+            return without_sandbox
         try:
-            await self._driver.write_file(
-                session_id, workspace_path, data.decode("utf-8", errors="replace")
-            )
+            if _is_text(mime, name):
+                text = data.decode("utf-8", errors="replace")
+                await self._driver.write_file(session_id, workspace_path, text)
+            else:
+                await write_bytes(self._driver, session_id, workspace_path, data)
+        except SandboxNotFoundError:
+            logger.info("No sandbox yet to copy attachment %s into", workspace_path)
+            return without_sandbox
         except Exception:
             logger.exception("Failed to mirror attachment to workspace: %s", workspace_path)
+            return ""
+        return workspace_path
+
+    async def _is_in_workspace(self, record: AttachmentRecord) -> bool:
+        """Whether the file is where the record says: releases up to 0.18 wrote a path for
+        copies that had failed. A sandbox that is not running cannot tell, and nothing could be
+        copied into it."""
+        if self._driver is None or not record.workspace_path:
+            return bool(record.workspace_path)
+        try:
+            await file_size(self._driver, record.session_id, record.workspace_path)
+        except SandboxNotFoundError:
+            return True
+        except Exception:
+            return False
+        return True
+
+    async def _copy_again(self, record: AttachmentRecord, data: bytes) -> None:
+        """The same file sent again when it is not in the workspace: try once more."""
+        path = f"/workspace/.attachments/{record.sha256}/{record.name}"
+        known = record.workspace_path
+        record.workspace_path = await self._mirror_to_workspace(
+            record.session_id, record.mime, record.name, path, data, without_sandbox=known
+        )
+        if record.workspace_path != known and self._db is not None:
+            async with self._db.session(tenant_org_id=record.org_id) as session:
+                model = await session.get(AttachmentModel, record.id)
+                if model is not None:
+                    model.workspace_path = record.workspace_path
 
     # -- persistence -----------------------------------------------------------
 

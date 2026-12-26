@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 
 import pytest
+from agent_core.context_policy import format_attachment_manifest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.db.models import OrganizationModel, SessionModel, UserModel
@@ -21,10 +22,12 @@ from api.db.session import DatabaseSessionManager
 from api.services.attachments import AttachmentError, AttachmentService
 from fastapi import UploadFile
 from llm_gateway.gateway import LiteLLMGateway
+from sandbox_driver.exceptions import SandboxNotFoundError
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from sqlalchemy import text
 
 from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, StreamChunk
+from specifications.interfaces.sandbox import ExecResult
 
 
 @pytest.fixture(autouse=True)
@@ -236,3 +239,89 @@ async def test_database_persistence_round_trip(
         assert duplicate.id == record.id
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("database", [False, True], ids=["memory", "postgres"])
+async def test_a_copy_the_sandbox_refused_is_said_and_tried_again(database: bool) -> None:
+    """Nobody is told a file is in the workspace when it is not, and attaching it again
+    retries the copy."""
+    url = os.getenv("TEST_DATABASE_URL")
+    if database and not url:
+        pytest.skip("needs a disposable PostgreSQL")
+    manager = DatabaseSessionManager(url) if database else None
+    suffix = uuid.uuid4().hex[:8]
+    org, session = f"org_copy_{suffix}", f"s-copy-{suffix}"
+    if manager is not None:
+        async with manager.session(tenant_org_id=org) as db:
+            db.add(OrganizationModel(id=org, name=org, slug=f"copy-{suffix}"))
+            db.add(
+                UserModel(id=f"u_{suffix}", org_id=org, email=f"{suffix}@example.invalid", name="t")
+            )
+            await db.flush()
+            db.add(SessionModel(id=session, org_id=org, user_id=f"u_{suffix}", title="t"))
+    driver = FakeSandboxDriver()
+    service = AttachmentService(manager, driver=driver)
+    working = driver.exec_command
+
+    async def disk_full(*args: object, **kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    driver.exec_command = disk_full  # type: ignore[assignment]
+    first = await service.store(
+        session_id=session, org_id=org, file=_upload("a.png", "image/png", _PNG_BYTES)
+    )
+    assert first.workspace_path == ""
+    manifest = format_attachment_manifest([await service.build_ref(first)])
+    assert "not copied into the workspace" in manifest
+
+    async def stopped(*args: object, **kwargs: object) -> None:
+        raise SandboxNotFoundError("not running")
+
+    driver.exec_command = stopped  # type: ignore[assignment]
+    await service.store(
+        session_id=session, org_id=org, file=_upload("a.png", "image/png", _PNG_BYTES)
+    )
+    unchanged = await service.get(first.id, org)
+    assert unchanged is not None and unchanged.workspace_path == "", "nothing was copied"
+
+    driver.exec_command = working  # type: ignore[method-assign]
+    again = await service.store(
+        session_id=session, org_id=org, file=_upload("a.png", "image/png", _PNG_BYTES)
+    )
+
+    assert again.id == first.id
+    assert again.workspace_path.endswith("/a.png")
+    stored = await service.get(first.id, org)
+    assert stored is not None and stored.workspace_path == again.workspace_path
+    if manager is not None:
+        await manager.close()
+
+
+async def test_a_file_an_earlier_release_failed_to_copy_is_copied_when_sent_again() -> None:
+    """It recorded a path for a copy that had failed; a file that is there is left alone."""
+    driver = FakeSandboxDriver(seed_files={})
+    service = AttachmentService(None, driver=driver)
+    upload = {"session_id": "s", "org_id": "o"}
+    copied: list[str] = []
+
+    async def shell(session_id: str, command: str, **_: object) -> ExecResult:
+        if command.startswith("stat "):
+            found = ExecResult(0, f"{len(_PNG_BYTES)}\n", "", 1)
+            return found if copied else ExecResult(1, "", "No such file", 1)
+        copied.append(command)
+        return ExecResult(0, "", "", 1)
+
+    async def down(*_: object, **__: object) -> ExecResult:
+        raise SandboxNotFoundError("not running")
+
+    driver.exec_command = down  # type: ignore[assignment]
+    first = await service.store(file=_upload("a.png", "image/png", _PNG_BYTES), **upload)
+    assert first.workspace_path.endswith("/a.png")
+
+    driver.exec_command = shell  # type: ignore[assignment]
+    again = await service.store(file=_upload("a.png", "image/png", _PNG_BYTES), **upload)
+    assert again.id == first.id and copied, "the file was missing"
+    written = len(copied)
+
+    await service.store(file=_upload("a.png", "image/png", _PNG_BYTES), **upload)
+    assert len(copied) == written

@@ -24,7 +24,7 @@ _PROBE_TIMEOUT_SECONDS = 30
 _FIND_REPOSITORIES = (
     "git rev-parse --show-toplevel 2>/dev/null && exit 0; "
     f"find . -maxdepth {REPOSITORY_SEARCH_DEPTH} -name .git -not -path '*/node_modules/*' "
-    "-prune -print 2>/dev/null | sed 's|^\\./||; s|/\\.git$||' | sort | sed 's|^|@|'"
+    "-prune -print 2>/dev/null | sed 's|^\\./||; s|/\\.git$||; s|^\\.git$|.|' | sort | sed 's|^|@|'"
 )
 
 

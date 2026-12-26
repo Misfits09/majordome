@@ -1,8 +1,8 @@
 """Writing a file through the Docker driver keeps what the file was, and a new one is usable.
 
-``put_archive`` stamps the mode and owner the archive names. Files used to come out root-owned
-with mode 0644: an edited script lost its executable bit and the non-root agent could not change
-a file it had just written.
+A write builds the new content beside the file and renames it over, so the mode has to be
+carried across: an edited script once lost its executable bit, and the non-root agent could not
+change a file it had just written.
 """
 
 from __future__ import annotations

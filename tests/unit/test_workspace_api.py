@@ -112,6 +112,25 @@ def test_a_file_is_read_and_unsafe_files_are_not(
     assert client.get(url, params={"path": "../etc/passwd"}, headers=OWNER).status_code == 400
 
 
+def test_a_file_that_its_folder_listing_stopped_before_still_opens(
+    client: TestClient,
+    session_id: str,
+    driver: FakeSandboxDriver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    complete = driver.list_files
+
+    async def capped(session: str, directory: str = "/workspace", max_depth: int = 3) -> list:
+        return (await complete(session, directory, max_depth))[:1]
+
+    monkeypatch.setattr(driver, "list_files", capped)
+    for path in ("src/app.py", "README.md"):
+        opened = client.get(
+            f"/v1/sessions/{session_id}/workspace/file", params={"path": path}, headers=OWNER
+        )
+        assert opened.status_code == 200, (path, opened.text)
+
+
 def test_a_file_can_be_saved_by_someone_with_write_access(
     client: TestClient, session_id: str, driver: FakeSandboxDriver
 ) -> None:

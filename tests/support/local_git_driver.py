@@ -47,6 +47,9 @@ class LocalGitDriver:
         self.session_env: dict[str, str] = {}
         self.home: pathlib.Path | None = None
 
+    def take_restart_notice(self, session_id: str) -> str | None:
+        return None
+
     def set_session_env(self, session_id: str, env: dict[str, str]) -> None:
         self.session_env = dict(env)
 

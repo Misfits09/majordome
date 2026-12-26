@@ -123,6 +123,10 @@ async def read_workspace_file(
         siblings = await driver.list_files(session_id, posixpath.dirname(target), max_depth=1)
         stat = next((s for s in siblings if s.path == target), None)
         if stat is None:
+            # A folder listing stops at a number of entries; a file past it still opens.
+            own = await driver.list_files(session_id, target, max_depth=1)
+            stat = next((s for s in own if s.path == target), None)
+        if stat is None:
             raise HTTPException(status_code=404, detail="File not found")
         if stat.is_dir:
             raise HTTPException(status_code=400, detail="That is a directory")

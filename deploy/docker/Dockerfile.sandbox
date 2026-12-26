@@ -28,7 +28,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 
 RUN useradd --uid 1000 --create-home --shell /bin/bash agent \
     && mkdir -p /workspace \
-    && chown agent:agent /workspace
+    && chown agent:agent /workspace \
+    # On Kubernetes the volume's root belongs to root: git must still work in it.
+    && git config --system --add safe.directory /workspace
 USER agent
 RUN echo ".majordome/" >> /home/agent/.gitignore \
     && git config --global core.excludesFile /home/agent/.gitignore

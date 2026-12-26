@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
 from sandbox_driver.exceptions import SandboxTimeoutError
+from sandbox_driver.file_io import BlobTooLargeError
 
 from agent_core.editor import create_file_diff, replace_block
 from agent_core.tools.clamp import clamp_output
@@ -103,21 +105,22 @@ async def file_read(
     Without a range the first ``FILE_WINDOW_LINES`` lines come back with the total and how to
     read on, instead of a head and tail with an unknown gap the agent could not ask for.
     """
+    first = max(1, start_line or 1)
+    last = end_line if end_line is not None else first + FILE_WINDOW_LINES - 1
     try:
         content = await driver.read_file(session_id=session_id, path=path)
     except FileNotFoundError:
         return f"Error: File not found at path '{path}'"
+    except BlobTooLargeError:
+        return await _large_file_window(
+            driver, session_id, path, first, max(first, last), line_numbers
+        )
     except Exception as err:
         return f"Error reading file '{path}': {err}"
     lines = content.splitlines(keepends=True)
     total = len(lines)
-    first = max(1, start_line or 1)
-    last = end_line if end_line is not None else first + FILE_WINDOW_LINES - 1
     last = min(total, max(first, last))
-    window = lines[first - 1 : last]
-    if line_numbers:
-        window = [f"{number:>6}\t{line}" for number, line in enumerate(window, start=first)]
-    body = "".join(window)
+    body = _window_text(lines[first - 1 : last], first, line_numbers)
     if total and (first > 1 or last < total):
         more = (
             f"call file_read with start_line={last + 1} to continue"
@@ -125,6 +128,35 @@ async def file_read(
             else "end of file"
         )
         body += f"\n[{path}: lines {first}-{last} of {total}; {more}]"
+    return clamp_output(body, hint="read them with file_read start_line/end_line")
+
+
+def _window_text(lines: list[str], first: int, line_numbers: bool) -> str:
+    if not line_numbers:
+        return "".join(lines)
+    return "".join(f"{number:>6}\t{line}" for number, line in enumerate(lines, start=first))
+
+
+async def _large_file_window(
+    driver: FileAccess, session_id: str, path: str, first: int, last: int, line_numbers: bool
+) -> str:
+    """Lines ``first``..``last`` of a file too large to be read whole, so of unknown length."""
+    try:
+        content = await driver.read_file(session_id, path, start_line=first, end_line=last)
+    except Exception as err:
+        return f"Error reading file '{path}': {err}"
+    lines = io.StringIO(content).readlines()  # only a newline ends a line, as for the driver
+    reached = first + len(lines) - 1
+    if not lines:
+        note = f"the file ends before line {first}"
+    elif reached < last:
+        note = f"lines {first}-{reached}; end of file"
+    else:
+        note = (
+            f"lines {first}-{reached} of a very large file; "
+            f"call file_read with start_line={reached + 1} to continue"
+        )
+    body = _window_text(lines, first, line_numbers) + f"\n[{path}: {note}]"
     return clamp_output(body, hint="read them with file_read start_line/end_line")
 
 
@@ -560,18 +592,20 @@ async def git_status(
     workdir: str = "/workspace",
 ) -> str:
     """Return the structured porcelain git status of the workspace."""
-    command = (
-        "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || "
-        "{ echo 'Error: workspace is not a git repository'; exit 0; }; "
-        "git status --porcelain=v1 --branch"
-    )
     result = await driver.exec_command(
-        session_id=session_id, command=command, workdir=workdir, timeout_seconds=30
+        session_id=session_id,
+        command="git status --porcelain=v1 --branch",
+        workdir=workdir,
+        timeout_seconds=30,
     )
+    if result.exit_code != 0:
+        # Never "clean": git may refuse a repository it cannot trust or cannot read.
+        why = (result.stderr or result.stdout or "").strip()
+        if "not a git repository" in why:
+            return "Error: workspace is not a git repository"
+        return clamp_output(f"Error: git status failed (exit {result.exit_code}): {why}")
     output = (result.stdout or "").strip()
-    if not output or output.startswith("Error:"):
-        return output or "(clean working tree)"
-    return clamp_output(output)
+    return clamp_output(output) if output else "(clean working tree)"
 
 
 async def git_diff(

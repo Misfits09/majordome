@@ -42,6 +42,7 @@ from api.services.session_support import ACTIVE_REPOSITORY_KEY
 from api.services.tool_loading import GUIDANCE_READ_KEY, LOADED_TOOLS_KEY, SKILLS_READ_KEY
 from api.turns.prompt import PROJECT_INSTRUCTIONS_KEY
 from api.turns.provisioning import fork_workspace_spec
+from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     FORKED_FROM_KEY,
@@ -132,6 +133,12 @@ FORK_METADATA_KEYS = frozenset(
 )
 # What describes the conversation as it ended: true of a fork that takes all of it.
 FORK_WHOLE_CONVERSATION_KEYS = frozenset({"active_context", "suggested_followup"})
+
+
+COPY_FAILED_NOTICE = (
+    "The workspace of the original session could not be copied: this fork starts with an "
+    "empty workspace. Fork again to retry."
+)
 
 
 @router.post("/sessions/{session_id}/fork", response_model=SessionListItem)
@@ -238,10 +245,11 @@ async def _seed_child_workspace(
             requester_id,
             getattr(state, "git_engine", None),
         )
-        seed = await seed_workspace_from(driver, parent.session_id, record.session_id, spec)
+        seed = await seed_workspace_from(driver, parent.session_id, spec)
     except Exception:
         logger.exception("Fork %s: workspace seeding failed", record.session_id)
         metadata["workspace_origin"] = "none"
+        record.conversation_history.append(ChatMessage(role="system", content=COPY_FAILED_NOTICE))
         return
     metadata["workspace_origin"] = seed.origin
     if seed.file_count > 0:

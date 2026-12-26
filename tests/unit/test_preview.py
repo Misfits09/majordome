@@ -15,8 +15,8 @@ from api.auth.signed_token import get_session_secret
 from api.main import app
 from api.services.preview_rewrite import rewrite_css, rewrite_html, rewrite_location
 from fastapi.testclient import TestClient
-from sandbox_driver.blobs import CHUNK_BYTES
 from sandbox_driver.fake_driver import FakeSandboxDriver
+from sandbox_driver.file_io import READ_CHUNK_BYTES
 from sandbox_driver.loopback_http import LoopbackError, request_loopback
 
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
@@ -150,13 +150,13 @@ class _AppDriver(FakeSandboxDriver):
             return ExecResult(0, "", "", 1)
         if "curl" in command:
             return self._curl(command)
-        if command.startswith("stat -c %s "):
-            path = command.split(" ", 3)[3].strip("'")
-            return (
-                ExecResult(0, f"{len(self.files[path])}\n", "", 1)
-                if path in self.files
-                else ExecResult(1, "", "no", 1)
-            )
+        if read := re.match(r"p='?([^';]+)'?; \[ -d ", command):
+            data = self.files.get(read.group(1))
+            if data is None:
+                return ExecResult(2, "", "", 1)
+            small = len(data) <= READ_CHUNK_BYTES
+            encoded = base64.b64encode(data).decode() if small else ""
+            return ExecResult(0, f"{len(data)}\n{encoded}", "", 1)
         match = re.match(r"dd if='?(\S+?)'? bs=(\d+) skip=(\d+) count=1", command)
         if match:
             data = self.files[match.group(1)]
@@ -198,7 +198,7 @@ async def _running(driver: _AppDriver, session_id: str) -> _AppDriver:
 
 async def test_a_response_larger_than_one_chunk_arrives_intact() -> None:
     driver = await _running(_AppDriver(), "s1")
-    payload = bytes(range(256)) * (CHUNK_BYTES * 2 // 256 + 40)
+    payload = bytes(range(256)) * (READ_CHUNK_BYTES * 2 // 256 + 40)
     driver.routes["/big"] = (200, {"Content-Type": "application/octet-stream"}, payload)
     response = await request_loopback(driver, "s1", 3000, "/big")
     assert response.status == 200 and response.body == payload

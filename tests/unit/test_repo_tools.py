@@ -17,6 +17,9 @@ class FakeDriver:
         self.commands: list[str] = []
         self._results = list(results or [])
 
+    def take_restart_notice(self, session_id: str) -> str | None:
+        return None
+
     async def exec_command(
         self,
         session_id: str,

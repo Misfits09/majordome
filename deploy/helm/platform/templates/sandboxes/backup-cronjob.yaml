@@ -79,7 +79,11 @@ spec:
               args:
                 - |
                   stamp=$(date -u +%Y%m%d%H%M)
-                  for pvc in $(kubectl -n "$NS" get pvc -l app.kubernetes.io/managed-by=majordome -o jsonpath='{.items[*].metadata.name}'); do
+                  # A restored volume has a name of its own, and the label its session's backups rotate under.
+                  kubectl -n "$NS" get pvc -l 'app.kubernetes.io/managed-by=majordome,!majordome.fly/restoring' \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.majordome/backup-of}{"\n"}{end}' \
+                    | while read -r pvc of; do
+                    of="${of:-$pvc}"
                     class=""
                     [ -n "$SNAPSHOT_CLASS" ] && class="volumeSnapshotClassName: $SNAPSHOT_CLASS"
                     cat <<SNAP | kubectl -n "$NS" apply -f -
@@ -87,12 +91,12 @@ spec:
                   kind: VolumeSnapshot
                   metadata:
                     name: backup-${pvc}-${stamp}
-                    labels: {majordome/backup-of: "${pvc}", app.kubernetes.io/managed-by: majordome}
+                    labels: {majordome/backup-of: "${of}", app.kubernetes.io/managed-by: majordome}
                   spec:
                     ${class}
                     source: {persistentVolumeClaimName: "${pvc}"}
                   SNAP
-                    kubectl -n "$NS" get volumesnapshot -l majordome/backup-of="${pvc}" --sort-by=.metadata.creationTimestamp -o name \
+                    kubectl -n "$NS" get volumesnapshot -l majordome/backup-of="${of}" --sort-by=.metadata.creationTimestamp -o name \
                       | head -n -"${KEEP}" | xargs -r kubectl -n "$NS" delete
                   done
               resources:

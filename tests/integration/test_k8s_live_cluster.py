@@ -297,9 +297,10 @@ DRIVER_VERBS = [
     ("patch", "pods", ""), ("create", "pods", "exec"),
     ("create", "persistentvolumeclaims", ""), ("get", "persistentvolumeclaims", ""),
     ("list", "persistentvolumeclaims", ""), ("delete", "persistentvolumeclaims", ""),
+    ("patch", "persistentvolumeclaims", ""),
 ]  # fmt: skip
 DENIED_VERBS = [
-    ("get", "secrets", ""), ("list", "secrets", ""), ("watch", "pods", ""), ("patch", "persistentvolumeclaims", ""),
+    ("get", "secrets", ""), ("list", "secrets", ""), ("watch", "pods", ""), ("update", "persistentvolumeclaims", ""),
     ("create", "deployments", ""), ("delete", "namespaces", ""), ("list", "nodes", ""), ("create", "pods/attach", ""),
 ]  # fmt: skip
 

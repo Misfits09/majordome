@@ -3,20 +3,26 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
+import hashlib
 import inspect
+import json
 import logging
 import os
 import re
 import shlex
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.exceptions import ApiException
 from kubernetes_asyncio.stream import WsApiClient, ws_client
 
+from sandbox_driver import file_io
+from sandbox_driver.channel_processes import ChannelProcesses
 from sandbox_driver.egress import (
     EGRESS_LABEL,
     EGRESS_RESTRICTED,
@@ -37,7 +43,28 @@ from sandbox_driver.exceptions import (
     SandboxStartError,
     SandboxTimeoutError,
 )
+from sandbox_driver.exec_stream import (
+    BACKGROUND_GRACE_SECONDS,
+    BACKGROUND_NOTE,
+    ExecStreams,
+    killed_for_memory,
+    lost_exec,
+    memory_kills,
+    new_marker_nonce,
+    sandbox_out_of_memory,
+)
 from sandbox_driver.image_policy import pull_policy_for
+from sandbox_driver.k8s_names import (
+    SESSION_ID_ANNOTATION,
+    SESSION_LABEL,
+    annotated_session,
+    belongs_to,
+    label_value,
+    labelled_session,
+    object_name,
+    shortened_name,
+)
+from sandbox_driver.liveness import without_live
 from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import K8sProcess, shell_command
 from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, configured_profiles
@@ -46,18 +73,19 @@ from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixi
 from sandbox_driver.tracing import traced_exec
 from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
+    KILLED_EXIT_CODE,
     SANDBOX_UID,
-    BoundedOutput,
     build_list_files_command,
-    build_read_file_command,
-    build_write_file_commands,
     hit_deadline,
     normalize_workspace_path,
     parse_list_files_output,
     sandbox_dropped_capabilities,
+    slice_lines,
     wrap_with_deadline,
 )
+from sandbox_driver.volume_copy import VOLUME_COPY_TIMEOUT_SECONDS, copy_script, parse_copy_report
 from specifications.interfaces.sandbox import (
+    CopiedWorkspace,
     ExecResult,
     FileStat,
     ProcessChannel,
@@ -80,7 +108,24 @@ SNAPSHOT_GROUP, SNAPSHOT_VERSION, SNAPSHOT_PLURAL = (
     "volumesnapshots",
 )
 SNAPSHOT_READY_TIMEOUT_SECONDS = 300.0
-PVC_GONE_TIMEOUT_SECONDS = 120.0
+# Kept on the claim: a restore by a process that does not hold the session's spec still has to
+# provision the volume where the sandbox is placed.
+PROFILE_ANNOTATION = "majordome.fly/profile"
+# A claim's name is also a label value (the backup CronJob labels snapshots with it).
+CLAIM_NAME_LIMIT = 63
+# On a restored claim: the name its session's backups rotate under, whatever the claim's own is.
+BACKUP_OF_LABEL = "majordome/backup-of"
+# On a claim being restored. Removing it is what makes the claim the workspace.
+RESTORING_LABEL = "majordome.fly/restoring"
+# On the short-lived pod of a copy or a restore, which its process deletes when it is done.
+VOLUME_POD_LABEL = "majordome.fly/volume-pod"
+# A copy or a restore check: how long its short-lived pod may take to run, and its copy.
+VOLUME_POD_START_SECONDS = 300.0
+# A restore older than this was interrupted: another one may take its place.
+RESTORE_ABANDONED_SECONDS = VOLUME_POD_START_SECONDS + 120
+CLAIM_REMOVAL_SECONDS = 60.0
+# A container killed for memory is still listed as running for a moment.
+DEATH_REPORT_SECONDS = 5.0
 
 # The exec stdin channel (first byte of a frame), and the prelude that turns the base64
 # ``KEY=VALUE`` lines sent on it into the command's environment (see ``_shell_command``).
@@ -102,20 +147,36 @@ CLOUD_STORAGE_CLASSES: dict[str, str] = {
 }
 
 
-def _sanitize_k8s_name(name: str) -> str:
-    """Sanitize name to comply with RFC 1123 DNS subdomain format (lowercase, dash, max 63 chars)."""
-    cleaned = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")
-    if not cleaned:
-        cleaned = "session"
-    return cleaned[:50]
+def _cut_ids(session_ids: Collection[str]) -> set[str]:
+    """What the label left of one of these ids: the same sandbox, read from an object that an
+    earlier release made. Its session's own activity is what counts."""
+    return {label_value(s) for s in session_ids if label_value(s) != s}
 
 
-def _sanitize_label_value(val: str) -> str:
-    """Sanitize label value to adhere to Kubernetes label syntax."""
-    cleaned = re.sub(r"[^a-zA-Z0-9_.-]", "-", val).strip("-._")
-    if not cleaned:
-        cleaned = "default"
-    return cleaned[:63]
+def _exec_failure(err: Exception) -> str:
+    """What may be logged of a failed exec request: the client's own message, and a traceback
+    that shows it, hold the request's URL, so the whole command and the files it carries."""
+    status = getattr(err, "status", None)
+    return type(err).__name__ + (f" (HTTP {status})" if status else "")
+
+
+def _is_restoring(claim: Any) -> bool:
+    return RESTORING_LABEL in (claim.metadata.labels or {})
+
+
+def _is_abandoned(claim: Any) -> bool:
+    """The restore that was building this claim did not live to finish."""
+    age = datetime.now(UTC) - claim.metadata.creation_timestamp
+    return _is_restoring(claim) and age.total_seconds() > RESTORE_ABANDONED_SECONDS
+
+
+def _api_message(err: ApiException) -> str:
+    """What the API server said (``exceeded quota: ...``), or its status line."""
+    try:
+        message = json.loads(err.body or "")["message"]
+    except (ValueError, KeyError, TypeError):
+        message = ""
+    return str(message or err.reason or err.status)[:500]
 
 
 CLUSTER_AUTOSCALER_SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -150,6 +211,34 @@ def _raise_if_container_cannot_start(pod: client.V1Pod, pod_name: str) -> None:
         )
 
 
+def _required_node(node: str) -> client.V1Affinity:
+    """Only ``node``: a volume another pod holds there cannot attach anywhere else. Affinity
+    rather than ``nodeName``, so that a new claim is still provisioned for that node."""
+    return client.V1Affinity(
+        node_affinity=client.V1NodeAffinity(
+            required_during_scheduling_ignored_during_execution=client.V1NodeSelector(
+                node_selector_terms=[
+                    client.V1NodeSelectorTerm(
+                        match_expressions=[
+                            client.V1NodeSelectorRequirement(
+                                key="kubernetes.io/hostname", operator="In", values=[node]
+                            )
+                        ]
+                    )
+                ]
+            )
+        )
+    )
+
+
+def _larger_size(source_claim: Any, wanted: str) -> str:
+    """The new volume's size: the sandbox's, unless what it copies is larger."""
+    resources = source_claim.spec.resources if source_claim.spec else None
+    held = str(((resources.requests if resources else None) or {}).get("storage") or "")
+    wanted = wanted or "20Gi"
+    return held if (parse_storage_bytes(held) or 0) > (parse_storage_bytes(wanted) or 0) else wanted
+
+
 def _soft_node_affinity(preferred_node: str | None) -> client.V1Affinity | None:
     """Prefer ``preferred_node`` without requiring it.
 
@@ -179,37 +268,58 @@ def _soft_node_affinity(preferred_node: str | None) -> client.V1Affinity | None:
     )
 
 
-class _ExecOutput:
-    """Collects one exec call's stdout, stderr and exit status from the multiplexed stream."""
+class _ExecOutput(ExecStreams):
+    """One exec call's output, read from the multiplexed stream."""
 
-    def __init__(self, on_stdout_chunk: Callable[[str], None] | None) -> None:
-        self.stdout = BoundedOutput()
-        self.stderr = BoundedOutput()
-        self.exit_code = 0
-        self._on_stdout_chunk = on_stdout_chunk
+    def __init__(self, on_stdout_chunk: Callable[[str], None] | None, nonce: str = "") -> None:
+        super().__init__(on_stdout_chunk, nonce)
+        self.status_code: int | None = None
 
-    def feed(self, raw: bytes | str | None) -> None:
+    @property
+    def exit_code(self) -> int | None:
+        """What the wrapper reported, else the status frame; ``None`` when neither arrived."""
+        return self.reported_exit if self.reported_exit is not None else self.status_code
+
+    def feed_frame(self, raw: bytes | str | None) -> None:
         """Route one WebSocket frame (first byte is the channel) to the right buffer."""
         if not raw:
             return
-        if isinstance(raw, bytes):
-            channel, payload = raw[0], raw[1:].decode("utf-8", errors="replace")
-        elif isinstance(raw, str):
-            channel, payload = ord(raw[0]), raw[1:]
-        else:
+        if isinstance(raw, str):
+            raw = raw.encode()
+        if not isinstance(raw, bytes):
             return
-
+        channel, payload = raw[0], raw[1:]
         if channel == ws_client.STDOUT_CHANNEL:
-            self.stdout.append(payload)
-            if self._on_stdout_chunk:
-                self._on_stdout_chunk(payload)
+            self.feed("stdout", payload)
         elif channel == ws_client.STDERR_CHANNEL:
-            self.stderr.append(payload)
-            if self._on_stdout_chunk:
-                self._on_stdout_chunk(payload)
+            self.feed("stderr", payload)
         elif channel == ws_client.ERROR_CHANNEL:
             with contextlib.suppress(Exception):
-                self.exit_code = WsApiClient.parse_error_data(payload)
+                self.status_code = WsApiClient.parse_error_data(payload.decode(errors="replace"))
+
+
+_DEATHS = {
+    "memory": "ran out of memory",
+    "evicted": "was evicted from its node",
+    "deleted": "was deleted",
+    "stopped": "stopped",
+}
+
+
+def _death_in(pod: Any) -> str | None:
+    """Why the pod's sandbox is over, as far as its status says."""
+    if pod.metadata is not None and pod.metadata.deletion_timestamp is not None:
+        return "deleted"
+    status = pod.status
+    if status is None:
+        return None
+    for container in status.container_statuses or []:
+        terminated = container.state.terminated if container.state else None
+        if terminated is not None:
+            return "memory" if terminated.reason == "OOMKilled" else "stopped"
+    if status.reason == "Evicted":
+        return "evicted"
+    return "stopped" if status.phase in ("Failed", "Succeeded") else None
 
 
 class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
@@ -290,6 +400,25 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         self._protection_applied: dict[str, bool] = {}
         self._protection_locks: dict[str, asyncio.Lock] = {}
         self._protection_tasks: set[asyncio.Task[None]] = set()
+        # The pod each protection state was written to: a recreated pod starts unprotected.
+        self._pod_uids: dict[str, str] = {}
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
+        # Deletions asked for per session: a start that began before one must not outlive it.
+        self._deletions: dict[str, int] = {}
+        # Sandboxes that ended on their own, and what to tell the agent once they are back.
+        self._deaths: dict[str, str] = {}
+        self._restart_notices: dict[str, str] = {}
+        self._memory_kills: dict[str, int] = {}
+
+    def _lifecycle_lock(self, session_id: str) -> asyncio.Lock:
+        return self._lifecycle_locks.setdefault(session_id, asyncio.Lock())
+
+    def _refuse_deleted(self, session_id: str, deletions: int) -> None:
+        if self._deletions.get(session_id, 0) != deletions:
+            raise SandboxNotFoundError(f"The sandbox of session {session_id} was deleted.")
+
+    def take_restart_notice(self, session_id: str) -> str | None:
+        return self._restart_notices.pop(session_id, None)
 
     def hold_awake(self, session_id: str, seconds: float, reason: str = "process") -> None:
         if seconds <= 0:
@@ -357,7 +486,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         return self._networking_v1
 
     def _egress_policy_name(self, session_id: str) -> str:
-        return f"np-session-{_sanitize_k8s_name(session_id)}"
+        return f"np-session-{object_name(session_id)}"
 
     async def _apply_egress_policy(self, spec: WorkspaceSpec) -> list[client.V1HostAlias]:
         """Give a restricted sandbox its own policy (create, or replace on conflict); returns
@@ -369,7 +498,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         policy = build_egress_policy(
             name=self._egress_policy_name(spec.session_id),
             namespace=self.namespace,
-            session_label=_sanitize_label_value(spec.session_id),
+            session_label=label_value(spec.session_id),
             cidrs=destinations(spec.egress_allowlist, hosts),
             blocked=blocked,
             labels=self._build_labels(spec),
@@ -386,18 +515,34 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             await networking.replace_namespaced_network_policy(
                 name=policy.metadata.name, namespace=self.namespace, body=policy
             )
+        # Policies add up: what an earlier release's opened would stay open.
+        await self._delete_earlier_policy(networking, spec.session_id)
         return aliases
 
-    async def _delete_egress_policy(
-        self, session_id: str, *, even_if_unrestricted: bool = False
-    ) -> None:
-        """Remove the sandbox's policy, if it can have one. Best effort: a missing policy (or an
-        older chart whose role cannot touch policies) must never block destroying the workspace."""
-        known = self._specs.get(session_id)
-        if not even_if_unrestricted and known is not None and not is_restricted(known):
-            return  # a sandbox the driver knows is unrestricted has no policy left
+    async def _delete_earlier_policy(self, networking: Any, session_id: str) -> None:
+        """Delete the session's policy under the shortened name, unless it is another one's."""
+        earlier = f"np-session-{shortened_name(session_id)}"
+        if earlier == self._egress_policy_name(session_id):
+            return
+        try:
+            policy = await networking.read_namespaced_network_policy(
+                name=earlier, namespace=self.namespace
+            )
+            if belongs_to(policy, session_id):
+                await networking.delete_namespaced_network_policy(
+                    name=earlier, namespace=self.namespace
+                )
+        except ApiException as err:
+            if err.status != 404:
+                logger.warning("Could not remove the network policy %s: %s", earlier, err)
+
+    async def _delete_egress_policy(self, session_id: str) -> None:
+        """Remove the sandbox's policy, whatever this process knows of the session: one left
+        from a restricted past outlives it otherwise. Best effort: a missing policy (or an older
+        chart whose role cannot touch policies) must never block destroying the workspace."""
         try:
             networking = await self._networking()
+            await self._delete_earlier_policy(networking, session_id)
             await networking.delete_namespaced_network_policy(
                 name=self._egress_policy_name(session_id), namespace=self.namespace
             )
@@ -408,10 +553,45 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             logger.debug("Egress policy deletion skipped: %s", err)
 
     def _pvc_name(self, session_id: str) -> str:
-        return f"pvc-session-{_sanitize_k8s_name(session_id)}"
+        return f"pvc-session-{object_name(session_id)}"
+
+    def _restored_name(self, session_id: str, generation: int | str = "") -> str:
+        """``<claim>-r<generation>``, the claim shortened so the whole fits a label value.
+        Without a generation, the start every restored claim of the session has."""
+        base, room = self._pvc_name(session_id), CLAIM_NAME_LIMIT - len("-r9999")
+        if len(base) > room:
+            digest = hashlib.sha256(session_id.encode()).hexdigest()[:6]
+            base = f"{base[: room - 7]}-{digest}"
+        return f"{base}-r{generation}"
+
+    def _generation(self, session_id: str, claim: Any) -> int | None:
+        """How many restores led to this claim; None when it is not one of the session's."""
+        name = claim.metadata.name
+        if name == self._pvc_name(session_id):
+            return 0
+        # An earlier release's name, which sessions with long ids may have in common.
+        if name == f"pvc-session-{shortened_name(session_id)}" and belongs_to(claim, session_id):
+            return 0
+        number = name.removeprefix(self._restored_name(session_id))
+        return int(number) if number != name and number.isdecimal() else None
 
     def _pod_name(self, session_id: str) -> str:
-        return f"pod-session-{_sanitize_k8s_name(session_id)}"
+        return f"pod-session-{object_name(session_id)}"
+
+    async def _pod_name_of(self, session_id: str) -> str:
+        """The name of the session's pod: its own, or the shortened one an earlier release gave
+        the pod that is still there."""
+        name, earlier = self._pod_name(session_id), f"pod-session-{shortened_name(session_id)}"
+        if earlier == name:
+            return name
+        core_v1, _ = await self._ensure_clients()
+        try:
+            pod = await core_v1.read_namespaced_pod(name=earlier, namespace=self.namespace)
+        except ApiException as err:
+            if err.status == 404:
+                return name
+            raise SandboxError(f"Failed looking for pod {earlier}: {_api_message(err)}") from err
+        return earlier if belongs_to(pod, session_id) else name
 
     def _pod_security_context(self, spec: WorkspaceSpec) -> client.V1PodSecurityContext | None:
         # fs_group makes the PVC writable by the unprivileged user. It is set even when the
@@ -425,9 +605,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
 
     def _build_labels(self, spec: WorkspaceSpec) -> dict[str, str]:
         labels = {
-            "agent.session.id": _sanitize_label_value(spec.session_id),
-            "tenant.org.id": _sanitize_label_value(spec.tenant_org_id),
-            "tenant.user.id": _sanitize_label_value(spec.tenant_user_id),
+            SESSION_LABEL: label_value(spec.session_id),
+            "tenant.org.id": label_value(spec.tenant_org_id),
+            "tenant.user.id": label_value(spec.tenant_user_id),
             "app.kubernetes.io/managed-by": "majordome",
         }
         if is_restricted(spec):
@@ -435,30 +615,72 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             labels[EGRESS_LABEL] = EGRESS_RESTRICTED
         return labels
 
+    async def _claims(self, core_v1: Any, session_id: str) -> list[Any]:
+        """The session's claims, one still being restored included, the newest first."""
+        listed = await core_v1.list_namespaced_persistent_volume_claim(
+            namespace=self.namespace,
+            label_selector=f"{SESSION_LABEL}={label_value(session_id)}",
+        )
+        claims = [
+            (generation, claim)
+            for claim in listed.items
+            if (generation := self._generation(session_id, claim)) is not None
+            and claim.metadata.deletion_timestamp is None
+        ]
+        return [claim for _, claim in sorted(claims, key=lambda c: c[0], reverse=True)]
+
+    async def _current_claim(self, session_id: str) -> Any | None:
+        core_v1, _ = await self._ensure_clients()
+        for claim in await self._claims(core_v1, session_id):
+            if not _is_restoring(claim):
+                return claim
+        return await self._read_claim(core_v1, self._pvc_name(session_id))
+
+    async def _read_claim(self, core_v1: Any, name: str) -> Any | None:
+        try:
+            return await core_v1.read_namespaced_persistent_volume_claim(
+                name=name, namespace=self.namespace
+            )
+        except ApiException as err:
+            if err.status == 404:
+                return None
+            raise
+
+    async def _claim_name(self, session_id: str) -> str:
+        claim = await self._current_claim(session_id)
+        name = claim.metadata.name if claim is not None and claim.metadata else None
+        return name if isinstance(name, str) else self._pvc_name(session_id)
+
     async def ensure_workspace(self, spec: WorkspaceSpec) -> None:
         """Provision PersistentVolumeClaim for the session if it does not already exist."""
         self._specs[spec.session_id] = spec
         self._destroyed_sessions.discard(spec.session_id)
+        deletions = self._deletions.get(spec.session_id, 0)
+        async with self._lifecycle_lock(spec.session_id):
+            self._refuse_deleted(spec.session_id, deletions)
+            await self._ensure_claim(spec)
+
+    async def _ensure_claim(self, spec: WorkspaceSpec, size: str = "") -> None:
         core_v1, _ = await self._ensure_clients()
         pvc_name = self._pvc_name(spec.session_id)
-
         try:
-            await core_v1.read_namespaced_persistent_volume_claim(
-                name=pvc_name,
-                namespace=self.namespace,
-            )
-            return
+            if (current := await self._current_claim(spec.session_id)) is not None:
+                await self._sign_claim(core_v1, current, spec.session_id)
+                return
         except ApiException as err:
-            if err.status != 404:
-                raise SandboxError(f"Error checking PVC {pvc_name}: {err}") from err
+            raise SandboxError(f"Error checking PVC {pvc_name}: {err}") from err
 
-        storage_size = spec.resources.disk_size or "20Gi"
+        storage_size = size or spec.resources.disk_size or "20Gi"
         profile = self._profile_of(spec)
         pvc_manifest = client.V1PersistentVolumeClaim(
             metadata=client.V1ObjectMeta(
                 name=pvc_name,
                 namespace=self.namespace,
                 labels=self._build_labels(spec),
+                annotations={
+                    SESSION_ID_ANNOTATION: spec.session_id,
+                    **({PROFILE_ANNOTATION: spec.profile} if spec.profile else {}),
+                },
             ),
             spec=client.V1PersistentVolumeClaimSpec(
                 access_modes=["ReadWriteOnce"],
@@ -477,6 +699,19 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             if err.status != 409:
                 raise SandboxError(f"Failed creating PVC {pvc_name}: {err}") from err
 
+    async def _sign_claim(self, core_v1: Any, claim: Any, session_id: str) -> None:
+        """Write the session's id on a claim an earlier release made without it."""
+        if annotated_session(claim):
+            return
+        try:
+            await core_v1.patch_namespaced_persistent_volume_claim(
+                name=claim.metadata.name,
+                namespace=self.namespace,
+                body={"metadata": {"annotations": {SESSION_ID_ANNOTATION: session_id}}},
+            )
+        except ApiException as err:
+            logger.warning("Could not write its session on %s: %s", claim.metadata.name, err)
+
     async def _wait_for_pod_running(
         self,
         core_v1: client.CoreV1Api,
@@ -486,7 +721,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
     ) -> client.V1Pod:
         """Poll until pod transitions into Running state, recording scheduled nodeName."""
         start_time = time.monotonic()
+        deletions = self._deletions.get(session_id, 0)
         while time.monotonic() - start_time < timeout_seconds:
+            self._refuse_deleted(session_id, deletions)
             try:
                 pod = await core_v1.read_namespaced_pod(
                     name=pod_name,
@@ -509,6 +746,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             except ApiException as err:
                 if err.status != 404:
                     raise SandboxError(f"Failed querying pod {pod_name}: {err}") from err
+                # Gone while we waited: another replica deleted the session, or the pod only.
+                if await self._current_claim(session_id) is None:
+                    raise SandboxNotFoundError(
+                        f"The sandbox of session {session_id} was deleted."
+                    ) from err
 
             await asyncio.sleep(0.1)
 
@@ -533,10 +775,17 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             # the image or catalogue is fixed) creates a fresh one instead of reusing it.
             await self._delete_pod_quietly(core_v1, pod_name)
             raise
+        # A new pod carries no eviction protection yet: write what the session needs now.
+        self._protection_applied[session_id] = False
+        if self._wants_protection(session_id):
+            await self._sync_protection(session_id)
         self.record_activity(session_id)
 
     async def start_sandbox(self, session_id: str) -> None:
         """Spin up ephemeral pod mounting the session PVC with node-affinity pinning."""
+        if session_id in self._destroyed_sessions:
+            raise SandboxNotFoundError(f"The sandbox of session {session_id} was deleted.")
+        deletions = self._deletions.get(session_id, 0)
         spec = self._specs.get(session_id)
         if spec is None:
             spec = WorkspaceSpec(
@@ -547,11 +796,27 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             )
             self._specs[session_id] = spec
 
-        await self.ensure_workspace(spec)
         core_v1, _ = await self._ensure_clients()
+        async with self._lifecycle_lock(session_id):
+            self._refuse_deleted(session_id, deletions)
+            await self._ensure_claim(spec)
+            pod_name = await self._pod_name_of(session_id)
+            waits = await self._create_pod_if_needed(core_v1, spec, pod_name)
+        if waits:
+            self._refuse_deleted(session_id, deletions)
+            await self._await_start(core_v1, pod_name, session_id)
+            if self._deletions.get(session_id, 0) != deletions:
+                await self._delete_pod_quietly(core_v1, pod_name)
+                self._refuse_deleted(session_id, deletions)
+            if reason := self._deaths.pop(session_id, None):
+                self._restart_notices[session_id] = (
+                    f"[majordome] The sandbox was restarted: the previous one {_DEATHS[reason]}. "
+                    "Background processes and files in /tmp are gone; start again what you need."
+                )
 
-        pod_name = self._pod_name(session_id)
-
+    async def _create_pod_if_needed(self, core_v1: Any, spec: WorkspaceSpec, pod_name: str) -> bool:
+        """Create the sandbox's pod; False when the running one is current."""
+        session_id = spec.session_id
         try:
             existing_pod = await core_v1.read_namespaced_pod(
                 name=pod_name,
@@ -575,13 +840,14 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             if phase == "Running" and not is_evicted and not is_terminating and current:
                 if existing_pod.spec and existing_pod.spec.node_name:
                     self._node_affinity_cache[session_id] = existing_pod.spec.node_name
-                return
+                return False
             if phase == "Pending" and not is_terminating and network_match:
                 # An earlier start ran out of time while the pod waited for a node or its image:
                 # keep waiting on it, since recreating it would start scheduling over.
-                await self._await_start(core_v1, pod_name, session_id)
-                return
+                return True
 
+            if is_evicted and not is_terminating:
+                self._deaths.setdefault(session_id, _death_in(existing_pod) or "stopped")
             # Force purge dead, evicted, or failed pod before recreating
             await core_v1.delete_namespaced_pod(
                 name=pod_name,
@@ -600,11 +866,17 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             aliases = await self._apply_egress_policy(spec)
         else:
             # Policies add up: one left from a stricter past would still open what it listed.
-            await self._delete_egress_policy(session_id, even_if_unrestricted=True)
-        pod_manifest = self._build_pod(spec, pod_name, _soft_node_affinity(preferred_node))
+            await self._delete_egress_policy(session_id)
+        pod_manifest = self._build_pod(
+            spec,
+            pod_name,
+            _soft_node_affinity(preferred_node),
+            await self._claim_name(session_id),
+        )
         if aliases:
             pod_manifest.spec.host_aliases = aliases
 
+        self._memory_kills.pop(session_id, None)
         try:
             await core_v1.create_namespaced_pod(
                 namespace=self.namespace,
@@ -613,8 +885,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         except ApiException as err:
             if err.status != 409:
                 raise SandboxError(f"Failed creating Pod {pod_name}: {err}") from err
-
-        await self._await_start(core_v1, pod_name, session_id)
+        return True
 
     async def _preferred_node(self, core_v1: client.CoreV1Api, session_id: str) -> str | None:
         """The node whose volume attachment or warm pods make it the cheapest place to resume."""
@@ -641,10 +912,14 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         return None
 
     def _build_pod(
-        self, spec: WorkspaceSpec, pod_name: str, affinity: client.V1Affinity | None
+        self,
+        spec: WorkspaceSpec,
+        pod_name: str,
+        affinity: client.V1Affinity | None,
+        claim_name: str = "",
     ) -> client.V1Pod:
         """The pod manifest for a session's sandbox."""
-        pvc_name = self._pvc_name(spec.session_id)
+        pvc_name = claim_name or self._pvc_name(spec.session_id)
         profile = self._profile_of(spec)
         limits, requests = _sizing(spec, profile)
 
@@ -664,6 +939,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "true",
             KARPENTER_DO_NOT_DISRUPT: "false",
             **(profile.annotations if profile else {}),
+            SESSION_ID_ANNOTATION: spec.session_id,
             **({HARNESS_TOOLS_ANNOTATION: spec.harness_tools} if spec.harness_tools else {}),
             **({NETWORK_ANNOTATION: network_id(spec)} if is_restricted(spec) else {}),
         }
@@ -757,17 +1033,17 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
     async def hibernate_sandbox(self, session_id: str) -> None:
         """Scale compute to zero by deleting the Pod while retaining the PVC volume."""
         core_v1, _ = await self._ensure_clients()
-        pod_name = self._pod_name(session_id)
-
-        try:
-            await core_v1.delete_namespaced_pod(
-                name=pod_name,
-                namespace=self.namespace,
-                grace_period_seconds=self.grace_period_seconds,
-            )
-        except ApiException as err:
-            if err.status != 404:
-                raise SandboxError(f"Failed hibernating Pod {pod_name}: {err}") from err
+        # Both, should a replica of the earlier release have started one during an upgrade.
+        for pod_name in sorted({self._pod_name(session_id), await self._pod_name_of(session_id)}):
+            try:
+                await core_v1.delete_namespaced_pod(
+                    name=pod_name,
+                    namespace=self.namespace,
+                    grace_period_seconds=self.grace_period_seconds,
+                )
+            except ApiException as err:
+                if err.status != 404:
+                    raise SandboxError(f"Failed hibernating Pod {pod_name}: {err}") from err
 
     # -- workspace snapshots -------------------------------------------------------------------
 
@@ -777,6 +1053,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
 
     async def snapshot_workspace(self, session_id: str, label: str) -> WorkspaceSnapshot:
         """A ``VolumeSnapshot`` of the session's PVC, ready (or failed) before this returns."""
+        if await self._current_claim(session_id) is None:
+            raise SandboxNotFoundError(f"Session {session_id} has no workspace.")
         snapshot_id = f"snap-{uuid.uuid4().hex[:10]}"
         name = f"{self._pvc_name(session_id)}-{snapshot_id}"[:253]
         snapshot_class = os.getenv("K8S_VOLUME_SNAPSHOT_CLASS") or None
@@ -786,13 +1064,13 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             "metadata": {
                 "name": name,
                 "labels": {
-                    "agent.session.id": _sanitize_label_value(session_id),
+                    SESSION_LABEL: label_value(session_id),
                     "app.kubernetes.io/managed-by": "majordome",
                 },
             },
             "spec": {
                 **({"volumeSnapshotClassName": snapshot_class} if snapshot_class else {}),
-                "source": {"persistentVolumeClaimName": self._pvc_name(session_id)},
+                "source": {"persistentVolumeClaimName": await self._claim_name(session_id)},
             },
         }
         api = await self._snapshots_api()
@@ -830,22 +1108,71 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         )
 
     async def restore_workspace(self, session_id: str, snapshot: WorkspaceSnapshot) -> None:
-        """Replace the session's PVC with one provisioned from the snapshot (same size and
-        class); the pod is stopped first and started on the new volume by the next command."""
-        core_v1, _ = await self._ensure_clients()
-        pvc_name = self._pvc_name(session_id)
-        try:
-            current = await core_v1.read_namespaced_persistent_volume_claim(
-                pvc_name, self.namespace
-            )
-        except ApiException as err:
-            raise SandboxError(f"The workspace of {session_id} is gone: {err}") from err
-        await self.hibernate_sandbox(session_id)
-        await core_v1.delete_namespaced_persistent_volume_claim(pvc_name, self.namespace)
-        await self._wait_for_pvc_gone(core_v1, pvc_name)
-        restored = client.V1PersistentVolumeClaim(
+        """Replace the session's PVC with one provisioned from the snapshot (same size and class).
+
+        The new claim is built beside the current one under the next generation's name, which
+        lets one restore run at a time whichever replica it is on. It becomes the workspace when
+        its label is removed; the old claim is deleted only after that.
+        """
+        async with self._lifecycle_lock(session_id):
+            core_v1, _ = await self._ensure_clients()
+            current = await self._current_claim(session_id)
+            if current is None:
+                raise SandboxError(f"The workspace of {session_id} is gone.")
+            await self._require_snapshot(snapshot)
+            spec = self._restore_spec(session_id, current)
+            generation = (self._generation(session_id, current) or 0) + 1
+            manifest = self._restored_claim(session_id, spec, current, generation, snapshot)
+            outdated = {current.metadata.name}
+            for claim in await self._claims(core_v1, session_id):
+                if (self._generation(session_id, claim) or 0) < generation:
+                    outdated.add(claim.metadata.name)
+            restored = await self._create_restored(core_v1, manifest, snapshot.id)
+            try:
+                # A claim is only provisioned once a pod uses it: run one, so that a snapshot
+                # the storage cannot restore fails here, with the workspace still in place.
+                async with self._volume_pod(spec, [(manifest.metadata.name, False)]):
+                    pass
+                await self.hibernate_sandbox(session_id)
+                await self._finish_restore(core_v1, restored)
+            except BaseException as err:
+                await asyncio.shield(
+                    self._delete_claim(core_v1, manifest.metadata.name, uid=restored.metadata.uid)
+                )
+                if not isinstance(err, Exception):
+                    raise
+                raise SandboxError(
+                    f"Snapshot {snapshot.id} could not be restored, and the workspace was left "
+                    f"as it was: {err}"
+                ) from err
+            self._node_affinity_cache.pop(session_id, None)
+            # One that stays is no longer the workspace, and the next restore removes it.
+            for name in sorted(outdated):
+                await self._delete_claim(core_v1, name)
+
+    def _restored_claim(
+        self,
+        session_id: str,
+        spec: WorkspaceSpec,
+        current: Any,
+        generation: int,
+        snapshot: WorkspaceSnapshot,
+    ) -> client.V1PersistentVolumeClaim:
+        return client.V1PersistentVolumeClaim(
             metadata=client.V1ObjectMeta(
-                name=pvc_name, namespace=self.namespace, labels=current.metadata.labels
+                name=self._restored_name(session_id, generation),
+                namespace=self.namespace,
+                labels={
+                    **current.metadata.labels,
+                    BACKUP_OF_LABEL: current.metadata.labels.get(
+                        BACKUP_OF_LABEL, current.metadata.name
+                    ),
+                    RESTORING_LABEL: "true",
+                },
+                annotations={
+                    SESSION_ID_ANNOTATION: session_id,
+                    **({PROFILE_ANNOTATION: spec.profile} if spec.profile else {}),
+                },
             ),
             spec=client.V1PersistentVolumeClaimSpec(
                 access_modes=current.spec.access_modes,
@@ -856,20 +1183,248 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 ),
             ),
         )
-        await core_v1.create_namespaced_persistent_volume_claim(self.namespace, restored)
-        self._node_affinity_cache.pop(session_id, None)
 
-    async def _wait_for_pvc_gone(self, core_v1: client.CoreV1Api, pvc_name: str) -> None:
-        deadline = time.monotonic() + PVC_GONE_TIMEOUT_SECONDS
+    async def _create_restored(self, core_v1: Any, manifest: Any, snapshot_id: str) -> Any:
+        """Create the claim, whose name another restore of the session holds while it runs."""
+        name = manifest.metadata.name
+        unchanged = (
+            f"Snapshot {snapshot_id} could not be restored, and the workspace was left as it was"
+        )
+        deadline = time.monotonic() + CLAIM_REMOVAL_SECONDS
         while time.monotonic() < deadline:
+            # Read before creating: a full quota would otherwise hide what holds the name.
+            holder = await self._read_claim(core_v1, name)
+            if holder is not None and holder.metadata.deletion_timestamp is not None:
+                await self._release_claim(core_v1, name)
+            if holder is None:
+                try:
+                    return await core_v1.create_namespaced_persistent_volume_claim(
+                        self.namespace, manifest
+                    )
+                except ApiException as err:
+                    if err.status != 409:
+                        raise SandboxError(
+                            f"{unchanged}: the cluster refused the volume the restored copy is "
+                            f"built in ({_api_message(err)}). A restore needs room for one more "
+                            "volume in the sandbox namespace's quota."
+                        ) from err
+            elif holder.metadata.deletion_timestamp is None:
+                if not _is_abandoned(holder):
+                    raise SandboxError(
+                        f"{unchanged}: another restore of it is running or has just finished. "
+                        "Try again in a few minutes."
+                    )
+                # Only as it was read: its restore may be finishing this very moment.
+                await self._delete_claim(
+                    core_v1,
+                    name,
+                    uid=holder.metadata.uid,
+                    resource_version=holder.metadata.resource_version,
+                )
+            await asyncio.sleep(0.5)
+        raise SandboxError(f"{unchanged}: an earlier restore's volume is still being removed.")
+
+    async def _release_claim(self, core_v1: Any, name: str) -> None:
+        """Delete the volume pods that keep a deleted claim from going: the process that would
+        have deleted them is gone, and they would only end at their own deadline."""
+        try:
+            pods = await self._volume_pods(core_v1)
+        except ApiException as err:
+            logger.warning("Could not look for the pods that hold %s: %s", name, err)
+            return
+        for pod in pods:
+            mounted = [volume.persistent_volume_claim for volume in pod.spec.volumes or []]
+            if name in {claim.claim_name for claim in mounted if claim is not None}:
+                await self._delete_pod_quietly(core_v1, pod.metadata.name)
+
+    async def _volume_pods(self, core_v1: Any) -> list[Any]:
+        pods = await core_v1.list_namespaced_pod(
+            namespace=self.namespace, label_selector=f"{VOLUME_POD_LABEL}=true"
+        )
+        return list(pods.items)
+
+    async def _remove_finished_volume_pods(self) -> None:
+        """Those past their deadline: the process that ran them ended before it deleted them."""
+        core_v1, _ = await self._ensure_clients()
+        for pod in await self._volume_pods(core_v1):
+            if pod.status is not None and pod.status.phase in ("Failed", "Succeeded"):
+                await self._delete_pod_quietly(core_v1, pod.metadata.name)
+
+    async def _finish_restore(self, core_v1: Any, restored: Any) -> None:
+        """Make ``restored`` the workspace, unless another replica deleted it meanwhile."""
+        done = await core_v1.patch_namespaced_persistent_volume_claim(
+            name=restored.metadata.name,
+            namespace=self.namespace,
+            body={"metadata": {"uid": restored.metadata.uid, "labels": {RESTORING_LABEL: None}}},
+        )
+        # A claim deleted while a pod still held it accepts the change, then goes.
+        if done.metadata.deletion_timestamp is not None:
+            raise SandboxError("the restored volume was deleted before it could be used.")
+
+    async def _require_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
+        api = await self._snapshots_api()
+        try:
+            found = await api.get_namespaced_custom_object(
+                SNAPSHOT_GROUP, SNAPSHOT_VERSION, self.namespace, SNAPSHOT_PLURAL, snapshot.location
+            )
+        except ApiException as err:
+            missing = "no longer exists" if err.status == 404 else f"cannot be read ({err.reason})"
+            raise SandboxError(f"Snapshot {snapshot.id} {missing}.") from err
+        if not ((found or {}).get("status") or {}).get("readyToUse"):
+            raise SandboxError(f"Snapshot {snapshot.id} is not ready to be restored.")
+
+    async def _delete_claim(
+        self, core_v1: Any, name: str, *, uid: str = "", resource_version: str | None = None
+    ) -> None:
+        """Delete the claim; with ``uid``, only if it is still that one."""
+        only: dict[str, Any] = {}
+        if uid:
+            preconditions = client.V1Preconditions(uid=uid, resource_version=resource_version)
+            only["body"] = client.V1DeleteOptions(preconditions=preconditions)
+        try:
+            await core_v1.delete_namespaced_persistent_volume_claim(
+                name=name, namespace=self.namespace, **only
+            )
+        except ApiException as err:
+            if err.status != 404:
+                logger.warning("Could not delete the volume claim %s: %s", name, err)
+
+    def _restore_spec(self, session_id: str, claim: Any) -> WorkspaceSpec:
+        """The session's spec, or after a restart of the API one placed as its claim says."""
+        if spec := self._specs.get(session_id):
+            return spec
+        annotations = claim.metadata.annotations
+        profile = annotations.get(PROFILE_ANNOTATION) if isinstance(annotations, dict) else None
+        return WorkspaceSpec(
+            session_id=session_id,
+            tenant_org_id="default",
+            tenant_user_id="default",
+            container_image=self.default_image,
+            profile=profile or "",
+        )
+
+    @contextlib.asynccontextmanager
+    async def _volume_pod(
+        self, spec: WorkspaceSpec, claims: list[tuple[str, bool]], node: str = ""
+    ) -> AsyncIterator[str]:
+        """A short-lived pod of the sandbox's image, user and network rules that mounts
+        ``claims`` (name, read only) at ``/volumes/<index>``; yields its name once it runs."""
+        core_v1, _ = await self._ensure_clients()
+        name = f"pod-vol-{shortened_name(spec.session_id)[:40]}-{uuid.uuid4().hex[:8]}"
+        aliases = await self._apply_egress_policy(spec) if is_restricted(spec) else []
+        affinity = _required_node(node) if node else None
+        pod = self._build_pod(dataclasses.replace(spec, harness_tools=""), name, affinity)
+        pod.metadata.labels[VOLUME_POD_LABEL] = "true"
+        pod.spec.active_deadline_seconds = VOLUME_COPY_TIMEOUT_SECONDS + 60
+        if aliases:
+            pod.spec.host_aliases = aliases
+        container = pod.spec.containers[0]
+        container.working_dir = "/"
+        container.resources = client.V1ResourceRequirements(
+            requests={"cpu": "100m", "memory": "128Mi"}, limits={"cpu": "1", "memory": "1Gi"}
+        )
+        container.volume_mounts = [
+            client.V1VolumeMount(
+                name=f"volume-{i}", mount_path=f"/volumes/{i}", read_only=read_only
+            )
+            for i, (_, read_only) in enumerate(claims)
+        ]
+        pod.spec.volumes = [
+            client.V1Volume(
+                name=f"volume-{i}",
+                persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(
+                    claim_name=claim, read_only=read_only
+                ),
+            )
+            for i, (claim, read_only) in enumerate(claims)
+        ]
+        await core_v1.create_namespaced_pod(namespace=self.namespace, body=pod)
+        try:
+            await self._wait_for_volume_pod(core_v1, name)
+            yield name
+        finally:
+            await asyncio.shield(self._delete_pod_quietly(core_v1, name))
+
+    async def _wait_for_volume_pod(self, core_v1: Any, pod_name: str) -> None:
+        deadline = time.monotonic() + VOLUME_POD_START_SECONDS
+        while time.monotonic() < deadline:
+            pod = await core_v1.read_namespaced_pod(name=pod_name, namespace=self.namespace)
+            if pod.status and pod.status.phase == "Running":
+                return
+            if pod.status and pod.status.phase in ("Failed", "Succeeded"):
+                raise SandboxError(f"Pod {pod_name} stopped before the volume could be used.")
+            _raise_if_container_cannot_start(pod, pod_name)
+            await asyncio.sleep(0.5)
+        raise SandboxTimeoutError(
+            f"The volume was not provisioned within {VOLUME_POD_START_SECONDS:.0f}s."
+        )
+
+    async def copy_workspace(self, source_session_id: str, spec: WorkspaceSpec) -> CopiedWorkspace:
+        """Give ``spec``'s session a volume holding a copy of the source's, through a pod that
+        mounts both (no CSI cloning needed)."""
+        if await self._current_claim(source_session_id) is None:
+            await self.ensure_workspace(spec)
+            return CopiedWorkspace(files=0, is_repository=False)
+        session_id = spec.session_id
+        self._specs[session_id] = spec
+        self._destroyed_sessions.discard(session_id)
+        core_v1, _ = await self._ensure_clients()
+        # The source's lock too: its pod, started on another node during the copy, could not
+        # attach a volume the copy holds, and a restore would delete the claim being read.
+        async with self._lifecycle_lock(source_session_id), self._lifecycle_lock(session_id):
+            source = await self._current_claim(source_session_id)
+            if source is None:
+                raise SandboxNotFoundError(f"The workspace of {source_session_id} is gone.")
+            if await self._current_claim(session_id) is not None:
+                raise SandboxError(f"Session {session_id} already has a workspace.")
+            await self._ensure_claim(spec, _larger_size(source, spec.resources.disk_size))
+            target = await self._claim_name(session_id)
             try:
-                await core_v1.read_namespaced_persistent_volume_claim(pvc_name, self.namespace)
-            except ApiException as err:
-                if err.status == 404:
-                    return
-                raise
-            await asyncio.sleep(1.0)
-        raise SandboxError(f"The volume {pvc_name} was not released in time to be restored")
+                report, node = await self._copy_between(
+                    spec, source.metadata.name, target, await self._node_of(source_session_id)
+                )
+            except BaseException as err:
+                await asyncio.shield(self._delete_claim(core_v1, target))
+                await asyncio.shield(self._delete_egress_policy(session_id))
+                if not isinstance(err, Exception):
+                    raise
+                raise SandboxFilesystemError(f"The workspace could not be copied: {err}") from err
+        if node:
+            self._node_affinity_cache[session_id] = node
+        return report
+
+    async def _node_of(self, session_id: str) -> str:
+        """The node the session's pod holds its volume on, or ``""``."""
+        core_v1, _ = await self._ensure_clients()
+        try:
+            pod = await core_v1.read_namespaced_pod(
+                name=await self._pod_name_of(session_id), namespace=self.namespace
+            )
+        except ApiException as err:
+            if err.status == 404:
+                return ""
+            raise
+        # A pod still pulling its image already holds the volume on the node it was given.
+        holds = pod.status is not None and pod.status.phase in ("Pending", "Running")
+        return str(pod.spec.node_name or "") if holds and pod.spec else ""
+
+    async def _copy_between(
+        self, spec: WorkspaceSpec, source: str, target: str, node: str
+    ) -> tuple[CopiedWorkspace, str]:
+        core_v1, ws_core_v1 = await self._ensure_clients()
+        async with self._volume_pod(spec, [(source, True), (target, False)], node) as pod_name:
+            pod = await core_v1.read_namespaced_pod(name=pod_name, namespace=self.namespace)
+            nonce = new_marker_nonce()
+            output = _ExecOutput(None, nonce)
+            script = copy_script("/volumes/0", "/volumes/1")
+            command = wrap_with_deadline(script, VOLUME_COPY_TIMEOUT_SECONDS, nonce)
+            await asyncio.wait_for(
+                self._stream_exec(ws_core_v1, pod_name, ["/bin/sh", "-c", command], output),
+                timeout=VOLUME_COPY_TIMEOUT_SECONDS + CLIENT_DEADLINE_MARGIN_SECONDS,
+            )
+            if output.exit_code != 0:
+                raise SandboxFilesystemError(output.stderr.text().strip()[-500:] or "copy failed")
+            return parse_copy_report(output.stdout.text()), str(pod.spec.node_name or "")
 
     async def delete_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
         api = await self._snapshots_api()
@@ -883,34 +1438,36 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
 
     async def destroy_workspace(self, session_id: str) -> None:
         """Purge both the ephemeral compute Pod and the persistent storage PVC."""
-        core_v1, _ = await self._ensure_clients()
-        pod_name = self._pod_name(session_id)
-        pvc_name = self._pvc_name(session_id)
+        # Counted before the lock: a start waiting for it must see that it was overtaken.
+        self._deletions[session_id] = self._deletions.get(session_id, 0) + 1
+        async with self._lifecycle_lock(session_id):
+            core_v1, _ = await self._ensure_clients()
+            for pod_name in {self._pod_name(session_id), await self._pod_name_of(session_id)}:
+                try:
+                    await core_v1.delete_namespaced_pod(
+                        name=pod_name,
+                        namespace=self.namespace,
+                        grace_period_seconds=0,
+                    )
+                except ApiException as err:
+                    if err.status != 404:
+                        logger.debug("Pod deletion error during destroy: %s", err)
 
-        try:
-            await core_v1.delete_namespaced_pod(
-                name=pod_name,
-                namespace=self.namespace,
-                grace_period_seconds=0,
-            )
-        except ApiException as err:
-            if err.status != 404:
-                logger.debug("Pod deletion error during destroy: %s", err)
+            names = {self._pvc_name(session_id)}
+            try:
+                names.update(c.metadata.name for c in await self._claims(core_v1, session_id))
+            except ApiException as err:
+                logger.warning("Could not list the volumes of %s: %s", session_id, err)
+            for name in sorted(names):
+                await self._delete_claim(core_v1, name)
 
-        try:
-            await core_v1.delete_namespaced_persistent_volume_claim(
-                name=pvc_name,
-                namespace=self.namespace,
-            )
-        except ApiException as err:
-            if err.status != 404:
-                logger.debug("PVC deletion error during destroy: %s", err)
+            await self._delete_egress_policy(session_id)
 
-        await self._delete_egress_policy(session_id)
-
-        self._destroyed_sessions.add(session_id)
-        self._specs.pop(session_id, None)
-        self._node_affinity_cache.pop(session_id, None)
+            self._destroyed_sessions.add(session_id)
+            self._specs.pop(session_id, None)
+            self._node_affinity_cache.pop(session_id, None)
+            self._deaths.pop(session_id, None)
+            self._restart_notices.pop(session_id, None)
 
     async def get_status(self, session_id: str) -> SandboxStatus:
         """Resolve current lifecycle status from Kubernetes Pod and PVC states."""
@@ -918,10 +1475,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             return SandboxStatus.DESTROYED
 
         core_v1, _ = await self._ensure_clients()
-        pod_name = self._pod_name(session_id)
-        pvc_name = self._pvc_name(session_id)
-
         try:
+            pod_name = await self._pod_name_of(session_id)
             pod = await core_v1.read_namespaced_pod(name=pod_name, namespace=self.namespace)
             if pod.metadata and pod.metadata.deletion_timestamp is not None:
                 return SandboxStatus.HIBERNATED
@@ -938,20 +1493,18 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 return SandboxStatus.STARTING
             if phase in ("Failed", "Unknown"):
                 return SandboxStatus.ERROR
+        except SandboxError:
+            return SandboxStatus.ERROR
         except ApiException as err:
             if err.status != 404:
                 return SandboxStatus.ERROR
 
         try:
-            await core_v1.read_namespaced_persistent_volume_claim(
-                name=pvc_name,
-                namespace=self.namespace,
-            )
-            return SandboxStatus.HIBERNATED
-        except ApiException as err:
-            if err.status == 404:
+            if await self._current_claim(session_id) is None:
                 return SandboxStatus.NON_EXISTENT
+        except ApiException:
             return SandboxStatus.ERROR
+        return SandboxStatus.HIBERNATED
 
     def _wants_protection(self, session_id: str) -> bool:
         """A command is running, or background processes hold the sandbox awake."""
@@ -987,7 +1540,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         drains, or node upgrades when idle, while protecting active computations from disruption.
         """
         core_v1, _ = await self._ensure_clients()
-        pod_name = self._pod_name(session_id)
+        pod_name = await self._pod_name_of(session_id)
         held_until = self._held_until.get(session_id, 0)
         active_execs = self._running_commands.get(session_id, 0)
         patch = {
@@ -1018,10 +1571,21 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             pod = await res if inspect.isawaitable(res) else res
             if not pod.status or pod.status.phase != "Running":
                 raise SandboxNotFoundError(f"Active sandbox pod {pod_name} is not running.")
+            self._note_pod(pod)
         except ApiException as err:
             if err.status == 404:
                 raise SandboxNotFoundError(f"Sandbox pod {pod_name} not found.") from err
             raise SandboxError(f"Failed verifying pod {pod_name}: {err}") from err
+
+    def _note_pod(self, pod: Any) -> None:
+        """Forget the protection written on an earlier pod (another replica may recreate one)."""
+        metadata = getattr(pod, "metadata", None)
+        uid, session_id = getattr(metadata, "uid", None), ""
+        if isinstance(annotations := getattr(metadata, "annotations", None), dict):
+            session_id = annotations.get(SESSION_ID_ANNOTATION, "")
+        if isinstance(uid, str) and session_id and self._pod_uids.get(session_id) != uid:
+            self._pod_uids[session_id] = uid
+            self._protection_applied.pop(session_id, None)
 
     def _shell_command(
         self,
@@ -1030,6 +1594,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         workdir: str,
         timeout_seconds: int,
         env: dict[str, str] | None,
+        nonce: str = "",
     ) -> tuple[list[str], bytes | None]:
         """The ``/bin/sh -c`` argv that runs ``command`` in ``workdir``, and its stdin.
 
@@ -1038,19 +1603,20 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         its audit log of exec requests. It is sent on stdin as base64 ``KEY=VALUE`` lines read by
         a short prelude; the command itself then reads ``/dev/null``, as without stdin.
         """
-        deadline_command = wrap_with_deadline(command, timeout_seconds)
+        deadline_command = wrap_with_deadline(command, timeout_seconds, nonce)
+        enter = f"cd {shlex.quote(workdir)} || exit $?; "
         merged = self.merged_env(session_id, env)
         # The cache defaults are in the pod spec already; anything else, or a changed value,
         # travels with the command.
         dynamic_env = {k: v for k, v in merged.items() if DEFAULT_SANDBOX_CACHE_ENV.get(k) != v}
         if not dynamic_env:
-            return ["/bin/sh", "-c", f"cd {shlex.quote(workdir)} && {deadline_command}"], None
+            return ["/bin/sh", "-c", f"{enter}{deadline_command}"], None
         payload = "".join(
             base64.b64encode(f"{key}={value}".encode()).decode() + "\n"
             for key, value in dynamic_env.items()
             if _ENV_KEY.match(key)
         )
-        script = f"{_ENV_PRELUDE} cd {shlex.quote(workdir)} && {{ {deadline_command}; }} </dev/null"
+        script = f"{_ENV_PRELUDE} {enter}{{ {deadline_command}; }} </dev/null"
         return ["/bin/sh", "-c", script], f"{payload}{_ENV_END}\n".encode()
 
     @traced_exec
@@ -1064,15 +1630,34 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         on_stdout_chunk: Callable[[str], None] | None = None,
     ) -> ExecResult:
         """Execute command inside running pod using Kubernetes Exec WebSocket API."""
+        run = command
+        if file_io.is_too_long(command):
+            run = await file_io.stage_command(self._file_runner(session_id), command)
+        return await self._exec(
+            session_id, command, run, workdir, timeout_seconds, env, on_stdout_chunk
+        )
+
+    async def _exec(
+        self,
+        session_id: str,
+        asked: str,
+        command: str,
+        workdir: str,
+        timeout_seconds: int,
+        env: dict[str, str] | None = None,
+        on_stdout_chunk: Callable[[str], None] | None = None,
+        is_activity: bool = True,
+    ) -> ExecResult:
         core_v1, ws_core_v1 = await self._ensure_clients()
-        pod_name = self._pod_name(session_id)
+        pod_name = await self._pod_name_of(session_id)
         await self._assert_pod_running(core_v1, pod_name)
+        nonce = new_marker_nonce()
         exec_cmd, stdin_payload = self._shell_command(
-            session_id, command, workdir, timeout_seconds, env
+            session_id, command, workdir, timeout_seconds, env, nonce
         )
 
         start_time = time.monotonic()
-        output = _ExecOutput(on_stdout_chunk)
+        output = _ExecOutput(on_stdout_chunk, nonce)
         self._running_commands[session_id] = self._running_commands.get(session_id, 0) + 1
         await self._sync_protection(session_id)
         try:
@@ -1082,34 +1667,88 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             )
         except TimeoutError as err:
             raise SandboxTimeoutError(
-                f"Command timed out after {timeout_seconds} seconds: {command}",
+                f"Command timed out after {timeout_seconds} seconds: {asked}",
                 output.stdout.text(),
                 output.stderr.text(),
             ) from err
         except SandboxError:
             raise
         except Exception as err:
-            raise SandboxExecutionError(f"Exec stream failure in pod {pod_name}: {err}") from err
+            logger.warning("Exec stream failure in pod %s: %s", pod_name, _exec_failure(err))
+            output.close()  # without an exit status, it is reported as lost below
         finally:
             self._running_commands[session_id] -= 1
             if not self._running_commands[session_id]:
                 self._running_commands.pop(session_id)
             await self._sync_protection(session_id)
 
-        self.record_activity(session_id)
+        if is_activity:
+            self.record_activity(session_id)
         elapsed = time.monotonic() - start_time
-        if hit_deadline(output.exit_code, elapsed, timeout_seconds):
+        if (exit_code := output.exit_code) is None:
+            await self._raise_if_dead(session_id, output, DEATH_REPORT_SECONDS)
+            raise lost_exec(output, "The connection to the sandbox was lost.")
+        if hit_deadline(exit_code, elapsed, timeout_seconds):
             raise SandboxTimeoutError(
-                f"Command timed out after {timeout_seconds} seconds: {command}",
+                f"Command timed out after {timeout_seconds} seconds: {asked}",
                 output.stdout.text(),
                 output.stderr.text(),
             )
+        if exit_code == KILLED_EXIT_CODE:
+            await self._explain_kill(session_id, output)
         return ExecResult(
-            exit_code=output.exit_code,
+            exit_code=exit_code,
             stdout=output.stdout.text(),
             stderr=output.stderr.text(),
             duration_ms=int(elapsed * 1000),
         )
+
+    async def _raise_if_dead(self, session_id: str, output: ExecStreams, wait: float) -> None:
+        """Raise, saying why, when the sandbox itself ended under the command."""
+        death = await self._death_of(session_id, wait)
+        if death is None:
+            return
+        self._deaths[session_id] = death
+        spec = self._specs.get(session_id)
+        if death == "memory":
+            message = sandbox_out_of_memory(spec.resources.memory_limit if spec else "unknown")
+        else:
+            message = (
+                f"The sandbox {_DEATHS[death]} while this command ran. Background processes and "
+                "the files in /tmp were lost; /workspace is kept. It starts again with the next "
+                "command."
+            )
+        raise SandboxExecutionError(message, output.stdout.text(), output.stderr.text())
+
+    async def _death_of(self, session_id: str, wait: float) -> str | None:
+        """Why the sandbox is over, waiting up to ``wait`` seconds for the cluster to say so."""
+        core_v1, _ = await self._ensure_clients()
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                pod_name = await self._pod_name_of(session_id)
+                pod = await core_v1.read_namespaced_pod(name=pod_name, namespace=self.namespace)
+            except ApiException as err:
+                return "deleted" if err.status == 404 else None
+            except Exception:
+                return None
+            if (death := _death_in(pod)) is not None or time.monotonic() >= deadline:
+                return death
+            await asyncio.sleep(0.25)
+
+    async def _explain_kill(self, session_id: str, output: ExecStreams) -> None:
+        """A command was killed: say why when it was the sandbox's end or its memory limit."""
+        await self._raise_if_dead(session_id, output, 0)
+        try:
+            kills = await memory_kills(self._file_runner(session_id))
+        except SandboxError:
+            # The container no longer takes commands: it is on its way out.
+            await self._raise_if_dead(session_id, output, DEATH_REPORT_SECONDS)
+            return
+        if kills and kills > self._memory_kills.get(session_id, 0):
+            self._memory_kills[session_id] = kills
+            spec = self._specs.get(session_id)
+            output.note(killed_for_memory(spec.resources.memory_limit if spec else "unknown"))
 
     async def _stream_exec(
         self,
@@ -1129,11 +1768,39 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             tty=False,
             _preload_content=False,
         )
+        loop = asyncio.get_running_loop()
         async with ws_conn as ws:
             if stdin_payload is not None:
                 await ws.send_bytes(_STDIN_FRAME + stdin_payload)
-            async for message in ws:
-                output.feed(message.data)
+            messages = ws.__aiter__()
+            until: float | None = None
+            try:
+                while True:
+                    # Once the command has ended, what still holds the stream open is something
+                    # it left in the background: read a little longer, then leave it running.
+                    if until is None and output.command_finished:
+                        until = loop.time() + BACKGROUND_GRACE_SECONDS
+                    left = None if until is None else until - loop.time()
+                    try:
+                        message = await asyncio.wait_for(messages.__anext__(), left)
+                    except StopAsyncIteration:
+                        break
+                    except TimeoutError:
+                        output.note(BACKGROUND_NOTE)
+                        break
+                    output.feed_frame(message.data)
+            finally:
+                output.close()
+
+    def _file_runner(self, session_id: str, *, is_activity: bool = True) -> file_io.Runner:
+        """The platform's own commands: file reads and writes, as the sandbox's user."""
+
+        async def run(command: str, timeout_seconds: int) -> ExecResult:
+            return await self._exec(
+                session_id, command, command, "/", timeout_seconds, is_activity=is_activity
+            )
+
+        return run
 
     async def read_file(
         self,
@@ -1143,21 +1810,15 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         end_line: int | None = None,
     ) -> str:
         """Read text file contents from the pod filesystem."""
-        target_path = normalize_workspace_path(path)
-        read_cmd = build_read_file_command(target_path)
-        res = await self.exec_command(session_id, read_cmd)
-        if res.exit_code == 2:
-            raise FileNotFoundError(f"File not found in sandbox: {path}")
-        if res.exit_code != 0:
-            raise SandboxFilesystemError(f"Failed reading {path}: {res.stderr}")
-
-        content = base64.b64decode(res.stdout).decode("utf-8", errors="replace")
-        if start_line is not None or end_line is not None:
-            lines = content.splitlines(keepends=True)
-            start_idx = max(0, start_line - 1) if (start_line is not None and start_line > 0) else 0
-            end_idx = end_line if end_line is not None else len(lines)
-            return "".join(lines[start_idx:end_idx])
-        return content
+        run, target = self._file_runner(session_id), normalize_workspace_path(path)
+        try:
+            data = await file_io.read_bytes(run, target)
+            return slice_lines(data.decode("utf-8", errors="replace"), start_line, end_line)
+        except file_io.BlobTooLargeError:
+            if start_line is None and end_line is None:
+                raise
+        data = await file_io.read_lines(run, target, start_line, end_line)
+        return data.decode("utf-8", errors="replace")
 
     async def write_file(
         self,
@@ -1167,16 +1828,12 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         overwrite: bool = True,
     ) -> None:
         """Write content to file within the pod workspace."""
-        target_path = normalize_workspace_path(path)
-        if not overwrite:
-            check_res = await self.exec_command(session_id, f"test -e {shlex.quote(target_path)}")
-            if check_res.exit_code == 0:
-                raise FileExistsError(f"Path already exists and overwrite=False: {path}")
-
-        for command in build_write_file_commands(target_path, content.encode("utf-8")):
-            res = await self.exec_command(session_id, command)
-            if res.exit_code != 0:
-                raise SandboxFilesystemError(f"Failed writing {path}: {res.stderr}")
+        await file_io.write_bytes(
+            self._file_runner(session_id),
+            normalize_workspace_path(path),
+            content.encode("utf-8"),
+            overwrite=overwrite,
+        )
 
     async def list_files(
         self,
@@ -1234,9 +1891,30 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             return ""
         return f". {path} 2>/dev/null; rm -f {path}; "
 
+    async def _open_exec(self, ws_core_v1: Any, pod_name: str, script: str, *, tty: bool) -> Any:
+        """The WebSocket of an exec whose stdin stays open."""
+        try:
+            ws_conn = await ws_core_v1.connect_get_namespaced_pod_exec(
+                name=pod_name,
+                namespace=self.namespace,
+                command=["/bin/sh", "-c", script],
+                stderr=True,
+                stdin=True,
+                stdout=True,
+                tty=tty,
+                _preload_content=False,
+            )
+            # The generated client returns aiohttp's un-awaited ``ws_connect`` context manager when
+            # the response is not preloaded; a real cluster needs the second await for the socket.
+            return ws_conn if hasattr(ws_conn, "receive") else await ws_conn
+        except Exception as err:
+            raise SandboxExecutionError(
+                f"No connection to pod {pod_name} could be opened: {_exec_failure(err)}"
+            ) from None
+
     async def open_pty(self, session_id: str, cols: int = 80, rows: int = 24) -> PtyChannel:
         """Start a login shell in the pod with a real TTY over the exec WebSocket."""
-        pod_name = self._pod_name(session_id)
+        pod_name = await self._pod_name_of(session_id)
         status = await self.get_status(session_id)
         if status != SandboxStatus.RUNNING:
             raise SandboxNotFoundError(
@@ -1244,21 +1922,10 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             )
         _, ws_core_v1 = await self._ensure_clients()
         env_prefix = await self._terminal_environment(session_id)
-        ws_conn: Any = await ws_core_v1.connect_get_namespaced_pod_exec(
-            name=pod_name,
-            namespace=self.namespace,
-            command=["/bin/sh", "-c", f"cd /workspace && {env_prefix}{SHELL_LAUNCHER}"],  # type: ignore[arg-type]
-            stderr=True,
-            stdin=True,
-            stdout=True,
-            tty=True,
-            _preload_content=False,
-        )
-        # The generated client returns aiohttp's un-awaited ``ws_connect`` context manager when the
-        # response is not preloaded; a real cluster needs the second await to get the socket.
-        if not hasattr(ws_conn, "receive"):
-            ws_conn = await ws_conn
-        pty = K8sPty(ws_conn)
+        processes = ChannelProcesses(self._file_runner(session_id, is_activity=False))
+        script = f"cd /workspace && {env_prefix}{processes.tag_prefix}{SHELL_LAUNCHER}"
+        ws_conn = await self._open_exec(ws_core_v1, pod_name, script, tty=True)
+        pty = K8sPty(ws_conn, processes)
         await pty.resize(cols, rows)
         return pty
 
@@ -1270,7 +1937,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         workdir: str = "/workspace",
     ) -> ProcessChannel:
         """Start ``argv`` in the pod with stdin open and no TTY, over the exec WebSocket."""
-        pod_name = self._pod_name(session_id)
+        pod_name = await self._pod_name_of(session_id)
         status = await self.get_status(session_id)
         if status != SandboxStatus.RUNNING:
             raise SandboxNotFoundError(
@@ -1279,20 +1946,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         _, ws_core_v1 = await self._ensure_clients()
         # The session's environment cannot travel on stdin (the process owns it): it is written
         # to a private file the command reads and deletes, as for the terminal.
-        prelude = await self._terminal_environment(session_id)
-        ws_conn: Any = await ws_core_v1.connect_get_namespaced_pod_exec(
-            name=pod_name,
-            namespace=self.namespace,
-            command=["/bin/sh", "-c", shell_command(argv, workdir, env or {}, prelude)],  # type: ignore[arg-type]
-            stderr=True,
-            stdin=True,
-            stdout=True,
-            tty=False,
-            _preload_content=False,
-        )
-        if not hasattr(ws_conn, "receive"):
-            ws_conn = await ws_conn
-        return K8sProcess(ws_conn)
+        processes = ChannelProcesses(self._file_runner(session_id, is_activity=False))
+        prelude = await self._terminal_environment(session_id) + processes.tag_prefix
+        script = shell_command(argv, workdir, env or {}, prelude)
+        ws_conn = await self._open_exec(ws_core_v1, pod_name, script, tty=False)
+        return K8sProcess(ws_conn, processes)
 
     def _warm_pod_name(self, index: int) -> str:
         return f"pod-warm-{index}"
@@ -1414,6 +2072,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         never be paused and a hibernated workspace (a PVC with no pod) of a session deleted in
         the meantime would never be reaped. Adopted sandboxes count as active *now*: nothing
         is paused or purged before one full threshold has passed.
+
+        An object made by an earlier release carries only a label, which may have lost part of
+        the id: it goes by the label until its session is known.
         """
         core_v1, _ = await self._ensure_clients()
         selector = "app.kubernetes.io/managed-by=majordome"
@@ -1422,9 +2083,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             namespace=self.namespace, label_selector=selector
         )
         resources: list[Any] = [*pods.items, *claims.items]
-        for resource in resources:
-            session_id = (resource.metadata.labels or {}).get("agent.session.id", "")
-            if session_id and session_id not in self._last_activity:
+        found = {
+            annotated_session(resource) or labelled_session(resource) for resource in resources
+        }
+        for session_id in found - _cut_ids({*found, *self._last_activity}) - {""}:
+            if session_id not in self._last_activity:
                 self.record_activity(session_id)
 
     async def _pod_is_cluster_protected(self, session_id: str, now: float) -> bool:
@@ -1432,7 +2095,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         try:
             core_v1, _ = await self._ensure_clients()
             res = core_v1.read_namespaced_pod(
-                name=self._pod_name(session_id), namespace=self.namespace
+                name=await self._pod_name_of(session_id), namespace=self.namespace
             )
             pod = await res if inspect.isawaitable(res) else res
             raw_ann = getattr(getattr(pod, "metadata", None), "annotations", None)
@@ -1468,6 +2131,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 if s_id not in activity or t_stamp > activity[s_id]:
                     activity[s_id] = t_stamp
 
+        for session_id in _cut_ids({*activity, *(active_sessions or ())}):
+            activity.pop(session_id, None)
         for session_id, last_time in list(activity.items()):
             if active_sessions and session_id in active_sessions:
                 continue
@@ -1510,12 +2175,14 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             return []
         now = time.time()
         cleaned: list[str] = []
+        cut = _cut_ids(self._last_activity)
+        idle = {
+            session_id: since
+            for session_id, since in self._last_activity.items()
+            if now - since >= threshold and session_id not in cut
+        }
 
-        for session_id, last_time in list(self._last_activity.items()):
-            if now - last_time < threshold:
-                continue
-            if is_live is not None and await is_live(session_id):
-                continue
+        for session_id, last_time in (await without_live(idle, is_live)).items():
             status = await self.get_status(session_id)
             if status in (SandboxStatus.HIBERNATED, SandboxStatus.ERROR):
                 logger.info(
@@ -1537,6 +2204,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
     ) -> tuple[list[str], list[str]]:
         """One sweep: adopt sandboxes that outlived a restart, pause idle compute, purge orphans."""
         await self.adopt_existing_sandboxes()
+        await self._remove_finished_volume_pods()
         paused = await self.pause_inactive_sandboxes(
             active_sessions=active_sessions, session_idleness=session_idleness
         )

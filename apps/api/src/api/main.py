@@ -83,6 +83,7 @@ from api.routers.subagents import router as subagents_router
 from api.routers.teams import router as teams_router
 from api.routers.templates import router as templates_router
 from api.routers.terminal import router as terminal_router
+from api.routers.terminal import shells as terminal_shells
 from api.routers.tools import router as tools_router
 from api.routers.turns import router as turns_router
 from api.routers.usage import router as usage_router
@@ -142,6 +143,7 @@ async def _shut_down(
     app.state.draining = True
     begin_shutdown()
 
+    await terminal_shells.shut_down()
     await background.wait_for_running_turns(drain_wait_seconds())
     await background.stop()
     if core.orchestrator.harness is not None:

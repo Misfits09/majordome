@@ -7,6 +7,13 @@ metadata:
 data:
   ENVIRONMENT: {{ .Values.backend.env.ENVIRONMENT | default "production" | quote }}
   DEFAULT_SANDBOX_DRIVER: {{ .Values.backend.env.DEFAULT_SANDBOX_DRIVER | default "k8s" | quote }}
+  {{- range $name := list "MAJORDOME_TERMINAL_RECONNECT_SECONDS" "SANDBOX_KEEP_TERMINAL_PROCESSES" "SANDBOX_FILE_TOOLS_AS_ROOT" }}
+  {{- /* Not "with": an unquoted 0 is a value too. An unset key prints as "<nil>". */}}
+  {{- $value := index $.Values.backend.env $name | toString }}
+  {{- if not (has $value (list "" "<nil>")) }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}
+  {{- end }}
   MAJORDOME_DEFAULT_MODEL: {{ .Values.backend.env.MAJORDOME_DEFAULT_MODEL | quote }}
   {{- /* Where the web app lives; Slack threads link to their session there. */}}
   {{- $scheme := "http" }}

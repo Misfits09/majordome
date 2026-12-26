@@ -110,6 +110,11 @@ services:
       # Security defaults and their switches back (doc/install/configuration.md).
       MAJORDOME_HARNESS_MCP_PEER_CHECK: ${MAJORDOME_HARNESS_MCP_PEER_CHECK:-true}
       MAJORDOME_CHAT_LINK_ACCESS: ${MAJORDOME_CHAT_LINK_ACCESS:-public}
+      # Seconds a terminal left by a page reload is kept; true keeps a closed terminal's processes.
+      MAJORDOME_TERMINAL_RECONNECT_SECONDS: ${MAJORDOME_TERMINAL_RECONNECT_SECONDS:-30}
+      SANDBOX_KEEP_TERMINAL_PROCESSES: ${SANDBOX_KEEP_TERMINAL_PROCESSES:-false}
+      SANDBOX_FILE_TOOLS_AS_ROOT: ${SANDBOX_FILE_TOOLS_AS_ROOT:-false}
+      DOCKER_SNAPSHOT_HELPER_IMAGE: ${DOCKER_SNAPSHOT_HELPER_IMAGE:-alpine:3.20}
       MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.18.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       MCP_RUNNER_URL: http://mcp-runner:8100

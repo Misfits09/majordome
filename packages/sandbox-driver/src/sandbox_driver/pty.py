@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from sandbox_driver.blocking import run_blocking
+from sandbox_driver.channel_processes import ChannelProcesses
 from specifications.interfaces.sandbox import PtyChannel
 
 SHELL_LAUNCHER = "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
@@ -26,10 +27,17 @@ _K8S_ERROR_CHANNEL = 3
 class DockerPty(PtyChannel):
     """A Docker exec TTY, read and written through its raw socket."""
 
-    def __init__(self, client: Any, exec_id: str, sock: Any) -> None:
+    def __init__(
+        self,
+        client: Any,
+        exec_id: str,
+        sock: Any,
+        processes: ChannelProcesses | None = None,
+    ) -> None:
         self._client = client
         self._exec_id = exec_id
         self._sock = sock
+        self._processes = processes
 
     async def read(self) -> bytes:
         try:
@@ -45,7 +53,13 @@ class DockerPty(PtyChannel):
         with contextlib.suppress(Exception):
             await run_blocking(self._client.api.exec_resize, self._exec_id, height=rows, width=cols)
 
+    async def busy(self) -> bool:
+        return self._processes is not None and await self._processes.busy()
+
     async def close(self) -> None:
+        processes, self._processes = self._processes, None
+        if processes is not None:
+            await processes.end()
         with contextlib.suppress(Exception):
             self._sock.close()
 
@@ -53,8 +67,9 @@ class DockerPty(PtyChannel):
 class K8sPty(PtyChannel):
     """A Kubernetes exec TTY over the channel-prefixed WebSocket protocol."""
 
-    def __init__(self, ws: Any) -> None:
+    def __init__(self, ws: Any, processes: ChannelProcesses | None = None) -> None:
         self._ws = ws
+        self._processes = processes
 
     async def read(self) -> bytes:
         while True:
@@ -85,6 +100,12 @@ class K8sPty(PtyChannel):
         with contextlib.suppress(Exception):
             await self._ws.send_bytes(_K8S_RESIZE + frame)
 
+    async def busy(self) -> bool:
+        return self._processes is not None and await self._processes.busy()
+
     async def close(self) -> None:
+        processes, self._processes = self._processes, None
+        if processes is not None:
+            await processes.end()
         with contextlib.suppress(Exception):
             await self._ws.close()

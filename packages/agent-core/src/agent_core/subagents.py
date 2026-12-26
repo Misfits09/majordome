@@ -507,7 +507,10 @@ class _SubagentExecution:
                 "failed",
                 (f"The subagent did not run: {err}. Nothing was written to your tree."),
             )
-            return await self._finish(cleanup=False)
+            return await self._finish(collect=False)
+        except (Exception, asyncio.CancelledError):
+            await asyncio.shield(asyncio.ensure_future(self._remove_tree()))
+            raise
         ctx_token = current_execution_ctx.set(child_ctx) if child_ctx is not None else None
         scope_token = self._enter_model_scope()
         try:
@@ -644,8 +647,9 @@ class _SubagentExecution:
             spec = await spec_of(child_id)
         except Exception as err:
             raise isolation.IsolationError(f"no workspace could be prepared for it: {err}") from err
-        await isolation.provision_child_sandbox(driver, self._session_id, child_id, spec)
+        # Named before it exists: whatever fails or is stopped from here on, it is removed.
         self._sandbox_id = child_id
+        await isolation.provision_child_sandbox(driver, self._session_id, spec)
         await isolation.start_child_branch(driver, child_id, self._repository, self._subagent_id)
 
     async def _collect_changes(self) -> None:
@@ -686,19 +690,22 @@ class _SubagentExecution:
         if self._sandbox_id != self._session_id:
             await driver.destroy_workspace(self._sandbox_id)
 
-    async def _finish(self, *, cleanup: bool = True) -> SubagentTaskResult:
+    async def _remove_tree(self) -> None:
+        try:
+            async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+                await self._cleanup()
+        except Exception:
+            _count_error("cleaning up its tree", self._subagent_id)
+
+    async def _finish(self, *, collect: bool = True) -> SubagentTaskResult:
         self._changed = list(self._edited)
-        if cleanup:
+        if collect:
             try:
                 async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
                     await self._collect_changes()
             except Exception:
                 _count_error("collecting changes", self._subagent_id)
-            try:
-                async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
-                    await self._cleanup()
-            except Exception:
-                _count_error("cleaning up its tree", self._subagent_id)
+        await self._remove_tree()
         await self._events.flush()
         if self._forward_queue is not None:
             await self._forward_queue.put(None)

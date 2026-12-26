@@ -189,6 +189,27 @@ async def test_fork_records_workspace_origin(
 
 
 @pytest.mark.asyncio
+async def test_a_fork_whose_workspace_cannot_be_copied_says_so(
+    client: tuple[AsyncClient, InMemorySessionStore, CapturingBus, FakeSandboxDriver],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ac, _store, _bus, driver = client
+    parent_id = await _create_session(ac, "Workspace Parent")
+
+    async def disk_full(*_: Any) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(driver, "copy_workspace", disk_full)
+    fork = await ac.post(f"/v1/sessions/{parent_id}/fork", json={}, headers=HEADERS)
+
+    assert fork.status_code == 200, fork.text
+    child = (await ac.get(f"/v1/sessions/{fork.json()['session_id']}", headers=HEADERS)).json()
+    assert child["metadata"]["workspace_origin"] == "none"
+    notices = [m["content"] for m in child["conversation_history"] if m["role"] == "system"]
+    assert any("could not be copied" in notice for notice in notices), notices
+
+
+@pytest.mark.asyncio
 async def test_pin_and_archive_round_trip_and_broadcast(
     client: tuple[AsyncClient, InMemorySessionStore, CapturingBus, FakeSandboxDriver],
 ) -> None:

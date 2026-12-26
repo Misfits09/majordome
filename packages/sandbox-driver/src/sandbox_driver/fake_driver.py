@@ -31,6 +31,7 @@ from sandbox_driver.process import LocalProcess
 from sandbox_driver.session_env import SessionEnvMixin
 from sandbox_driver.tracing import traced_exec
 from specifications.interfaces.sandbox import (
+    CopiedWorkspace,
     ExecResult,
     FileStat,
     ProcessChannel,
@@ -152,6 +153,19 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         self._files.setdefault(spec.session_id, dict(self._seed))
         if self._status.get(spec.session_id) is not SandboxStatus.RUNNING:
             self._status[spec.session_id] = SandboxStatus.HIBERNATED
+
+    async def copy_workspace(self, source_session_id: str, spec: WorkspaceSpec) -> CopiedWorkspace:
+        """A workspace of its own holding the source's files (a fresh one when it has none)."""
+        source = self._files.get(source_session_id)
+        if spec.session_id in self._files:
+            raise SandboxError(f"Session {spec.session_id} already has a workspace.")
+        await self.ensure_workspace(spec)
+        if source is None:
+            return CopiedWorkspace(files=0, is_repository=False)
+        self._files[spec.session_id] = dict(source)
+        return CopiedWorkspace(
+            files=len(source), is_repository=any(path.startswith(".git/") for path in source)
+        )
 
     async def start_sandbox(self, session_id: str) -> None:
         """Transition the session to RUNNING, creating the workspace if needed."""
@@ -329,9 +343,11 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
     ) -> str:
         """Read a workspace file, optionally sliced to a line range."""
         key = _normalise(path)
-        content = self._files.setdefault(session_id, dict(self._seed)).get(key)
+        files = self._files.setdefault(session_id, dict(self._seed))
+        content = files.get(key)
         if content is None:
-            raise SandboxFilesystemError(f"fake driver: no such file: {key}")
+            what = "is a folder" if _is_folder(key, files) else "no such file"
+            raise SandboxFilesystemError(f"fake driver: {what}: {key}")
         if start_line is None and end_line is None:
             return content
         lines = content.splitlines()
@@ -349,6 +365,11 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         """Create or overwrite a workspace file."""
         key = _normalise(path)
         files = self._files.setdefault(session_id, dict(self._seed))
+        if _is_folder(key, files):
+            raise SandboxFilesystemError(f"fake driver: is a folder: {key}")
+        parents = key.split("/")[:-1]
+        if any("/".join(parents[: depth + 1]) in files for depth in range(len(parents))):
+            raise SandboxFilesystemError(f"fake driver: a folder of this path is a file: {key}")
         if key in files and not overwrite:
             raise SandboxFilesystemError(f"fake driver: file exists: {key}")
         files[key] = content
@@ -426,6 +447,8 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             _handle_echo,
             _handle_cat,
             _handle_rm,
+            _handle_file_read,
+            _handle_file_write,
             _handle_stat_size,
             _handle_dd_chunk,
             _handle_find,
@@ -436,6 +459,10 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             if resolved is not None:
                 return resolved
         return ExecResult(127, "", f"fake driver: unhandled command: {command}\n", 0)
+
+
+def _is_folder(key: str, files: dict[str, str]) -> bool:
+    return any(path.startswith(f"{key}/") for path in files) or key == ""
 
 
 def _normalise(path: str) -> str:
@@ -489,9 +516,36 @@ def _handle_cat(command: str, files: dict[str, str]) -> ExecResult | None:
     return ExecResult(0, files[target], "", 0)
 
 
+_SHELL_WORD = r"('(?:[^']|'\"'\"')*'|[^\s;']+)"
+_FILE_READ = re.compile(rf"p={_SHELL_WORD}; \[ -d ")
+_FILE_WRITE = re.compile(rf"p={_SHELL_WORD}; .*printf %s '([A-Za-z0-9+/=]*)' \| base64 -d > ")
+
+
+def _handle_file_read(command: str, files: dict[str, str]) -> ExecResult | None:
+    """``sandbox_driver.file_io``'s read of a small file: its size, then it in base64."""
+    match = _FILE_READ.match(command)
+    if match is None:
+        return None
+    target = _normalise(shlex.split(match.group(1))[0])
+    if target not in files:
+        return ExecResult(2, "", "", 0)
+    content = files[target].encode("utf-8")
+    return ExecResult(0, f"{len(content)}\n{base64.b64encode(content).decode()}", "", 0)
+
+
+def _handle_file_write(command: str, files: dict[str, str]) -> ExecResult | None:
+    """``sandbox_driver.file_io``'s write of a file that fits one command."""
+    match = _FILE_WRITE.match(command)
+    if match is None:
+        return None
+    target = _normalise(shlex.split(match.group(1))[0])
+    files[target] = base64.b64decode(match.group(2)).decode("utf-8", errors="replace")
+    return ExecResult(0, "", "", 0)
+
+
 def _handle_stat_size(command: str, files: dict[str, str]) -> ExecResult | None:
     """``stat -c %s <path>``: the byte size ``sandbox_driver.blobs`` asks for first."""
-    match = re.match(r"stat -c %s '?([^'\s]+)'?$", command.strip())
+    match = re.match(r"stat (?:-L )?-c %s '?([^'\s]+)'?$", command.strip())
     if match is None:
         return None
     target = _normalise(match.group(1))
@@ -559,12 +613,17 @@ class FakePty(PtyChannel):
         self._session_id = session_id
         self.size = (cols, rows)
         self.closed = False
+        self.running = False  # a test's command that has not finished
         self._line = ""
         self._output: asyncio.Queue[bytes] = asyncio.Queue()
         self._output.put_nowait(self.PROMPT)
 
     async def read(self) -> bytes:
         return await self._output.get()
+
+    def print(self, data: bytes) -> None:
+        """Output of the test's running command."""
+        self._output.put_nowait(data)
 
     async def write(self, data: bytes) -> None:
         for char in data.decode("utf-8", errors="replace"):
@@ -585,6 +644,9 @@ class FakePty(PtyChannel):
 
     async def resize(self, cols: int, rows: int) -> None:
         self.size = (cols, rows)
+
+    async def busy(self) -> bool:
+        return self.running
 
     async def close(self) -> None:
         self.closed = True

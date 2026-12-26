@@ -829,11 +829,17 @@ class ToolRegistry:
         setup = await self._prepare_folder(name, arguments)
         if setup is not None and not setup.ok:
             return setup.note
-        result = await self._dispatch(name, arguments)
+        result = self._with_restart_notice(name, await self._dispatch(name, arguments))
         if setup is not None:
             result = f"{setup.note}\n{result}"
         follow_up = await self._run_hooks("post_tool", name, arguments, result=result)
         return f"{result}\n\n[post_tool hook failed] {follow_up}" if follow_up else result
+
+    def _with_restart_notice(self, name: str, result: str) -> str:
+        """The result, and what the driver has to say about a sandbox it had to start again."""
+        target = self._sandbox_target(name)
+        notice = target[0].take_restart_notice(target[1]) if target else None
+        return f"{result}\n\n{notice}" if isinstance(notice, str) else result
 
     async def _prepare_folder(
         self, name: str, arguments: dict[str, Any]

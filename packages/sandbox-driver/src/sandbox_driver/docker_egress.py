@@ -15,6 +15,7 @@ raw socket finds no route, which is the point.
 from __future__ import annotations
 
 import calendar
+import contextlib
 import hashlib
 import inspect
 import io
@@ -22,8 +23,9 @@ import ipaddress
 import json
 import logging
 import os
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import docker
@@ -51,6 +53,45 @@ GATE_LABEL = "majordome.network.session"
 GATE_READY_TIMEOUT_SECONDS = 30.0
 # A gate is created just before its sandbox: the sweep leaves young ones alone.
 ORPHAN_GATE_AGE_SECONDS = 600
+
+
+class _SweepGate:
+    """A proxy exists before the sandbox that refers to it: the sweep of unused proxies and the
+    starts of sandboxes must not overlap. Starts run together; a sweep that finds one under way
+    leaves it for the next time."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._starting = 0
+        self._sweeping = False
+
+    @contextlib.contextmanager
+    def starting(self) -> Iterator[None]:
+        with self._condition:
+            self._condition.wait_for(lambda: not self._sweeping)
+            self._starting += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._starting -= 1
+
+    @contextlib.contextmanager
+    def sweeping(self) -> Iterator[bool]:
+        """Yields False when the sweep must not run now."""
+        with self._condition:
+            clear = not self._starting and not self._sweeping
+            self._sweeping = self._sweeping or clear
+        try:
+            yield clear
+        finally:
+            if clear:
+                with self._condition:
+                    self._sweeping = False
+                    self._condition.notify_all()
+
+
+EGRESS_STARTS = _SweepGate()
 
 
 @dataclass(frozen=True)
@@ -372,7 +413,7 @@ def ensure_gate(client: docker.DockerClient, name: str, session_id: str, plan: N
     """Start the sandbox's gate and wait until its rules are installed."""
     if gate_is_current(client, name, plan):
         return
-    remove_gate(client, name)
+    remove_container(client, name)
     try:
         client.containers.run(
             image=plan.image,
@@ -414,14 +455,14 @@ def _wait_until_guarded(client: docker.DockerClient, name: str) -> None:
         if gate.status in ("exited", "dead", "restarting"):
             break
         time.sleep(0.1)
-    remove_gate(client, name)
+    remove_container(client, name)
     raise SandboxError(
         "The sandbox's network firewall could not be installed, so it was not started: "
         f"{logs.decode(errors='replace')[-800:]}"
     )
 
 
-def remove_gate(client: docker.DockerClient, name: str) -> None:
+def remove_container(client: docker.DockerClient, name: str) -> None:
     try:
         client.containers.get(name).remove(force=True)
     except docker.errors.NotFound:
@@ -430,6 +471,11 @@ def remove_gate(client: docker.DockerClient, name: str) -> None:
 
 def remove_unused_proxies(client: docker.DockerClient) -> list[str]:
     """Remove gates whose sandbox is gone, then proxies no sandbox refers to any more."""
+    with EGRESS_STARTS.sweeping() as clear:
+        return _remove_unused(client) if clear else []
+
+
+def _remove_unused(client: docker.DockerClient) -> list[str]:
     sandboxes = client.containers.list(all=True, filters={"label": "majordome.session.id"})
     _remove_orphan_gates(client, {c.labels.get("majordome.session.id") for c in sandboxes})
     in_use = {
@@ -444,16 +490,20 @@ def remove_unused_proxies(client: docker.DockerClient) -> list[str]:
     return removed
 
 
+def container_age(container: docker.models.containers.Container) -> float:
+    """Seconds since it was created; 0 when that cannot be told."""
+    created = str(container.attrs.get("Created", ""))[:19]
+    try:
+        return time.time() - calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return 0.0
+
+
 def _remove_orphan_gates(client: docker.DockerClient, sessions: set[str | None]) -> None:
     for gate in client.containers.list(all=True, filters={"label": GATE_LABEL}):
         if gate.labels.get(GATE_LABEL) in sessions:
             continue
-        created = str(gate.attrs.get("Created", ""))[:19]
-        try:
-            age = time.time() - calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%S"))
-        except ValueError:
-            continue
-        if age > ORPHAN_GATE_AGE_SECONDS:
+        if container_age(gate) > ORPHAN_GATE_AGE_SECONDS:
             try:
                 gate.remove(force=True)
             except docker.errors.NotFound:

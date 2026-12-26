@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 from typing import Any
 
+import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -20,7 +22,7 @@ from specifications.interfaces.agent import (
     SubagentTaskRequest,
 )
 from specifications.interfaces.llm import ModelRequest, StreamChunk, ToolDefinition
-from specifications.interfaces.sandbox import ExecResult
+from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 from tests.turn_harness import run_turn
 
 
@@ -204,3 +206,57 @@ async def test_isolated_subagent_uses_stash_commit_and_surfaces_branch_in_report
     assert "stash create" in worktree_adds[0], "stash create must capture uncommitted parent edits"
     assert res.branch and res.branch.startswith("subagent/sub_")
     assert res.changed_files == ["src/feature.py"], "changes come from git, not tool arguments"
+
+
+@pytest.mark.parametrize("failing", ["start", "branch", "stopped"])
+async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: str) -> None:
+    """The parent's workspace is copied first: what fails after that must not keep the copy."""
+    starting = asyncio.Event()
+
+    class Driver(FakeSandboxDriver):
+        async def start_sandbox(self, session_id: str) -> None:
+            assert self.file_snapshot(session_id), "the copy is there"
+            starting.set()
+            if failing == "start":
+                raise RuntimeError("exceeded quota")
+            if failing == "stopped":
+                await asyncio.sleep(60)
+            await super().start_sandbox(session_id)
+
+    driver = Driver()
+    driver.script_command("subagent base", ExecResult(128, "", "not a git repository", 1))
+    parent = WorkspaceSpec("s_parent", "org", "user", container_image="img")
+    await driver.ensure_workspace(parent)
+
+    async def spec_of(child_id: str) -> WorkspaceSpec:
+        return dataclasses.replace(parent, session_id=child_id)
+
+    ctx = ExecutionContext(
+        session_id="s_parent",
+        event_queue=asyncio.Queue(),
+        parent_model="test-model",
+        active_repository="/workspace/repo",
+    )
+    ctx.callbacks.subagent_sandbox_spec = spec_of
+    config = dataclasses.replace(_role(2)["worker"], isolation="sandbox")
+    runner = SubagentRunner(
+        _AlwaysCallsTools(),  # type: ignore[arg-type]
+        ToolRegistry(driver=driver),
+        configs={"worker": config},
+    )
+    token = current_execution_ctx.set(ctx)
+    try:
+        running = asyncio.create_task(
+            runner.run(SubagentTaskRequest(role="worker", task="t"), session_id="s_parent")
+        )
+        await asyncio.wait_for(starting.wait(), 5)
+        if failing == "stopped":
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        else:
+            assert (await running).status == "failed"
+    finally:
+        current_execution_ctx.reset(token)
+
+    assert set(driver._files) == {"s_parent"}

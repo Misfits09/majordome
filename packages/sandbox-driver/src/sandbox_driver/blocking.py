@@ -57,3 +57,23 @@ async def run_blocking[T](function: Callable[..., T], /, *args: object, **kwargs
     finally:
         with _lock:
             _in_flight -= 1
+
+
+async def run_to_completion[T](function: Callable[[], T]) -> T:
+    """``run_blocking`` whose caller, when cancelled, still waits for the thread to finish.
+
+    A thread cannot be stopped: a lock released on cancellation would let a delete run while the
+    start it serialises with is still creating containers.
+    """
+    task = asyncio.ensure_future(run_blocking(function))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait([task])
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled():
+            task.exception()  # retrieved: the cancellation is what the caller sees
+        raise

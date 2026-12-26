@@ -21,7 +21,7 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 MIN_PORT = 1024
 MAX_PORT = 65535
-# The body travels in the command line, which has a size limit.
+# A preview forwards forms and API calls, not uploads.
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 ALLOWED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")

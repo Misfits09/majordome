@@ -42,17 +42,22 @@ const TreeLevel: React.FC<{
   onError: (message: string) => void;
 }> = ({ sessionId, directory, depth, selected, onSelect, onError }) => {
   const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cancelled = false;
     fetch(`/v1/sessions/${sessionId}/workspace/tree?path=${encodeURIComponent(directory)}`)
       .then(async (res) => {
-        if (res.ok) return (await res.json()).entries as Entry[];
+        if (res.ok) return (await res.json()) as { entries: Entry[]; truncated: boolean };
         const body = await res.json().catch(() => ({}));
         throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
       })
-      .then((found) => !cancelled && setEntries(found))
+      .then((found) => {
+        if (cancelled) return;
+        setEntries(found.entries);
+        setTruncated(found.truncated);
+      })
       .catch((err: Error) => !cancelled && onError(err.message));
     return () => {
       cancelled = true;
@@ -61,45 +66,52 @@ const TreeLevel: React.FC<{
 
   if (entries === null) return null;
   return (
-    <ul role={depth === 0 ? "tree" : "group"}>
-      {entries.map((entry) => (
-        <li key={entry.path} role="treeitem" aria-expanded={entry.is_dir ? !!open[entry.path] : undefined}
-          aria-selected={selected === entry.path}
-        >
-          <button
-            type="button"
-            data-testid={entry.is_dir ? "ws-folder" : "ws-file"}
-            onClick={() =>
-              entry.is_dir
-                ? setOpen({ ...open, [entry.path]: !open[entry.path] })
-                : onSelect(entry.path)
-            }
-            style={{ paddingLeft: 8 + depth * 12 }}
-            className={`w-full flex items-center gap-1.5 py-0.5 text-left text-xs font-mono hover:bg-surface-elevated cursor-pointer ${
-              selected === entry.path ? "bg-surface-elevated text-foreground" : "text-neutral-300"
-            }`}
+    <>
+      <ul role={depth === 0 ? "tree" : "group"}>
+        {entries.map((entry) => (
+          <li key={entry.path} role="treeitem" aria-expanded={entry.is_dir ? !!open[entry.path] : undefined}
+            aria-selected={selected === entry.path}
           >
-            {entry.is_dir ? (
-              open[entry.path] ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />
-            ) : (
-              <span className="w-3" />
+            <button
+              type="button"
+              data-testid={entry.is_dir ? "ws-folder" : "ws-file"}
+              onClick={() =>
+                entry.is_dir
+                  ? setOpen({ ...open, [entry.path]: !open[entry.path] })
+                  : onSelect(entry.path)
+              }
+              style={{ paddingLeft: 8 + depth * 12 }}
+              className={`w-full flex items-center gap-1.5 py-0.5 text-left text-xs font-mono hover:bg-surface-elevated cursor-pointer ${
+                selected === entry.path ? "bg-surface-elevated text-foreground" : "text-neutral-300"
+              }`}
+            >
+              {entry.is_dir ? (
+                open[entry.path] ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />
+              ) : (
+                <span className="w-3" />
+              )}
+              {entry.is_dir ? <Folder className="w-3.5 h-3.5 text-brand" /> : <File className="w-3.5 h-3.5 text-neutral-500" />}
+              <span className="truncate">{entry.name}</span>
+            </button>
+            {entry.is_dir && open[entry.path] && (
+              <TreeLevel
+                sessionId={sessionId}
+                directory={entry.path}
+                depth={depth + 1}
+                selected={selected}
+                onSelect={onSelect}
+                onError={onError}
+              />
             )}
-            {entry.is_dir ? <Folder className="w-3.5 h-3.5 text-brand" /> : <File className="w-3.5 h-3.5 text-neutral-500" />}
-            <span className="truncate">{entry.name}</span>
-          </button>
-          {entry.is_dir && open[entry.path] && (
-            <TreeLevel
-              sessionId={sessionId}
-              directory={entry.path}
-              depth={depth + 1}
-              selected={selected}
-              onSelect={onSelect}
-              onError={onError}
-            />
-          )}
-        </li>
-      ))}
-    </ul>
+          </li>
+        ))}
+      </ul>
+      {truncated && (
+        <p data-testid="ws-truncated" style={{ paddingLeft: 8 + depth * 12 }} className="py-0.5 pr-2 text-[11px] text-muted-foreground">
+          This folder has too many entries to show them all.
+        </p>
+      )}
+    </>
   );
 };
 

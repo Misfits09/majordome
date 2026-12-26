@@ -83,6 +83,12 @@ backend:
   logFormat: "console" # Options: console, json
   env:
     DEFAULT_SANDBOX_DRIVER: "k8s"
+    # Closing a terminal ends what runs in it, after this many seconds in which a page reload
+    # gets the same shell back. "true" below keeps the processes running instead.
+    MAJORDOME_TERMINAL_RECONNECT_SECONDS: "30"
+    SANDBOX_KEEP_TERMINAL_PROCESSES: "false"
+    # File tools act as the sandbox's own user; "true" runs them as root, as before (Docker).
+    SANDBOX_FILE_TOOLS_AS_ROOT: "false"
     # Empty: the default follows the provider keys the deployment holds (Anthropic first).
     MAJORDOME_DEFAULT_MODEL: ""
     # Ordered fallback models (comma-separated) used on transient provider failures.

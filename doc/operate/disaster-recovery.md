@@ -79,6 +79,14 @@ volume on `schedule` and keeps the newest `keep` of each. A session's own snapsh
 restored with `GET/POST /v1/sessions/{id}/snapshots` (`…/{snapshot}/restore`). On Docker, back up the
 `DOCKER_SNAPSHOT_VOLUME` volume with the session volumes (`sandbox_vol_*`).
 
+**Going back to 0.18 or earlier on Kubernetes.** Those releases look for a session's volume under
+`pvc-session-<id>` only. A workspace restored from a snapshot by a later release is in
+`pvc-session-<id>-r<number>`, and a session with a long id has a volume with a digest in its name:
+after a rollback these sessions start on an **empty workspace**. Nothing is deleted: the volume stays,
+and the session finds it again once you upgrade. Before rolling back, list the restored ones with
+`kubectl -n <sandbox namespace> get pvc -l majordome/backup-of`, and push or copy out what they hold
+that is needed meanwhile.
+
 For managed databases, also enable continuous WAL archiving / point-in-time recovery (Aurora,
 Cloud SQL, Azure Flexible Server) and take a daily logical dump as the portable, provider-neutral
 copy. See the storage class guidance in [Cloud Storage & CSI](/operate/cloud-storage).
