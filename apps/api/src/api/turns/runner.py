@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from contextlib import aclosing
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
-from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.permissions import SLACK_READ_TOOLSET
-from agent_core.tools.registry import ToolRegistry
-from git_engine.engine import GitEngine
+from agent_core.turn_stop import TurnStop, TurnStoppedError
 
 from api.db.store import auto_provision_tenants_enabled
 from api.services import outbound_webhooks, ticket_trackers
+from api.services.accepted_turns import AcceptedTurnStore
 from api.services.agent_access import AgentAccessDenied
 from api.services.agent_sessions import record_participation
 from api.services.audit import AuditService, GovernancePolicy
@@ -55,6 +56,7 @@ from api.services.session_support import (
 )
 from api.services.session_updates import publish_session_update
 from api.services.settings import effective_settings, load_org_config
+from api.services.shutdown import is_draining, is_shutting_down
 from api.services.skills_in_effect import skill_texts_for
 from api.services.slack_access import slack_access_for
 from api.services.teams import turn_teams
@@ -66,6 +68,8 @@ from api.services.turn_trace import (
     LEASE_TTL_SECONDS,
     TurnTraceAccumulator,
     begin_turn_trace,
+    discard_turn_trace,
+    turn_standing,
     user_turn_index,
 )
 from api.telemetry import traced_turn
@@ -76,7 +80,6 @@ from api.turns.context import (
     TurnRequest,
     TurnSelection,
     TurnState,
-    WorkspaceStep,
     publisher_of,
     requester_of,
     sole_member,
@@ -89,9 +92,19 @@ from api.turns.failure import (
     classify_turn_error,
     refusal_of,
 )
-from api.turns.finalise import housekeeping, persist_trace, publish_followup, record_answer
-from api.turns.limits import TurnLimits
+from api.turns.finalise import (
+    failure_of_stream,
+    housekeeping,
+    persist_trace,
+    publish_followup,
+    record_answer,
+    record_metrics,
+    record_stop,
+    work_entries,
+)
+from api.turns.limits import TurnLimits, join_refusal, last_limits
 from api.turns.limits import remember as remember_limits
+from api.turns.outcome import ENDINGS, Outcome, outcome_of_stream
 from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
@@ -99,19 +112,20 @@ from api.turns.shared import _turn_service, platform_default_model
 from specifications.interfaces.agent import (
     DEFAULT_MAX_TURNS,
     AgentBinding,
+    AgentEvent,
     McpGuidance,
     SkillsInEffect,
+    SteeringMessage,
     TurnCallbacks,
     TurnMark,
     TurnOverlay,
 )
-from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
+from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelScope
-from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
+from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     SessionRecord,
-    SessionStoreProtocol,
     rewinds_of,
     session_reasoning_effort,
 )
@@ -139,31 +153,179 @@ def _with_slack_access(
 
 class TurnRunner:
     def __init__(self, request: TurnRequest) -> None:
+        stop = cast(TurnStop | None, request.stop)
+        if stop is None:
+            stop = TurnStop()
+            request.orchestrator.stops.register(request.session_id, stop)
+            request = replace(request, stop=stop)
         self.req = request
+        self.stop = stop
         self.state = TurnState()
+        self._records = AcceptedTurnStore(request.db_mgr)
         # Whether the turn's first ``running`` status (``turn_start``) went out.
         self._started = False
+        # Whether the agent has the request: until then, a server that stops leaves a turn to
+        # run afresh rather than one to resume.
+        self._begun = False
         self._org_id: str | None = None
+        self._session: SessionRecord | None = None
         self._hold_task: asyncio.Task[None] | None = None
+        self._answered: tuple[TurnContext, str] | None = None
+        self._followed = False
+
+    async def may_run(self) -> bool:
+        """Whether the turn is still this process's to run, now that its session is free."""
+        accepted = self.req.accepted
+        if accepted is None:
+            return True
+        if is_draining():
+            # Another replica starts it, or this one after its restart.
+            await self._records.release(accepted)
+            return False
+        standing = await self._records.standing(accepted)
+        if standing == "stopped" and accepted.resumes is None:
+            # Stopped from another replica: what the person sent is still kept.
+            self.stop.stop()
+            return True
+        return standing == "ours"
 
     async def run(self) -> None:
         self._start_turn_hold()
         try:
-            ctx = await self._prepare()
-            await self._restore_working_memory(ctx)
-            await self._execute(ctx)
-            answer = await record_answer(ctx)
-            await self._report_outcome(ctx, "turn.completed", {"answer": answer})
-            await self._backup_working_memory(ctx)
-            should_continue = await check_and_schedule_continuation(ctx)
-            if not should_continue:
-                await publish_followup(ctx, answer)
+            with self.stop.interrupts():
+                ctx = await self._prepare()
+                await self._restore_working_memory(ctx)
+                stream = await self._open(ctx)
+            await self._follow(ctx, stream)
+            await self._conclude(ctx)
+        except TurnStoppedError:
+            await self._end_unstarted()
+        except asyncio.CancelledError:
+            self.state.outcome = (
+                Outcome.INTERRUPTED
+                if is_shutting_down()
+                else self.state.outcome or Outcome.CANCELLED
+            )
+            raise
         except Exception as err:
             await self._fail(err)
         finally:
             _active_running_turns.pop(self.req.session_id, None)
-            await self._stop_turn_hold()
             await self._cleanup()
+
+    async def aftercare(self) -> None:
+        """What a finished turn adds for later, without its session's lock or its slot: the
+        suggestion of a next message, the summary and the title. Never fails the turn."""
+        state = self.state
+        if state.outcome is None or not ENDINGS[state.outcome].answered or state.is_continuation:
+            return
+        if self._answered is not None and not self._followed:
+            await _attempt("suggest a next message", publish_followup(*self._answered))
+        await _attempt("summarize and title the session", housekeeping(self.req, state))
+
+    # -- the end ---------------------------------------------------------------------------
+
+    async def _still_ours(self) -> bool:
+        """Settle who ends the turn: a peer that took this replica for dead may carry it on, and
+        a Stop may have reached only the database."""
+        trace = self.state.trace
+        if trace is None:
+            return True
+        try:
+            standing = await turn_standing(self.req.db_mgr, trace)
+        except Exception:
+            logger.exception("Could not check the lease of turn %s", trace.trace_id)
+            return True
+        if standing == "stopped":
+            self.stop.mark()
+        return standing != "gone"
+
+    async def _conclude(self, ctx: TurnContext) -> None:
+        state = self.state
+        if state.outcome is Outcome.SUPERSEDED or not await self._still_ours():
+            state.outcome = Outcome.SUPERSEDED
+            return
+        if self.stop.stopped and not self._begun:
+            await self._end_unstarted(ctx)
+            return
+        state.outcome = outcome_of_stream(state, stopped=self.stop.stopped)
+        if state.outcome is Outcome.FAILED:
+            await self._fail(failure_of_stream(state), ctx)
+            return
+        answer = await record_answer(ctx, state.outcome)
+        await self._report_outcome(state.outcome, {"answer": answer})
+        await self._backup_working_memory(ctx)
+        if not self.stop.stopped:
+            await check_and_schedule_continuation(ctx)
+        self._answered = (ctx, answer)
+
+    async def _end_unstarted(self, ctx: TurnContext | None = None) -> None:
+        """End a turn stopped before the agent had its request. The person's message is kept, in
+        the history and for the agent, with the fact that nothing was done about it."""
+        req = self.req
+        self.state.outcome = Outcome.CANCELLED
+        session = self._session or await self._load_session()
+        self._session, self._org_id = session, session.tenant_org_id
+        await self._record_user_message(session)
+        if self.state.trace is None:
+            await self._open_trace(session)
+        trace = self.state.trace
+        if not self._started:
+            await self._announce_start({"message": "Starting…"})
+        if not (req.synthetic_prompt or req.resume_attempt):
+            mark = TurnMark(trace.turn_index, len(rewinds_of(session.metadata))) if trace else None
+            await req.orchestrator.record_unstarted_turn(
+                session.session_id, session.tenant_org_id, req.prompt, mark
+            )
+        await record_stop(req, self.state, session.tenant_org_id, ctx)
+        await self._report_outcome(Outcome.CANCELLED, {"answer": ""})
+
+    async def _begin(self) -> bool:
+        """The agent has the request (``TurnCallbacks.opened``): record that the turn started."""
+        accepted, trace = self.req.accepted, self.state.trace
+        if accepted is not None and trace is not None:
+            if not await self._records.start(accepted, trace.trace_id):
+                if await self._records.standing(accepted) == "stopped" and not accepted.resumes:
+                    self.stop.mark()
+                    self._begun = True
+                else:
+                    self.state.outcome = Outcome.SUPERSEDED
+                return False
+        self._begun = True
+        await self._hand_over_pending()
+        return True
+
+    async def _hand_over_pending(self) -> None:
+        """Give the agent what was sent while this turn was waiting to start, or while the work
+        it carries on was interrupted. What may not join it waits for a turn of its own."""
+        req, org = self.req, self._org_id
+        if org is None:
+            return
+        try:
+            messages = await QueuedMessageStore(req.db_mgr).pending(org, req.session_id)
+            if not messages:
+                return
+            record = await req.store.get_session(req.session_id, include_history=False)
+            running = last_limits(record) if record is not None else None
+            for message in messages:
+                overlay = (
+                    TurnOverlay.from_stored(stored)
+                    if (stored := (message.limits or {}).get("overlay"))
+                    else None
+                )
+                joins = message.delivery == "steer" or bool(req.resume_attempt)
+                if (
+                    joins
+                    and message.limits is not None
+                    and not message.choices.attachment_ids
+                    and join_refusal(running, message.author_user_id, overlay) is None
+                ):
+                    req.orchestrator.steer(
+                        req.session_id,
+                        SteeringMessage(message.content, message.id, message.author_user_id),
+                    )
+        except Exception:
+            logger.exception("Could not hand the kept messages of %s over", req.session_id)
 
     def _start_turn_hold(self) -> None:
         driver = self.req.driver
@@ -292,7 +454,7 @@ class TurnRunner:
     async def _prepare(self) -> TurnContext:
         req, state = self.req, self.state
         session = await self._load_session()
-        self._org_id = session.tenant_org_id
+        self._session, self._org_id = session, session.tenant_org_id
         # Before the turn's trace: whatever resumes the turn, or shows what it asks (Slack, a chat
         # platform), on any replica, reads here whose request it is and under which limits.
         limits = TurnLimits(req.author_user_id, req.overlay)
@@ -300,18 +462,7 @@ class TurnRunner:
             session.session_id, session.tenant_org_id, lambda r: remember_limits(r, limits)
         )
         await self._record_user_message(session)
-
-        trace = TurnTraceAccumulator(
-            session_id=req.session_id,
-            org_id=session.tenant_org_id,
-            turn_index=user_turn_index(session.conversation_history),
-            resume_attempt=req.resume_attempt,
-        )
-        state.trace = trace
-        # Durable running marker before any work: if the process dies mid-turn the startup
-        # recovery pass can surface the turn as interrupted (G1) instead of it vanishing with
-        # the socket.
-        await begin_turn_trace(req.db_mgr, trace)
+        trace = await self._open_trace(session)
 
         # Governance: the redaction pipeline scrubs tool output before it is
         # stored in the trace/history, the audit trail records every sensitive action, and
@@ -348,6 +499,22 @@ class TurnRunner:
             routing_reason=reason,
             effective_max_turns=state.synthesis_turns,
         )
+
+    async def _open_trace(self, session: SessionRecord) -> TurnTraceAccumulator:
+        """The durable running marker, before any work: if the process dies, the recovery pass
+        finds the turn instead of it vanishing with the socket."""
+        req = self.req
+        trace = TurnTraceAccumulator(
+            session_id=req.session_id,
+            org_id=session.tenant_org_id,
+            turn_index=user_turn_index(session.conversation_history),
+            resume_attempt=req.resume_attempt,
+        )
+        self.state.trace = trace
+        if req.accepted is not None:
+            await self._records.begins(req.accepted, trace.trace_id)
+        await begin_turn_trace(req.db_mgr, trace, self.stop.stop)
+        return trace
 
     async def _load_session(self) -> SessionRecord:
         req = self.req
@@ -536,7 +703,8 @@ class TurnRunner:
 
     # -- phase 2: credentials, prompt, tools and the model stream --------------------------
 
-    async def _execute(self, ctx: TurnContext) -> None:
+    async def _open(self, ctx: TurnContext) -> AsyncIterator[AgentEvent]:
+        """Resolve what the agent works with, up to its first request."""
         req, session = self.req, ctx.session
         await self._auto_title(ctx)
         agent = _answering_agent(ctx)
@@ -622,37 +790,42 @@ class TurnRunner:
         )
         model_prompt = await self._run_workspace_step(callbacks, model_prompt)
         overlay = req.overlay
+        return _turn_service.stream_turn(
+            req.orchestrator,
+            ctx.binding,
+            req.session_id,
+            model_prompt,
+            system_prompt_parts=system_prompt,
+            tenant_org_id=session.tenant_org_id,
+            tenant_user_id=session.tenant_user_id,
+            attachments=attachments,
+            # Model data governance: the gateway applies zero-retention and
+            # regional routing for every request this turn (and its subagents) makes.
+            zero_retention=ctx.governance.model_data.zero_retention,
+            region=ctx.governance.model_data.region,
+            # Session-enabled toolsets (e.g. "slack") make their tools available for the whole
+            # session, on every turn - web included.
+            enabled_toolsets=self._toolsets(session),
+            policy=self._turn_policy(ctx, git_bundle),
+            denied_tools=overlay.denied_tools if overlay is not None else None,
+            whitelisted_tools=(
+                overlay.tool_scope(_restriction(ctx.binding.whitelisted_tools))
+                if overlay is not None
+                else ...
+            ),
+            callbacks=replace(callbacks, stop=self.stop, opened=self._begin),
+            synthetic_prompt=self.req.synthetic_prompt or bool(self.req.resume_attempt),
+        )
+
+    async def _follow(self, ctx: TurnContext, stream: AsyncIterator[AgentEvent]) -> None:
         handlers = TurnEventHandlers(ctx)
-        if running := _active_running_turns.get(req.session_id):
+        if running := _active_running_turns.get(self.req.session_id):
             running["handlers"] = handlers
         try:
-            async for event in _turn_service.stream_turn(
-                req.orchestrator,
-                ctx.binding,
-                req.session_id,
-                model_prompt,
-                system_prompt_parts=system_prompt,
-                tenant_org_id=session.tenant_org_id,
-                tenant_user_id=session.tenant_user_id,
-                attachments=attachments,
-                # Model data governance: the gateway applies zero-retention and
-                # regional routing for every request this turn (and its subagents) makes.
-                zero_retention=ctx.governance.model_data.zero_retention,
-                region=ctx.governance.model_data.region,
-                # Session-enabled toolsets (e.g. "slack") make their tools available for the whole
-                # session, on every turn - web included.
-                enabled_toolsets=self._toolsets(session),
-                policy=self._turn_policy(ctx, git_bundle),
-                denied_tools=overlay.denied_tools if overlay is not None else None,
-                whitelisted_tools=(
-                    overlay.tool_scope(_restriction(ctx.binding.whitelisted_tools))
-                    if overlay is not None
-                    else ...
-                ),
-                callbacks=callbacks,
-                synthetic_prompt=self.req.synthetic_prompt or bool(self.req.resume_attempt),
-            ):
-                await handlers.handle(event)
+            # Closed whatever happens: an event that cannot be handled must stop the agent too.
+            async with aclosing(cast(AsyncGenerator[AgentEvent], stream)) as events:
+                async for event in events:
+                    await handlers.handle(event)
         finally:
             handlers.close()
             await handlers.flush()
@@ -866,10 +1039,14 @@ class TurnRunner:
             },
         )
 
-    async def _fail(self, err: Exception) -> None:
-        req = self.req
-        self.state.turn_error = err
-        logger.exception("Error executing turn in session %s", req.session_id)
+    async def _fail(self, err: Exception, ctx: TurnContext | None = None) -> None:
+        req, state = self.req, self.state
+        state.turn_error = err
+        logger.error("The turn of session %s failed", req.session_id, exc_info=err)
+        if state.outcome is not Outcome.FAILED and not await self._still_ours():
+            state.outcome = Outcome.SUPERSEDED
+            return
+        state.outcome = Outcome.FAILED
         if not self._started:
             # Refused before it began (an agent not theirs, a spend limit): the turn still has
             # a start, or the client that sent the message never sees its refusal.
@@ -877,9 +1054,9 @@ class TurnRunner:
         kind = classify_turn_error(err)
         await self._publish_refusal(err)
         await self._report_outcome(
-            None,
-            "budget.blocked" if kind == "budget" else "turn.failed",
+            Outcome.FAILED,
             {"error_kind": kind, "error": str(err)},
+            event="budget.blocked" if kind == "budget" else "",
         )
         resets_at = err.resets_at if isinstance(err, HarnessUnavailableError) else None
         resets = {"resets_at": resets_at} if resets_at else {}
@@ -887,9 +1064,11 @@ class TurnRunner:
         try:
             failure = ChatMessage(role="assistant", content=f"{FAILED_ANSWER_PREFIX} {err!s}")
             noted = {"kind": kind, "error": str(err), "at": failure.created_at, **resets}
+            # What a harness wrote before its limit or its sign-in stopped it is not an answer.
+            done = [] if isinstance(err, HarnessUnavailableError) else work_entries(state, ctx)
 
             def record_failure(record: SessionRecord) -> None:
-                record.conversation_history.append(failure)
+                record.conversation_history.extend([*done, failure])
                 metadata = dict(record.metadata) if isinstance(record.metadata, dict) else {}
                 metadata[LAST_TURN_ERROR_KEY] = noted
                 record.metadata = metadata
@@ -902,7 +1081,8 @@ class TurnRunner:
         await self._publish(
             EventType.STATUS_CHANGED,
             {
-                "status": "error",
+                "status": ENDINGS[Outcome.FAILED].status,
+                "outcome": Outcome.FAILED.value,
                 "message": f"The turn failed: {err!s}",
                 "final": True,
                 "error_kind": kind,
@@ -911,27 +1091,28 @@ class TurnRunner:
         )
 
     async def _report_outcome(
-        self, ctx: TurnContext | None, event: str, details: dict[str, Any]
+        self, outcome: Outcome, details: dict[str, Any], *, event: str = ""
     ) -> None:
         """Tell the organization's outbound webhooks how the turn ended."""
-        org_id = ctx.session.tenant_org_id if ctx is not None else self._org_id
-        if org_id is None:
+        session, trace = self._session, self.state.trace
+        if session is None:
             return
         await outbound_webhooks.emit(
             self.req.db_mgr,
-            org_id,
-            event,
+            session.tenant_org_id,
+            event or ENDINGS[outcome].webhook,
             {
                 "session_id": self.req.session_id,
-                "title": ctx.session.title if ctx is not None else "",
-                "cost_usd": round(ctx.trace.cost_usd, 6) if ctx is not None else 0.0,
+                "title": session.title,
+                "cost_usd": round(trace.cost_usd, 6) if trace is not None else 0.0,
+                "outcome": outcome.value,
                 **details,
             },
         )
-        if ctx is not None and event == "turn.completed":
+        if ENDINGS[outcome].answered:
             # A Jira or Linear ticket that started the session hears how it went.
             await ticket_trackers.post_outcome(
-                ctx.session.metadata or {}, str(details.get("answer") or "")
+                session.metadata or {}, str(details.get("answer") or "")
             )
 
     async def _publish_refusal(self, err: Exception) -> None:
@@ -959,109 +1140,120 @@ class TurnRunner:
             )
 
     async def _cleanup(self) -> None:
+        """Release what the turn held. Each step on its own: one that fails must not leave the
+        session looking busy, nor what was sent meanwhile without a turn."""
+        cut: asyncio.CancelledError | None = None
+        for what, step in (
+            ("release the sandbox", self._stop_turn_hold),
+            ("close the tools", self._close_tools),
+            ("save the trace", self._save_trace),
+            ("settle its record", self._settle_record),
+            ("record the metrics", self._record_metrics),
+            ("clear the session's busy flag", self._clear_processing),
+            ("mark how it ended", self._mark_ending),
+            ("start what follows", self._start_what_follows),
+        ):
+            try:
+                await _attempt(what, step())
+            except asyncio.CancelledError as err:
+                cut = err
+        if cut is not None:
+            raise cut
+
+    async def _close_tools(self) -> None:
         if self.state.mcp_tools is not None:
             await self.state.mcp_tools.aclose()
+
+    @property
+    def _is_to_rerun(self) -> bool:
+        """Cut off by the server's stop before the agent had the request."""
+        return (
+            self.state.outcome is Outcome.INTERRUPTED
+            and not self._begun
+            and self.req.accepted is not None
+        )
+
+    async def _save_trace(self) -> None:
+        if self._is_to_rerun and self.state.trace is not None:
+            await discard_turn_trace(self.req.db_mgr, self.state.trace)
+            return
         await persist_trace(self.state, self.req.db_mgr)
-        await housekeeping(self.req, self.state)
-        if self._org_id is not None:
 
-            def _clear_processing(record: SessionRecord) -> None:
-                record.is_processing = False
-                marker = (
-                    record.metadata.pop(RUNNING_KEY, None)
-                    if isinstance(record.metadata, dict)
-                    else None
-                )
-                if isinstance(marker, dict):
-                    note_thread_seen(record, marker)
+    async def _settle_record(self) -> None:
+        if self.req.accepted is None or self._begun:
+            return
+        if self._is_to_rerun:
+            await self._records.release(self.req.accepted)
+        else:
+            await self._records.withdraw(self.req.accepted)
 
-            try:
-                await self.req.store.mutate_session(
-                    self.req.session_id, self._org_id, _clear_processing
-                )
-                await publish_session_update(
-                    self.req.event_bus,
-                    self.req.session_id,
-                    self._org_id,
-                    {"is_processing": False},
-                )
-                await update_attention(
-                    self.req.store,
-                    self.req.event_bus,
-                    self.req.session_id,
-                    self._org_id,
-                    last_turn_status=self._how_the_turn_ended(),
-                    clear_awaiting=True,
-                )
-            except Exception:
-                pass
-            if not await self._start_queued_turns():
-                await self._start_missed_events_turn()
+    async def _record_metrics(self) -> None:
+        record_metrics(self.state)
 
-    async def _start_missed_events_turn(self) -> None:
+    async def _clear_processing(self) -> None:
+        if self._org_id is None:
+            return
+
+        def clear(record: SessionRecord) -> None:
+            record.is_processing = False
+            if not isinstance(record.metadata, dict):
+                return
+            marker = record.metadata.pop(RUNNING_KEY, None)
+            if isinstance(marker, dict):
+                note_thread_seen(record, marker)
+            if self.state.outcome is not None and ENDINGS[self.state.outcome].answered:
+                record.metadata.pop(LAST_TURN_ERROR_KEY, None)
+
+        await self.req.store.mutate_session(self.req.session_id, self._org_id, clear)
+        await publish_session_update(
+            self.req.event_bus, self.req.session_id, self._org_id, {"is_processing": False}
+        )
+
+    async def _mark_ending(self) -> None:
+        if self._org_id is None or self.state.outcome is None:
+            return
+        await update_attention(
+            self.req.store,
+            self.req.event_bus,
+            self.req.session_id,
+            self._org_id,
+            last_turn_status=ENDINGS[self.state.outcome].marker or None,
+            clear_awaiting=True,
+        )
+
+    async def _start_what_follows(self) -> None:
+        if self._org_id is None or is_draining():
+            return
+        if self.state.outcome in (Outcome.INTERRUPTED, Outcome.SUPERSEDED):
+            return
+        from api.turns.tasks import follow_turn
+
+        self._followed = await follow_turn(self.req, self._org_id)
+        if not self._followed:
+            self._followed = await self._start_missed_events_turn()
+
+    async def _start_missed_events_turn(self) -> bool:
         """Run a turn for what reviewers and CI said while this one worked: nothing else would
         until a person writes. Not after a failed or stopped turn, which a person looks at."""
-        req, org = self.req, self._org_id
-        if org is None or self.state.turn_error or req.orchestrator.was_cancelled(req.session_id):
-            return
-        try:
-            missed = await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id)
-        except Exception:
-            logger.exception("Could not read the events missed on %s", req.session_id)
-            return
-        if not missed:
-            return
+        req, org, outcome = self.req, self._org_id, self.state.outcome
+        if org is None or outcome is None or not ENDINGS[outcome].answered:
+            return False
+        if not await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id):
+            return False
         from api.turns.tasks import owner_overlay, spawn_follow_up
 
         record = await req.store.get_session(req.session_id, include_history=False)
         if record is None:
-            return
+            return False
         # Nobody asked for this one: it is the owner's, under the owner's limits.
-        spawn_follow_up(
+        started = await spawn_follow_up(
             req,
             MISSED_EVENTS_PROMPT,
             synthetic_prompt=False,
             author_user_id=None,
             overlay=await owner_overlay(req.db_mgr, record),
         )
-
-    async def _start_queued_turns(self) -> bool:
-        """Run what was sent during this turn and not taken by it, as one turn per author run.
-
-        Read from the store, not the orchestrator's memory, so a message that reached another
-        replica, or was sent just as the turn ended, is not lost. Whether it started any.
-        """
-        req, org = self.req, self._org_id
-        if org is None:
-            return False
-        try:
-            record = await req.store.get_session(req.session_id, include_history=False)
-            if record is None:
-                return False
-            claimed = await QueuedMessageStore(req.db_mgr).claim_merged_turns(
-                org, req.session_id, req.event_bus
-            )
-        except Exception:
-            logger.exception("Could not read the messages queued on %s", req.session_id)
-            return False
-        from api.turns.tasks import queued_overlay, spawn_follow_up
-
-        for group in claimed:
-            message = group.message
-            spawn_follow_up(
-                req,
-                message.content,
-                synthetic_prompt=False,
-                message_id=message.id,
-                author_user_id=message.author_user_id,
-                overlay=await queued_overlay(req.db_mgr, record, message),
-            )
-        return bool(claimed)
-
-    def _how_the_turn_ended(self) -> str:
-        if self.state.turn_error:
-            return "error"
-        return "waiting" if getattr(self.state, "is_waiting", False) else "completed"
+        return started is not None
 
     async def _publish(self, event_type: EventType, payload: dict[str, Any]) -> None:
         await self.req.event_bus.publish(
@@ -1069,58 +1261,24 @@ class TurnRunner:
         )
 
 
+async def _attempt(what: str, step: Awaitable[Any]) -> None:
+    try:
+        await step
+    except Exception:
+        logger.exception("Could not %s at the end of a turn", what)
+
+
 @traced_turn
-async def execute_turn_background(
-    session_id: str,
-    prompt: str,
-    orchestrator: AsyncReActOrchestrator,
-    event_bus: EventBusProtocol,
-    driver: SandboxDriverProtocol | None,
-    registry: ToolRegistry | None,
-    store: SessionStoreProtocol,
-    model: str | None = None,
-    git_engine: GitEngine | None = None,
-    db_mgr: Any = None,
-    message_id: str | None = None,
-    author_user_id: str | None = None,
-    attachment_service: Any = None,
-    attachment_ids: list[str] | None = None,
-    overlay: TurnOverlay | None = None,
-    resume_attempt: int = 0,
-    selection: TurnSelection | None = None,
-    synthetic_prompt: bool = False,
-    concurrency_gate: Any = None,
-    session_locks: Any = None,
-    reasoning_effort: str | None = None,
-    workspace_step: WorkspaceStep | None = None,
-) -> None:
-    """Run one turn of ``session_id``; the entry point web, Slack, webhooks and missions share."""
-    await TurnRunner(
-        TurnRequest(
-            session_id=session_id,
-            prompt=prompt,
-            orchestrator=orchestrator,
-            event_bus=event_bus,
-            driver=driver,
-            registry=registry,
-            store=store,
-            model=model,
-            git_engine=git_engine,
-            db_mgr=db_mgr,
-            message_id=message_id,
-            author_user_id=author_user_id,
-            attachment_service=attachment_service,
-            attachment_ids=attachment_ids,
-            overlay=overlay,
-            resume_attempt=resume_attempt,
-            selection=selection,
-            synthetic_prompt=synthetic_prompt or bool(resume_attempt),
-            concurrency_gate=concurrency_gate,
-            session_locks=session_locks,
-            reasoning_effort=reasoning_effort,
-            workspace_step=workspace_step,
-        )
-    ).run()
+async def run_traced(session_id: str, runner: TurnRunner) -> None:
+    await runner.run()
+
+
+async def execute_turn_background(**request: Any) -> None:
+    """Run one turn (the fields of ``TurnRequest``) with neither its session's lock nor a
+    concurrency slot (see ``run_guarded_turn``, which every transport uses)."""
+    runner = TurnRunner(TurnRequest(**request))
+    await run_traced(runner.req.session_id, runner)
+    await runner.aftercare()
 
 
 def _restriction(whitelist: list[str] | None) -> list[str] | None:

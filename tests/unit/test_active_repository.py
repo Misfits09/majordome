@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from agent_core.turn_stop import TurnStops
 from api.services.mission_runs import sync_active_repository
 from api.services.opened_repositories import opened_repositories
 from api.services.session_support import (
@@ -15,6 +16,7 @@ from api.services.session_support import (
     remember_active_repository,
 )
 from api.store import InMemorySessionStore
+from api.turns.context import TurnRequest
 from api.turns.runner import TurnRunner
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
@@ -182,9 +184,11 @@ async def test_production_never_invents_a_session_for_a_turn(
     """A turn whose session is missing used to create one owned by ``dev_user`` in
     ``default_org``; outside development it is an error instead."""
     monkeypatch.setenv("MAJORDOME_AUTO_PROVISION_TENANTS", "false")
+    orchestrator = SimpleNamespace(stops=TurnStops())
+    store = InMemorySessionStore()
     runner = TurnRunner(
-        SimpleNamespace(store=InMemorySessionStore(), session_id="ghost", prompt="hi")
-    )  # type: ignore[arg-type]
+        TurnRequest("ghost", "hi", orchestrator, None, None, None, store)  # type: ignore[arg-type]
+    )
 
     with pytest.raises(LookupError):
         await runner._load_session()

@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from agent_core.turn_stop import TurnStops
 from api.services import outbound_webhooks, trigger_intake
 from api.services.github_watches import GithubWatchStore, watch_callbacks
 from api.services.mission_records import RunStore
@@ -190,7 +191,7 @@ def test_mission_instructions_lead_the_prompt() -> None:
 def _app(store: Any) -> Any:
     state = SimpleNamespace(
         session_store=store,
-        orchestrator=object(),
+        orchestrator=SimpleNamespace(stops=TurnStops()),
         event_bus=object(),
         db_manager=None,
         mission_store=MissionStore(None),

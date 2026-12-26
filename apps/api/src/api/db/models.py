@@ -388,9 +388,11 @@ class RepositorySetupModel(Base):
 
 
 class SessionQueuedMessageModel(Base):
-    """A message sent while a turn ran: steering it, or queued for after it.
+    """A message or a platform prompt that no turn has begun yet.
 
-    ``status`` goes from ``pending`` to ``taken``, ``started`` or ``cancelled``. Protected by
+    ``pending``: kept for a turn to take (a message that steers the running turn or waits for its
+    end). ``accepted``: ``owner_instance`` is to run it as a turn, which has not begun.
+    Then ``started``, ``taken`` (by a turn that was running) or ``cancelled``. Protected by
     PostgreSQL Row-Level Security (RLS).
     """
 
@@ -409,6 +411,16 @@ class SessionQueuedMessageModel(Base):
     # What the sender may do; NULL (older rows) is read as the strictest.
     limits: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    # What the turn is started with besides its text (``TurnChoices``): model, agent, files...
+    request: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The replica that accepted it and its latest sign of life (epoch seconds); one that went
+    # silent loses it to a peer.
+    owner_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    owner_seen_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # When the sweeper may start it (epoch milliseconds); NULL: a minute after it was sent.
+    startable_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The trace of the turn that runs it.
+    turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # Epoch milliseconds: messages sent within one second must keep their order when merged.
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: time.time_ns() // 1_000_000, nullable=False
@@ -1035,6 +1047,11 @@ class TurnTraceModel(Base):
     resume_attempt: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # When a person asked for the turn to stop: whatever happens to its process, it is not
+    # resumed. And the trace of the turn that carried this interrupted one on: from then on its
+    # own process, if it was only slow, writes nothing more about it.
+    stop_requested_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    continued_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resumed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The question this turn is paused on while it waits for a person. It lives on the row, not
     # only in a replica's memory, so a restart cannot make the question disappear.

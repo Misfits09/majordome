@@ -44,10 +44,12 @@ from api.services.model_catalogue import default_catalogue
 from api.services.model_credentials import CredentialResolver, shared_credential_store
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import load_org_config
+from api.services.shutdown import begin_serving
 from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptStore
 from api.services.turn_limits import deployment_max_turns
 from api.services.usage import UsageLedger
 from api.services.waits import get_wait_store
+from api.turns.stop import stop_recorder
 from specifications.interfaces.compaction import CompactionStoreProtocol
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -112,6 +114,8 @@ async def assemble_core(app: FastAPI) -> CoreServices:
     transcript_store = _bind_transcript_store(orchestrator, db_manager)
     compaction_store = _bind_compaction_store(orchestrator, db_manager)
     _bind_long_term_memory(tool_registry, db_manager)
+    orchestrator.record_stop = stop_recorder(db_manager, persistence.session_store)
+    begin_serving()
 
     app.state.sandbox_driver = sandbox_driver
     app.state.llm_gateway = llm_gateway

@@ -81,6 +81,10 @@ class InMemoryTranscriptStore(TranscriptStoreProtocol):
         messages = self._logs.get((org_id, session_id), [])
         return len(messages) - 1 if messages else None
 
+    async def head(self, session_id: str, org_id: str) -> str | None:
+        messages = self._logs.get((org_id, session_id), [])
+        return f"{len(messages)}:{id(messages[-1])}" if messages else None
+
     async def append(self, session_id: str, org_id: str, messages: Sequence[ChatMessage]) -> None:
         self._logs.setdefault((org_id, session_id), []).extend(_clone(m) for m in messages)
 
@@ -136,6 +140,17 @@ class PostgresTranscriptStore(TranscriptStoreProtocol):
                 )
             ).scalar_one_or_none()
             return int(val) if val is not None else None
+
+    async def head(self, session_id: str, org_id: str) -> str | None:
+        async with self._db.session(tenant_org_id=org_id) as session:
+            latest = await session.execute(
+                select(SessionMessageModel.id)
+                .where(SessionMessageModel.session_id == session_id)
+                .order_by(SessionMessageModel.seq.desc())
+                .limit(1)
+            )
+            head = latest.scalar_one_or_none()
+            return None if head is None else str(head)
 
     async def append(self, session_id: str, org_id: str, messages: Sequence[ChatMessage]) -> None:
         if not messages:

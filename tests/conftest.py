@@ -297,6 +297,18 @@ def _reset_process_local_settings() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _accepts_work_again() -> Iterator[None]:
+    """An application that stopped in an earlier test leaves the process draining."""
+    from api.services import accepted_turns, shutdown
+
+    shutdown.reset_for_tests()
+    yield
+    shutdown.reset_for_tests()
+    accepted_turns.memory_rows.clear()
+    accepted_turns.live_accepted.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_process_local_personas() -> Iterator[None]:
     """Development-mode personas live in process memory; isolate tests from each other."""
     from api.services import chat_links, mission_delivery, trigger_intake

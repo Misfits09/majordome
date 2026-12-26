@@ -189,7 +189,7 @@ async def continue_from_stored_question(
     if stored is None:
         return False
     await publish_question_answer(state.event_bus, session_id, question_id, options, text)
-    start_turn(
+    await start_turn(
         state,
         session_id,
         decision_answer_prompt(str(stored.get("question_text") or "your question"), options, text),

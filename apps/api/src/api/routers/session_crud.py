@@ -31,7 +31,7 @@ from api.services.agent_access import AgentAccessDenied, require_usable_agent
 from api.services.default_agent import resolve_default_agent
 from api.services.ownership import request_viewer
 from api.services.sandbox_catalogue import SandboxCatalogue
-from api.services.session_purge import destroy_workspaces, purge_session
+from api.services.session_purge import purge_session
 from api.services.session_support import (
     _CLIENT_PATCHABLE_METADATA,
     _to_response,
@@ -51,7 +51,6 @@ from specifications.interfaces.agent import (
 )
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import (
-    SandboxDriverProtocol,
     SandboxStatus,
 )
 from specifications.interfaces.session import (
@@ -178,7 +177,7 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
     await store.create_session(record)
 
     if req.initial_prompt:
-        start_turn(
+        await start_turn(
             request.app.state,
             session_id,
             req.initial_prompt,
@@ -460,19 +459,12 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
 async def cleanup_database_and_sessions(request: Request) -> dict[str, Any]:
     """Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance."""
     store: SessionStoreProtocol = request.app.state.session_store
-    driver: SandboxDriverProtocol | None = getattr(request.app.state, "sandbox_driver", None)
-
     org_id, _, _ = _require_admin(request)
 
     cleaned_count = 0
     sessions = await store.list_sessions(tenant_org_id=org_id, limit=200)
     for s in sessions:
-        if driver:
-            try:
-                await destroy_workspaces(driver, s)
-            except Exception:
-                pass
-        await store.delete_session(s.session_id)
+        await purge_session(request.app.state, s)
         cleaned_count += 1
 
     return {"status": "ok", "cleaned_sessions": cleaned_count}

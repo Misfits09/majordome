@@ -575,7 +575,7 @@ async def _record_and_spawn(
         reviewed_sha=reviewed_sha,
         run_id=run_id,
     )
-    task = start_turn(
+    task = await start_turn(
         state,
         session_id,
         prompt,
@@ -583,4 +583,5 @@ async def _record_and_spawn(
         author_user_id=owner,
         workspace_step=pre_check_step(app, mission, event, run_id),
     )
-    task.add_done_callback(lambda _done: run_turn_ended(app, mission.org_id, run_id))
+    if task is not None:
+        task.add_done_callback(lambda _done: run_turn_ended(app, mission.org_id, run_id))

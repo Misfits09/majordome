@@ -9,6 +9,7 @@ import pytest
 from api.db.store import TurnTraceRecord
 from api.services import interrupted_work as work_mod
 from api.services import queued_messages
+from api.services.accepted_turns import AcceptedTurnStore
 from api.services.interrupted_work import (
     NO_RESULT,
     SAVED_KEY,
@@ -197,6 +198,10 @@ async def test_a_message_is_not_queued_for_a_turn_that_is_not_running(
     async def running(*args: Any, **kwargs: Any) -> object:
         return object()
 
+    async def nothing_accepted(*args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(AcceptedTurnStore, "is_expected", nothing_accepted)
     monkeypatch.setattr(queued_messages, "session_running_turn", none)
     assert not await queued_messages.turn_running(sessions, _Orchestrator(), object(), ORG, SESSION)
 

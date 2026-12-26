@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from agent_core.tools import github_generic, github_prs
 from agent_core.tools.github_client import GithubError
+from agent_core.turn_stop import TurnStops
 from api.services import mission_delivery
 from api.services.github_write_access import github_write_access
 from api.services.mission_checks import CHECK_KEY, PRE_CHECKS_KEY, checks_refusal_of
@@ -149,7 +150,7 @@ async def _started(
     app = SimpleNamespace(
         state=SimpleNamespace(
             session_store=store,
-            orchestrator=object(),
+            orchestrator=SimpleNamespace(stops=TurnStops()),
             event_bus=object(),
             db_manager=None,
             mission_store=MissionStore(None),

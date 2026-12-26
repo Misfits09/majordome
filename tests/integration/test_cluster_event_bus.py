@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
+from agent_core.turn_stop import TurnStop
 from api.db.session import DatabaseSessionManager
 from api.events_shared import PostgresEventBus, asyncpg_dsn
 from api.services.cluster import ClusterRelay
@@ -382,8 +383,9 @@ async def test_cancelling_on_one_replica_halts_the_turn_running_on_another(
     bus_a, bus_b = pair
     turn_pod, cancel_pod = _orchestrator(bus_a), _orchestrator(bus_b)
     sid = _sid()
-    running = asyncio.create_task(asyncio.sleep(60))
-    turn_pod._active_tasks[sid] = running
+    running, stop = asyncio.create_task(asyncio.sleep(60)), TurnStop()
+    turn_pod.stops.register(sid, stop)
+    stop.cancels(running)
     wait = asyncio.Event()
     turn_pod.gates.register_approval(
         "ap_c", sid, wait, ApprovalRequest("ap_c", "deploy", "ship", "high")
@@ -394,7 +396,7 @@ async def test_cancelling_on_one_replica_halts_the_turn_running_on_another(
     async with asyncio.timeout(3):
         while not running.cancelled():  # noqa: ASYNC110 - waiting for the cluster message
             await asyncio.sleep(0.05)
-    assert turn_pod._cancel_flags[sid] is True and wait.is_set()
+    assert stop.stopped and wait.is_set()
 
 
 @pytest.mark.asyncio

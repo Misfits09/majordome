@@ -7,9 +7,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from agent_core.turn_stop import TurnStops
 from api.services.settings import save_org_config
+from api.store import InMemorySessionStore
 from api.turns.context import TurnRequest
 from api.turns.continuation import check_and_schedule_continuation, get_goal_store
+from api.turns.outcome import Outcome
 from api.turns.shared import _turn_service
 
 from specifications.interfaces.session import SessionRecord
@@ -43,11 +46,19 @@ def _unfinished_ctx(org: str, session_id: str) -> Any:
         session_id=session_id,
         effective_model="m",
         state=SimpleNamespace(
-            had_post_failure_synthesis=True,
+            outcome=Outcome.STEP_LIMIT,
             is_continuation=False,
             trace=SimpleNamespace(prompt_tokens=10, completion_tokens=5, cost_usd=0.01),
         ),
-        req=TurnRequest(session_id, "Go on", None, bus, None, None, None),  # type: ignore[arg-type]
+        req=TurnRequest(
+            session_id,
+            "Go on",
+            SimpleNamespace(stops=TurnStops()),  # type: ignore[arg-type]
+            bus,
+            None,
+            None,
+            InMemorySessionStore(),
+        ),
         session=SessionRecord(
             session_id=session_id,
             tenant_org_id=org,

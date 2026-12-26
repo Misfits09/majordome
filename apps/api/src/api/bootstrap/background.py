@@ -19,6 +19,7 @@ from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.sandbox_mcp.activity import latest_activity, sandbox_mcp_activity
 from api.services import mission_delivery, outbound_webhooks
+from api.services.accepted_turns import live_accepted, reclaim_orphans, renew_accepted
 from api.services.audit import RetentionPolicy, RetentionSweeper
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
@@ -36,6 +37,7 @@ from api.services.queued_messages import stranded_sessions
 from api.services.run_credentials import RunCredentialStore, caller_value_names
 from api.services.sandbox_sessions import live_sessions
 from api.services.settings import load_org_config
+from api.services.shutdown import is_draining
 from api.services.source_management import SWEEP_SECONDS, synchronise_due
 from api.services.subagent_runs import supervise_subagent_runs
 from api.services.trigger_intake import forget_old_deliveries
@@ -52,7 +54,6 @@ from api.services.turn_trace import (
 from api.services.waits import (
     SWEEP_GRACE_SECONDS,
     SessionWait,
-    WaitStoreProtocol,
     claim_due_waits,
     group_waits_by_session,
     wake_prompt_for,
@@ -90,14 +91,18 @@ async def _run_periodically(
     *,
     run_immediately: bool = False,
     failure_level: int = logging.WARNING,
+    starts_turns: bool = False,
 ) -> None:
-    """Run ``action`` forever; one failing round is logged and never ends the loop."""
+    """Run ``action`` forever; one failing round is logged and never ends the loop. One that
+    ``starts_turns`` rests while this process drains: another replica does it, or the next one."""
     wait_first = not run_immediately
     while True:
         try:
             if wait_first:
                 await asyncio.sleep(interval_seconds)
             wait_first = True
+            if starts_turns and is_draining():
+                continue
             await action()
         except asyncio.CancelledError:
             break
@@ -168,10 +173,10 @@ class BackgroundServices:
             return 0
         store = TurnTraceStore(self._admin_manager)
         deadline = time.monotonic() + seconds
-        remaining = await store.running_count(PROCESS_INSTANCE_ID)
+        remaining = await store.running_count(PROCESS_INSTANCE_ID) + len(live_accepted)
         while remaining and time.monotonic() < deadline:
             await asyncio.sleep(DRAIN_POLL_SECONDS)
-            remaining = await store.running_count(PROCESS_INSTANCE_ID)
+            remaining = await store.running_count(PROCESS_INSTANCE_ID) + len(live_accepted)
         if remaining:
             logger.warning("Stopping with %d turn(s) still running", remaining)
         return remaining
@@ -266,7 +271,12 @@ class BackgroundServices:
             await clear_stuck_processing(admin_manager, sessions)
 
         async def _resume_claimed_turns() -> None:
+            # First, as a turn that never began is run afresh and leaves nothing to show.
+            silent_since = int(time.time()) - LEASE_TTL_SECONDS if cluster_bus_enabled() else None
+            reclaimed = await reclaim_orphans(admin_manager, silent_since)
             await _settle_interrupted_turns()
+            for org_id, session_id in reclaimed:
+                await start_queued_turns(self._app, org_id, session_id)
             await resume_interrupted_turns(
                 admin_manager,
                 self._core.db_manager,
@@ -277,6 +287,9 @@ class BackgroundServices:
             # Replicas prove they are alive and recover turns whose replica went silent. A
             # single replica has no peers to recover, so the loop only runs in a cluster.
             await beat_turn_leases(admin_manager)
+            await renew_accepted(admin_manager)
+            if is_draining():
+                return
             await recover_interrupted_turns(admin_manager, stale_after_seconds=LEASE_TTL_SECONDS)
             await _resume_claimed_turns()
 
@@ -330,7 +343,11 @@ class BackgroundServices:
 
         async def _poll() -> None:
             await _run_periodically(
-                "Mission scheduler", MISSION_POLL_SECONDS, _fire_due_missions, run_immediately=True
+                "Mission scheduler",
+                MISSION_POLL_SECONDS,
+                _fire_due_missions,
+                run_immediately=True,
+                starts_turns=True,
             )
 
         async def _nothing_to_release() -> None:
@@ -448,7 +465,11 @@ class BackgroundServices:
                     continue
                 await start_queued_turns(self._app, org_id, session_id)
 
-        self._spawn(_run_periodically("Queued messages sweeper", QUEUED_SWEEP_SECONDS, _sweep))
+        self._spawn(
+            _run_periodically(
+                "Queued messages sweeper", QUEUED_SWEEP_SECONDS, _sweep, starts_turns=True
+            )
+        )
 
     async def _session_record(self, org_id: str, session_id: str) -> Any:
         store = getattr(self._app.state, "session_store", None)
@@ -464,7 +485,9 @@ class BackgroundServices:
         async def _sweep_waits() -> None:
             await wake_due_waits(self._app, admin_manager)
 
-        self._spawn(_run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits))
+        self._spawn(
+            _run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits, starts_turns=True)
+        )
 
 
 async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | None) -> None:
@@ -476,12 +499,12 @@ async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | N
     claimed = await claim_due_waits(admin_manager, store, time.time() - SWEEP_GRACE_SECONDS)
     for session_id, waits in group_waits_by_session(claimed).items():
         try:
-            await _wake_for_waits(app, store, waits)
+            await _wake_for_waits(app, waits)
         except Exception:
             logger.exception("Failed to wake session %s for its waits", session_id)
 
 
-async def _wake_for_waits(app: FastAPI, store: WaitStoreProtocol, waits: list[SessionWait]) -> None:
+async def _wake_for_waits(app: FastAPI, waits: list[SessionWait]) -> None:
     first = waits[0]
     for wait in waits:
         await app.state.event_bus.publish(
@@ -504,9 +527,8 @@ async def _wake_for_waits(app: FastAPI, store: WaitStoreProtocol, waits: list[Se
         wake_prompt_for(waits),
         synthetic_prompt=True,
         author_user_id=str(first.metadata.get("requester") or "") or None,
+        ends_waits=[wait.id for wait in waits],
     )
-    for wait in waits:
-        await store.resolve_wait(wait.session_id, wait.id, wait.tenant_org_id)
 
 
 async def retention_policy_for(manager: DatabaseSessionManager, org_id: str) -> RetentionPolicy:

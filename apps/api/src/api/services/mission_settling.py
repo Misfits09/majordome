@@ -16,10 +16,11 @@ from typing import Any
 from fastapi import FastAPI
 
 from api.db.session import current_tenant_org_id
+from api.services.accepted_turns import AcceptedTurnStore
 from api.services.live.records import LiveRunStore
 from api.services.mission_delivery import complete_run
 from api.services.mission_records import RunStore
-from api.services.queued_messages import QueuedMessageStore, turn_running
+from api.services.queued_messages import turn_running
 from api.services.waits import get_wait_store
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ async def _still_working(app: FastAPI, org_id: str, session_id: str) -> bool:
     waits = getattr(state, "wait_store", None) or get_wait_store(db_mgr)
     return bool(
         await waits.list_active_waits(session_id, org_id)
-        or await QueuedMessageStore(db_mgr).pending(org_id, session_id)
+        or await AcceptedTurnStore(db_mgr).has_work(org_id, session_id)
         or await turn_running(state.session_store, state.orchestrator, db_mgr, org_id, session_id)
     )
 

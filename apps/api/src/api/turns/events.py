@@ -15,6 +15,7 @@ from agent_core.argument_redaction import redact_arguments, redact_value
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.tools.git_tools import parse_pull_request_url
+from agent_core.turn_end import COST_LIMIT_STATUS
 
 from api.services import outbound_webhooks
 from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
@@ -711,6 +712,8 @@ class TurnEventHandlers:
                 self.ctx.state.orchestrator_resets_at = int(resets)
         if event.payload.get("status") == "waiting":
             self.ctx.state.is_waiting = True
+        if event.payload.get("outcome") == COST_LIMIT_STATUS:
+            self.ctx.state.cost_limit_reached = True
         await self._publish(EventType.STATUS_CHANGED, event.payload)
 
     async def _user_steer(self, event: AgentEvent) -> None:
@@ -798,7 +801,8 @@ class TurnEventHandlers:
 
     async def _post_failure_synthesis(self, event: AgentEvent) -> None:
         state = self.ctx.state
-        state.had_post_failure_synthesis = True
+        # An error's partial findings are not an answer the step limit forced: that turn failed.
+        state.had_post_failure_synthesis = "error" not in event.payload
         state.synthesis_turns = (
             event.payload.get("turns_taken")
             or event.payload.get("max_turns")

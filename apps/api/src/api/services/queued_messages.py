@@ -3,36 +3,47 @@
 Kept in ``session_queued_messages`` rather than the process's memory, so a restart or another
 replica loses none of them. A steering message is also handed to the running turn directly (the
 fast path); the turn marks it ``taken`` when the model gets it. When a turn ends, every message
-it did not take, and every queued one, is claimed at once and run as the next turn: consecutive
-messages of one person become a single message (``merge_by_author``), so three nudges sent while
-the agent worked get one answer, not three. A message left pending (its replica restarted) is
-picked up by the sweeper.
+it did not take, and every queued one, runs next, in order: consecutive messages of one person
+become a single message (``merge_by_author``), so three nudges sent while the agent worked get
+one answer, not three, and what must wait for that turn stays pending until it has ended. A
+message left pending (its replica restarted) is picked up by the sweeper.
 """
 
 from __future__ import annotations
 
 import time
-import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 
 from api.db.models import SessionQueuedMessageModel
+from api.services.accepted_turns import (
+    ACCEPTED,
+    CANCELLED,
+    PENDING,
+    PLATFORM_TURN,
+    TAKEN,
+    AcceptedTurn,
+    AcceptedTurnStore,
+    TurnChoices,
+    insert_row,
+    live_accepted,
+    memory_rows,
+    now_ms,
+    session_rows,
+    usable_id,
+)
 from api.services.turn_resume import awaiting_resume
-from api.services.turn_trace import session_running_turn
+from api.services.turn_trace import PROCESS_INSTANCE_ID, session_running_turn
 from api.turns.limits import join_refusal, last_limits
 from specifications.interfaces.agent import SteeringMessage, TurnOverlay
 from specifications.interfaces.event_payloads import MessagePendingPayload
 from specifications.interfaces.events import EventType, SessionEvent
 
 Delivery = Literal["steer", "queue"]
-PENDING, TAKEN, STARTED, CANCELLED = "pending", "taken", "started", "cancelled"
 # A pending message older than this, on a session with no running turn, is started by the sweeper.
 STRANDED_AFTER_SECONDS = 60
-
-# Without a database (development and tests): by organization, then message id.
-_memory: dict[str, dict[str, SessionQueuedMessageModel]] = {}
 
 
 @dataclass(frozen=True)
@@ -47,14 +58,19 @@ class QueuedMessage:
     # What its sender may do (``{"overlay": ..., "reason": ...}``, see ``api.turns.limits``), and
     # why it did not join the running turn; None: unknown.
     limits: dict[str, Any] | None = None
+    # What its sender chose for it: the model, the agent, the files.
+    choices: TurnChoices = field(default_factory=TurnChoices)
 
     @property
     def reason(self) -> str | None:
         return (self.limits or {}).get("reason")
 
     def runs_like(self, other: QueuedMessage) -> bool:
-        """Whether one turn may run both: the same person, under the same limits."""
-        if self.author_user_id != other.author_user_id:
+        """Whether one turn may run both: the same person, the same choices, the same limits.
+        Files stay with the message they were sent with, and a platform's prompt is nobody's."""
+        if self.author_user_id != other.author_user_id or self.choices != other.choices:
+            return False
+        if self.choices.attachment_ids or PLATFORM_TURN in (self.delivery, other.delivery):
             return False
         if self.limits is None or other.limits is None:
             return self.limits is other.limits
@@ -71,6 +87,12 @@ class MergedMessage:
 
     message: QueuedMessage
     absorbed: tuple[str, ...] = ()
+
+    @property
+    def accepted(self) -> AcceptedTurn:
+        """The turn this process is to run for it, once claimed."""
+        message = self.message
+        return AcceptedTurn(message.id, message.org_id, message.session_id, message.choices.resumes)
 
 
 def merge_by_author(messages: list[QueuedMessage]) -> list[MergedMessage]:
@@ -104,6 +126,7 @@ def _plain(row: SessionQueuedMessageModel) -> QueuedMessage:
         author_user_id=row.author_user_id,
         created_at=row.created_at,
         limits=row.limits,
+        choices=TurnChoices.from_stored(row.request),
     )
 
 
@@ -120,24 +143,25 @@ class QueuedMessageStore:
         delivery: Delivery,
         author_user_id: str | None,
         limits: dict[str, Any] | None = None,
-    ) -> QueuedMessage:
-        row = SessionQueuedMessageModel(
-            id=message_id,
-            session_id=session_id,
-            org_id=org_id,
-            content=content,
-            delivery=delivery,
-            author_user_id=author_user_id,
-            limits=limits,
-            status=PENDING,
-            created_at=time.time_ns() // 1_000_000,
-        )
+        choices: TurnChoices | None = None,
+    ) -> str | None:
+        """Keep a message; its id, or ``None`` when the session holds it already."""
+        values = {
+            "id": usable_id(message_id),
+            "session_id": session_id,
+            "org_id": org_id,
+            "content": content,
+            "delivery": delivery,
+            "author_user_id": author_user_id,
+            "limits": limits,
+            "status": PENDING,
+            "request": choices.stored() if choices else None,
+            "created_at": now_ms(),
+        }
         if self._db is None:
-            _memory.setdefault(org_id, {})[message_id] = row
-        else:
-            async with self._db.session(tenant_org_id=org_id) as session:
-                session.add(row)
-        return _plain(row)
+            return await insert_row(None, values)
+        async with self._db.session(tenant_org_id=org_id) as session:
+            return await insert_row(session, values)
 
     async def _move(
         self, org_id: str, session_id: str, status: str, ids: list[str] | None
@@ -150,10 +174,8 @@ class QueuedMessageStore:
         if self._db is None:
             rows = [
                 r
-                for r in _memory.get(org_id, {}).values()
-                if r.session_id == session_id
-                and r.status == PENDING
-                and (ids is None or r.id in ids)
+                for r in session_rows(org_id, session_id)
+                if r.status == PENDING and (ids is None or r.id in ids)
             ]
             for row in rows:
                 row.status = status
@@ -180,36 +202,50 @@ class QueuedMessageStore:
     async def cancel(self, org_id: str, session_id: str, message_id: str) -> bool:
         return bool(await self._move(org_id, session_id, CANCELLED, [message_id]))
 
-    async def claim_for_next_turn(
-        self, org_id: str, session_id: str, ids: list[str] | None = None
-    ) -> list[QueuedMessage]:
-        return await self._move(org_id, session_id, STARTED, ids)
+    async def claim_next_turn(
+        self, org_id: str, session_id: str, event_bus: Any
+    ) -> MergedMessage | None:
+        """Take what the session's next turn runs: its oldest pending message, with those that
+        follow it and may be answered together. The others stay pending, and listed, until that
+        turn has ended.
 
-    async def claim_merged_turns(
-        self, org_id: str, session_id: str, event_bus: Any, ids: list[str] | None = None
-    ) -> list[MergedMessage]:
-        """Claim every pending message (or those of ``ids``) and fold them into the messages
-        the next turns run."""
-        merged = merge_by_author(await self.claim_for_next_turn(org_id, session_id, ids))
-        for group in merged:
-            for message_id in group.absorbed:
-                # The client only removes the pending entry; the text now lives in the merged one.
-                await event_bus.publish(
-                    SessionEvent(
-                        session_id=session_id,
-                        event_type=EventType.MESSAGE_CANCELLED,
-                        payload={"message_id": message_id},
+        One transaction under the rows' locks: a turn ending here and the sweeper of another
+        replica never both start a message, and a crash leaves it accepted by this replica, from
+        which it is reclaimed.
+        """
+        if self._db is None:
+            rows = [r for r in session_rows(org_id, session_id) if r.status == PENDING]
+            group = _accept_first(rows)
+        else:
+            async with self._db.session(tenant_org_id=org_id) as session:
+                found = await session.execute(
+                    select(SessionQueuedMessageModel)
+                    .where(
+                        SessionQueuedMessageModel.session_id == session_id,
+                        SessionQueuedMessageModel.status == PENDING,
                     )
+                    .order_by(SessionQueuedMessageModel.created_at, SessionQueuedMessageModel.id)
+                    .with_for_update()
                 )
-        return merged
+                group = _accept_first(list(found.scalars()))
+        if group is None:
+            return None
+        live_accepted.add(group.message.id)
+        for message_id in group.absorbed:
+            # The client only removes the pending entry; the text now lives in the merged one.
+            await event_bus.publish(
+                SessionEvent(
+                    session_id=session_id,
+                    event_type=EventType.MESSAGE_CANCELLED,
+                    payload={"message_id": message_id},
+                )
+            )
+        return group
 
     async def pending(self, org_id: str, session_id: str) -> list[QueuedMessage]:
+        """The messages people sent that no turn has taken, oldest first."""
         if self._db is None:
-            rows = [
-                r
-                for r in _memory.get(org_id, {}).values()
-                if r.session_id == session_id and r.status == PENDING
-            ]
+            rows = [r for r in session_rows(org_id, session_id) if r.status == PENDING]
         else:
             async with self._db.session(tenant_org_id=org_id) as session:
                 result = await session.execute(
@@ -219,22 +255,41 @@ class QueuedMessageStore:
                     )
                 )
                 rows = list(result.scalars().all())
-        return sorted((_plain(r) for r in rows), key=lambda m: (m.created_at, m.id))
+        messages = [_plain(r) for r in rows if r.delivery != PLATFORM_TURN]
+        return sorted(messages, key=lambda m: (m.created_at, m.id))
+
+
+def _accept_first(rows: list[SessionQueuedMessageModel]) -> MergedMessage | None:
+    """Fold what the next turn runs into the first row, which this process accepts."""
+    groups = merge_by_author([_plain(row) for row in rows])
+    if not groups:
+        return None
+    group = groups[0]
+    for row in rows:
+        if row.id == group.message.id:
+            row.status, row.content = ACCEPTED, group.message.content
+            row.owner_instance, row.owner_seen_at = PROCESS_INSTANCE_ID, int(time.time())
+        elif row.id in group.absorbed:
+            row.status = TAKEN
+    return group
 
 
 async def stranded_sessions(admin_db: Any, now: int | None = None) -> list[tuple[str, str]]:
-    """(org, session) with a message pending for longer than ``STRANDED_AFTER_SECONDS``.
+    """(org, session) with a message pending for longer than ``STRANDED_AFTER_SECONDS``, or that
+    its replica gave back.
 
     Read on the schema-owner connection: the sweeper serves every organization.
     """
-    cutoff = (int(now if now is not None else time.time()) - STRANDED_AFTER_SECONDS) * 1000
+    moment = int(now if now is not None else time.time()) * 1000
+    cutoff = moment - STRANDED_AFTER_SECONDS * 1000
     if admin_db is None:
         return sorted(
             {
                 (r.org_id, r.session_id)
-                for rows in _memory.values()
+                for rows in memory_rows.values()
                 for r in rows.values()
-                if r.status == PENDING and r.created_at <= cutoff
+                if r.status == PENDING
+                and (r.created_at <= cutoff or (r.startable_at or moment + 1) <= moment)
             }
         )
     async with admin_db.session() as session:
@@ -242,7 +297,10 @@ async def stranded_sessions(admin_db: Any, now: int | None = None) -> list[tuple
             select(SessionQueuedMessageModel.org_id, SessionQueuedMessageModel.session_id)
             .where(
                 SessionQueuedMessageModel.status == PENDING,
-                SessionQueuedMessageModel.created_at <= cutoff,
+                or_(
+                    SessionQueuedMessageModel.created_at <= cutoff,
+                    func.coalesce(SessionQueuedMessageModel.startable_at, moment + 1) <= moment,
+                ),
             )
             .distinct()
         )
@@ -260,6 +318,8 @@ async def turn_running(
     not exist. Without one (an in-memory deployment) the flag is all there is.
     """
     if orchestrator.is_running(session_id):
+        return True
+    if await AcceptedTurnStore(db_manager).is_expected(org_id, session_id):
         return True
     if db_manager is not None:
         return await session_running_turn(
@@ -291,13 +351,15 @@ async def hold_for_running_turn(
     message_id: str | None,
     author_user_id: str | None,
     overlay: TurnOverlay | None,
+    choices: TurnChoices | None = None,
 ) -> Held | None:
     """Keep a message sent while a turn of the session runs (here or on another replica).
 
     ``None`` means no turn runs and the caller starts one now. ``overlay`` is what the sender
     may do (None: as in the web app); it is stored with the message. A steering message is also
     handed to a turn running in this process, which takes it at its next step, unless the turn
-    may do more than the sender: it then waits for a turn of its own.
+    may do more than the sender: it then waits for a turn of its own, as does one with files,
+    which a running turn cannot take (``choices``: what the sender chose, for that turn).
     """
     if not await turn_running(session_store, orchestrator, db_mgr, org_id, session_id):
         return None
@@ -306,13 +368,15 @@ async def hold_for_running_turn(
     if record is not None and delivery == "steer":
         running = last_limits(record) if record.is_processing else None
         reason = join_refusal(running, author_user_id, overlay)
-    if reason is not None:
+    choices = choices or TurnChoices.of(overlay=overlay)
+    if reason is not None or choices.attachment_ids:
         delivery = "queue"
-    kept_id = message_id or f"msg_{uuid.uuid4().hex[:16]}"
     stored = {"overlay": None if overlay is None else overlay.stored(), "reason": reason}
-    await QueuedMessageStore(db_mgr).add(
-        org_id, session_id, kept_id, prompt, delivery, author_user_id, stored
+    kept_id = await QueuedMessageStore(db_mgr).add(
+        org_id, session_id, message_id or "", prompt, delivery, author_user_id, stored, choices
     )
+    if kept_id is None:
+        return Held(delivery, reason)
     payload: MessagePendingPayload = {
         "message_id": kept_id,
         "delivery": delivery,

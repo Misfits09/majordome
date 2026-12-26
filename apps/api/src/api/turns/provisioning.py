@@ -112,8 +112,6 @@ async def provision_session_sandbox(
     session_id: str,
     binding: Any,
     egress: EgressPolicy,
-    fallback_user: str,
-    fallback_org: str,
     parent_session_id: str | None = None,
 ) -> None:
     """Bring the session's sandbox up: workspace and credentials.
@@ -129,8 +127,9 @@ async def provision_session_sandbox(
     ruled_by = s_rec
     if s_rec is None and parent_session_id not in (None, session_id):
         ruled_by = await store.get_session(str(parent_session_id))
-        if ruled_by is None:
-            raise SandboxError("The session this sandbox works for no longer exists.")
+    if ruled_by is None:
+        # Deleted while its turn or its subagent still worked: nothing would ever clean it up.
+        raise SandboxError("The session this sandbox works for no longer exists.")
     metadata = _session_metadata(ruled_by)
     allowlist = session_allowlist(egress, metadata, git_engine)
     network = network_fingerprint(allowlist, egress.block_internal_subnets)
@@ -144,8 +143,7 @@ async def provision_session_sandbox(
         and await driver.get_status(session_id) == SandboxStatus.RUNNING
     ):
         return
-    t_user = ruled_by.tenant_user_id if ruled_by else fallback_user
-    t_org = ruled_by.tenant_org_id if ruled_by else fallback_org
+    t_user, t_org = ruled_by.tenant_user_id, ruled_by.tenant_org_id
     # Transports surface this as their "working" indicator (Slack status loader).
     await event_bus.publish(
         SessionEvent(
@@ -164,7 +162,7 @@ async def provision_session_sandbox(
         git_engine=git_engine,
         db_mgr=db_mgr,
         user_overrides=member_prefs,
-        repo=_repo_slug(ruled_by.git_repo if ruled_by else None),
+        repo=_repo_slug(ruled_by.git_repo),
     )
     image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, ruled_by, binding)
     await enforce_running_sandbox_quota(
@@ -187,6 +185,9 @@ async def provision_session_sandbox(
     # A harness runs in the session's sandbox, never in a subagent's.
     await driver.ensure_workspace(with_harness(spec, binding) if ruled_by is s_rec else spec)
     await _start_sandbox_or_report(driver, event_bus, session_id)
+    if await store.get_session(ruled_by.session_id, include_history=False) is None:
+        await driver.destroy_workspace(session_id)
+        raise SandboxError("The session this sandbox works for was deleted.")
     await inject_git_credentials_into_sandbox(
         driver,
         session_id,
@@ -195,11 +196,8 @@ async def provision_session_sandbox(
         user_id=t_user,
         api_url=github_api_url_of(git_engine),
     )
-    if ruled_by is not None:
-        # Files attached while there was no sandbox to copy them into.
-        await AttachmentService(db_mgr, driver).copy_to_sandbox(
-            session_id, ruled_by.session_id, t_org
-        )
+    # Files attached while there was no sandbox to copy them into.
+    await AttachmentService(db_mgr, driver).copy_to_sandbox(session_id, ruled_by.session_id, t_org)
     if s_rec:
 
         def mark_running(record: SessionRecord) -> None:

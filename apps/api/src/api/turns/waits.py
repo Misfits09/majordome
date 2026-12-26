@@ -85,8 +85,9 @@ async def _wake(ctx: TurnContext, wait_id: str, target: _Target, ended: _Ended) 
     )
     from api.turns.tasks import spawn_follow_up
 
-    spawn_follow_up(ctx.req, ended.prompt, model=ctx.effective_model)
-    await store.resolve_wait(ctx.session_id, wait_id, org, status="completed")
+    # The wait is settled with the turn's record: a crash in between leaves both or neither, and
+    # a person who stops the session meanwhile cancelled the wait, so nothing starts.
+    await spawn_follow_up(ctx.req, ended.prompt, model=ctx.effective_model, ends_waits=(wait_id,))
 
 
 def _arm(

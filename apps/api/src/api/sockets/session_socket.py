@@ -23,8 +23,10 @@ from api.auth.identity import (
     resolve_token_identity,
 )
 from api.auth.roles import with_live_roles
+from api.bootstrap.runtime import cluster_bus_enabled
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
+from api.services.accepted_turns import TurnChoices
 from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
@@ -39,6 +41,7 @@ from api.services.session_support import (
     user_turns_in,
 )
 from api.services.session_updates import publish_sharing_change
+from api.services.shutdown import until_draining
 from api.services.teams import bind_caller_teams
 from api.services.turn_trace import session_running_turn
 from api.sockets.live_access import current_access, until_withdrawn
@@ -50,6 +53,7 @@ from api.turns.gates import (
     answer_question,
 )
 from api.turns.running import running_turn_snapshot
+from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -148,6 +152,7 @@ class SessionSocket:
             tasks = [
                 asyncio.create_task(self._stream_events(queue, floor_seq)),
                 asyncio.create_task(self._close_when_withdrawn()),
+                asyncio.create_task(self._leave_when_draining()),
             ]
             await self._receive_frames()
         except WebSocketDisconnect:
@@ -249,6 +254,15 @@ class SessionSocket:
         except Exception:
             pass
         await self._ws.close(code=1001, reason="server draining")
+
+    async def _leave_when_draining(self) -> None:
+        """Send an open client to another replica as soon as this one takes no more work. Alone,
+        this one keeps it: its turns go on, and there is nowhere else to follow them."""
+        if not cluster_bus_enabled():
+            return
+        await until_draining()
+        if not self._is_closed:
+            await self._reject_draining()
 
     async def _load_baseline(self) -> None:
         """Read what the sync frame reports, after the live queue is already collecting."""
@@ -401,8 +415,8 @@ class SessionSocket:
     async def _forget_decisions(self) -> None:
         await _forget_pending_decisions(self._db, self._session_id, self._session.tenant_org_id)
 
-    def _start_turn(self, prompt: str, **choices: Any) -> None:
-        start_turn(
+    async def _start_turn(self, prompt: str, **choices: Any) -> None:
+        await start_turn(
             self._ws.app.state,
             self._session_id,
             prompt,
@@ -417,11 +431,10 @@ class SessionSocket:
         # While a turn of this session runs (here or on another replica), the message is kept
         # until a turn takes it: steering joins the running turn at its next step rather than
         # waiting for the end of a turn that may run for an hour, a queued one runs after it.
-        # Files go with a turn of their own.
-        if not data.get("attachment_ids") and await self._keep_for_running_turn(prompt, data):
+        if await self._keep_for_running_turn(prompt, data):
             return
         await self._forget_decisions()
-        self._start_turn(
+        await self._start_turn(
             prompt,
             model=data.get("model"),
             selection=_selection_of(data),
@@ -446,6 +459,12 @@ class SessionSocket:
             message_id=data.get("message_id"),
             author_user_id=self._user_id,
             overlay=None,
+            choices=TurnChoices.of(
+                model=data.get("model"),
+                selection=_selection_of(data),
+                reasoning_effort=data.get("reasoning_effort"),
+                attachment_ids=data.get("attachment_ids") or [],
+            ),
         )
         return held is not None
 
@@ -466,14 +485,7 @@ class SessionSocket:
 
     async def _on_cancel(self, data: dict[str, Any]) -> None:
         await self._forget_decisions()
-        await self._orchestrator.cancel_turn(self._session_id)
-        await self._event_bus.publish(
-            SessionEvent(
-                session_id=self._session_id,
-                event_type=EventType.STATUS_CHANGED,
-                payload={"status": "cancelled", "message": "Turn interrupted by user."},
-            )
-        )
+        await stop_turn(self._ws.app.state, self._org_id, self._session_id)
 
     async def _on_resume(self, data: dict[str, Any]) -> None:
         # Replay what was published after the client's last applied event, then continue
