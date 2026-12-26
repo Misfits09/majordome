@@ -30,7 +30,12 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from specifications.interfaces.agent import SteeringMessage, SubagentTranscriptRecord
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
-from specifications.interfaces.session import GoalStatus, SessionArtifact, SessionGoal
+from specifications.interfaces.session import (
+    GoalStatus,
+    SessionArtifact,
+    SessionGoal,
+    SessionRecord,
+)
 from tests.support.local_git_driver import LocalGitDriver
 from tests.turn_harness import ScriptedModel
 
@@ -207,6 +212,25 @@ async def test_a_rewind_changes_the_conversation_and_no_file(platform: Platform)
     remembered = platform.seen_by_the_model()
     assert "Answer to: two" in remembered and "again" in remembered
     assert "only talk" not in remembered and "four" not in remembered
+
+
+async def test_going_back_to_the_last_turn_keeps_its_checklist(platform: Platform) -> None:
+    await platform.turn("one")
+    await platform.turn("two")
+
+    def plan(record: SessionRecord) -> None:
+        items = [{"id": "1", "title": "Write the tests", "status": "in_progress"}]
+        record.checklist = items
+        record.metadata = {**(record.metadata or {}), "checklist": items, "plan_md": "# Plan"}
+
+    await app.state.session_store.mutate_session(platform.session_id, ORG, plan)
+
+    assert (await platform.rewind(2)).status_code == 200
+
+    kept = await app.state.session_store.get_session(platform.session_id, ORG)
+    assert [item["title"] for item in kept.metadata["checklist"]] == ["Write the tests"]
+    assert kept.metadata["plan_md"] == "# Plan"
+    assert await platform.questions() == ["one", "two"]
 
 
 @pytest.mark.parametrize("copy", [False, True])

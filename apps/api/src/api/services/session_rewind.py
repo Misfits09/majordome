@@ -165,6 +165,8 @@ async def rewind_conversation(
     session's lock). ``record`` is the session as read under that lock."""
     session_id, org_id = record.session_id, record.tenant_org_id
     first_removed = _message_of_turn(record, kept_turns + 1)
+    if first_removed is None:
+        return record  # no later turn: the checklist and the plan are still the last turn's
     # First what the agent remembers: a rewind that fails here has changed nothing the person
     # sees, while the other order would leave the agent knowing turns they removed.
     transcripts = getattr(state, "transcript_store", None)
@@ -182,15 +184,14 @@ async def rewind_conversation(
         kept = {key: value for key, value in known.items() if key not in _STALE_METADATA}
         # The database keeps the checklist in the metadata only.
         kept["checklist"] = []
-        if first_removed is not None:
-            kept[REWOUND_TO_KEY] = [*rewinds_of(known), kept_turns]
+        kept[REWOUND_TO_KEY] = [*rewinds_of(known), kept_turns]
         stored.metadata = kept
         stored.checklist = []
         stored.conversation_history = truncate_history(stored.conversation_history, kept_turns)
 
     store: SessionStoreProtocol = state.session_store
     updated = await store.mutate_session(session_id, org_id, truncate)
-    if updated is not None and first_removed is not None:
+    if updated is not None:
         await _end_removed_work(state, record, kept_turns, first_removed.created_at)
     return updated
 

@@ -70,6 +70,7 @@ jobs:
               - 'scripts/smoke_sandbox_image.sh'
               - 'packages/sandbox-driver/**'
               - 'tests/integration/test_k8s_live_cluster.py'
+              - 'tests/integration/test_sandbox_live.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
 
@@ -472,4 +473,4 @@ jobs:
           MAJORDOME_K8S_LIVE: "1"
         run: |
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          uv run pytest tests/integration/test_k8s_live_cluster.py -q -p no:cacheprovider
+          uv run pytest tests/integration/test_k8s_live_cluster.py tests/integration/test_sandbox_live.py -q -p no:cacheprovider
