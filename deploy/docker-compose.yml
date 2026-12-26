@@ -171,6 +171,8 @@ services:
       SSO_OPEN_SIGN_IN: ${SSO_OPEN_SIGN_IN:-false}
       # Lets whoever sends it as a bearer token drain this replica (POST /v1/drain).
       MAJORDOME_DRAIN_TOKEN: ${MAJORDOME_DRAIN_TOKEN:-}
+      # "off" drops the session locks and turn leases kept in PostgreSQL (one process only).
+      MAJORDOME_CLUSTER_COORDINATION: ${MAJORDOME_CLUSTER_COORDINATION:-on}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}

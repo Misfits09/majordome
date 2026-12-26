@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from api.services.compaction import InMemoryCompactionStore, PostgresCompactionS
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptStore
 from api.services.turn_trace import (
+    LEASE_TTL_SECONDS,
     _live_turns,
     recover_interrupted_turns,
 )
@@ -37,7 +39,7 @@ from api.turns.runner import outbound_webhooks
 from api.turns.stop import stop_recorder, stop_turn
 from api.turns.tasks import start_turn
 from sandbox_driver.fake_driver import FakeSandboxDriver
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from specifications.interfaces.events import EventType
 from specifications.interfaces.llm import ChatMessage, StreamChunk
@@ -272,8 +274,18 @@ class Replica:
         _live_turns.clear()
 
     async def takes_over(self) -> None:
-        """What a replica does as it starts, after another one was killed."""
+        """What a replica does once another one was killed, and silent for as long as it takes to
+        be given up for dead. What a live one still renews is not affected."""
         d = self.deployment
         assert d.admin is not None
+        async with d.admin.session() as session:
+            await session.execute(
+                update(SessionQueuedMessageModel)
+                .where(
+                    SessionQueuedMessageModel.session_id == d.session_id,
+                    SessionQueuedMessageModel.id.not_in(live_accepted),
+                )
+                .values(owner_seen_at=int(time.time()) - LEASE_TTL_SECONDS - 1)
+            )
         await recover_interrupted_turns(d.admin)
         await take_over_lost_turns(self.app, d.db, d.admin)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any, ClassVar
@@ -26,7 +27,8 @@ from api.auth.roles import with_live_roles
 from api.bootstrap.runtime import cluster_bus_enabled
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
-from api.services.accepted_turns import TurnChoices
+from api.models import MESSAGE_ID_PATTERN
+from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
 from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
@@ -55,7 +57,13 @@ from api.turns.gates import (
 from api.turns.running import running_turn_snapshot
 from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
-from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
+from specifications.interfaces.agent import AnswerNotTakenError
+from specifications.interfaces.events import (
+    EventBusProtocol,
+    EventType,
+    SessionEvent,
+    SubscriberQueue,
+)
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
@@ -350,9 +358,14 @@ class SessionSocket:
         }
         return frame, latest
 
-    async def _stream_events(self, queue: asyncio.Queue[SessionEvent], floor_seq: int) -> None:
+    async def _stream_events(self, queue: SubscriberQueue, floor_seq: int) -> None:
         while True:
             event = await queue.get()
+            if queue.overflowed:
+                # Events were lost for this client: it reconnects and resumes from the last
+                # one it applied.
+                await self._close(FELL_BEHIND_CODE, "fell behind the event stream")
+                break
             if event.seq <= floor_seq:
                 continue
             if event.event_type is EventType.SESSION_UPDATED and await self._closed_to_reader():
@@ -380,9 +393,16 @@ class SessionSocket:
         if not isinstance(frame, str) or frame not in self._handlers:
             return
         if frame in WRITE_FRAMES and (refusal := await self._write_refusal(frame)):
-            await self._error(refusal)
+            await self._error(refusal, **_refused(data))
             return
-        await self._handlers[frame](data)
+        try:
+            await self._handlers[frame](data)
+        except WebSocketDisconnect:
+            raise
+        except Exception:
+            # The socket stays open: the person is told, and may send the same thing again.
+            logger.exception("Could not handle a %s frame of %s", frame, self._session_id)
+            await self._error(_NOT_HANDLED, **_refused(data))
 
     async def _write_refusal(self, frame: str) -> str | None:
         """Why the person may not send this frame, by the rule of the matching REST route."""
@@ -409,8 +429,22 @@ class SessionSocket:
             )
         require_shareable(record)
 
-    async def _error(self, detail: str) -> None:
-        await self._answer({"type": "error", "detail": detail})
+    async def _error(self, detail: str, **about: Any) -> None:
+        """Refuse out loud. ``about`` says what was refused, so the client can offer it again."""
+        await self._answer({"type": "error", "detail": detail, **about})
+
+    async def _approval_unanswered(self, action_id: str, detail: str | None = None) -> None:
+        # Only a request the turn still waits on can be answered again: one that was decided
+        # elsewhere (another tab) or whose turn ended must not come back as a card.
+        history, _ = self._event_bus.replay_since(self._session_id, 0)
+        waiting = pending_gates(history).approval
+        retry = waiting is not None and waiting.get("action_id") == action_id
+        await self._error(
+            (detail or _APPROVAL_NOT_TAKEN) if retry else _APPROVAL_GONE,
+            code="approval_unanswered",
+            action_id=action_id,
+            retry=retry,
+        )
 
     async def _forget_decisions(self) -> None:
         await _forget_pending_decisions(self._db, self._session_id, self._session.tenant_org_id)
@@ -428,6 +462,17 @@ class SessionSocket:
         prompt = (data.get("content") or data.get("prompt") or "").strip()
         if not prompt:
             return
+        message_id = _message_id_of(data)
+        if message_id is None:
+            await self._take_turn(prompt, data, None)
+            return
+        accepted = AcceptedTurnStore(self._db)
+        if not await accepted.knows(self._org_id, self._session_id, message_id):
+            await self._take_turn(prompt, data, message_id)
+        # Sent again or not, the client may now forget it.
+        await self._answer({"type": "ack", "message_id": message_id})
+
+    async def _take_turn(self, prompt: str, data: dict[str, Any], message_id: str | None) -> None:
         # While a turn of this session runs (here or on another replica), the message is kept
         # until a turn takes it: steering joins the running turn at its next step rather than
         # waiting for the end of a turn that may run for an hour, a queued one runs after it.
@@ -440,7 +485,7 @@ class SessionSocket:
             selection=_selection_of(data),
             # The submitter's identity and optimistic message id, so a collaborator's
             # instruction is attributed to them and deduped against their local entry.
-            message_id=data.get("message_id"),
+            message_id=message_id,
             attachment_ids=data.get("attachment_ids") or [],
             reasoning_effort=data.get("reasoning_effort"),
         )
@@ -456,7 +501,7 @@ class SessionSocket:
             session_id=self._session_id,
             prompt=prompt,
             delivery="queue" if data.get("delivery") == "queue" else "steer",
-            message_id=data.get("message_id"),
+            message_id=_message_id_of(data),
             author_user_id=self._user_id,
             overlay=None,
             choices=TurnChoices.of(
@@ -522,10 +567,11 @@ class SessionSocket:
                 text,
                 self._user_id,
             )
-        except NotTheirsError as err:
-            await self._error(str(err))
+        except (NotTheirsError, AnswerNotTakenError) as err:
+            await self._error(str(err), code="question_unanswered", question_id=question_id)
         except KeyError as err:
             logger.info("Nothing waits on question %s: %s", question_id, err)
+            await self._error(_QUESTION_GONE, code="question_unanswered", question_id=question_id)
 
     async def _on_approval(self, data: dict[str, Any]) -> None:
         action_id = data.get("action_id", "")
@@ -544,10 +590,11 @@ class SessionSocket:
                 decided_by=self._user_id,
                 remember=data.get("remember"),
             )
-        except NotTheirsError as err:
-            await self._error(str(err))
+        except (NotTheirsError, AnswerNotTakenError) as err:
+            await self._approval_unanswered(action_id, str(err))
         except KeyError as err:
             logger.warning("Pending approval %s not found: %s", action_id, err)
+            await self._approval_unanswered(action_id)
 
     async def _on_share(self, data: dict[str, Any]) -> None:
         is_shared = bool(data.get("is_shared", False))
@@ -565,9 +612,33 @@ class SessionSocket:
 
 
 _ACCESS_DENIED = "Forbidden: Access to session denied"
-_TURN_OVER_STATUSES = frozenset({"completed", "error", "cancelled"})
+_NOT_HANDLED = "The server could not do this. Try again."
+_QUESTION_GONE = "This question is no longer waiting for an answer, so yours was not used."
+_APPROVAL_NOT_TAKEN = (
+    "Your decision did not reach the waiting turn. The request is still open: try again."
+)
+_APPROVAL_GONE = (
+    "This request is no longer waiting for a decision (it was already decided, or its turn has "
+    "ended), so yours was not used. Send a message such as “continue” if the agent has stopped."
+)
+# "Try again later": the client reconnects and resumes.
+FELL_BEHIND_CODE = 1013
 # How long a step another replica reported as done may take to reach the store.
 _STEP_STORE_GRACE_SECONDS = 0.25
+
+
+def _message_id_of(data: dict[str, Any]) -> str | None:
+    """The client's id for its message, when it is one it may use."""
+    value = data.get("message_id")
+    return value if isinstance(value, str) and re.match(MESSAGE_ID_PATTERN, value) else None
+
+
+def _refused(data: dict[str, Any]) -> dict[str, Any]:
+    """What a refusal is about, for the client."""
+    about: dict[str, Any] = {"code": "not_handled", "frame": data.get("type")}
+    if message_id := _message_id_of(data):
+        about["message_id"] = message_id
+    return about
 
 
 def _step_ids(steps: list[dict[str, Any]] | None) -> set[str]:
@@ -589,7 +660,7 @@ def _in_flight_turn_cursor(history: list[SessionEvent], latest: int) -> int:
             # A turn reports "running" many times (provisioning, every step); its first
             # report after the previous turn ended is where it began.
             start = event.seq - 1
-        elif status in _TURN_OVER_STATUSES and event.payload.get("final"):
+        elif event.payload.get("final"):
             # Only the runner's own closing event counts: the orchestrator reports
             # "completed" before the answer is stored, and a client that connects in
             # between still needs the whole turn.
@@ -605,7 +676,7 @@ def _ended_before(history: list[SessionEvent], seq: int) -> bool:
         status = event.payload.get("status")
         if status == "running":
             return False
-        if status in _TURN_OVER_STATUSES and event.payload.get("final"):
+        if event.payload.get("final"):
             return event.seq <= seq
     return False
 

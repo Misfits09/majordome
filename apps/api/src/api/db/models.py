@@ -1283,6 +1283,8 @@ class SessionWaitModel(Base):
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     claimed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     completed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Renewed by the process watching the wait; past it, another one takes the watch over.
+    watched_until: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class AttachmentModel(Base):
@@ -2122,6 +2124,23 @@ class SessionEventCounterModel(Base):
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     last_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class RelayedDecisionModel(Base):
+    """A person's approval or answer on its way to the replica running their turn.
+
+    It lives for seconds: that replica deletes it as it takes it, or the replica that sent it
+    deletes it to say it never will be. Protected by RLS.
+    """
+
+    __tablename__ = "relayed_decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    body: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class UsageEventModel(Base):

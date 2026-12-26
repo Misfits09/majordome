@@ -47,6 +47,10 @@ role changed, they left the team it is shared with, or the API token they connec
 checked again when it arrives, by the same rule as the matching REST route: a refused one is
 answered with `{"type": "error", "detail": "Forbidden: ..."}` and does nothing.
 
+A client that reads too slowly is disconnected with code `1013` once it falls 500 events behind,
+rather than silently missing some: it reconnects and resumes (§3 F). The session list socket (§4)
+does the same, and the client reads the list again when it reconnects.
+
 ---
 
 ## 2. Server-to-Client Telemetry Events
@@ -158,8 +162,9 @@ published after the client's cursor, so a socket that dropped mid-turn loses not
   ]
 }
 ```
-`continuous: false` means the client's cursor predates the retained replay window (or is
-ahead of the server, e.g. after a restart), so the client must refetch
+`continuous: false` means the server does not hold every event after the client's cursor (the
+cursor predates the retained replay window or is ahead of the server, e.g. after a restart, or
+the replica it reconnected to started serving the session later), so the client must refetch
 `GET /v1/sessions/{id}` instead of trusting an incomplete transcript. The replay window is
 bounded by count per session; it is a reconnect buffer, not an audit log.
 
@@ -265,6 +270,42 @@ connection that is about to die:
 
 ---
 
+### I. Acknowledgements and Refusals (`ack`, `error`)
+A `turn` frame that names a `message_id` is acknowledged once the server has taken it:
+```json
+{
+  "type": "ack",
+  "message_id": "msg-6f1c"
+}
+```
+Until then a client that lost its connection cannot know whether the message arrived. It may send
+the same frame again: a `message_id` the session has already accepted does nothing but be
+acknowledged.
+
+A frame the server does not act on is answered with an `error` control frame, never dropped in
+silence:
+```json
+{
+  "type": "error",
+  "code": "approval_unanswered",
+  "action_id": "ap_3f9c21ab",
+  "retry": false,
+  "detail": "This request is no longer waiting for a decision (it was already decided, or its turn has ended), so yours was not used. Send a message such as “continue” if the agent has stopped."
+}
+```
+
+| `code` | Sent when | Other fields |
+| :--- | :--- | :--- |
+| `not_handled` | The sender may not do it (read-only access), or the server failed to handle the frame; the socket stays open | `frame`, `message_id` of a turn |
+| `approval_unanswered` | No turn took the decision | `action_id`, `retry`: whether the request may still be open |
+| `question_unanswered` | No turn took the answer; `detail` says why | `question_id` |
+
+An answer or approval given on a replica that does not run the turn is passed to the one that
+does. When that one does not take it within two seconds it is withdrawn, so a decision reported
+as not taken is never acted on later.
+
+---
+
 ## 3. Client-to-Server Messages
 
 ### A. Submitting a Turn
@@ -273,7 +314,8 @@ connection that is about to die:
   "type": "turn",
   "content": "Run the integration tests and fix any failing assertions.",
   "model": "openrouter/deepseek/deepseek-v4.1-flash",
-  "attachment_ids": ["att_1a2b3c4d5e6f7788"]
+  "attachment_ids": ["att_1a2b3c4d5e6f7788"],
+  "message_id": "msg-6f1c"
 }
 ```
 `attachment_ids` is optional and names files already uploaded through

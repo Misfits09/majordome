@@ -139,3 +139,33 @@ async def test_subscribers_receive_sequenced_events_in_order() -> None:
     await task
 
     assert [event.seq for event in received] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_replica_missing_the_events_after_a_cursor_reports_the_replay_discontinuous() -> (
+    None
+):
+    """A tab that reconnects to a replica that started serving the session later must refetch,
+    not take an empty replay for "nothing happened"."""
+    bus = AsyncIOEventBus()
+    bus._last_seq[SESSION] = 7  # adopted from the shared counter, nothing buffered
+
+    assert bus.replay_since(SESSION, last_seq=3) == ([], False)
+    assert bus.replay_since(SESSION, last_seq=7) == ([], True)
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_that_falls_behind_is_told_so() -> None:
+    bus = AsyncIOEventBus()
+    queue, close = bus.open_queue(SESSION)
+    try:
+        for n in range(queue.maxsize + 1):
+            await bus.publish(
+                SessionEvent(
+                    session_id=SESSION, event_type=EventType.TOKEN, payload={"delta": str(n)}
+                )
+            )
+    finally:
+        close()
+
+    assert queue.overflowed

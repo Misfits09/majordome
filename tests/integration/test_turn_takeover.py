@@ -293,6 +293,58 @@ async def test_a_replica_replaced_while_it_prepared_says_nothing_about_the_turn(
     assert "done" in (log[2].content or ""), "the command's own result"
 
 
+# -- the lock of the conversation is lost ----------------------------------------------------------
+
+
+def _lock_lost_to_a_peer(turn: asyncio.Task[None]) -> None:
+    """What ``ClusterSessionLocks`` does to the turn that held a lock another process now has."""
+    shutdown.mark_taken_over(turn)
+    turn.cancel()
+
+
+async def test_a_turn_that_lost_its_lock_is_not_one_a_person_stopped(
+    deployment: Deployment,
+) -> None:
+    deployment.model = Model(SLOW)
+    a = Replica(deployment, "a")
+    with a.acting():
+        turn = await _running(deployment, a, "Apply it")
+        later = await a.send("And then the docs", message_id="m2")
+        _lock_lost_to_a_peer(turn)
+        await asyncio.wait({turn}, timeout=10)
+        await asyncio.wait_for(later, 10)
+    assert deployment.endings() == ["completed"], "the message behind it ran, unstopped"
+    assert sorted(await _statuses(deployment)) == ["completed", "interrupted"]
+    assert await deployment.said("user") == ["Apply it", "And then the docs"]
+    assert not any("stopped" in (m.content or "") for m in await deployment.log())
+
+
+async def test_a_turn_that_lost_its_lock_before_it_began_runs_afterwards(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.turns import runner
+
+    a, b = Replica(deployment, "a"), Replica(deployment, "b")
+    preparing, never = asyncio.Event(), asyncio.Event()
+
+    async def blocked(*_: Any, **__: Any) -> Any:
+        preparing.set()
+        await never.wait()
+
+    with a.acting():
+        with monkeypatch.context() as patched:
+            patched.setattr(runner, "build_system_prompt", blocked)
+            turn = await a.send("Do it")
+            await asyncio.wait_for(preparing.wait(), 5)
+            _lock_lost_to_a_peer(turn)
+            await asyncio.wait({turn}, timeout=10)
+    with b.acting():
+        await _sweep(b)
+        await deployment.ended(1)
+    assert deployment.endings() == ["completed"]
+    assert await deployment.said("user") == ["Do it"], "neither lost nor shown twice"
+
+
 # -- accepted, not begun -------------------------------------------------------------------------
 
 

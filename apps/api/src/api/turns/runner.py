@@ -57,7 +57,7 @@ from api.services.session_support import (
 )
 from api.services.session_updates import publish_session_update
 from api.services.settings import effective_settings, load_org_config
-from api.services.shutdown import is_draining, is_shutting_down
+from api.services.shutdown import is_draining, is_shutting_down, was_taken_over
 from api.services.skills_in_effect import skill_texts_for
 from api.services.slack_access import slack_access_for
 from api.services.teams import turn_teams
@@ -168,6 +168,7 @@ class TurnRunner:
         # Whether the agent has the request: until then, a server that stops leaves a turn to
         # run afresh rather than one to resume.
         self._begun = False
+        self._holder: asyncio.Task[Any] | None = None
         self._org_id: str | None = None
         self._session: SessionRecord | None = None
         self._hold_task: asyncio.Task[None] | None = None
@@ -198,6 +199,7 @@ class TurnRunner:
             await _attempt("give the turn back", self._records.release(self.req.accepted))
 
     async def run(self) -> None:
+        self._holder = asyncio.current_task()
         self._start_turn_hold()
         try:
             with self.stop.interrupts():
@@ -212,17 +214,22 @@ class TurnRunner:
             else:
                 self.state.outcome = Outcome.SUPERSEDED
         except asyncio.CancelledError:
-            self.state.outcome = (
-                Outcome.INTERRUPTED
-                if is_shutting_down()
-                else self.state.outcome or Outcome.CANCELLED
-            )
+            self.state.outcome = self._cut_off_as()
             raise
         except Exception as err:
             await self._fail(err)
         finally:
             _active_running_turns.pop(self.req.session_id, None)
             await self._cleanup()
+
+    def _cut_off_as(self) -> Outcome:
+        """What a turn cancelled from outside came to; a person's Stop does not come this way."""
+        if is_shutting_down():
+            return Outcome.INTERRUPTED
+        if was_taken_over(self._holder):
+            # Another process has the session. One that had not begun is kept, to run after it.
+            return Outcome.SUPERSEDED if self._begun else Outcome.INTERRUPTED
+        return self.state.outcome or Outcome.CANCELLED
 
     async def aftercare(self) -> None:
         """What a finished turn adds for later, without its session's lock or its slot: the
@@ -239,6 +246,8 @@ class TurnRunner:
     async def _still_ours(self) -> bool:
         """Settle who ends the turn: a peer that took this replica for dead may carry it on, or
         run it afresh when it had not begun, and a Stop may have reached only the database."""
+        if was_taken_over(self._holder):
+            return False
         accepted, trace = self.req.accepted, self.state.trace
         try:
             if accepted is not None and not self._begun:

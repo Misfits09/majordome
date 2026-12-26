@@ -3,15 +3,30 @@
 A turn cancelled because the pod is being replaced is not a turn the user stopped: if it was
 waiting on a question, the question and the interrupted turn are kept so the person can still
 answer after the restart.
+
+Likewise a turn stopped because another process took its session over.
 """
 
 from __future__ import annotations
 
 import asyncio
+import weakref
 
 DRAIN_CHECK_SECONDS = 1.0
 
 _shutting_down = False
+# The tasks cancelled because this process lost their session to another one.
+_taken_over: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
+
+
+def mark_taken_over(task: asyncio.Task[object]) -> None:
+    _taken_over.add(task)
+
+
+def was_taken_over(task: asyncio.Task[object] | None = None) -> bool:
+    """Whether the running task is being stopped because another process has its session."""
+    task = asyncio.current_task()
+    return task is not None and task in _taken_over
 
 
 def begin_shutdown() -> None:

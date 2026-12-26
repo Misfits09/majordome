@@ -203,6 +203,16 @@ class AcceptedTurnStore:
         live_accepted.add(row_id)
         return AcceptedTurn(row_id, org_id, session_id, choices.resumes)
 
+    async def knows(self, org_id: str, session_id: str, message_id: str) -> bool:
+        """Whether the session has this message already: a client whose connection dropped sends
+        it again under the same id, not knowing whether it arrived."""
+        if self._db is None:
+            row = memory_rows.get(org_id, {}).get(message_id)
+        else:
+            async with self._db.session(tenant_org_id=org_id) as session:
+                row = await session.get(SessionQueuedMessageModel, message_id)
+        return row is not None and row.session_id == session_id
+
     async def begins(self, turn: AcceptedTurn, trace_id: str) -> None:
         """Note the trace of the turn that prepares: until it has started, that trace is not work
         to resume but a turn to run afresh."""

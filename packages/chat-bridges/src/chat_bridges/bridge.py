@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.agent import AnswerNotTakenError, TurnOverlay
 from specifications.interfaces.chat import (
     CHAT_LABELS,
     ChatMember,
@@ -334,7 +334,7 @@ class ChatBridge:
         )
         turn = _Turn(message, session_id, placeholder)
         # Opened before the turn starts, so none of its events is missed.
-        queue, close = self.callbacks.event_bus.open_queue(session_id)
+        queue, close = self.callbacks.event_bus.open_queue(session_id, maxsize=0)
         runner: asyncio.Task[None] = asyncio.create_task(
             self.callbacks.run_turn(
                 session_id=session_id,
@@ -356,7 +356,7 @@ class ChatBridge:
         if not conversation:
             return
         self.platform.restore_address(conversation, str(metadata.get("chat_address") or ""))
-        queue, close = self.callbacks.event_bus.open_queue(session_id)
+        queue, close = self.callbacks.event_bus.open_queue(session_id, maxsize=0)
         try:
             events = _latest_turn(self.callbacks.event_bus.replay_since(session_id, 0)[0])
             if not events or str(events[0].payload.get("message_id") or "").startswith(
@@ -513,6 +513,8 @@ class ChatBridge:
             return await self._answer_question(session_id, gate, message)
         except KeyError:
             await self._say(message, "That was already answered or expired.")
+        except AnswerNotTakenError as err:
+            await self._say(message, str(err))
         return True
 
     async def _answer_approval(

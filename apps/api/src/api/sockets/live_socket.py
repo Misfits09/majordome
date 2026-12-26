@@ -46,6 +46,7 @@ from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.live import (
     CLOSE_BAD_HELLO,
     CLOSE_DRAINING,
+    CLOSE_FELL_BEHIND,
     CLOSE_REFUSED,
     CLOSE_REPLACED,
     CLOSE_TOO_LARGE,
@@ -203,7 +204,10 @@ class LiveSocket:
         queue, close_queue = bus.open_queue(run.session_id)
         try:
             while True:
-                event = _shown(await queue.get(), run.options.events == "messages")
+                received = await queue.get()
+                if queue.overflowed:
+                    raise _Closed(CLOSE_FELL_BEHIND, "You fell behind the run's events: resume it.")
+                event = _shown(received, run.options.events == "messages")
                 if event is not None:
                     await self._send(event)
         finally:

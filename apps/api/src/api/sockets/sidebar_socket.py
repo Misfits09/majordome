@@ -20,10 +20,12 @@ from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.metrics import websocket_connection_closed, websocket_connection_opened
 from api.services.teams import bind_caller_teams
+from api.sockets.session_socket import FELL_BEHIND_CODE
 from specifications.interfaces.events import (
     EventBusProtocol,
     EventType,
     SessionEvent,
+    SubscriberQueue,
     organization_channel,
 )
 from specifications.interfaces.session import SessionStoreProtocol
@@ -97,9 +99,13 @@ class SidebarSocket:
         self._roles = list(caller.roles)
         return True
 
-    async def _relay(self, queue: asyncio.Queue[SessionEvent]) -> None:
+    async def _relay(self, queue: SubscriberQueue) -> None:
         while True:
             event = await queue.get()
+            if queue.overflowed:
+                # Updates were lost: the sidebar reconnects and reads the list again.
+                await self._ws.close(code=FELL_BEHIND_CODE, reason="fell behind")
+                return
             if event.event_type is not EventType.SESSION_UPDATED:
                 continue
             try:

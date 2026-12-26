@@ -39,6 +39,9 @@ data:
   {{- if .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS }}
   MAJORDOME_CODE_INDEX_TTL_SECONDS: {{ .Values.backend.env.MAJORDOME_CODE_INDEX_TTL_SECONDS | quote }}
   {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_CLUSTER_COORDINATION" }}
+  MAJORDOME_CLUSTER_COORDINATION: {{ .Values.backend.env.MAJORDOME_CLUSTER_COORDINATION | quote }}
+  {{- end }}
   {{- if .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS }}
   MAJORDOME_DRAIN_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_DRAIN_WAIT_SECONDS | quote }}
   {{- end }}

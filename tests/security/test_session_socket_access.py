@@ -85,12 +85,13 @@ def _chat_session(server: TestClient, session_id: str) -> str:
 
 
 def _refusals(ws: Any, frame: dict[str, Any]) -> list[str]:
-    """What the socket answers with an error before the pong that follows ``frame``."""
+    """What the socket refuses before the pong that follows ``frame``. "Nothing waits on it" is
+    not a refusal: it answers someone who was allowed to ask."""
     ws.send_json({**FRAME_FIELDS, **frame})
     ws.send_json({"type": "ping"})
     refused = []
     while (answer := ws.receive_json()).get("type") != "pong":
-        if answer.get("type") == "error":
+        if answer.get("type") == "error" and not str(answer.get("code")).endswith("_unanswered"):
             refused.append(answer["detail"])
     return refused
 

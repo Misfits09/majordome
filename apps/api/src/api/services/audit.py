@@ -45,6 +45,7 @@ from api.db.models import (
 from api.db.session import DatabaseSessionManager
 from api.services.attachment_retention import delete_expired_bytes
 from api.services.blob_store import BlobStore, blob_store_from_env
+from api.services.relayed_decisions import delete_abandoned
 
 logger = logging.getLogger(__name__)
 
@@ -652,6 +653,8 @@ class RetentionSweeper:
                 now=effective_now,
             )
             async with self._manager.session(tenant_org_id=org_id) as session:
+                # A person's answer text: it does not wait for the next relay to go.
+                await delete_abandoned(session, org_id, effective_now)
                 for table, model, time_column in _SWEEP_TABLES:
                     cutoff = policy.cutoff(table, effective_now)
                     if cutoff is None:

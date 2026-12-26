@@ -10,10 +10,10 @@ from typing import Any
 
 from config_engine.crypto import CredentialCipher
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from api.bootstrap.core import CoreServices
-from api.bootstrap.runtime import cluster_bus_enabled
+from api.bootstrap.runtime import cluster_coordination_enabled
 from api.db.models import McpServerEntityModel
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import TurnTraceStore
@@ -65,6 +65,7 @@ from api.services.workspace_release import (
 )
 from api.services.workspace_snapshots import before_pause_hook
 from api.turns.tasks import resume_claimed_turn, start_queued_turns, start_turn_on_session
+from api.turns.waits import adopt_unwatched_waits
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.events import EventType, SessionEvent
 
@@ -238,7 +239,7 @@ class BackgroundServices:
 
         async def _reaper() -> None:
             cluster_dsn = self._core.cluster_dsn
-            if cluster_bus_enabled() and cluster_dsn:
+            if cluster_dsn:
                 await LeaderElection(cluster_dsn, "sandbox-reaper").run(
                     _reap_loop, _nothing_to_release
                 )
@@ -265,8 +266,8 @@ class BackgroundServices:
             await take_over_lost_turns(self._app, self._core.db_manager, admin_manager)
 
         async def _heartbeat_and_recover() -> None:
-            # Replicas prove they are alive and recover turns whose replica went silent. A
-            # single replica has no peers to recover, so the loop only runs in a cluster.
+            # Processes prove they are alive and recover turns whose process went silent: a peer
+            # replica, or the one this process replaced.
             await beat_turn_leases(admin_manager)
             await renew_accepted(admin_manager)
             if is_draining():
@@ -280,7 +281,7 @@ class BackgroundServices:
             except Exception as err:
                 logger.warning("Resuming interrupted turns after restart failed: %s", err)
 
-        if cluster_bus_enabled():
+        if cluster_coordination_enabled():
             self._spawn(
                 _run_periodically(
                     "Turn lease loop", LEASE_HEARTBEAT_SECONDS, _heartbeat_and_recover
@@ -336,7 +337,7 @@ class BackgroundServices:
 
         async def _scheduler() -> None:
             cluster_dsn = self._core.cluster_dsn
-            if cluster_bus_enabled() and cluster_dsn:
+            if cluster_dsn:
                 # Claiming is atomic, so any replica could fire missions; electing one keeps
                 # the polling load and the logs to a single replica.
                 await LeaderElection(cluster_dsn, "mission-scheduler").run(
@@ -420,11 +421,22 @@ class BackgroundServices:
         async def _refresh() -> None:
             await _refresh_remote_mcp_servers(admin_manager, cipher)
 
-        self._spawn(
-            _run_periodically(
+        async def _loop() -> None:
+            await _run_periodically(
                 "MCP refresh loop", MCP_REFRESH_SECONDS, _refresh, failure_level=logging.DEBUG
             )
-        )
+
+        async def _nothing_to_release() -> None:
+            return None
+
+        async def _on_one_replica() -> None:
+            cluster_dsn = self._core.cluster_dsn
+            if cluster_dsn:
+                await LeaderElection(cluster_dsn, "mcp-refresh").run(_loop, _nothing_to_release)
+            else:
+                await _loop()
+
+        self._spawn(_on_one_replica())
 
     def _start_queued_messages_sweeper(self, admin_manager: DatabaseSessionManager | None) -> None:
         """Start the turns for messages no turn took because their replica stopped.
@@ -466,6 +478,7 @@ class BackgroundServices:
     def _start_waits_sweeper(self, admin_manager: DatabaseSessionManager | None) -> None:
         async def _sweep_waits() -> None:
             await wake_due_waits(self._app, admin_manager)
+            await adopt_unwatched_waits(self._app, admin_manager)
 
         self._spawn(
             _run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits, starts_turns=True)
@@ -474,7 +487,7 @@ class BackgroundServices:
 
 def _silent_since() -> int | None:
     """Since when a peer must have shown no life to be gone; ``None`` when there are no peers."""
-    return int(time.time()) - LEASE_TTL_SECONDS if cluster_bus_enabled() else None
+    return int(time.time()) - LEASE_TTL_SECONDS if cluster_coordination_enabled() else None
 
 
 async def take_over_lost_turns(
@@ -547,24 +560,34 @@ async def retention_policy_for(manager: DatabaseSessionManager, org_id: str) -> 
 async def _refresh_remote_mcp_servers(
     manager: DatabaseSessionManager, cipher: CredentialCipher
 ) -> None:
-    """Re-probe every remote MCP server; stdio commands are never spawned on a timer."""
+    """Re-probe every remote MCP server; stdio commands are never spawned on a timer.
+
+    No transaction is open while a server is asked: a slow one would hold a connection."""
     async with manager.session() as session:
-        servers = (
-            (
-                await session.execute(
-                    select(McpServerEntityModel).where(McpServerEntityModel.is_builtin.is_(False))
-                )
+        query = select(McpServerEntityModel).where(McpServerEntityModel.is_builtin.is_(False))
+        servers = (await session.execute(query)).scalars().all()
+    for server in servers:
+        if canonical_transport(server.transport) in REMOTE_TRANSPORTS:
+            if await _refresh_one(server, cipher):
+                await _store_probe(manager, server)
+
+
+async def _store_probe(manager: DatabaseSessionManager, probed: McpServerEntityModel) -> None:
+    """Keep what a probe found, unless the server was pointed elsewhere meanwhile."""
+    async with manager.session() as session:
+        await session.execute(
+            update(McpServerEntityModel)
+            .where(
+                McpServerEntityModel.id == probed.id,
+                McpServerEntityModel.endpoint_or_command == probed.endpoint_or_command,
+                McpServerEntityModel.transport == probed.transport,
             )
-            .scalars()
-            .all()
+            .values(status=probed.status, last_probed=probed.last_probed, tools=probed.tools)
         )
-        for server in servers:
-            if canonical_transport(server.transport) in REMOTE_TRANSPORTS:
-                await _refresh_one(server, cipher)
-        await session.commit()
 
 
-async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -> None:
+async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -> bool:
+    """Put what the server answers on ``server``; False when it did not answer."""
     try:
         status, tools, _ = await probe_and_fetch_tools(
             transport=server.transport,
@@ -574,10 +597,11 @@ async def _refresh_one(server: McpServerEntityModel, cipher: CredentialCipher) -
         )
     except Exception as err:
         logger.debug("MCP refresh of %s failed: %s", server.id, err)
-        return
+        return False
     if status != "connected" and caller_value_names(server.encrypted_auth or {}):
         status = AWAITS_CALLER
     server.status = status
     server.last_probed = datetime.now(UTC).isoformat(timespec="seconds")
     if tools:
         server.tools = tools
+    return True

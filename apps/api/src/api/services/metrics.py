@@ -369,6 +369,10 @@ QUOTA_REJECTIONS = METRICS.counter(
     "Requests rejected by a quota or rate-limit gate, labelled by scope.",
     ("scope",),
 )
+BROADCAST_FAILURES = METRICS.counter(
+    "majordome_event_broadcast_failures_total",
+    "Events and control messages that did not reach the other replicas.",
+)
 AUTH_FAILURES = METRICS.counter(
     "majordome_auth_failures_total",
     "Requests rejected for missing or invalid credentials, labelled by reason.",
@@ -439,6 +443,11 @@ def record_auth_failure(reason: str) -> None:
 def record_quota_rejection(scope: str = "slack") -> None:
     """Record a request rejected by a quota or rate-limit gate."""
     QUOTA_REJECTIONS.inc({"scope": scope})
+
+
+def record_broadcast_failure() -> None:
+    """Record a message the other replicas did not get."""
+    BROADCAST_FAILURES.inc()
 
 
 def websocket_connection_opened() -> None:

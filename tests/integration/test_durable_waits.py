@@ -25,9 +25,10 @@ from api.services.github_events import deliver_repo_event
 from api.services.github_watches import GithubWatchStore
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.waits import PostgresWaitStore, SessionWait, settle_waits
+from api.turns import waits
 from api.turns.shared import _background_tasks
 from api.turns.tasks import run_guarded_turn
-from api.turns.waits import _Target
+from api.turns.waits import _Target, adopt_unwatched_waits
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.git import RepoEvent
@@ -103,6 +104,7 @@ class _Platform:
     async def settle(self) -> None:
         """Run the sweeper once, as its loop does, then let every turn it started end."""
         await wake_due_waits(self.app, self.admin)
+        await adopt_unwatched_waits(self.app, self.admin)
         for _ in range(100):
             mine = [t for t in _background_tasks if not t.done()]
             if not mine:
@@ -255,3 +257,50 @@ async def test_a_wait_that_times_out_does_not_stop_following_the_pull_request(
 
 def _one_second(*_args: Any) -> _Target:
     return _Target("ci_status", "acme/api#7", 1, repo="acme/api", number=7)
+
+
+async def test_a_wait_whose_watcher_died_is_watched_again_and_wakes_its_session(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart or a dead pod takes the poll with it; the awaited process still finishes."""
+    monkeypatch.setattr(waits, "PROCESS_POLL_SECONDS", 0.05)
+    await platform.state.wait_store.create_wait(
+        SessionWait(
+            f"wait_{uuid.uuid4().hex[:8]}",
+            platform.session_id,
+            platform.org,
+            "process_exit",
+            "p0a1b2c",
+            int(time.time()) + 3600,
+            metadata={"requester": "user_w"},
+            watched_until=int(time.time()) - 1,
+        )
+    )
+    platform.model.final_text = "The build is done."
+
+    async def finished(*_: Any) -> Any:
+        return SimpleNamespace(running=False)
+
+    monkeypatch.setattr("agent_core.tools.processes.get_process", finished)
+
+    await platform.settle()
+
+    assert await platform.answers() == ["The build is done."]
+
+
+async def test_a_wait_still_watched_is_left_to_its_watcher(platform: _Platform) -> None:
+    await platform.state.wait_store.create_wait(
+        SessionWait(
+            f"wait_{uuid.uuid4().hex[:8]}",
+            platform.session_id,
+            platform.org,
+            "process_exit",
+            "p0a1b2c",
+            int(time.time()) + 3600,
+            watched_until=int(time.time()) + 25,
+        )
+    )
+
+    await platform.settle()
+
+    assert not platform.model.requests

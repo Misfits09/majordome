@@ -11,26 +11,44 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from agent_core.turn_stop import TurnStop
-from api.db.session import DatabaseSessionManager
+from api.bootstrap.core import assemble_core
+from api.db.models import OrganizationModel
+from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.db.store import PostgresSessionStore, TurnTraceRecord, TurnTraceStore
 from api.events_shared import PostgresEventBus, asyncpg_dsn
-from api.services.cluster import ClusterRelay
+from api.services import cluster
+from api.services.cluster import ClusterRelay, ClusterSessionLocks
+from api.services.shutdown import was_taken_over
 from api.services.transcript import InMemoryTranscriptStore
+from api.services.turn_trace import (
+    LEASE_TTL_SECONDS,
+)
+from api.turns.gates import take_stored_question
 from api.turns.running import _active_running_turns
+from fastapi import FastAPI
 from sqlalchemy import text
 
-from specifications.interfaces.agent import ApprovalRequest, InteractiveQuestion, RunningTurnLive
+from specifications.interfaces.agent import (
+    AnswerNotTakenError,
+    ApprovalRequest,
+    InteractiveQuestion,
+    RunningTurnLive,
+)
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol
+from specifications.interfaces.session import SessionRecord
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +77,28 @@ async def pair(
     yield first, second
     await first.close()
     await second.close()
+
+
+async def _bind_organization(manager: DatabaseSessionManager) -> str:
+    """A request's organization, as every caller of a turn's gates has one bound."""
+    org = f"org_bus_{uuid.uuid4().hex[:8]}"
+    async with manager.session(tenant_org_id=org) as session:
+        session.add(OrganizationModel(id=org, name=org, slug=org.replace("_", "-")))
+    current_tenant_org_id.set(org)  # a test runs in its own context
+    return org
+
+
+async def _drop_lock_connection(manager: DatabaseSessionManager, session_id: str) -> None:
+    """End, at the server, the connection that holds the session's lock (as a failover does)."""
+    async with manager.session() as session:
+        ended = await session.scalar(
+            text(
+                "SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' "
+                "AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(:sid, 0)"
+            ),
+            {"sid": session_id},
+        )
+    assert ended == 1
 
 
 def _sid() -> str:
@@ -168,6 +208,51 @@ async def test_events_larger_than_a_notify_payload_arrive_intact(
 
 
 @pytest.mark.asyncio
+async def test_a_payload_that_doubles_when_escaped_still_reaches_the_other_replica(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+) -> None:
+    pod_a, pod_b = pair
+    sid = _sid()
+    # A tool result of JSON text: every quote and backslash is escaped once more in each frame.
+    quoted = '{"k":"\\"}' * 2_000 + '"' * 9_000 + "\\" * 9_000 + "é\n" * 500
+    queue, close = pod_a.open_queue(sid)
+    try:
+        await pod_b.publish(_token(sid, quoted))
+        received = await _next(queue)
+    finally:
+        close()
+
+    assert received.payload["text"] == quoted
+
+
+@pytest.mark.asyncio
+async def test_events_published_at_once_arrive_in_their_numbered_order(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+) -> None:
+    pod_a, pod_b = pair
+    sid = _sid()
+    await pod_a.attach(sid)
+    queue, close = pod_a.open_queue(sid)
+    try:
+        # Mixed sizes, so a large event's frames are still being sent when a small one is ready.
+        await asyncio.gather(
+            *(
+                (pod_b if n % 3 else pod_a).publish(
+                    _token(sid, "x" * (30_000 if n % 7 == 0 else 5))
+                )
+                for n in range(200)
+            )
+        )
+        received = [(await _next(queue)).seq for _ in range(200)]
+    finally:
+        close()
+
+    remote_first = [event.seq for event in pod_a.replay_since(sid, 0)[0]]
+    assert received == sorted(received)
+    assert remote_first == list(range(1, 201))
+
+
+@pytest.mark.asyncio
 async def test_a_publishing_replica_does_not_deliver_its_own_event_twice(
     pair: tuple[PostgresEventBus, PostgresEventBus],
 ) -> None:
@@ -270,7 +355,9 @@ def _orchestrator(bus: PostgresEventBus) -> AsyncReActOrchestrator:
 @pytest.mark.asyncio
 async def test_an_approval_clicked_on_another_replica_unblocks_the_waiting_turn(
     pair: tuple[PostgresEventBus, PostgresEventBus],
+    manager: DatabaseSessionManager,
 ) -> None:
+    await _bind_organization(manager)
     bus_a, bus_b = pair
     turn_pod, click_pod = _orchestrator(bus_a), _orchestrator(bus_b)
     sid, action = _sid(), "ap_cluster1"
@@ -288,7 +375,9 @@ async def test_an_approval_clicked_on_another_replica_unblocks_the_waiting_turn(
 @pytest.mark.asyncio
 async def test_an_answer_given_on_another_replica_reaches_the_asking_turn(
     pair: tuple[PostgresEventBus, PostgresEventBus],
+    manager: DatabaseSessionManager,
 ) -> None:
+    await _bind_organization(manager)
     bus_a, bus_b = pair
     turn_pod, answer_pod = _orchestrator(bus_a), _orchestrator(bus_b)
     sid, qid = _sid(), "q_cluster1"
@@ -301,6 +390,99 @@ async def test_an_answer_given_on_another_replica_reaches_the_asking_turn(
 
     await asyncio.wait_for(wait.wait(), 3)
     assert turn_pod.gates.get_question_answer(qid) == (["safe"], "because")
+
+
+@pytest.mark.asyncio
+async def test_a_long_quoted_answer_given_on_another_replica_reaches_the_asking_turn(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+    manager: DatabaseSessionManager,
+) -> None:
+    await _bind_organization(manager)
+    bus_a, bus_b = pair
+    turn_pod, answer_pod = _orchestrator(bus_a), _orchestrator(bus_b)
+    sid, qid = _sid(), "q_cluster_long"
+    wait = asyncio.Event()
+    turn_pod.gates.register_question(qid, sid, wait, InteractiveQuestion(qid, "Config?", []))
+    pasted = '{"key": "a \\"quoted\\" value"}\n' * 900
+
+    await answer_pod.submit_question_answer(sid, qid, [], pasted)
+
+    await asyncio.wait_for(wait.wait(), 3)
+    assert turn_pod.gates.get_question_answer(qid) == ([], pasted)
+
+
+@pytest.mark.asyncio
+async def test_a_decision_a_slow_replica_did_not_take_in_time_is_never_acted_on(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+    manager: DatabaseSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused means refused: the replica that gets the message late must not apply it."""
+    await _bind_organization(manager)
+    monkeypatch.setattr(cluster, "ACK_TIMEOUT_SECONDS", 0.2)
+    bus_a, bus_b = pair
+    turn_pod, click_pod = _orchestrator(bus_a), _orchestrator(bus_b)
+    handle = bus_a._control_handlers["gate"]
+    handled = asyncio.Event()
+
+    async def late(body: dict[str, Any]) -> None:
+        await asyncio.sleep(0.8)
+        await handle(body)
+        handled.set()
+
+    bus_a.on_control("gate", late)
+    sid, action = _sid(), "ap_cluster_slow"
+    wait = asyncio.Event()
+    turn_pod.gates.register_approval(
+        action, sid, wait, ApprovalRequest(action, "deploy", "ship", "high")
+    )
+
+    with pytest.raises(KeyError):
+        await click_pod.submit_human_approval(sid, action, True)
+    await asyncio.wait_for(handled.wait(), 3)
+
+    assert not wait.is_set()
+    async with manager.session(tenant_org_id=current_tenant_org_id.get()) as session:
+        assert await session.scalar(text("SELECT count(*) FROM relayed_decisions")) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stored_question_starts_no_second_turn_while_the_asking_one_is_alive(
+    manager: DatabaseSessionManager,
+) -> None:
+    org = await _bind_organization(manager)
+    sid, trace_id = _sid(), f"trace_{uuid.uuid4().hex[:10]}"
+    await PostgresSessionStore(manager).create_session(
+        SessionRecord(session_id=sid, tenant_org_id=org, tenant_user_id=f"user_{org}", title="t")
+    )
+    traces = TurnTraceStore(manager)
+    now = int(time.time())
+    await traces.begin(
+        TurnTraceRecord(
+            id=trace_id,
+            session_id=sid,
+            org_id=org,
+            turn_index=1,
+            started_at=now,
+            ended_at=None,
+            status="running",
+            owner_instance="another-replica",
+            heartbeat_at=now,
+        )
+    )
+    await traces.set_pending_decision(trace_id, org, {"question_id": "q_alive"})
+
+    with pytest.raises(AnswerNotTakenError):
+        await take_stored_question(manager, sid, org, "q_alive")
+    assert await traces.latest_pending_decision(sid, org) == {"question_id": "q_alive"}
+
+    # Its replica went silent for longer than a lease: the answer now carries the work on.
+    async with manager.session(tenant_org_id=org) as session:
+        await session.execute(
+            text("UPDATE turn_traces SET heartbeat_at = :then WHERE id = :id"),
+            {"then": now - LEASE_TTL_SECONDS - 1, "id": trace_id},
+        )
+    assert await take_stored_question(manager, sid, org, "q_alive") == {"question_id": "q_alive"}
 
 
 @pytest.mark.asyncio
@@ -344,10 +526,11 @@ async def test_a_turn_no_replica_runs_yields_nothing_rather_than_a_wait(
 
 @pytest.mark.asyncio
 async def test_a_decision_nobody_holds_is_still_reported_as_not_found(
-    pair: tuple[PostgresEventBus, PostgresEventBus], monkeypatch: pytest.MonkeyPatch
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+    monkeypatch: pytest.MonkeyPatch,
+    manager: DatabaseSessionManager,
 ) -> None:
-    from api.services import cluster
-
+    await _bind_organization(manager)
     monkeypatch.setattr(cluster, "ACK_TIMEOUT_SECONDS", 0.5)
     _, bus_b = pair
     click_pod = _orchestrator(bus_b)
@@ -358,10 +541,11 @@ async def test_a_decision_nobody_holds_is_still_reported_as_not_found(
 
 @pytest.mark.asyncio
 async def test_a_gate_belonging_to_another_session_cannot_be_resolved_by_id_alone(
-    pair: tuple[PostgresEventBus, PostgresEventBus], monkeypatch: pytest.MonkeyPatch
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+    monkeypatch: pytest.MonkeyPatch,
+    manager: DatabaseSessionManager,
 ) -> None:
-    from api.services import cluster
-
+    await _bind_organization(manager)
     monkeypatch.setattr(cluster, "ACK_TIMEOUT_SECONDS", 0.5)
     bus_a, bus_b = pair
     turn_pod, click_pod = _orchestrator(bus_a), _orchestrator(bus_b)
@@ -437,8 +621,6 @@ async def test_a_replica_does_not_buffer_sessions_it_does_not_serve(
 
 @pytest.mark.asyncio
 async def test_two_replicas_never_run_a_sessions_turns_at_the_same_time() -> None:
-    from api.services.cluster import ClusterSessionLocks
-
     replica_a = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     replica_b = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     sid = _sid()
@@ -459,9 +641,17 @@ async def test_two_replicas_never_run_a_sessions_turns_at_the_same_time() -> Non
 
 
 @pytest.mark.asyncio
-async def test_different_sessions_do_not_block_each_other() -> None:
-    from api.services.cluster import ClusterSessionLocks
+async def test_locks_connect_with_a_url_written_for_the_engine() -> None:
+    url = f"{TEST_DB_URL}?ssl=disable&prepared_statement_cache_size=0"
+    locks = ClusterSessionLocks(asyncpg_dsn(url), poll_seconds=0.05)
 
+    async with asyncio.timeout(5):
+        async with locks.lock(_sid()):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_different_sessions_do_not_block_each_other() -> None:
     locks_a = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     locks_b = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     first, second = _sid(), _sid()
@@ -476,8 +666,6 @@ async def test_different_sessions_do_not_block_each_other() -> None:
 async def test_a_replica_that_dies_releases_its_sessions_lock(
     manager: DatabaseSessionManager,
 ) -> None:
-    from api.services.cluster import ClusterSessionLocks
-
     holder = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     waiter = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
     sid = _sid()
@@ -490,15 +678,11 @@ async def test_a_replica_that_dies_releases_its_sessions_lock(
 
     held = asyncio.create_task(hold_forever())
     await asyncio.wait_for(acquired.wait(), 5)
+    # A dead replica cannot come back for its lock.
+    holder._dsn = "postgresql://majordome_app:majordome_app@127.0.0.1:1/majordome"
 
     # The holder's database connection is the only thing keeping the lock; kill it.
-    async with manager.session() as session:
-        await session.execute(
-            text(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE pid <> pg_backend_pid() AND query ILIKE '%pg_try_advisory_lock%'"
-            )
-        )
+    await _drop_lock_connection(manager, sid)
 
     async with asyncio.timeout(10):
         async with waiter.lock(sid):
@@ -506,3 +690,130 @@ async def test_a_replica_that_dies_releases_its_sessions_lock(
     held.cancel()
     with pytest.raises(asyncio.CancelledError):
         await held
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_lock_connection_drops_takes_the_lock_back_before_anyone_else(
+    manager: DatabaseSessionManager,
+) -> None:
+    holder = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
+    waiter = ClusterSessionLocks(
+        asyncpg_dsn(TEST_DB_URL), poll_seconds=0.01, retake_grace_seconds=0.5
+    )
+    sid = _sid()
+    order: list[str] = []
+    inside, finish = asyncio.Event(), asyncio.Event()
+
+    async def first() -> None:
+        async with holder.lock(sid):
+            order.append("first in")
+            inside.set()
+            await finish.wait()
+            order.append("first out")
+
+    async def second() -> None:
+        async with waiter.lock(sid):
+            order.append("second in")
+
+    one = asyncio.create_task(first())
+    await asyncio.wait_for(inside.wait(), 5)
+    two = asyncio.create_task(second())
+    await asyncio.sleep(0.2)
+    await _drop_lock_connection(manager, sid)
+    await asyncio.sleep(1.5)
+    finish.set()
+    await asyncio.wait_for(asyncio.gather(one, two), 5)
+
+    assert order == ["first in", "first out", "second in"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_session_another_replica_took_over_is_told_so(
+    manager: DatabaseSessionManager,
+) -> None:
+    org = await _bind_organization(manager)
+    sid = _sid()
+    await PostgresSessionStore(manager).create_session(
+        SessionRecord(session_id=sid, tenant_org_id=org, tenant_user_id=f"user_{org}", title="t")
+    )
+    told: list[bool] = []
+    locks = ClusterSessionLocks(asyncpg_dsn(TEST_DB_URL), poll_seconds=0.05)
+    inside = asyncio.Event()
+
+    async def turn() -> None:
+        async with locks.lock(sid):
+            try:
+                inside.set()
+                await asyncio.sleep(60)
+            finally:
+                told.append(was_taken_over())
+
+    async def reachable_again() -> None:
+        await usable.wait()
+
+    usable = asyncio.Event()
+    real_connect = locks._connect
+
+    async def connect_once_the_other_is_in() -> Any:
+        if inside.is_set():
+            await reachable_again()
+        return await real_connect()
+
+    locks._connect = connect_once_the_other_is_in  # type: ignore[method-assign]
+    running = asyncio.create_task(turn())
+    await asyncio.wait_for(inside.wait(), 5)
+    other = await asyncpg.connect(asyncpg_dsn(TEST_DB_URL))
+    try:
+        await _drop_lock_connection(manager, sid)
+        # Another replica gets the lock while this one cannot reach the database.
+        await other.execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", sid, timeout=5)
+        usable.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, 5)
+    finally:
+        await other.close()
+
+    # What the turn then records: ``test_turn_takeover.py``.
+    assert told == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_second_instance_on_the_database_leaves_a_running_turn_alone(
+    manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rolling update of a single replica, with the in-process bus: the new process neither
+    declares the old one's turn dead nor runs that session's next turn beside it."""
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    monkeypatch.setenv("DEFAULT_SANDBOX_DRIVER", "fake")
+    monkeypatch.delenv("MAJORDOME_EVENT_BUS", raising=False)
+    org = await _bind_organization(manager)
+    sid, trace_id = _sid(), f"trace_{uuid.uuid4().hex[:10]}"
+    await PostgresSessionStore(manager).create_session(
+        SessionRecord(session_id=sid, tenant_org_id=org, tenant_user_id=f"user_{org}", title="t")
+    )
+    old = await assemble_core(FastAPI())
+    now = int(time.time())
+    await TurnTraceStore(manager).begin(
+        TurnTraceRecord(
+            id=trace_id,
+            session_id=sid,
+            org_id=org,
+            turn_index=1,
+            started_at=now,
+            ended_at=None,
+            status="running",
+            owner_instance="the-old-pod",
+            heartbeat_at=now,
+        )
+    )
+    async with old.session_locks.lock(sid):
+        new = await assemble_core(FastAPI())
+        async with new.session_locks.lock_if_free(sid) as free:
+            assert not free
+
+    stored = await TurnTraceStore(manager).get(trace_id, org)
+    assert stored is not None and stored.status == "running"
+    assert new.cluster_dsn and new.shared_bus is None
+    for core in (old, new):
+        assert core.db_manager is not None
+        await core.db_manager.close()

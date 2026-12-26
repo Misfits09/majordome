@@ -13517,6 +13517,19 @@
             "title": "Delivery",
             "type": "string"
           },
+          "message_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own id for this message. Posting it again to the same session does nothing, so a request whose answer was lost can safely be repeated",
+            "title": "Message Id"
+          },
           "mode": {
             "anyOf": [
               {

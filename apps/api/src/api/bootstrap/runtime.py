@@ -22,6 +22,16 @@ def cluster_bus_enabled() -> bool:
     return os.getenv("MAJORDOME_EVENT_BUS", "memory").strip().lower() == "postgres"
 
 
+def cluster_coordination_enabled() -> bool:
+    """Whether turns are coordinated through PostgreSQL: a lock per session, a lease per turn and
+    one leader for the singleton jobs. On whenever a database is configured (callers only ask
+    then), since a rolling update runs two processes even with one replica.
+    ``MAJORDOME_CLUSTER_COORDINATION=off`` restores the single-process behaviour; the shared
+    event bus always needs it."""
+    choice = os.getenv("MAJORDOME_CLUSTER_COORDINATION", "").strip().lower()
+    return cluster_bus_enabled() or choice not in ("off", "false", "0", "no")
+
+
 def build_sandbox_driver() -> SandboxDriverProtocol:
     """The sandbox driver named by ``DEFAULT_SANDBOX_DRIVER``."""
     driver_type = (env_value("DEFAULT_SANDBOX_DRIVER", "SANDBOX_DRIVER") or "docker").lower()

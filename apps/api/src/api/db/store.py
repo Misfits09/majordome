@@ -27,6 +27,7 @@ from sqlalchemy.orm import aliased, defer
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.elements import ColumnElement
 
+from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
@@ -514,9 +515,13 @@ class TurnTraceStore:
             return dict(row[0]) if row and row[0] else None
 
     async def take_pending_decision(
-        self, session_id: str, tenant_org_id: str, question_id: str
+        self, session_id: str, tenant_org_id: str, question_id: str, *, alive_since: int
     ) -> dict[str, Any] | None:
-        """Atomically lock, retrieve, and clear the pending decision if matching question_id."""
+        """Atomically lock, retrieve, and clear the pending decision if matching question_id.
+
+        A turn still running that has shown a sign of life since ``alive_since`` keeps its
+        question: ``AnswerNotTakenError``, or the answer would start a second turn beside it.
+        """
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             result = await session.execute(
                 select(TurnTraceModel)
@@ -534,6 +539,11 @@ class TurnTraceStore:
             decision = dict(model.pending_decision)
             if str(decision.get("question_id")) != question_id:
                 return None
+            if model.status == TURN_STATUS_RUNNING and (model.heartbeat_at or 0) >= alive_since:
+                raise AnswerNotTakenError(
+                    "The turn that asked is still running on another server and did not take "
+                    "your answer. The question stays open: send it again in a moment."
+                )
             model.pending_decision = None
             await session.commit()
             return decision

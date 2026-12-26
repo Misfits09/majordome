@@ -3343,6 +3343,7 @@ Dispatch user prompt to the ReAct engine in the background.
 | :--- | :--- | :--- | :--- |
 | prompt | string | yes | Instruction or steer message for the agent |
 | delivery | `steer` / `queue` | no | While a turn of the session runs: 'steer' joins it at its next step, 'queue' runs after it as a turn of its own. Ignored when no turn runs |
+| message_id | string | no | Your own id for this message. Posting it again to the same session does nothing, so a request whose answer was lost can safely be repeated |
 | model | string | no | Override LLM model name |
 | agent_id | string | no | The agent for this turn; empty keeps the session's |
 | mode | `agent` / `direct` | no | 'direct' runs this turn without an agent, on `model` with every tool; empty keeps the session's mode |

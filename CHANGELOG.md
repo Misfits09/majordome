@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Outbound webhooks: a stopped turn sends the new `turn.cancelled` event**, no longer
   `turn.completed`; choose it on the webhooks that should hear of it. Turn reports have an
   `outcome`, and a turn that reached its cost limit without an answer sends `turn.failed`.
+- With PostgreSQL, turns are coordinated through the database whatever the event bus (a lock per
+  conversation, a lease per turn, one scheduler), so a rolling update never runs a turn twice. A
+  turn cut off by a crash is recovered about 45 seconds later rather than at start-up.
+  `MAJORDOME_CLUSTER_COORDINATION=off` restores the single-process behaviour, needed behind a
+  transaction-mode database pooler.
 - **Helm: the backend no longer autoscales by default**, and more than one replica needs an S3
   bucket for uploaded files (`backend.attachments.s3.bucket`); the chart refuses to install
   otherwise. To autoscale as before, name the bucket and set `backend.autoscaling.enabled: true`;
@@ -80,6 +85,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent's actions that change something now run one at a time, in the order it gave them: a test sent with an edit no longer runs on the old file, and a push no longer overtakes its commit. Reading and delegation still run in parallel.
 - Two edits of one file under different spellings of its path no longer lose one of them.
 - Plan mode no longer refuses reading tools, among them the one that loads an MCP server's usage guidance.
+- The periodic check of remote MCP servers holds no database transaction while a server answers,
+  and one replica runs it.
+- A session waiting on a background process, a subagent, CI or a review is still woken after a
+  restart or the loss of a replica: another process takes the watch over within a minute. A
+  process whose state cannot be read for a moment is no longer reported as timed out.
+- A turn keeps running alone after the database drops the connection holding its conversation's
+  lock: it takes the lock again, or stops as interrupted when another server has the conversation.
+- Several replicas receive every event of a turn, in order, including large ones; a browser that
+  reads too slowly is disconnected and catches up instead of missing part of an answer, and a
+  live run's caller that falls behind is closed, to resume.
+- An approval or an answer given while another replica runs the turn, or during a restart, is
+  either acted on or refused with a reason; a message sent again after a lost connection runs once.
+- The cockpit sends again a message a dropped connection may have swallowed, asks for the events it
+  missed, and says why a request was not acted on. A conversation that is waiting no longer sends
+  the whole turn again to every tab that opens it.
 - `sandbox`: **forks start with the parent's workspace, and subagents with a sandbox of their own start at all.** The whole workspace is copied (binary files, permissions, links, history), under the parent's network limits, also while the parent's tests or watchers create and delete files; a fork whose copy fails says so. Both Compose files pass `DOCKER_SNAPSHOT_HELPER_IMAGE`, the image that copies, for air-gapped installs.
 - `sandbox`: commands report what happened. A lost connection no longer counts as success; running out of memory, a deleted pod and a restarted sandbox are said; long commands and files over 49 KB work; accented text is no longer damaged; a command that leaves a server in the background returns within a few seconds.
 - `sandbox`: file tools follow links, refuse folders, keep permissions and never leave a file half written; an odd or vanishing file no longer hides a folder, and the Files panel says when a folder has too many entries to show them all.

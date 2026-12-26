@@ -8,6 +8,7 @@ streams. In-memory stores hide this, so the check needs PostgreSQL.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 
 import pytest
@@ -53,7 +54,11 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from api.db.store import TurnTraceStore
-    from api.services.turn_trace import TurnTraceAccumulator, begin_turn_trace
+    from api.services.turn_trace import (
+        LEASE_TTL_SECONDS,
+        TurnTraceAccumulator,
+        begin_turn_trace,
+    )
 
     question = {
         "question_id": "q_restart",
@@ -73,7 +78,13 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
         db = client.app.state.db_manager  # type: ignore[attr-defined]
 
         async def store_question() -> None:
-            trace = TurnTraceAccumulator(session_id=session_id, org_id="test_org", turn_index=1)
+            # Its server is gone: the lease of the turn that asked ran out.
+            trace = TurnTraceAccumulator(
+                session_id=session_id,
+                org_id="test_org",
+                turn_index=1,
+                started_at=int(time.time()) - LEASE_TTL_SECONDS - 1,
+            )
             await begin_turn_trace(db, trace)
             await TurnTraceStore(db).set_pending_decision(trace.trace_id, "test_org", question)
 

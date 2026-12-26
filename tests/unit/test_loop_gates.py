@@ -10,12 +10,13 @@ from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.progress import ABORT_TURN, LoopDetectionResult
 from agent_core.tools.registry import ToolRegistry
+from agent_core.turn_stop import TurnStop
 from api.events import AsyncIOEventBus
 from api.store import InMemorySessionStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import ScriptedModel, run_turn
 
-from specifications.interfaces.agent import HookSpec, TurnPolicy
+from specifications.interfaces.agent import HookSpec, TurnCallbacks, TurnPolicy
 from specifications.interfaces.llm import ToolDefinition
 
 
@@ -25,6 +26,8 @@ async def _loop_question(answer_options: list[str], text: str | None) -> tuple[b
     )
     context = ExecutionContext(session_id="s", event_queue=asyncio.Queue(), parent_model="m")
     context.policy = TurnPolicy(permission_mode="ask")
+    stop = TurnStop()
+    context.callbacks = TurnCallbacks(stop=stop)
     queue: asyncio.Queue[Any] = asyncio.Queue()
     run = SimpleNamespace(session_id="s", exec_ctx=context, event_queue=queue, next_notes=[])
     stuck = LoopDetectionResult(level=2, reason="stuck", suggested_nudge="")
@@ -34,7 +37,7 @@ async def _loop_question(answer_options: list[str], text: str | None) -> tuple[b
         "s", question.payload["question_id"], answer_options, text
     )
     await asking
-    return orchestrator.was_cancelled("s"), " ".join(run.next_notes)
+    return stop.stopped, " ".join(run.next_notes)
 
 
 async def test_only_the_abort_option_stops_a_turn_stuck_in_a_loop() -> None:

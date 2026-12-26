@@ -38,6 +38,7 @@ __all__ = [
     "LEASE_TTL_SECONDS",
     "MAX_REASONING_SUMMARY_CHARS",
     "PROCESS_INSTANCE_ID",
+    "TAKEN_OVER_TURN_ERROR",
     "TURN_STATUS_COMPLETED",
     "TURN_STATUS_ERROR",
     "TURN_STATUS_INTERRUPTED",
@@ -64,6 +65,10 @@ LEASE_TTL_SECONDS = 45
 # The terminal error recorded for a turn whose process died before it could finish. It is
 # the only signal the cockpit has to explain why a turn has no result and to offer a retry.
 INTERRUPTED_TURN_ERROR = "Turn interrupted: the API process stopped before the turn completed."
+# Not resumed automatically: the process that has the session now is already working on it.
+TAKEN_OVER_TURN_ERROR = (
+    "Turn interrupted: this server lost its lock on the conversation and another one took it over."
+)
 
 # Reasoning is anchored context, not a transcript: the cockpit turn inspector only
 # needs the shape of the plan, so the summary is bounded (deterministic head clamp)

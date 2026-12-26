@@ -200,7 +200,7 @@ asyncio.run(main())
 | `grace_seconds` | 15 | How long the work goes on without you |
 | `resume_minutes` | 60 | How long a paused run waits for you; 0 ends it instead |
 
-Reconnect and send `{"type": "resume", "resume_token": "..."}`. Within the grace period nothing was stopped, and calls you had not answered are sent again. After it, the run is *paused*: its work was stopped, a call that was running has no result, and the agent is told so before it continues. Each connection gives a new `resume_token`; the previous one stops working once you answer the first ping. A run you never come back to fails, and its credentials are deleted. Resuming a run that ended while you were away gives you its `run.completed`.
+Reconnect and send `{"type": "resume", "resume_token": "..."}`. Within the grace period nothing was stopped, and calls you had not answered are sent again. After it, the run is *paused*: its work was stopped, a call that was running has no result, and the agent is told so before it continues. Each connection gives a new `resume_token`; the previous one stops working once you answer the first ping. A run you never come back to fails, and its credentials are deleted. Resuming a run that ended while you were away gives you its `run.completed`. A caller that reads so slowly that events would be lost is closed with code 1013: resume in the same way.
 
 The session of a live run is restricted like one with caller credentials: nobody can write in it while it runs, since they would be using your tools.
 

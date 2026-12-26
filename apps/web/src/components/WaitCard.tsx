@@ -10,7 +10,7 @@ import {
   pullRequestUrlFor,
 } from "../lib/pull-requests";
 import { useAccess } from "../lib/access";
-import { waitOf } from "../lib/waits";
+import { recordedWaitIndex, waitOf } from "../lib/waits";
 import type { FlightLogEntry, WaitEntry } from "../types/mission";
 
 const SUBJECT: Record<string, string> = {
@@ -60,27 +60,38 @@ interface OpenWait {
   target: string;
 }
 
-/** The wait a reloaded transcript line recorded, when the session is still paused on it. */
-function useStillOpen(entry: FlightLogEntry, recorded: WaitEntry | null): WaitEntry | null {
+/**
+ * A reloaded transcript line says a wait was registered, not whether it is still open. When it
+ * is, the entry takes the wait's own record, so its completion settles this card in place.
+ */
+function useStillOpen(entry: FlightLogEntry, recorded: WaitEntry | null): void {
   const sessionId = useMissionStore((state) => state.session?.session_id);
-  const isLast = useMissionStore((state) => state.flightLog[state.flightLog.length - 1]?.id === entry.id);
-  const [open, setOpen] = useState<OpenWait | null>(null);
-  const waitType = recorded?.status === "recorded" && isLast ? recorded.waitType : null;
+  // Only the newest line about this wait, with no message since: an earlier one is over.
+  const isNewest = useMissionStore(
+    (state) =>
+      recorded?.status === "recorded" &&
+      state.flightLog[recordedWaitIndex(state.flightLog, recorded.waitType, recorded.target)]?.id === entry.id,
+  );
+  const waitType = recorded && isNewest ? recorded.waitType : null;
   const target = recorded?.target;
   useEffect(() => {
-    if (!waitType || !sessionId) return;
+    if (!waitType || !target || !sessionId) return;
     let cancelled = false;
     fetch(`/v1/sessions/${sessionId}/waits`)
       .then((res) => (res.ok ? (res.json() as Promise<OpenWait[]>) : []))
       .then((waits) => {
-        if (!cancelled) setOpen(waits.find((wait) => wait.kind === waitType && wait.target === target) ?? null);
+        const open = waits.find((wait) => wait.kind === waitType && wait.target === target);
+        if (cancelled || !open) return;
+        useMissionStore.getState().startWait(
+          { waitId: open.id, waitType, target, timeoutSeconds: null, status: "waiting" },
+          entry,
+        );
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [sessionId, waitType, target]);
-  return recorded && waitType && open ? { ...recorded, waitId: open.id, status: "waiting" } : recorded;
+  }, [sessionId, waitType, target, entry]);
 }
 
 const StopWaiting: React.FC<{ waitId: string; onStopped: () => void }> = ({ waitId, onStopped }) => {
@@ -114,9 +125,9 @@ const StopWaiting: React.FC<{ waitId: string; onStopped: () => void }> = ({ wait
  */
 export const WaitCard: React.FC<{ entry: FlightLogEntry }> = ({ entry }) => {
   const recorded = waitOf(entry);
-  const open = useStillOpen(entry, recorded);
+  useStillOpen(entry, recorded);
   const [stopped, setStopped] = useState(false);
-  const wait = open && stopped && open.status === "waiting" ? { ...open, status: "cancelled" } : open;
+  const wait = recorded && stopped && recorded.status === "waiting" ? { ...recorded, status: "cancelled" } : recorded;
   const pr = wait ? parseWaitTarget(wait.target) : null;
   // Primitives, so a token streaming elsewhere in the log does not re-render the card.
   const url = useMissionStore((state) =>

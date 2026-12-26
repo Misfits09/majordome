@@ -17,7 +17,7 @@ from api.models import (
     ApprovalRequestModel,
     UserTurnRequest,
 )
-from api.services.accepted_turns import TurnChoices
+from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
 from api.services.metrics import (
     record_quota_rejection,
 )
@@ -33,6 +33,7 @@ from api.turns.gates import answer_question as answer_pending_question
 from api.turns.shared import _api_rate_limiter
 from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
+from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.session import SessionStoreProtocol
 
@@ -54,7 +55,6 @@ async def start_session_turn(
     orchestrator: AsyncReActOrchestrator = request.app.state.orchestrator
     event_bus: EventBusProtocol = request.app.state.event_bus
     db_mgr = getattr(request.app.state, "db_manager", None)
-
     req_org, req_user, roles = _get_request_identity(request)
     # Authenticated-path rate limit: bound turns per user and per
     # org before any work is dispatched, so an abusive caller cannot exhaust the pod or
@@ -87,7 +87,12 @@ async def start_session_turn(
             headers={"Retry-After": str(DRAIN_RETRY_SECONDS)},
         )
 
-    message_id = _new_message_id()
+    message_id = req.message_id or _new_message_id()
+    known = {"status": "duplicate", "session_id": session_id, "message_id": message_id}
+    if req.message_id and await AcceptedTurnStore(db_mgr).knows(
+        record.tenant_org_id, session_id, message_id
+    ):
+        return known
     selection = (
         TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct")
         if req.mode is not None or req.agent_id
@@ -115,7 +120,7 @@ async def start_session_turn(
     if held is not None:
         status = "steering" if held.delivery == "steer" else "queued"
         return {"status": status, "session_id": session_id, "message_id": message_id}
-    await start_turn(
+    started = await start_turn(
         request.app.state,
         session_id,
         req.prompt,
@@ -126,6 +131,8 @@ async def start_session_turn(
         selection=selection,
         reasoning_effort=req.reasoning_effort,
     )
+    if started is None:
+        return known
     return {"status": "started", "session_id": session_id, "message_id": message_id}
 
 
@@ -151,6 +158,8 @@ async def answer_question(
         )
     except NotTheirsError as err:
         raise HTTPException(status_code=403, detail=str(err)) from err
+    except AnswerNotTakenError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
     except KeyError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     return {"status": "submitted", "question_id": question_id}

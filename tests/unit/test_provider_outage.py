@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from agent_core import retry_policy
-from agent_core.orchestrator import AsyncReActOrchestrator
+from agent_core.orchestrator import AsyncReActOrchestrator, OrchestratorState
 from agent_core.retry_policy import execute_stream_with_retry
 from agent_core.tools.registry import ToolRegistry
 from llm_gateway.errors import retry_after_seconds
@@ -161,7 +161,7 @@ async def test_stop_ends_the_wait_at_once(monkeypatch: pytest.MonkeyPatch) -> No
 
     await asyncio.wait_for(turn(), 10)
 
-    assert orchestrator.was_cancelled("s")
+    assert orchestrator.get_session_state("s") == OrchestratorState.CANCELLED.value
 
 
 async def test_a_stop_asked_without_cancelling_the_task_ends_the_wait(clock: _Clock) -> None:

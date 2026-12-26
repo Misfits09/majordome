@@ -451,7 +451,7 @@ async def _follow_sessions(core: CoreServices, bridges: ChatBridges) -> None:
         current_tenant_org_id.set(bridges.org_id)
         channel = organization_channel(bridges.org_id)
         await core.event_bus.attach(channel)
-        queue, close = core.event_bus.open_queue(channel)
+        queue, close = core.event_bus.open_queue(channel, maxsize=0)
         try:
             while True:
                 event = await queue.get()

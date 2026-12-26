@@ -39,6 +39,7 @@ def test_the_content_security_policy_can_be_switched_off_in_a_values_file(
         ("MAJORDOME_TERMINAL_RECONNECT_SECONDS", "0"),  # closes a terminal at once
         ("SANDBOX_KEEP_TERMINAL_PROCESSES", "true"),
         ("SANDBOX_FILE_TOOLS_AS_ROOT", "true"),
+        ("MAJORDOME_CLUSTER_COORDINATION", "off"),
     ],
 )
 def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, value: str) -> None:
@@ -191,3 +192,11 @@ def test_compose_passes_the_wait_for_a_model_provider(name: str) -> None:
     assert (
         environment["MAJORDOME_PROVIDER_WAIT_SECONDS"] == "${MAJORDOME_PROVIDER_WAIT_SECONDS:-600}"
     )
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_compose_lets_turn_coordination_be_switched_off(name: str) -> None:
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / name).read_text())
+    environment = compose["services"]["backend"]["environment"]
+
+    assert environment["MAJORDOME_CLUSTER_COORDINATION"] == "${MAJORDOME_CLUSTER_COORDINATION:-on}"

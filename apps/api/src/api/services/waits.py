@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 SWEEP_GRACE_SECONDS = 10
 # A wait claimed by a process that stopped before it woke the session is claimed again.
 STALE_CLAIM_SECONDS = 120
+# The process watching a wait renews its watch well within the lease; once it has passed, that
+# process is gone and another one takes the watch over.
+WATCH_BEAT_SECONDS = 10.0
+WATCH_LEASE_SECONDS = 30
 
 
 @dataclass
@@ -41,6 +45,7 @@ class SessionWait:
     created_at: int = field(default_factory=lambda: int(time.time()))
     claimed_at: int | None = None
     completed_at: int | None = None
+    watched_until: int | None = None
 
 
 class WaitStoreProtocol(Protocol):
@@ -51,6 +56,12 @@ class WaitStoreProtocol(Protocol):
     async def list_active_waits(self, session_id: str, tenant_org_id: str) -> list[SessionWait]: ...
     async def claim_wait(self, session_id: str, wait_id: str, tenant_org_id: str) -> bool:
         """Take an open wait to wake its session; False when it is over or another has it."""
+        ...
+
+    async def watch_wait(
+        self, session_id: str, wait_id: str, tenant_org_id: str, until: int
+    ) -> bool:
+        """Say the wait is being watched until ``until``; False when it is no longer open."""
         ...
 
     async def resolve_wait(
@@ -88,6 +99,15 @@ class InMemoryWaitStore(WaitStoreProtocol):
         wait.status, wait.claimed_at = "claimed", int(time.time())
         return True
 
+    async def watch_wait(
+        self, session_id: str, wait_id: str, tenant_org_id: str, until: int
+    ) -> bool:
+        wait = self._waits.get((tenant_org_id, session_id, wait_id))
+        if wait is None or wait.status != "waiting":
+            return False
+        wait.watched_until = until
+        return True
+
     async def resolve_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str, status: str = "completed"
     ) -> SessionWait | None:
@@ -121,6 +141,7 @@ class PostgresWaitStore(WaitStoreProtocol):
                 created_at=wait.created_at,
                 claimed_at=wait.claimed_at,
                 completed_at=wait.completed_at,
+                watched_until=wait.watched_until,
             )
             session.add(model)
             await session.commit()
@@ -164,6 +185,21 @@ class PostgresWaitStore(WaitStoreProtocol):
             )
             return bool(getattr(claimed, "rowcount", 0))
 
+    async def watch_wait(
+        self, session_id: str, wait_id: str, tenant_org_id: str, until: int
+    ) -> bool:
+        async with self.db_mgr.session(tenant_org_id=tenant_org_id) as session:
+            watched = await session.execute(
+                update(SessionWaitModel)
+                .where(
+                    SessionWaitModel.session_id == session_id,
+                    SessionWaitModel.id == wait_id,
+                    SessionWaitModel.status == "waiting",
+                )
+                .values(watched_until=until)
+            )
+            return bool(getattr(watched, "rowcount", 0))
+
     async def resolve_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str, status: str = "completed"
     ) -> SessionWait | None:
@@ -196,6 +232,7 @@ def _to_wait(row: SessionWaitModel) -> SessionWait:
         created_at=row.created_at,
         claimed_at=row.claimed_at,
         completed_at=row.completed_at,
+        watched_until=row.watched_until,
     )
 
 
@@ -265,6 +302,51 @@ async def claim_due_waits(
                 update(SessionWaitModel)
                 .where(SessionWaitModel.id == row.id, claimable)
                 .values(status="claimed", claimed_at=moment)
+                .execution_options(synchronize_session=False)
+            )
+            if getattr(result, "rowcount", 0):
+                claimed.append(wait)
+    return claimed
+
+
+async def claim_unwatched_waits(
+    admin_db: DatabaseSessionManager | None,
+    store: WaitStoreProtocol,
+    kinds: Sequence[str],
+    now: float | None = None,
+) -> list[SessionWait]:
+    """Take over, across all tenants, the watch of the open waits of ``kinds`` whose watcher
+    stopped. Each is given to one caller."""
+    moment = int(now if now is not None else time.time())
+    lease = moment + WATCH_LEASE_SECONDS
+    if admin_db is None or isinstance(store, InMemoryWaitStore):
+        unwatched = [
+            w
+            for w in getattr(store, "_waits", {}).values()
+            if w.status == "waiting"
+            and w.kind in kinds
+            and w.deadline > moment
+            and (w.watched_until or 0) < moment
+        ]
+        for wait in unwatched:
+            wait.watched_until = lease
+        return unwatched
+
+    claimable = and_(
+        SessionWaitModel.status == "waiting",
+        SessionWaitModel.kind.in_(list(kinds)),
+        SessionWaitModel.deadline > moment,
+        or_(SessionWaitModel.watched_until.is_(None), SessionWaitModel.watched_until < moment),
+    )
+    claimed: list[SessionWait] = []
+    async with admin_db.session() as session:
+        rows = (await session.execute(select(SessionWaitModel).where(claimable))).scalars().all()
+        for row in rows:
+            wait = replace(_to_wait(row), watched_until=lease)
+            result = await session.execute(
+                update(SessionWaitModel)
+                .where(SessionWaitModel.id == row.id, claimable)
+                .values(watched_until=lease)
                 .execution_options(synchronize_session=False)
             )
             if getattr(result, "rowcount", 0):

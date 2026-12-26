@@ -421,11 +421,18 @@ class RunningTurnLive(TypedDict):
     step_ids: list[str]
 
 
+class AnswerNotTakenError(RuntimeError):
+    """A person's decision reached no turn although one may still wait for it; says why. It was
+    not acted on and never will be, so the request stays open."""
+
+
 class ClusterRelayProtocol(Protocol):
     """Reaches the API replica that holds a turn's pending gate or running task.
 
     A decision (approval, answer, cancel) can arrive at a different replica than the one
     running the turn. The orchestrator tries its own state first and falls back to this relay.
+    A ``False`` from either forwarding method is final: no replica will act on the decision
+    afterwards. They raise ``AnswerNotTakenError`` for one they cannot carry.
     """
 
     async def forward_approval(self, session_id: str, action_id: str, approved: bool) -> bool:

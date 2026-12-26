@@ -14,6 +14,7 @@ from api.services.settings import effective_settings
 from api.services.title import apply_ai_title
 from api.services.turn_trace import (
     INTERRUPTED_TURN_ERROR,
+    TAKEN_OVER_TURN_ERROR,
     persist_turn_trace,
     user_turn_index,
 )
@@ -251,15 +252,15 @@ async def persist_trace(state: TurnState, db_mgr: Any) -> None:
         return
     outcome = state.outcome or Outcome.FAILED
     interrupted = outcome is Outcome.INTERRUPTED
+    error = str(state.turn_error) if state.turn_error else None
+    if interrupted:
+        # It stays with its question, which the cockpit shows again, or is resumed when it had none.
+        error = INTERRUPTED_TURN_ERROR
+    elif outcome is Outcome.SUPERSEDED:
+        error = TAKEN_OVER_TURN_ERROR
     finished = trace.finish(
         status=ENDINGS[outcome].trace_status,
-        # An interrupted turn stays with its question, which the cockpit shows again, or is
-        # resumed when it had none.
-        error=INTERRUPTED_TURN_ERROR
-        if interrupted
-        else str(state.turn_error)
-        if state.turn_error
-        else None,
+        error=error,
         reasoning="".join([*state.earlier_reasoning, *state.reasoning_parts]),
         outcome=None if interrupted else outcome.value,
     )
