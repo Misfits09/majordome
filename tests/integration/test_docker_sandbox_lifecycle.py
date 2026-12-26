@@ -145,7 +145,7 @@ async def test_an_edit_through_a_link_changes_the_file_it_names() -> None:
         over_folder, _ = await tier2.file_write(driver, session_id, "guide", "text")
 
         assert "Successfully" in edited and "successfully" in patched, (edited, patched)
-        assert "it is a directory" in over_folder, over_folder
+        assert "it is a folder" in over_folder, over_folder
         state = await driver.exec_command(
             session_id, "readlink CLAUDE.md; stat -c %a AGENTS.md; cat AGENTS.md docs/a.md"
         )

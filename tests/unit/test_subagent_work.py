@@ -254,6 +254,7 @@ async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: 
             await super().start_sandbox(session_id)
 
     driver = Driver()
+    driver.script_command("subagent start", ExecResult(0, "", "", 1))
     driver.script_command("subagent base", ExecResult(128, "", "not a git repository", 1))
     parent = WorkspaceSpec("s_parent", "org", "user", container_image="img")
     await driver.ensure_workspace(parent)

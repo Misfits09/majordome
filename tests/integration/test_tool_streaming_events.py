@@ -29,13 +29,9 @@ async def test_tool_started_and_completed_streaming() -> None:
     driver.start_sandbox = AsyncMock()
     content = b"print('hello from sandbox')"
 
-    async def serve(*args: Any, **kwargs: Any) -> ExecResult:
-        # ``file_read`` asks for the size, then the bytes.
-        command = str(kwargs.get("command") or args[1])
-        shown = str(len(content)) if command.startswith("stat ") else b64encode(content).decode()
-        return ExecResult(0, shown, "", 1)
-
-    driver.exec_command = AsyncMock(side_effect=serve)
+    # ``file_read`` gets the size, then the bytes.
+    served = f"{len(content)}\n{b64encode(content).decode()}"
+    driver.exec_command = AsyncMock(return_value=ExecResult(0, served, "", 1))
 
     class ToolTestGateway(LLMGatewayProtocol):
         def __init__(self) -> None:

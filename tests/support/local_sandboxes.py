@@ -30,12 +30,12 @@ class LocalSandboxes(FakeSandboxDriver):
     def folder(self, session_id: str) -> Path:
         return self.of(session_id).workdir
 
-    async def seed(
-        self, _driver: Any, parent: str, child: str, spec: WorkspaceSpec, **_: Any
-    ) -> None:
+    async def seed(self, _driver: Any, parent: str, spec: WorkspaceSpec) -> None:
         """What copying the volume does (``seed_workspace_from``)."""
         await self.ensure_workspace(spec)
-        shutil.copytree(self.folder(parent), self.folder(child), dirs_exist_ok=True, symlinks=True)
+        shutil.copytree(
+            self.folder(parent), self.folder(spec.session_id), dirs_exist_ok=True, symlinks=True
+        )
 
     async def destroy_workspace(self, session_id: str) -> None:
         await super().destroy_workspace(session_id)
