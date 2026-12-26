@@ -15,6 +15,8 @@ from specifications.interfaces.agent import FileDiff
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 MAX_REPORTED_FILES = 20
+# Files that left ``git status`` and are fingerprinted again, which bounds the command line.
+MAX_SETTLED_FILES = 200
 _ROOT = "@root "
 _FILE = "@@majordome-file "
 _SNAPSHOT = (
@@ -36,14 +38,34 @@ Snapshot = tuple[str, dict[str, str]]
 async def snapshot(driver: SandboxDriverProtocol, session_id: str, workdir: str) -> Snapshot:
     """(repository root, path -> content fingerprint) of the files that differ from HEAD."""
     result = await driver.exec_command(session_id, _SNAPSHOT, workdir=workdir, timeout_seconds=30)
-    root, files = "", {}
-    for line in (result.stdout or "").splitlines():
-        if line.startswith(_ROOT):
-            root = line[len(_ROOT) :].strip()
-        elif " " in line:
+    output = result.stdout or ""
+    roots = (line[len(_ROOT) :] for line in output.splitlines() if line.startswith(_ROOT))
+    return next(roots, "").strip(), _fingerprints(output)
+
+
+def _fingerprints(output: str) -> dict[str, str]:
+    files = {}
+    for line in output.splitlines():
+        if " " in line and not line.startswith(_ROOT):
             fingerprint, _, path = line.partition(" ")
             files[path] = fingerprint
-    return root, files
+    return files
+
+
+async def settle(
+    driver: SandboxDriverProtocol, session_id: str, before: Snapshot, after: Snapshot
+) -> Snapshot:
+    """``after``, with the files that left ``git status`` fingerprinted again: a commit leaves
+    them as they were, a checkout does not."""
+    left = [path for path in before[1] if path not in after[1]][:MAX_SETTLED_FILES]
+    if not left or not after[0] or before[0] != after[0]:
+        return after
+    script = (
+        f"for f in {' '.join(map(shlex.quote, left))}; do "
+        'if [ -e "$f" ]; then echo "$(git hash-object -- "$f") $f"; else echo "gone $f"; fi; done'
+    )
+    result = await driver.exec_command(session_id, script, workdir=after[0], timeout_seconds=30)
+    return after[0], after[1] | _fingerprints(result.stdout or "")
 
 
 def changed_paths(before: Snapshot, after: Snapshot) -> list[str]:

@@ -44,7 +44,7 @@ from agent_core.conversation_log import (
     load_conversation,
     log_state,
 )
-from agent_core.decisions import unasked_decision_notice
+from agent_core.decisions import gate_settled, unasked_decision_notice
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.guidance import (
     in_effect_at_turn_start,
@@ -63,8 +63,14 @@ from agent_core.leaked_calls import (
     strip_leaked_calls,
 )
 from agent_core.notes import automatic_turn_prompt, without_engine_notes
+from agent_core.outcomes import exit_code, refused
 from agent_core.pace import pace_notice
-from agent_core.progress import LoopDetectionResult, ProgressTracker
+from agent_core.progress import (
+    ABORT_OPTIONS,
+    ABORT_TURN,
+    LoopDetectionResult,
+    ProgressTracker,
+)
 from agent_core.reasoning_guard import (
     StepReasoningOverrunError,
     decisive_request,
@@ -97,11 +103,19 @@ from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.switches import switched_off_tools
 from agent_core.transcript import RecordingList, repair_tool_pairs
 from agent_core.truncation import (
+    CONTINUATION_NOTICE,
+    CUT_REASONS,
+    MAX_CONTINUATIONS,
+    MAX_CUT_RETRIES,
     MAX_EMPTY_RETRIES,
+    TRUNCATED,
+    cut_answer_note,
+    cut_calls_give_up,
     dangling_preface_notice,
     empty_reply_give_up,
     empty_reply_notice,
     is_dangling_tool_preface,
+    join_parts,
     split_truncated,
     truncation_notice,
 )
@@ -212,7 +226,7 @@ class _StreamCollector:
         if chunk.error:
             if chunk.finish_reason == CONTEXT_WINDOW_EXCEEDED:
                 raise ContextWindowExceededError(chunk.error)
-            raise ModelExecutionError(chunk.error, chunk.refusal)
+            raise ModelExecutionError(chunk.error, chunk.refusal, chunk.retry_after)
         if chunk.token_usage:
             self.reported_usage = chunk.token_usage
             self.reported_cost = chunk.cost_usd
@@ -300,6 +314,10 @@ class _TurnRun:
     step_costs: list[float] = field(default_factory=list)
     leak_retries: int = 0
     empty_retries: int = 0
+    cut_retries: int = 0
+    continuations: int = 0
+    # The parts of an answer the output limit cut, until the reply that ends it.
+    answer_parts: list[str] = field(default_factory=list)
     step: int = 0
     last_compaction_step: int = -999
     # The provider refused a request as larger than its window once; the next refusal is final.
@@ -431,6 +449,14 @@ def step_thinking_budget(run: _TurnRun, configured_budget: int | None) -> int | 
     if _is_routine_read_sequence(run.conversation):
         return min(configured_budget, 4096)
     return configured_budget
+
+
+def _failure_kind(err: Exception) -> dict[str, Any]:
+    """What the failed turn's host needs to name it: the platform's own refusal, or that the
+    model provider is what failed, so it is not reported as an internal error."""
+    if not isinstance(err, ModelExecutionError) or isinstance(err, ContextWindowExceededError):
+        return {}
+    return {"refusal": err.refusal} if err.refusal else {"error_kind": "provider"}
 
 
 def _turn_number(exec_ctx: ExecutionContext | None) -> int | None:
@@ -801,10 +827,13 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 )
             )
 
+            answered = False
             try:
                 await self._wait_for_human(wait_event)
+                answered = True
             finally:
                 answer = self.gates.forget_question(question_id)
+                event_queue.put_nowait(gate_settled(session_id, question_id, answered))
 
             if external is not None and external.stop is not None and external.stop.stopped:
                 return "Execution was cancelled by the user."
@@ -883,10 +912,13 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 )
             )
 
+            answered = False
             try:
                 await self._wait_for_human(wait_event)
+                answered = True
             finally:
                 approved = self.gates.forget_approval(action_id)
+                event_queue.put_nowait(gate_settled(session_id, action_id, answered))
 
             if external is not None and external.stop is not None and external.stop.stopped:
                 return "Approval aborted: execution was cancelled by the user."
@@ -1232,6 +1264,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         event_queue: asyncio.Queue[AgentEvent | None],
         reasoning_limit_tokens: int,
     ) -> tuple[_StreamCollector, str]:
+        ctx = current_execution_ctx.get()
         return await execute_stream_with_retry(
             gateway=self._gateway,
             request=request,
@@ -1243,6 +1276,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             feed_chunk=lambda collector, chunk: collector.feed(chunk),
             session_id=session_id,
             event_queue=event_queue,
+            health=ctx.provider_health if ctx else None,
         )
 
     @staticmethod
@@ -1756,11 +1790,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 req_messages,
                 run.event_queue,
                 model=run.react_model,
-                whitelisted_tools=None,
+                # The turn's own tools: an agent's list still holds, and the prefix stays cached.
+                whitelisted_tools=run.whitelisted_tools,
                 role="react",
                 tool_choice="none",
             )
-            return reply.text.strip()
+            text = reply.text.strip()
+            if text and reply.finish_reason in CUT_REASONS:
+                return text + cut_answer_note(reply.finish_reason)
+            return text
 
         text = await _attempt()
         if text:
@@ -2144,18 +2182,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             if tool_calls and contains_leaked_calls(reply.text)
             else reply.text
         )
-        if cut:
+        if not cut:
+            run.cut_retries = 0
+        else:
             logger.warning("A reply in %s was cut off at the token limit", run.session_id)
-            run.next_notes.append(truncation_notice(cut))
             if not tool_calls:
-                return False
+                return await self._handle_cut_calls(run, cut)
+            run.cut_retries = 0
+            run.next_notes.append(truncation_notice(cut))
         if not tool_calls and contains_leaked_calls(assistant_text):
             return await self._handle_leaked_calls(run, assistant_text)
         if not tool_calls and not (assistant_text or "").strip():
             return await self._handle_empty_reply(run, reply.finish_reason)
         if not tool_calls:
             return await self._complete_text_step(run, step, reply, assistant_text)
-        run.empty_retries = 0
+        run.empty_retries = run.leak_retries = 0
         await self._emit_status(
             run, OrchestratorState.RUNNING, "running", describe_step(tool_calls)
         )
@@ -2224,6 +2265,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self, run: _TurnRun, step: int, reply: _ModelReply, assistant_text: str
     ) -> bool:
         """Handle a model step that returned text without tool calls; True once the turn ends."""
+        cut = reply.finish_reason in CUT_REASONS
+        if cut and run.continuations < MAX_CONTINUATIONS and not run.on_last_step(step):
+            await self._continue_cut_answer(run, reply, assistant_text)
+            return False
         if (
             not run.on_last_step(step)
             and is_dangling_tool_preface(assistant_text)
@@ -2247,13 +2292,16 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             self._record_toolless_continuation(run)
             return False
         run.empty_retries = 0
+        part = assistant_text + cut_answer_note(reply.finish_reason) if cut else assistant_text
+        assistant_text = join_parts(run.answer_parts, part)
+        run.answer_parts, run.continuations = [], 0
         if run.draft_answer:
             assistant_text = merge_verified_answers(run.draft_answer, assistant_text)
             run.draft_answer = None
         run.conversation.append(
             ChatMessage(
                 role="assistant",
-                content=assistant_text,
+                content=part,
                 reasoning=reply.reasoning or None,
                 reasoning_blocks=reply.reasoning_blocks or None,
             )
@@ -2267,6 +2315,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         if (
             not run.verification_reminded
             and not run.on_last_step(step)
+            # Without a sandbox there is nothing to run.
+            and (run.exec_ctx is None or run.exec_ctx.policy.sandbox_enabled)
             and (reminder := verification_gate_notice(run.conversation))
         ):
             run.verification_reminded = True
@@ -2391,21 +2441,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
         if name == "bash_exec":
             cmd = str(args.get("command", ""))
-            exit_code = 0
-            out_lower = output.lower()
-            if "exit code " in out_lower:
-                try:
-                    idx = out_lower.index("exit code ")
-                    exit_code = int(output[idx + 10 :].split()[0].rstrip(":.,"))
-                except Exception:
-                    exit_code = 1
-            elif (
-                output.startswith("Error:")
-                or "command failed" in out_lower
-                or "exit status" in out_lower
-            ):
-                exit_code = 1
-            return run.progress_tracker.record_command(cmd, exit_code)
+            code = exit_code(name, output) or int(refused(name, output))
+            return run.progress_tracker.record_command(cmd, code)
 
         if name in ("file_edit", "file_write", "apply_patch", "apply_diff_file"):
             path = str(
@@ -2473,7 +2510,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         question_text = (
             res.question_text or "The task appears stuck. How would you like to proceed?"
         )
-        options = res.options or ["Try a different approach", "Abort turn"]
+        options = res.options or ["Try a different approach", ABORT_TURN]
         question_id = f"q_loop_{uuid.uuid4().hex[:8]}"
         q_obj = InteractiveQuestion(
             question_id=question_id,
@@ -2492,17 +2529,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 payload=asdict(q_obj),
             )
         )
+        answered = False
         try:
             await self._wait_for_human(wait_event)
+            answered = True
         finally:
             answer = self.gates.forget_question(question_id)
+            run.event_queue.put_nowait(gate_settled(run.session_id, question_id, answered))
 
         self._session_states[run.session_id] = OrchestratorState.RUNNING.value
         selected_options, custom_text = answer
         chosen = (
             selected_options[0] if selected_options else (custom_text or "Try a different approach")
         )
-        if "abort" in chosen.lower():
+        # The option itself, never words in a free answer ("do not abort, try the other flag").
+        if chosen in ABORT_OPTIONS:
             if run.exec_ctx is not None and run.exec_ctx.callbacks.stop is not None:
                 run.exec_ctx.callbacks.stop.mark()
             run.next_notes.append(
@@ -2571,15 +2612,48 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             run.next_notes.append(LEAK_NOTICE)
             return False
         said = strip_leaked_calls(assistant_text)
-        answer = f"{said}\n\n{LEAK_GIVE_UP}".strip()
+        return await self._end_explained(run, said, LEAK_GIVE_UP)
+
+    async def _continue_cut_answer(self, run: _TurnRun, reply: _ModelReply, part: str) -> None:
+        """Keep the part of an answer that arrived, and ask for the rest."""
+        run.continuations += 1
+        run.answer_parts.append(part)
+        run.conversation.append(
+            ChatMessage(
+                role="assistant",
+                content=part,
+                reasoning=reply.reasoning or None,
+                reasoning_blocks=reply.reasoning_blocks or None,
+            )
+        )
+        run.next_notes.append(CONTINUATION_NOTICE)
+        await self._flush_transcript(run.session_id, run.org_id, run.conversation)
+
+    async def _handle_cut_calls(self, run: _TurnRun, cut: list[dict[str, Any]]) -> bool:
+        """Every call of the reply was cut off: say how to do it, or after a few times stop."""
+        if run.cut_retries >= MAX_CUT_RETRIES:
+            return await self._end_explained(run, "", cut_calls_give_up(cut))
+        run.next_notes.append(truncation_notice(cut, again=run.cut_retries))
+        run.cut_retries += 1
+        return False
+
+    async def _end_explained(self, run: _TurnRun, said: str, explanation: str) -> bool:
+        """End the turn on the platform's account of why it stops, after what was answered."""
+        # What the person was already given: the parts of a cut answer, or the one before a check.
+        answered = join_parts(run.answer_parts, said)
+        if run.draft_answer:
+            answered = merge_verified_answers(run.draft_answer, answered)
+        answer = f"{answered}\n\n{explanation}".strip()
         await run.event_queue.put(
             AgentEvent(
                 event_type="thought",
                 session_id=run.session_id,
-                payload={"delta": LEAK_GIVE_UP, "is_reasoning": False},
+                payload={"delta": explanation, "is_reasoning": False},
             )
         )
-        run.conversation.append(ChatMessage(role="assistant", content=answer))
+        # The conversation already holds the earlier parts.
+        content = f"{said}\n\n{explanation}".strip()
+        run.conversation.append(ChatMessage(role="assistant", content=content))
         self._session_states[run.session_id] = OrchestratorState.COMPLETED.value
         await self._emit(run, "answer", {"content": answer})
         await self._emit_status(run, OrchestratorState.COMPLETED, "completed", "Turn complete.")
@@ -2604,19 +2678,12 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
             run.next_notes.append(empty_reply_notice(finish_reason, remaining_steps=remaining))
             return False
-        answer = empty_reply_give_up(finish_reason)
-        await run.event_queue.put(
-            AgentEvent(
-                event_type="thought",
-                session_id=run.session_id,
-                payload={"delta": answer, "is_reasoning": False},
-            )
+        explanation = (
+            cut_answer_note(TRUNCATED).strip()
+            if run.answer_parts
+            else empty_reply_give_up(finish_reason, answered=bool(run.draft_answer))
         )
-        run.conversation.append(ChatMessage(role="assistant", content=answer))
-        self._session_states[run.session_id] = OrchestratorState.COMPLETED.value
-        await self._emit(run, "answer", {"content": answer})
-        await self._emit_status(run, OrchestratorState.COMPLETED, "completed", "Turn complete.")
-        return True
+        return await self._end_explained(run, "", explanation)
 
     async def _synthesize_after_budget(self, run: _TurnRun) -> None:
         """The turn budget ran out while tools were still being dispatched: answer anyway."""
@@ -2664,11 +2731,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             error=str(err),
             # The platform's own refusal (a spend limit, a withdrawn credential) travels to the
             # host, which reports it as such; the host never publishes this key.
-            **(
-                {"refusal": err.refusal}
-                if isinstance(err, ModelExecutionError) and err.refusal
-                else {}
-            ),
+            **_failure_kind(err),
         )
         if partial := _take_partial_reply(run.exec_ctx).strip():
             # The person read it, so the next request holds it too.

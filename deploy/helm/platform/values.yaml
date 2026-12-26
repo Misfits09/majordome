@@ -140,6 +140,8 @@ backend:
     MAJORDOME_TOOL_MAX_CONCURRENCY: "8"
     MAJORDOME_TOOL_PROCESS_CONCURRENCY: "64"
     MAJORDOME_TOOL_TIMEOUT_SECONDS: "600"
+    # How long a turn waits for an unavailable model provider before it fails; "0" fails at once.
+    MAJORDOME_PROVIDER_WAIT_SECONDS: "600"
     # Attachments (see backend.attachments). The folder is where the volume is mounted.
     MAJORDOME_ATTACHMENTS_DIR: "/var/lib/majordome/attachments"
     MAJORDOME_ATTACHMENT_MAX_BYTES: "26214400"

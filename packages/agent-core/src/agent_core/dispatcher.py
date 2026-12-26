@@ -1,5 +1,6 @@
 """
-Tool Dispatcher handling parallel tool execution and per-path file mutation serialization.
+Tool Dispatcher: runs a step's tool calls in order (``call_order``), reads beside each other,
+and serialises edits of one file.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 from agent_core.argument_redaction import redact_arguments
+from agent_core.call_order import run_in_order
 from agent_core.context import current_execution_ctx
 from agent_core.repeats import repeat_note
 from agent_core.skill_blocks import is_skill_text
@@ -68,11 +70,13 @@ def _parse_arguments(raw_args: Any) -> tuple[dict[str, Any], str | None]:
 
 
 # Edits of one file are serialised: concurrent read-modify-write would lose one of them.
+# How long a stopped call gets to end what it started (see ``sandbox_driver.command_kill``).
+_STOPPING_SECONDS = 20.0
 _PATH_LOCKED_TOOLS = frozenset({"file_write", "file_edit", "apply_patch", "apply_diff_file"})
 
 
 class ToolDispatcher:
-    """Dispatches tool executions in parallel with serialized file locking per path."""
+    """Dispatches tool executions, reads in parallel, with a lock per edited file."""
 
     def __init__(
         self,
@@ -157,6 +161,8 @@ class ToolDispatcher:
                     return task.result()
         except asyncio.CancelledError:
             task.cancel()
+            # Stop is not done while the tool still ends its command in the sandbox.
+            await asyncio.wait({task}, timeout=_STOPPING_SECONDS)
             raise
 
     async def _run_tool(self, session_id: str, name: str, args: dict[str, Any]) -> str:
@@ -168,7 +174,8 @@ class ToolDispatcher:
         file's lock. Raises ``TimeoutError`` when the budget is spent."""
         file_path = args.get("path")
         if name in _PATH_LOCKED_TOOLS and file_path:
-            async with self.file_lock(session_id, str(file_path)):
+            # The file, not its spelling: ``a.py`` and ``/workspace/a.py`` are one file.
+            async with self.file_lock(session_id, self.registry.workspace_file(str(file_path))):
                 return await self._run_tool(session_id, name, args)
         return await self._run_tool(session_id, name, args)
 
@@ -384,9 +391,8 @@ class ToolDispatcher:
                 content = f"{content}\n\n{note}"
             return ChatMessage(role="tool", content=content, tool_call_id=tc["id"])
 
-        # Fan out emitted tool calls concurrently; each call takes its own slot (bounded per
-        # session and per process) and carries its own budget, so a slow tool cannot hold the
-        # whole batch open.
+        # Each call takes its own slot (bounded per session and per process) and carries its
+        # own budget, so a slow tool cannot hold its batch open.
         async def _bounded(tc: dict[str, Any]) -> None:
             call_id, _name, output, _duration = await self.execute_single_tool(
                 session_id, tc, event_queue
@@ -398,7 +404,7 @@ class ToolDispatcher:
         try:
             if record is not None:
                 await record(None)
-            await asyncio.gather(*(_bounded(tc) for tc in ordered))
+            await run_in_order(self.registry, ordered, _bounded)
         finally:
             # Always close every call, even when the batch is cancelled or crashes: an
             # assistant message with unanswered tool calls would make every later model

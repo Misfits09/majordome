@@ -23,6 +23,7 @@ from kubernetes_asyncio.stream import WsApiClient, ws_client
 
 from sandbox_driver import file_io
 from sandbox_driver.channel_processes import ChannelProcesses
+from sandbox_driver.command_kill import finish_kill, kill_command_script
 from sandbox_driver.egress import (
     EGRESS_LABEL,
     EGRESS_RESTRICTED,
@@ -133,7 +134,9 @@ _STDIN_FRAME = b"\x00"
 _ENV_END = "__MAJORDOME_ENV_END__"
 _ENV_PRELUDE = (
     'while IFS= read -r __majordome_kv && [ "$__majordome_kv" != "' + _ENV_END + '" ]; do '
-    'export "$(printf %s "$__majordome_kv" | base64 -d)"; done;'
+    'export "$(printf %s "$__majordome_kv" | base64 -d)"; done; '
+    # A stream closed before the environment arrived (a cancelled call) runs nothing.
+    '[ "$__majordome_kv" = "' + _ENV_END + '" ] || exit 1;'
 )
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -1665,7 +1668,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 self._stream_exec(ws_core_v1, pod_name, exec_cmd, output, stdin_payload),
                 timeout=timeout_seconds + CLIENT_DEADLINE_MARGIN_SECONDS,
             )
+        except asyncio.CancelledError:
+            await self._end_command(ws_core_v1, pod_name, nonce, output)
+            raise
         except TimeoutError as err:
+            await self._end_command(ws_core_v1, pod_name, nonce, output)
             raise SandboxTimeoutError(
                 f"Command timed out after {timeout_seconds} seconds: {asked}",
                 output.stdout.text(),
@@ -1702,6 +1709,14 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             stderr=output.stderr.text(),
             duration_ms=int(elapsed * 1000),
         )
+
+    async def _end_command(
+        self, ws_core_v1: Any, pod_name: str, marker: str, output: ExecStreams
+    ) -> None:
+        """Stop, or a budget spent: end the command still running in the pod."""
+        if output.reported_exit is None:
+            kill = ["/bin/sh", "-c", kill_command_script(marker)]
+            await finish_kill(self._stream_exec(ws_core_v1, pod_name, kill, _ExecOutput(None)))
 
     async def _raise_if_dead(self, session_id: str, output: ExecStreams, wait: float) -> None:
         """Raise, saying why, when the sandbox itself ended under the command."""

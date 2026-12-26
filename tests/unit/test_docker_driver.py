@@ -169,7 +169,7 @@ async def test_command_killed_by_the_in_sandbox_deadline_is_a_timeout() -> None:
     driver = _running_driver()
     seen: list[str] = []
 
-    def killed(_cid: str, command: str, _workdir: str, _env: object, streams: Any, _u: str) -> int:
+    def killed(_cid: str, command: str, _workdir: str, _env: object, streams: Any, *_: Any) -> int:
         seen.append(command)
         streams.feed("stdout", b"partial before the kill\n")
         return 137

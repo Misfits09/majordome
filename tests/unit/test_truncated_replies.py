@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
+import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.subagents import SubagentRunner
 from agent_core.tools.registry import ToolRegistry
+from agent_core.truncation import MAX_CONTINUATIONS, MAX_CUT_RETRIES
 from sandbox_driver.fake_driver import FakeSandboxDriver
+from turn_harness import run_turn
 
 from specifications.interfaces.agent import SubagentTaskRequest
 from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, StreamChunk
@@ -111,3 +114,75 @@ async def test_dangling_tool_preface_continues_instead_of_ending_turn() -> None:
     )
     history = orchestrator._session_histories["s_preface"]
     assert history[-1].content == "Root cause identified: NATS consumers decoded raw proto."
+
+
+async def test_a_cut_answer_is_finished_and_joined_into_one() -> None:
+    parts = [
+        ("part", "The cause is that the ", "length"),
+        ("part", "lock is never ", "incomplete"),
+        ("say", "released."),
+    ]
+    outcome = await run_turn("answer_in_parts", steps=parts)
+
+    answer = "The cause is that the lock is never released."
+    assert outcome.session.conversation_history[-1].content == answer
+    assert "Continue exactly where it stopped" in outcome.request_notes(1)
+
+
+async def test_an_answer_that_stays_cut_says_so() -> None:
+    parts = [("part", f"part {i} ", "length") for i in range(9)]
+    outcome = await run_turn("answer_stays_cut", steps=parts)
+
+    answer = outcome.session.conversation_history[-1].content
+    assert answer.startswith("part 0 part 1 part 2 part 3")
+    assert "incomplete" in answer and "output token limit" in answer
+    assert len([r for r in outcome.model.requests if r.tools]) == MAX_CONTINUATIONS + 1
+
+
+@pytest.mark.parametrize(
+    ("after", "steps", "account"),
+    [
+        ("empty", [("empty", "length")] * 3, "This answer is incomplete"),
+        ("stopped", [("empty", "stop")] * 3, "This answer is incomplete"),
+        ("leaked", [("say", '<tool_call>{"name": "x"}</tool_call>')] * 3, "as text"),
+        ("cut_calls", [("cut_call", "file_write")] * 4, "none of them ran"),
+    ],
+)
+async def test_a_part_of_an_answer_survives_a_turn_that_gives_up(
+    after: str, steps: list[tuple[str, str]], account: str
+) -> None:
+    part = ("part", "The cause is the lock.", "length")
+    outcome = await run_turn(f"part_then_{after}", steps=[part, *steps])
+
+    answer = outcome.session.conversation_history[-1].content
+    assert answer.startswith("The cause is the lock.\n\n") and account in answer
+    assert answer.count("The cause is the lock.") == 1 and "has no answer" not in answer
+
+
+async def test_a_model_that_keeps_resending_a_cut_call_is_stopped_with_an_explanation() -> None:
+    outcome = await run_turn("cut_for_ever", steps=[("cut_call", "file_write")] * 30)
+
+    assert len([r for r in outcome.model.requests if r.tools]) == MAX_CUT_RETRIES + 1
+    assert "Cut off again" in outcome.request_notes(2)
+    assert "cut off before their end" in outcome.session.conversation_history[-1].content
+
+
+async def test_a_delegate_that_keeps_resending_a_cut_call_stops_too() -> None:
+    class _AlwaysCut(_CutOffOnce):
+        async def chat_stream(self, request: ModelRequest) -> AsyncIterator[StreamChunk]:
+            self.requests.clear()  # the first reply again, every time
+            self.sent += 1
+            assert self.sent < 20, "not bounded"
+            async for chunk in super().chat_stream(request):
+                yield chunk
+
+        sent = 0
+
+    model = _AlwaysCut()
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s_cut_loop")
+    result = await SubagentRunner(gateway=model, registry=registry).run(
+        SubagentTaskRequest(role="researcher", task="write big.py"), "s_cut_loop", None
+    )
+
+    assert model.sent == MAX_CUT_RETRIES + 1
+    assert result.status == "partial" and "cut off before their end" in result.summary

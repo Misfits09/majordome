@@ -2,9 +2,11 @@
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -19,6 +21,7 @@ import urllib3
 from sandbox_driver import file_io, root_files
 from sandbox_driver.blocking import run_blocking, run_to_completion
 from sandbox_driver.channel_processes import ChannelProcesses
+from sandbox_driver.command_kill import finish_kill, kill_command_script
 from sandbox_driver.docker_egress import (
     EGRESS_STARTS,
     HOST_GATEWAY,
@@ -644,7 +647,11 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         env: dict[str, str] | None,
         streams: ExecStreams,
         user: str,
+        abandoned: threading.Event,
+        end: Callable[[], None],
     ) -> int:
+        if abandoned.is_set():
+            return KILLED_EXIT_CODE
         exec_instance = self._client.api.exec_create(
             container_id,
             cmd=["/bin/sh", "-c", command],
@@ -656,6 +663,9 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         finished_at: float | None = None
         try:
             stream = self._client.api.exec_start(exec_id, stream=True, demux=True)
+            # The caller gave up while the command was being started: its kill found nothing.
+            if abandoned.is_set():
+                end()
             # Always read to its end: a stream left unread while a background process prints
             # stalls the engine, and every later command of the container with it.
             for stdout_bytes, stderr_bytes in stream:
@@ -674,6 +684,12 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         if (status := streams.reported_exit) is not None:
             return status
         return self._sync_exec_status(exec_id, streams)
+
+    def _sync_end_command(self, container_id: str, marker: str, user: str) -> None:
+        exec_instance = self._client.api.exec_create(
+            container_id, cmd=["/bin/sh", "-c", kill_command_script(marker)], user=user
+        )
+        self._client.api.exec_start(exec_instance["Id"])
 
     def _sync_exec_status(self, exec_id: str, streams: ExecStreams) -> int:
         """The exit status Docker holds, for a command whose wrapper reported none."""
@@ -736,6 +752,16 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         nonce = new_marker_nonce()
         # Owned here, not in the worker thread, so a timeout can still report what was printed.
         streams = ExecStreams(on_stdout_chunk, nonce)
+        abandoned = threading.Event()
+        end = functools.partial(self._sync_end_command, container_id, nonce, user)
+
+        async def give_up() -> None:
+            """Stop, or a budget spent: end the command still running in the sandbox."""
+            abandoned.set()
+            if streams.reported_exit is None:
+                # Not on the Docker pool: the commands to end may be holding all of it.
+                await finish_kill(asyncio.to_thread(end))
+
         try:
             exit_code = await asyncio.wait_for(
                 run_blocking(
@@ -746,10 +772,16 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                     self.merged_env(session_id, env),
                     streams,
                     user,
+                    abandoned,
+                    end,
                 ),
                 timeout=timeout_seconds + CLIENT_DEADLINE_MARGIN_SECONDS,
             )
+        except asyncio.CancelledError:
+            await give_up()
+            raise
         except TimeoutError as err:
+            await give_up()
             raise SandboxTimeoutError(
                 f"Command timed out after {timeout_seconds} seconds: {asked}",
                 streams.stdout.text(),

@@ -180,7 +180,8 @@ async def test_think_tool_emits_thought_event() -> None:
         event = event_queue.get_nowait()
         assert event is not None
         assert event.event_type == "thought"
-        assert event.payload["content"] == "Check the cache prefix first"
+        assert event.payload["delta"] == "Check the cache prefix first\n"
+        assert event.payload["is_reasoning"] is True
     finally:
         current_execution_ctx.reset(token)
 

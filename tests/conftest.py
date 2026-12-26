@@ -24,6 +24,8 @@ from tests.route_coverage import RouteHits
 # identities (foreign key). Development/E2E/CI enable on-demand tenant provisioning;
 # enabling it here keeps local runs identical to CI.
 os.environ.setdefault("MAJORDOME_AUTO_PROVISION_TENANTS", "true")
+# A scripted provider that fails stays failed: no test waits out its "outage" for real.
+os.environ.setdefault("MAJORDOME_PROVIDER_WAIT_SECONDS", "0")
 # The suite impersonates tenants with headers and relies on the anonymous development
 # identity; production mode (see tests/security) turns both off explicitly.
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")

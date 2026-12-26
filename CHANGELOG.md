@@ -65,6 +65,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another server, and open conversations reconnect elsewhere.
 - Deleting a session, or resetting them all, stops its running turn, its subagents and its waits,
   and no sandbox is created for it again.
+- `sandbox`: **Stop** now ends the command running in the sandbox, as does a tool that runs out of time; before, it ran on to its end while the session said it was stopped. Background processes and terminals keep running.
+- A model provider outage no longer ends a long turn within seconds: the turn waits about ten minutes, says so, can be stopped, and a failed model is not tried again at every step. A turn that still fails is reported as the provider's fault, not as an internal error. `MAJORDOME_PROVIDER_WAIT_SECONDS=0` (chart: `backend.env`) fails at once as before.
+- The agent is reminded to check its work when its last test run failed or came before its last change, also after edits made through the shell, without a task list, and after a message sent during the turn. A refused push no longer counts as a check.
+- "You have failed 3 times", "failed on the environment" and "stop researching" notes are no longer sent for work that succeeded or for words found in files and output.
+- An answer cut at the model's output limit, or whose stream dropped, is continued and joined into one; if it stays cut, it says it is incomplete.
+- A model that keeps sending a tool call too large for its output limit is told so more firmly, then the turn ends with an explanation instead of repeating it up to the step limit.
+- Answers that only mention tool-call markup (in code, or in a sentence) are no longer rejected as broken calls, and such mistakes far apart no longer add up to end a long turn.
+- A conversation stays marked "needs you" while any question or approval is still open, also when other work of the turn finishes in the meantime.
+- Only the **Abort** option of a "stuck in a loop" question stops the turn; a free answer such as "do not abort" is passed to the agent.
+- The agent's `think` notes show as reasoning.
+- The final answer written at the step limit carries the agent's own tool list, not every tool.
+- An agent without a sandbox is told which organization hook covers a refused tool; the harness's own tools (loading, thinking, questions, the checklist) are no longer refused by it.
+- The agent's actions that change something now run one at a time, in the order it gave them: a test sent with an edit no longer runs on the old file, and a push no longer overtakes its commit. Reading and delegation still run in parallel.
+- Two edits of one file under different spellings of its path no longer lose one of them.
+- Plan mode no longer refuses reading tools, among them the one that loads an MCP server's usage guidance.
 - `sandbox`: **forks start with the parent's workspace, and subagents with a sandbox of their own start at all.** The whole workspace is copied (binary files, permissions, links, history), under the parent's network limits, also while the parent's tests or watchers create and delete files; a fork whose copy fails says so. Both Compose files pass `DOCKER_SNAPSHOT_HELPER_IMAGE`, the image that copies, for air-gapped installs.
 - `sandbox`: commands report what happened. A lost connection no longer counts as success; running out of memory, a deleted pod and a restarted sandbox are said; long commands and files over 49 KB work; accented text is no longer damaged; a command that leaves a server in the background returns within a few seconds.
 - `sandbox`: file tools follow links, refuse folders, keep permissions and never leave a file half written; an odd or vanishing file no longer hides a folder, and the Files panel says when a folder has too many entries to show them all.
@@ -130,6 +145,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sandboxes`: a forked session no longer lists, restores or deletes the workspace snapshots of the session it came from, forks made by earlier versions included.
 
 ### Security
+- A command that wipes the workspace or the machine now waits for a person in more spellings (quotes, long options, `cd` then `*`, `find -delete`, `sh -c`) and also when sent to the test, build, lint and type-check tools. Cleaning build and dependency folders still runs without asking.
 - `sandbox`: with PostgreSQL, the optional idle clean-up (`SANDBOX_INACTIVITY_CLEANUP_SECONDS`) treated every session as deleted and could purge the workspace of a live one. It now purges only sessions that no longer exist.
 - `sandbox` (Docker): file tools act as the sandbox's user instead of root, so they can no longer change system files or read-only ones. `SANDBOX_FILE_TOOLS_AS_ROOT=true` restores the old behaviour.
 - `mcp`, `models`: connections to remote MCP servers, their OAuth endpoints and model endpoints named by members go to the very address that was checked, so a domain that changes its answer can no longer reach an internal service, whichever client the provider is called with. A model name that holds a URL is held to the same rule. A team key whose `api_base` is internal must be saved again by an organization administrator; `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE=true` (chart: `search.allowPrivate`) allows private addresses everywhere.

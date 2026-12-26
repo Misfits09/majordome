@@ -333,3 +333,32 @@ async def test_gateway_openrouter_sticky_session_parameters(
     assert captured_kwargs["prompt_cache_key"] == "session_target_123"
     assert captured_kwargs["extra_body"]["session_id"] == "session_target_123"
     assert captured_kwargs["extra_headers"]["x-session-id"] == "session_target_123"
+
+
+async def test_a_stream_that_never_says_why_it_ended_is_not_reported_as_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def mock_acompletion(**kwargs: Any) -> AsyncIterator[Any]:
+        async def _gen() -> AsyncIterator[Any]:
+            chunk, choice = MagicMock(), MagicMock()
+            choice.delta.content = "The cause is that the"
+            choice.delta.reasoning_content = choice.delta.thinking = None
+            choice.delta.tool_calls = choice.delta.thinking_blocks = None
+            choice.finish_reason = None
+            chunk.choices, chunk.usage = [choice], None
+            yield chunk
+
+        return _gen()
+
+    import litellm
+
+    monkeypatch.setattr(litellm, "acompletion", mock_acompletion)
+    request = ModelRequest(
+        model="openrouter/deepseek/deepseek-r1", messages=[ChatMessage(role="user", content="Why?")]
+    )
+
+    reasons = [
+        c.finish_reason async for c in LiteLLMGateway().chat_stream(request) if c.is_finished
+    ]
+
+    assert reasons == ["incomplete"]

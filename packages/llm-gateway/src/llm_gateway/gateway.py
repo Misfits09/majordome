@@ -14,7 +14,7 @@ from typing import Any
 import litellm
 from opentelemetry import trace
 
-from llm_gateway.errors import DataGovernanceError
+from llm_gateway.errors import DataGovernanceError, retry_after_seconds
 from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import (
     _BLOCKS,
@@ -792,7 +792,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             yield pending
         yield StreamChunk(
             is_finished=True,
-            finish_reason=last_finish_reason or "stop",
+            # Not "stop": a reply whose stream dropped must not pass for a finished one.
+            finish_reason=last_finish_reason or "incomplete",
             token_usage=latest_usage,
             cost_usd=billed,
         )
@@ -863,7 +864,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
             # too large for the window is named, so the caller can compact and retry.
             reason = CONTEXT_WINDOW_EXCEEDED if _window_exceeded(err, request) else "error"
             yield StreamChunk(
-                is_finished=True, finish_reason=reason, error=_shown_error(err, request)
+                is_finished=True,
+                finish_reason=reason,
+                error=_shown_error(err, request),
+                retry_after=retry_after_seconds(err),
             )
         finally:
             billed = 0.0

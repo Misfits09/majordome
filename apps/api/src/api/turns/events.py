@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from agent_core.argument_redaction import redact_arguments, redact_value
+from agent_core.decisions import GATE_SETTLED
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.tools.git_tools import parse_pull_request_url
@@ -208,8 +209,10 @@ class TurnEventHandlers:
         self._step_reasoning: dict[str, str] = {}
         # Calls whose output already reached the terminal while they ran.
         self._streamed_calls: set[str] = set()
-        # What the session is marked as waiting on (see ``turns/attention.py``).
+        # What the session is marked as waiting on (see ``turns/attention.py``), and the gates
+        # that wait on a person, by question or approval id: several can be open at once.
         self._awaiting: str | None = None
+        self._open_gates: dict[str, str] = {}
         self._handlers: dict[str, Handler] = {
             "model_usage": self._model_usage,
             "thought": self._thought,
@@ -218,6 +221,7 @@ class TurnEventHandlers:
             "file_diff": self._file_diff,
             "command_output": self._command_output,
             "interactive_question": self._interactive_question,
+            GATE_SETTLED: self._gate_settled,
             "approval_required": self._approval_required,
             "plan_updated": self._plan_updated,
             "status": self._status,
@@ -236,13 +240,6 @@ class TurnEventHandlers:
         }
 
     async def handle(self, event: AgentEvent) -> None:
-        state = self.ctx.state
-        if event.event_type != "interactive_question" and not (
-            event.event_type == "status" and event.payload.get("state") == "paused_for_input"
-        ):
-            state.open_decision = None  # the turn moved on, so the question was answered
-            if self._awaiting and event.event_type != "approval_required":
-                await self._mark_awaiting(None)
         if event.event_type in _ENDS_TEXT and event.payload.get("role") != "subagent":
             await self._release_streams()
         if event.event_type != "thought":
@@ -265,6 +262,20 @@ class TurnEventHandlers:
             awaiting_input=kind,
             clear_awaiting=kind is None,
         )
+
+    async def _open_gate(self, gate_id: str, kind: str) -> None:
+        self._open_gates[gate_id] = kind
+        await self._mark_awaiting(kind)
+
+    async def _gate_settled(self, event: AgentEvent) -> None:
+        gate_id = str(event.payload.get("gate_id") or "")
+        state = self.ctx.state
+        # A gate given up on keeps its question: a restart shows it to the person again.
+        if event.payload.get("answered") and state.open_decision is not None:
+            if state.open_decision.get("question_id") == gate_id:
+                state.open_decision = None
+        if self._open_gates.pop(gate_id, None) is not None:
+            await self._mark_awaiting(next(reversed(self._open_gates.values()), None))
 
     def _take_step_reasoning(self, call_id: str) -> None:
         """Keep the reasoning since the last call with this one (the first call of its step).
@@ -525,7 +536,7 @@ class TurnEventHandlers:
             EventType.DECISION_REQUIRED,
             {**question, **({"answerer_user_id": sole} if sole else {})},
         )
-        await self._mark_awaiting("question")
+        await self._open_gate(str(question.get("question_id") or ""), "question")
         timeout = ctx.governance.question_timeout_seconds
         if timeout and event.payload.get("question_id"):
             timer = asyncio.create_task(
@@ -630,7 +641,7 @@ class TurnEventHandlers:
         if decision in ("auto_approve", "deny"):
             await self._answer_by_policy(event, decision, risk_level, action_type)
         else:
-            await self._mark_awaiting("approval")
+            await self._open_gate(str(event.payload.get("action_id") or ""), "approval")
 
     async def _answer_by_policy(
         self, event: AgentEvent, decision: str, risk_level: Any, action_type: Any

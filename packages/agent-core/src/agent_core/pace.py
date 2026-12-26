@@ -24,6 +24,7 @@ from collections.abc import Sequence
 
 from agent_core.checklist import EDIT_TOOLS
 from agent_core.context_policy import find_turn_user_index
+from agent_core.outcomes import call_failed
 from agent_core.tools.offload import OUTPUT_DIRECTORY
 from agent_core.tools.shell_intent import ShellIntent, shell_intents
 from specifications.interfaces.llm import ChatMessage
@@ -97,6 +98,11 @@ def _processes_tool_output(message: ChatMessage) -> bool:
     return any(TOOL_OUTPUT_DIR in command for command in _shell_commands(message))
 
 
+def _is_elsewhere(step: list[str], message: ChatMessage) -> bool:
+    """A step on an MCP server, or on what one returned: not research into the code."""
+    return any(name.startswith("mcp__") for name in step) or _processes_tool_output(message)
+
+
 def _dependency_reads(message: ChatMessage) -> int:
     """How many of the step's calls look into a dependency's source."""
     return sum(
@@ -152,8 +158,11 @@ def _workaround_notice(assistant_steps: Sequence[ChatMessage]) -> str | None:
     )
 
 
-def _is_environment_failure(message: ChatMessage) -> bool:
-    return message.role == "tool" and bool(_ENVIRONMENT_FAILURES.search(message.content or ""))
+def _is_environment_failure(message: ChatMessage, names: dict[str, str]) -> bool:
+    """A call that failed on the environment: what a file or a passing command says does not."""
+    content = message.content or ""
+    name = names.get(message.tool_call_id or "", "")
+    return call_failed(name, content) and bool(_ENVIRONMENT_FAILURES.search(content))
 
 
 def _environment_notice(conversation: Sequence[ChatMessage]) -> str | None:
@@ -165,7 +174,12 @@ def _environment_notice(conversation: Sequence[ChatMessage]) -> str | None:
         if message.role != "tool":
             break
         latest += 1
-    failing = [_is_environment_failure(m) for m in results]
+    names = {
+        str(call.get("id")): str((call.get("function") or {}).get("name") or "")
+        for message in conversation
+        for call in message.tool_calls or []
+    }
+    failing = [_is_environment_failure(m, names) for m in results]
     after = sum(failing)
     before = sum(failing[: max(0, len(failing) - latest)])
     if after // ENVIRONMENT_REMINDER_EVERY == before // ENVIRONMENT_REMINDER_EVERY or not after:
@@ -204,10 +218,11 @@ def pace_notice(conversation: Sequence[ChatMessage], *, may_edit: bool = True) -
     research = [
         step
         for step, message in zip(steps, assistant_steps, strict=True)
-        if not any(name.startswith("mcp__") for name in step)
-        and not _processes_tool_output(message)
+        if not _is_elsewhere(step, message)
     ]
-    if may_edit and research and len(research) % RESEARCH_REMINDER_EVERY == 0:
+    # Only when the latest step added to the count: resting on a multiple, it would repeat.
+    counted = bool(research) and not _is_elsewhere(steps[-1], assistant_steps[-1])
+    if may_edit and counted and len(research) % RESEARCH_REMINDER_EVERY == 0:
         if not any(_changes_files(m) for m in assistant_steps):
             notes.append(
                 f"You have spent {len(research)} steps in this turn without changing anything. Stop "
@@ -226,7 +241,7 @@ def pace_notice(conversation: Sequence[ChatMessage], *, may_edit: bool = True) -
     if streak and streak % BATCH_REMINDER_EVERY == 0:
         notes.append(
             f"Your last {streak} steps each read one thing. Read every file you will need, and "
-            "run independent searches and commands, together in ONE step: parallel calls cost no "
-            "extra round trip."
+            "run independent searches and commands, together in ONE step: they cost no extra "
+            "round trip."
         )
     return "\n\n".join(notes) or None

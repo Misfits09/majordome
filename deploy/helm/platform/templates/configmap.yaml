@@ -60,6 +60,7 @@ data:
   {{- if .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS }}
   MAJORDOME_TOOL_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS | quote }}
   {{- end }}
+  MAJORDOME_PROVIDER_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_PROVIDER_WAIT_SECONDS | quote }}
   # Migrations run in the init container (or the operator's pipeline), never from replicas.
   MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}

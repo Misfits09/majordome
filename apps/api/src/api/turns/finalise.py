@@ -75,6 +75,8 @@ def failure_of_stream(state: TurnState) -> Exception:
         return HarnessUnavailableError(
             state.orchestrator_error_kind, error, resets_at=state.orchestrator_resets_at
         )
+    if state.orchestrator_error_kind == "provider":
+        return ModelExecutionError(error)
     return RuntimeError(error)
 
 

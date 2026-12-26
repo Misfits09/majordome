@@ -425,14 +425,22 @@ class StreamChunk:
     # Set with ``error`` when the platform refused the call itself (a spend limit, a withdrawn
     # credential): what a client needs to explain it and offer the way out.
     refusal: CallRefusal | None = None
+    # Set with ``error`` when the provider said how many seconds to wait (``Retry-After``).
+    retry_after: float | None = None
 
 
 class ModelExecutionError(RuntimeError):
     """The model provider call failed (reported by a `StreamChunk` carrying `error`)."""
 
-    def __init__(self, message: str, refusal: CallRefusal | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        refusal: CallRefusal | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.refusal = refusal
+        self.retry_after = retry_after
 
 
 # `StreamChunk.finish_reason` of a call refused because the request exceeds the model's window.

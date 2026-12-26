@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
+from agent_core.outcomes import call_failed, exit_code, refused
 from specifications.interfaces.llm import ChatMessage
 
 TOOL_NAME = "update_task_checklist"
@@ -177,32 +178,69 @@ def _verifies(name: str, arguments: dict[str, Any]) -> bool:
     return "checks" in requested
 
 
-def verification_gate_notice(conversation: Sequence[ChatMessage]) -> str | None:
-    """A reminder when this turn edited code and nothing verified it before completing.
+# Prose has nothing to build or test, and the agent's own notes are not the project's.
+_UNCHECKED_SUFFIXES = (".md", ".mdx", ".rst", ".txt")
 
-    Only the current turn counts (back to the latest user message): an edit an earlier turn
-    already verified, or a turn woken only to read CI results, must not send the agent
-    rebuilding a project it has finished with.
-    """
-    for message in reversed(conversation):
-        if message.role == "user":
-            return None
+
+def _changes(name: str, arguments: dict[str, Any], result: str) -> bool:
+    if name in EDIT_TOOLS:
+        path = str(arguments.get("path") or "")
+        prose = path.endswith(_UNCHECKED_SUFFIXES) or ".majordome/" in path
+        return not prose and not call_failed(name, result)
+    if name == "merge_subagent_branch":
+        return not call_failed(name, result)
+    return name == "bash_exec" and "[workspace changes:" in result
+
+
+def _turn_calls(
+    conversation: Sequence[ChatMessage],
+) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """This turn's calls with their results, in order. A message sent during the turn does not
+    start another: what was changed before it still needs its check."""
+    start = 0
+    for index in range(len(conversation) - 1, -1, -1):
+        message = conversation[index]
+        if message.role == "user" and message.name != "user_steering":
+            start = index
+            break
+    turn = conversation[start:]
+    results = {m.tool_call_id: m.content or "" for m in turn if m.role == "tool"}
+    for message in turn:
         for call in message.tool_calls or []:
             name, arguments = _call_name_and_arguments(call)
-            if _verifies(name, arguments):
-                return None
-            if name in EDIT_TOOLS:
-                if not any(t.get("status") == "completed" for t in latest_tasks(conversation)):
-                    return None
-                return (
-                    "Verification gate: you changed files in this turn and nothing has checked "
-                    "them since (tests, a build, a linter or CI). Only if the project has a test "
-                    "or build command that already works in this sandbox, run it once. Do not "
-                    "install toolchains or set up a build to verify: if no such command works, "
-                    "say in one line what was not verified. Your answer above is kept: afterwards "
-                    "reply with only what the check showed, not the whole answer again."
-                )
-    return None
+            yield name, arguments, results.get(str(call.get("id")), "")
+
+
+def verification_gate_notice(conversation: Sequence[ChatMessage]) -> str | None:
+    """A reminder when this turn changed code and its latest check is older than the change, or
+    failed.
+
+    Only the current turn counts: an edit an earlier turn already verified, or a turn woken only
+    to read CI results, must not send the agent rebuilding a project it has finished with.
+    """
+    changed = unchecked = failed = False
+    for name, arguments, result in _turn_calls(conversation):
+        if _changes(name, arguments, result):
+            changed = unchecked = True
+        # A refused push or a tool that could not start checked nothing.
+        if _verifies(name, arguments) and not refused(name, result):
+            unchecked, failed = False, exit_code(name, result) != 0
+    if not changed or not (unchecked or failed):
+        return None
+    if not unchecked:
+        return (
+            "Verification gate: your latest check failed. Fix the cause and run it again, or say "
+            "plainly in your answer that it fails and why. Your answer above is kept: reply with "
+            "only what changed."
+        )
+    return (
+        "Verification gate: you changed files in this turn and nothing has checked "
+        "them since (tests, a build, a linter or CI). Only if the project has a test "
+        "or build command that already works in this sandbox, run it once. Do not "
+        "install toolchains or set up a build to verify: if no such command works, "
+        "say in one line what was not verified. Your answer above is kept: afterwards "
+        "reply with only what the check showed, not the whole answer again."
+    )
 
 
 # A reply after the verification step at least this long relative to the draft replaces it.

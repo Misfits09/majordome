@@ -134,6 +134,7 @@ services:
       # true lets web fetches and members' own model endpoints reach internal addresses.
       MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-false}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
+      MAJORDOME_PROVIDER_WAIT_SECONDS: ${MAJORDOME_PROVIDER_WAIT_SECONDS:-600}
       MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES:-}
       # Sandboxes never reach private or link-local addresses, the Docker host or each other.
       # Name the internal ranges they may (comma-separated CIDRs); 0.0.0.0/0,::/0 opens all.

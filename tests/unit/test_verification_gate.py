@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import subprocess
+from pathlib import Path
+from typing import Any
+
 from agent_core.checklist import merge_verified_answers, verification_gate_notice
+from agent_core.tools.registry import ToolRegistry
+from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.sandbox import ExecResult
 from tests.turn_harness import run_turn
 
 
@@ -263,3 +271,119 @@ async def test_a_turn_without_a_verification_step_stores_what_it_streamed() -> N
     outcome = await run_turn("plain_answer", steps=[("say", "Nothing to change.")])
 
     assert outcome.session.conversation_history[-1].content == "Nothing to change."
+
+
+_WRITE = ("call", "file_write", {"path": "auth.py", "content": "x = 1\n"})
+_PYTEST = ("call", "bash_exec", {"command": "pytest -q"})
+
+
+def _gate_requests(outcome: Any) -> list[str]:
+    return [
+        r.messages[-1].content
+        for r in outcome.model.requests
+        if "Verification gate" in (r.messages[-1].content or "")
+    ]
+
+
+class _Failing(FakeSandboxDriver):
+    """A sandbox whose tests fail."""
+
+    async def exec_command(self, session_id: str, command: str, *a: Any, **k: Any) -> Any:
+        if command == "pytest -q":
+            return ExecResult(exit_code=1, stdout="3 failed", stderr="", duration_ms=1)
+        return await super().exec_command(session_id, command, *a, **k)
+
+
+async def test_an_answer_after_failing_tests_is_sent_back() -> None:
+    steps = [_WRITE, _PYTEST, ("say", "Done."), ("say", "The tests still fail.")]
+    outcome = await run_turn("gate_failed", steps=steps, driver=_Failing())
+
+    (notice,) = _gate_requests(outcome)
+    assert "latest check failed" in notice
+
+
+async def test_an_edit_after_the_tests_needs_them_again_without_any_checklist() -> None:
+    steps = [_PYTEST, _WRITE, ("say", "Done."), ("say", "Not verified.")]
+    outcome = await run_turn("gate_stale", steps=steps)
+
+    assert "nothing has checked them" in _gate_requests(outcome)[0]
+
+
+async def test_passing_tests_after_the_edit_end_the_turn() -> None:
+    outcome = await run_turn("gate_passed", steps=[_WRITE, _PYTEST, ("say", "Done.")])
+
+    assert not _gate_requests(outcome)
+
+
+def test_what_does_not_check_an_edit() -> None:
+    edit = [
+        ChatMessage(role="user", content="Fix it"),
+        _call("c1", "file_edit", '{"path": "a.py"}'),
+        ChatMessage(role="tool", content="ok", tool_call_id="c1"),
+    ]
+    refused_push = [
+        _call("c2", "git_push", "{}"),
+        ChatMessage(role="tool", content="Error: could not publish", tool_call_id="c2"),
+    ]
+    steer = [ChatMessage(role="user", content="also b", name="user_steering")]
+    shell_edit = [
+        ChatMessage(role="user", content="Fix it"),
+        _call("c3", "bash_exec", '{"command": "sed -i s/a/b/ a.py"}'),
+        ChatMessage(role="tool", content="[workspace changes: 1 files]", tool_call_id="c3"),
+    ]
+    for conversation in (edit + refused_push, edit + steer, shell_edit):
+        assert verification_gate_notice(conversation) is not None, conversation[-1]
+
+
+async def test_the_answer_given_before_the_check_survives_a_model_that_goes_silent() -> None:
+    steps = [_WRITE, ("say", "The lock was never released."), *[("empty", "stop")] * 3]
+    outcome = await run_turn("gate_then_silent", steps=steps)
+
+    answer = outcome.session.conversation_history[-1].content
+    assert answer.startswith("The lock was never released.")
+    assert "I stopped here" in answer and "has no answer" not in answer
+
+
+class _Repository(FakeSandboxDriver):
+    """Runs commands in a real repository on this machine."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = path
+
+    async def exec_command(
+        self, session_id: str, command: str, *a: Any, workdir: str = "", **k: Any
+    ) -> Any:
+        done = await asyncio.to_thread(
+            subprocess.run,
+            ["sh", "-c", command],
+            cwd=workdir if workdir.startswith(str(self.path)) else self.path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return ExecResult(
+            exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr, duration_ms=1
+        )
+
+
+async def test_committing_checked_files_is_not_a_change_but_reverting_one_is(
+    tmp_path: Path,
+) -> None:
+    driver = _Repository(tmp_path)
+    await driver.exec_command(
+        "s",
+        "git init -q . && git config user.email a@b.invalid && git config user.name a "
+        "&& echo 1 > a.py && echo 1 > b.py && git add . && git commit -qm one "
+        "&& echo 2 > a.py && echo 2 > b.py && echo 2 > 'new file.py' && rm b.py",
+    )
+    registry = ToolRegistry(driver=driver, session_id="s")
+
+    committed = await registry.call_tool(
+        "bash_exec", {"command": "git add -A && git commit -qm two"}
+    )
+    await driver.exec_command("s", "echo 3 > a.py")
+    reverted = await registry.call_tool("bash_exec", {"command": "git checkout -q -- a.py"})
+
+    assert "[workspace changes:" not in committed
+    assert "[workspace changes: 1 files]" in reverted

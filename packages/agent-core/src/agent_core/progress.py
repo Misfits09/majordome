@@ -45,6 +45,12 @@ def _is_diagnostic_read(clean_cmd: str) -> bool:
     )
 
 
+# The answers to a "stuck in a loop" question that stop the turn.
+ABORT_TURN = "Abort turn"
+ABORT_CURRENT_TURN = "Abort current turn"
+ABORT_OPTIONS = frozenset({ABORT_TURN, ABORT_CURRENT_TURN})
+
+
 @dataclass
 class LoopDetectionResult:
     level: int  # 1 = nudge, 2 = decision_required
@@ -160,7 +166,7 @@ class ProgressTracker:
                 options=[
                     "Try a different approach / skip this step",
                     "Continue trying",
-                    "Abort current turn",
+                    ABORT_CURRENT_TURN,
                 ],
             )
 
@@ -220,7 +226,7 @@ class ProgressTracker:
                     options=[
                         "Keep current file state and move to next task",
                         "Revert file to original state and reconsider approach",
-                        "Abort current turn",
+                        ABORT_CURRENT_TURN,
                     ],
                 )
 

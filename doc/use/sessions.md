@@ -75,10 +75,12 @@ The permission mode, shown in the composer's status line (a green dot for the ca
 | **Read-only** | Plan only. The agent investigates and proposes a plan; nothing changes. |
 | **Ask first** | Every edit, command and publish (commit, branch, pull request) needs your approval. |
 | **Auto-edit** | Edits run freely; commands and publishing need approval. |
-| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging (a pull request or a branch), forcing a ref or deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine. |
+| **Auto** | Edits, commands and publishing run freely. Irreversible actions still wait for you: merging (a pull request or a branch), forcing a ref or deleting something on GitHub, a hard revert, and a command that wipes the workspace or the machine (see below). |
 | **No approvals** | Nothing waits, not even those irreversible actions. Only if your organization allows it; otherwise it runs as *Ask*. |
 
 In **Read-only** the agent ends its investigation by proposing a plan. The plan card shows the plan and its checklist: **Approve plan** in the mode the work should continue in (*Ask*, *Auto-edit*, *Auto*, or *No approvals* when allowed), edit the checklist first if you like, or **Send back** with notes. Approving changes the session's mode; it takes the session's owner or an administrator. With **Review plans before approval** on (*Settings → Organization*), a reviewer subagent reads the plan first and its notes appear on the card.
+
+A command counts as wiping when it deletes recursively a whole root (the workspace, `/`, a home folder, a system folder) or everything in one, or formats a device, in `bash_exec`, a background process, a repository loop or a test, build, lint or type-check command. Deleting a build or dependency folder, or files a `find` picks by name, does not. This catches accidents, not intent: a script or a variable can delete anything unseen, so keep work committed.
 
 Your organization can also set a policy that approves or denies by risk level, and can lock the mode. Reading files, searching, cloning and looking at an image never need approval.
 
@@ -140,6 +142,8 @@ When the agent produces something meant to be read (a design, a migration plan, 
 
 `bash` waits for its command to finish and stops it on a timeout, so servers, watchers and slow builds run as **background processes**: the agent starts them, reads their output, waits for them and stops them. You see them in the **Processes** tab with a log tail, a Stop button and, for a server, an **Open** button that jumps to **Preview**. If one ends while the agent is away, it is told at the start of its next turn. A session may run a limited number at once (the default is 5).
 
+**Stop**, and a tool that runs out of time, end the command that is running in the sandbox together with everything it started. What an earlier command left running, background processes, terminals and anything detached with `setsid` keep running.
+
 ![The Processes tab](../assets/screenshots/processes.png)
 
 ## Images
@@ -148,6 +152,7 @@ Attach a screenshot, or ask the agent to look at an image it created (`view_imag
 
 ## Reliability
 
+* A model that fails for a passing reason is retried, then the fail-over models are tried. If none answers, the turn waits for the provider (about ten minutes by default), says so in the session, and continues where it was once it answers. **Stop** ends the wait at once.
 * The live connection resumes after a drop without losing or repeating anything, and opening a session mid-turn shows the answer as it is being written.
 * A question that was waiting when the server restarted is still waiting; answering it continues the work.
 * A turn the server lost mid-flight is flagged and continued automatically (up to twice by default), so it does not simply vanish. What it had done (tool calls, their results and the thoughts between them) stays in the conversation, followed by a note that the server restarted, and the agent is told where it stopped. A call that was running when the server stopped is shown as interrupted, and the agent is told to check what it did before running it again; the text the model was writing at that moment is the only part that is not kept. A message the server had accepted but not begun runs once it is back, once.
