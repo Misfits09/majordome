@@ -47,7 +47,8 @@ TAKEN, CANCELLED = "taken", "cancelled"
 PLATFORM_TURN = "turn"
 MAX_ID_CHARS = 64
 
-# What this process accepted and has not begun: its lease loop keeps these its own.
+# What this process accepted and has not begun: its lease loop keeps these its own, and a stopping
+# server waits for them. A turn leaves the set as soon as it starts or will not run here.
 live_accepted: set[str] = set()
 
 # Without a database (development and tests): by organization, then id.
@@ -217,18 +218,25 @@ class AcceptedTurnStore:
                 .values(turn_id=trace_id)
             )
 
-    async def standing(self, turn: AcceptedTurn) -> Literal["ours", "stopped", "gone"]:
-        """Whether this process is still to run the turn, now that its session is free: a person
-        may have stopped it, a peer may have it, or the turn it was to carry on ended by itself."""
+    async def standing(
+        self, turn: AcceptedTurn, trace_id: str | None = None
+    ) -> Literal["ours", "stopped", "gone"]:
+        """Whether this process is still to run the turn: a person may have stopped it, a peer may
+        have it, or the turn it was to carry on ended by itself. ``trace_id``: the trace of the
+        turn that asks, which may have been cut off just after its start was recorded."""
         if self._db is None:
             row = memory_rows.get(turn.org_id, {}).get(turn.id)
-            return "ours" if row is not None and row.status == ACCEPTED else "stopped"
+            if row is not None and (row.status == ACCEPTED or _started_as(row, trace_id)):
+                return "ours"
+            return "stopped"
         async with self._db.session(tenant_org_id=turn.org_id) as session:
             row = await session.get(SessionQueuedMessageModel, turn.id)
             if row is None:
                 return "gone"
             if row.status == CANCELLED:
                 return "stopped"
+            if _started_as(row, trace_id):
+                return "ours"
             if row.status != ACCEPTED or row.owner_instance != PROCESS_INSTANCE_ID:
                 return "gone"
             if turn.resumes is None:
@@ -240,12 +248,17 @@ class AcceptedTurnStore:
     async def start(self, turn: AcceptedTurn, trace_id: str) -> bool:
         """Record that the turn begins; ``False`` when it must not: a person stopped it, a peer
         has it, or the turn it was to carry on turned out to have ended by itself."""
+        try:
+            return await self._start(turn, trace_id)
+        finally:
+            live_accepted.discard(turn.id)
+
+    async def _start(self, turn: AcceptedTurn, trace_id: str) -> bool:
         if self._db is None:
             row = memory_rows.get(turn.org_id, {}).get(turn.id)
             if row is None or row.status != ACCEPTED:
                 return False
             row.status, row.turn_id = STARTED, trace_id
-            live_accepted.discard(turn.id)
             return True
         async with self._db.session(tenant_org_id=turn.org_id) as session:
             row = await session.get(SessionQueuedMessageModel, turn.id, with_for_update=True)
@@ -258,7 +271,6 @@ class AcceptedTurnStore:
                     return False
                 interrupted.continued_by = trace_id
             row.status, row.turn_id = STARTED, trace_id
-        live_accepted.discard(turn.id)
         return True
 
     async def _settle(self, turn: AcceptedTurn, **values: Any) -> None:
@@ -281,7 +293,8 @@ class AcceptedTurnStore:
             )
 
     async def withdraw(self, turn: AcceptedTurn) -> None:
-        """The turn will not run: it was stopped or refused before it began."""
+        """The turn will not run here: it was stopped, refused, or is no longer needed. One that a
+        peer has is left as it is."""
         await self._settle(turn, status=CANCELLED)
 
     async def release(self, turn: AcceptedTurn) -> None:
@@ -355,6 +368,10 @@ class AcceptedTurnStore:
                 )
                 .values(status=TURN_STATUS_CANCELLED, stop_requested_at=now, pending_decision=None)
             )
+
+
+def _started_as(row: SessionQueuedMessageModel, trace_id: str | None) -> bool:
+    return trace_id is not None and row.status == STARTED and row.turn_id == trace_id
 
 
 def usable_id(message_id: str | None) -> str:

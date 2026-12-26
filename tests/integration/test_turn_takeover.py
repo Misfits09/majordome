@@ -13,14 +13,24 @@ from api.bootstrap.background import _wake_for_waits, take_over_lost_turns
 from api.db.models import SessionQueuedMessageModel, TurnTraceModel
 from api.db.store import TurnTraceStore
 from api.services import shutdown
-from api.services.accepted_turns import live_accepted
+from api.services.accepted_turns import (
+    AcceptedTurnStore,
+    live_accepted,
+    reclaim_orphans,
+    renew_accepted,
+)
 from api.services.queued_messages import (
     QueuedMessageStore,
     hold_for_running_turn,
     stranded_sessions,
+    turn_running,
 )
 from api.services.turn_resume import resume_interrupted_turns
-from api.services.turn_trace import beat_turn_leases, recover_interrupted_turns
+from api.services.turn_trace import (
+    LEASE_TTL_SECONDS,
+    beat_turn_leases,
+    recover_interrupted_turns,
+)
 from api.services.waits import SessionWait
 from api.turns.tasks import start_queued_turns
 from sqlalchemy import select, update
@@ -75,6 +85,17 @@ async def _sweep(replica: Replica) -> None:
     for org, session_id in await stranded_sessions(d.admin):
         if org == d.org:
             await start_queued_turns(replica.app, org, session_id)
+
+
+async def _age(deployment: Deployment) -> None:
+    """Nobody has renewed what was accepted for the session for an hour."""
+    assert deployment.admin is not None
+    async with deployment.admin.session() as session:
+        await session.execute(
+            update(SessionQueuedMessageModel)
+            .where(SessionQueuedMessageModel.session_id == deployment.session_id)
+            .values(owner_seen_at=int(time.time()) - 3600)
+        )
 
 
 async def _running(deployment: Deployment, replica: Replica, prompt: str) -> asyncio.Task[None]:
@@ -196,8 +217,80 @@ async def test_a_slow_replica_that_comes_back_in_time_keeps_its_turn(
                 deployment.driver.release.set()
                 await asyncio.wait_for(turn, 10)
         await asyncio.sleep(0.3)
+        records = AcceptedTurnStore(deployment.db)
+        assert not await records.has_work(deployment.org, deployment.session_id)
+        assert not await turn_running(
+            deployment.store,
+            b.orchestrator,
+            deployment.db,
+            deployment.org,
+            deployment.session_id,
+        ), "the next message starts a turn"
+        assert not live_accepted
     assert deployment.endings() == ["completed"] and await _statuses(deployment) == ["completed"]
     assert await deployment.said() == ["All done."]
+
+
+async def test_a_resume_that_waits_for_long_stays_with_the_replica_that_claimed_it(
+    deployment: Deployment,
+) -> None:
+    deployment.model = Model(SLOW)
+    a, b, c = (Replica(deployment, name) for name in "abc")
+    assert deployment.admin is not None
+    with a.acting():
+        await _running(deployment, a, "Apply it")
+        a.dies()
+    with b.acting():
+        async with b.locks.lock(deployment.session_id):
+            await b.takes_over()
+            await _age(deployment)
+            await renew_accepted(deployment.admin)
+            with c.acting():
+                silent_since = int(time.time()) - LEASE_TTL_SECONDS
+                assert await reclaim_orphans(deployment.admin, silent_since) == []
+        await deployment.ended(1)
+    assert deployment.endings() == ["completed"]
+    assert await _statuses(deployment) == ["interrupted", "completed"]
+
+
+async def test_a_replica_replaced_while_it_prepared_says_nothing_about_the_turn(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.turns import runner
+
+    deployment.model = Model(SLOW)
+    a, b = Replica(deployment, "a"), Replica(deployment, "b")
+    preparing, back = asyncio.Event(), asyncio.Event()
+    build = runner.build_system_prompt
+
+    async def slowly(*args: Any, **choices: Any) -> Any:
+        preparing.set()
+        await back.wait()
+        return await build(*args, **choices)
+
+    with a.acting():
+        with monkeypatch.context() as patched:
+            patched.setattr(runner, "build_system_prompt", slowly)
+            silent = await a.send("Apply it", message_id="m1")
+            await asyncio.wait_for(preparing.wait(), 5)
+            a.dies()
+    with b.acting():
+        await b.takes_over()
+        await asyncio.wait_for(deployment.driver.running.wait(), 5)
+    with a.acting():
+        back.set()
+        await asyncio.wait_for(silent, 10)
+        assert (await deployment.session()).is_processing, "``b`` still works"
+    with b.acting():
+        deployment.driver.release.set()
+        await deployment.ended(1)
+        await b.takes_over()
+    assert deployment.endings() == ["completed"] and await _statuses(deployment) == ["completed"]
+    history = (await deployment.session()).conversation_history
+    assert [m.role for m in history] == ["user", "assistant"], "no note of a restart or a Stop"
+    log = await deployment.log()
+    assert [m.role for m in log] == ["user", "assistant", "tool", "assistant"]
+    assert "done" in (log[2].content or ""), "the command's own result"
 
 
 # -- accepted, not begun -------------------------------------------------------------------------
@@ -342,13 +435,31 @@ async def test_a_turn_this_server_could_neither_run_nor_give_back_is_found_again
             with pytest.raises(ConnectionError):
                 await turn
         assert not live_accepted
-        async with deployment.admin.session() as session:
-            await session.execute(
-                update(SessionQueuedMessageModel)
-                .where(SessionQueuedMessageModel.session_id == deployment.session_id)
-                .values(owner_seen_at=int(time.time()) - 3600)
-            )
+        await _age(deployment)
         await take_over_lost_turns(a.app, deployment.db, deployment.admin)
+        await _sweep(a)
+        await deployment.ended(1)
+    assert await deployment.said("user") == ["Do it"]
+
+
+async def test_a_kept_message_whose_turn_could_not_start_is_tried_again(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.turns import tasks
+
+    a = Replica(deployment, "a")
+
+    async def away(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("the database is away")
+
+    with a.acting():
+        shutdown.begin_shutdown()
+        await (await a.send("Do it"))
+        shutdown.reset_for_tests()
+        with monkeypatch.context() as patched:
+            patched.setattr(tasks, "queued_overlay", away)
+            await _sweep(a)
+        assert not live_accepted
         await _sweep(a)
         await deployment.ended(1)
     assert await deployment.said("user") == ["Do it"]

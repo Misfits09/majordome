@@ -2,8 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import fields, replace
 from typing import Any, cast
 
@@ -19,6 +19,7 @@ from api.services.accepted_turns import (
     AcceptedTurn,
     AcceptedTurnStore,
     TurnChoices,
+    live_accepted,
 )
 from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
@@ -292,6 +293,17 @@ async def start_turn_on_session(
     return started is not None
 
 
+@asynccontextmanager
+async def _or_given_back(db_mgr: Any, accepted: AcceptedTurn) -> AsyncIterator[None]:
+    """While the start of a kept turn is prepared: a failure leaves the turn for a later try,
+    instead of accepted by a process that will never run it."""
+    try:
+        yield
+    except BaseException:
+        await AcceptedTurnStore(db_mgr).release(accepted)
+        raise
+
+
 async def start_next_turn(
     services: Mapping[str, Any], org_id: str, session_id: str, app: FastAPI | None = None
 ) -> MergedMessage | None:
@@ -309,28 +321,29 @@ async def start_next_turn(
         return group
     message, choices = group.message, group.message.choices
     pre_checks: WorkspaceStep | None = None
-    if choices.pre_checks:
-        if app is None:
-            await AcceptedTurnStore(db_mgr).release(group.accepted)
-            return group
-        pre_checks = await _pre_checks_of(app, record)
-    await _start(
-        TurnRequest(
-            session_id=session_id,
-            prompt=message.content,
-            **services,
-            message_id=message.id,
-            author_user_id=message.author_user_id,
-            model=choices.model,
-            selection=choices.selection,
-            reasoning_effort=choices.reasoning_effort,
-            attachment_ids=list(choices.attachment_ids),
-            synthetic_prompt=choices.synthetic,
-            workspace_step=pre_checks,
-            overlay=choices.onto(await queued_overlay(db_mgr, record, message)),
-            accepted=group.accepted,
+    if choices.pre_checks and app is None:
+        await AcceptedTurnStore(db_mgr).release(group.accepted)
+        return group
+    async with _or_given_back(db_mgr, group.accepted):
+        if choices.pre_checks and app is not None:
+            pre_checks = await _pre_checks_of(app, record)
+        await _start(
+            TurnRequest(
+                session_id=session_id,
+                prompt=message.content,
+                **services,
+                message_id=message.id,
+                author_user_id=message.author_user_id,
+                model=choices.model,
+                selection=choices.selection,
+                reasoning_effort=choices.reasoning_effort,
+                attachment_ids=list(choices.attachment_ids),
+                synthetic_prompt=choices.synthetic,
+                workspace_step=pre_checks,
+                overlay=choices.onto(await queued_overlay(db_mgr, record, message)),
+                accepted=group.accepted,
+            )
         )
-    )
     return group
 
 
@@ -362,7 +375,8 @@ async def follow_turn(req: TurnRequest, org_id: str) -> bool:
 
 async def start_queued_turns(app: FastAPI, org_id: str, session_id: str) -> int:
     """Start the turn of the oldest message of ``session_id`` that no turn took (the sweeper, for
-    one whose replica stopped). That turn starts the next as it ends (``follow_turn``).
+    one whose replica stopped). That turn starts the next as it ends (``follow_turn``). One that
+    cannot start is kept for the next pass, and does not keep other sessions from starting theirs.
     """
     token = current_tenant_org_id.set(org_id)
     try:
@@ -376,6 +390,9 @@ async def start_queued_turns(app: FastAPI, org_id: str, session_id: str) -> int:
                 resume_attempt=group.message.choices.resume_attempt - 1,
             )
             await resume_claimed_turn(app, turn)
+    except Exception:
+        logger.exception("The kept message of session %s could not start its turn", session_id)
+        return 0
     finally:
         current_tenant_org_id.reset(token)
     return 0 if group is None else 1
@@ -429,6 +446,7 @@ async def _resume_record(state: Any, turn: ResumableTurn) -> AcceptedTurn:
             synthetic=True, resumes=turn.trace_id, resume_attempt=turn.resume_attempt + 1
         ),
     )
+    live_accepted.add(row_id)
     return written or AcceptedTurn(row_id, turn.org_id, turn.session_id, turn.trace_id)
 
 
@@ -437,22 +455,22 @@ async def resume_claimed_turn(app: FastAPI, turn: ResumableTurn) -> None:
     sent meanwhile joins it at its first step (``TurnRunner``), as it would have joined that one."""
     token = current_tenant_org_id.set(turn.org_id)
     try:
+        db_mgr = getattr(app.state, "db_manager", None)
         accepted = await _resume_record(app.state, turn)
-        if await _waits_for_its_caller(app, turn):
-            await AcceptedTurnStore(getattr(app.state, "db_manager", None)).withdraw(accepted)
-            return
-        instruction = await _resume_instruction(app, turn)
-        record = await app.state.session_store.get_session(turn.session_id)
-        author = _who_asked(record) if record is not None else None
+        async with _or_given_back(db_mgr, accepted):
+            record = await app.state.session_store.get_session(turn.session_id)
+            if record is None or await _waits_for_its_caller(app, turn):
+                await AcceptedTurnStore(db_mgr).withdraw(accepted)
+                return
+            await start_turn_on_session(
+                app,
+                turn.org_id,
+                turn.session_id,
+                await _resume_instruction(app, turn),
+                resume_attempt=turn.resume_attempt + 1,
+                synthetic_prompt=True,
+                author_user_id=_who_asked(record),
+                accepted=accepted,
+            )
     finally:
         current_tenant_org_id.reset(token)
-    await start_turn_on_session(
-        app,
-        turn.org_id,
-        turn.session_id,
-        instruction,
-        resume_attempt=turn.resume_attempt + 1,
-        synthetic_prompt=True,
-        author_user_id=author,
-        accepted=accepted,
-    )

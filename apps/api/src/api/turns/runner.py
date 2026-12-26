@@ -45,7 +45,7 @@ from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
 from api.services.mission_records import forge_writes_of
-from api.services.queued_messages import QueuedMessageStore
+from api.services.queued_messages import QueuedMessageStore, turn_running
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.sandbox_catalogue import SandboxCatalogue
 from api.services.session_env import agent_env_of, apply_session_env, secret_values
@@ -188,6 +188,8 @@ class TurnRunner:
             # Stopped from another replica: what the person sent is still kept.
             self.stop.stop()
             return True
+        if standing != "ours":
+            await self._records.withdraw(accepted)
         return standing == "ours"
 
     async def give_back(self) -> None:
@@ -205,7 +207,10 @@ class TurnRunner:
             await self._follow(ctx, stream)
             await self._conclude(ctx)
         except TurnStoppedError:
-            await self._end_unstarted()
+            if await self._still_ours():
+                await self._end_unstarted()
+            else:
+                self.state.outcome = Outcome.SUPERSEDED
         except asyncio.CancelledError:
             self.state.outcome = (
                 Outcome.INTERRUPTED
@@ -232,15 +237,19 @@ class TurnRunner:
     # -- the end ---------------------------------------------------------------------------
 
     async def _still_ours(self) -> bool:
-        """Settle who ends the turn: a peer that took this replica for dead may carry it on, and
-        a Stop may have reached only the database."""
-        trace = self.state.trace
-        if trace is None:
-            return True
+        """Settle who ends the turn: a peer that took this replica for dead may carry it on, or
+        run it afresh when it had not begun, and a Stop may have reached only the database."""
+        accepted, trace = self.req.accepted, self.state.trace
         try:
-            standing = await turn_standing(self.req.db_mgr, trace)
+            if accepted is not None and not self._begun:
+                # Its trace says nothing yet: the peer that runs the turn afresh deleted it.
+                standing = await self._records.standing(accepted, trace.trace_id if trace else None)
+            elif trace is not None:
+                standing = await turn_standing(self.req.db_mgr, trace)
+            else:
+                return True
         except Exception:
-            logger.exception("Could not check the lease of turn %s", trace.trace_id)
+            logger.exception("Could not check who has the turn of %s", self.req.session_id)
             return True
         if standing != "ours":
             self.stop.mark()
@@ -1184,7 +1193,8 @@ class TurnRunner:
         )
 
     async def _save_trace(self) -> None:
-        if self._is_to_rerun and self.state.trace is not None:
+        replaced = self.state.outcome is Outcome.SUPERSEDED and not self._begun
+        if (self._is_to_rerun or replaced) and self.state.trace is not None:
             await discard_turn_trace(self.req.db_mgr, self.state.trace)
             return
         await persist_trace(self.state, self.req.db_mgr)
@@ -1201,7 +1211,7 @@ class TurnRunner:
         record_metrics(self.state)
 
     async def _clear_processing(self) -> None:
-        if self._org_id is None:
+        if self._org_id is None or await self._is_someone_elses():
             return
 
         def clear(record: SessionRecord) -> None:
@@ -1219,8 +1229,19 @@ class TurnRunner:
             self.req.event_bus, self.req.session_id, self._org_id, {"is_processing": False}
         )
 
+    async def _is_someone_elses(self) -> bool:
+        """Whether the session works on, or is about to, for the turn that replaced this one."""
+        req = self.req
+        return (
+            self.state.outcome is Outcome.SUPERSEDED
+            and self._org_id is not None
+            and await turn_running(
+                req.store, req.orchestrator, req.db_mgr, self._org_id, req.session_id
+            )
+        )
+
     async def _mark_ending(self) -> None:
-        if self._org_id is None or self.state.outcome is None:
+        if self._org_id is None or self.state.outcome in (None, Outcome.SUPERSEDED):
             return
         await update_attention(
             self.req.store,
