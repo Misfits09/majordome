@@ -256,6 +256,20 @@ async def _save_one(
     return True
 
 
+def drop_saved_work(record: SessionRecord, trace_id: str) -> None:
+    """Forget what was kept of a turn taken for lost: its server was only slow, and writes the
+    whole of it now."""
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    if trace_id not in metadata.get(SAVED_KEY, []):
+        return
+    history = record.conversation_history
+    for index in range(len(history) - 1, -1, -1):
+        if history[index].role == "system" and history[index].content == INTERRUPTED_NOTE:
+            partial = index > 0 and history[index - 1].role == "assistant"
+            del history[index - 1 if partial else index : index + 1]
+            return
+
+
 async def clear_stuck_processing(
     admin_manager: DatabaseSessionManager, sessions: SessionStoreProtocol
 ) -> int:

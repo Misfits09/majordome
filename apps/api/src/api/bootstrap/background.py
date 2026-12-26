@@ -261,27 +261,8 @@ class BackgroundServices:
     def _start_turn_recovery(self, admin_manager: DatabaseSessionManager) -> None:
         """Continue turns the previous process left interrupted, and keep recovering in a cluster."""
 
-        async def _settle_interrupted_turns() -> None:
-            """Show what interrupted turns did, and free the sessions they left looking busy."""
-            sessions = getattr(self._app.state, "session_store", None)
-            if sessions is None:
-                return
-            transcripts = getattr(self._app.state, "transcript_store", None)
-            await save_interrupted_turns(admin_manager, sessions, transcripts)
-            await clear_stuck_processing(admin_manager, sessions)
-
         async def _resume_claimed_turns() -> None:
-            # First, as a turn that never began is run afresh and leaves nothing to show.
-            silent_since = int(time.time()) - LEASE_TTL_SECONDS if cluster_bus_enabled() else None
-            reclaimed = await reclaim_orphans(admin_manager, silent_since)
-            await _settle_interrupted_turns()
-            for org_id, session_id in reclaimed:
-                await start_queued_turns(self._app, org_id, session_id)
-            await resume_interrupted_turns(
-                admin_manager,
-                self._core.db_manager,
-                lambda turn: resume_claimed_turn(self._app, turn),
-            )
+            await take_over_lost_turns(self._app, self._core.db_manager, admin_manager)
 
         async def _heartbeat_and_recover() -> None:
             # Replicas prove they are alive and recover turns whose replica went silent. A
@@ -457,6 +438,7 @@ class BackgroundServices:
             if admin_manager is not None and store is not None:
                 # Without this a session whose process died stays "busy" and queues for nothing.
                 await clear_stuck_processing(admin_manager, store)
+                await reclaim_orphans(admin_manager, _silent_since())
             for org_id, session_id in await stranded_sessions(admin_manager):
                 record = await self._session_record(org_id, session_id)
                 if record is None or record.is_processing:
@@ -488,6 +470,28 @@ class BackgroundServices:
         self._spawn(
             _run_periodically("Waits sweeper", WAITS_SWEEP_SECONDS, _sweep_waits, starts_turns=True)
         )
+
+
+def _silent_since() -> int | None:
+    """Since when a peer must have shown no life to be gone; ``None`` when there are no peers."""
+    return int(time.time()) - LEASE_TTL_SECONDS if cluster_bus_enabled() else None
+
+
+async def take_over_lost_turns(
+    app: FastAPI, db_manager: DatabaseSessionManager | None, admin_manager: DatabaseSessionManager
+) -> None:
+    """Start or resume the turns of replicas that stopped, and show what those had done."""
+    # First, as a turn that never began is run afresh and leaves nothing to show.
+    reclaimed = await reclaim_orphans(admin_manager, _silent_since())
+    if (sessions := getattr(app.state, "session_store", None)) is not None:
+        transcripts = getattr(app.state, "transcript_store", None)
+        await save_interrupted_turns(admin_manager, sessions, transcripts)
+        await clear_stuck_processing(admin_manager, sessions)
+    for org_id, session_id in reclaimed:
+        await start_queued_turns(app, org_id, session_id)
+    await resume_interrupted_turns(
+        admin_manager, db_manager, lambda turn: resume_claimed_turn(app, turn)
+    )
 
 
 async def wake_due_waits(app: FastAPI, admin_manager: DatabaseSessionManager | None) -> None:

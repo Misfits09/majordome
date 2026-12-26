@@ -280,7 +280,7 @@ async def stranded_sessions(admin_db: Any, now: int | None = None) -> list[tuple
 
     Read on the schema-owner connection: the sweeper serves every organization.
     """
-    moment = int(now if now is not None else time.time()) * 1000
+    moment = now_ms() if now is None else now * 1000
     cutoff = moment - STRANDED_AFTER_SECONDS * 1000
     if admin_db is None:
         return sorted(

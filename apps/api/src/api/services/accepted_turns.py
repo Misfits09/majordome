@@ -31,7 +31,11 @@ from api.db.store import (
     may_be_continued,
 )
 from api.services.turn_resume import RESUME_WINDOW_SECONDS, resume_id
-from api.services.turn_trace import INTERRUPTED_TURN_ERROR, PROCESS_INSTANCE_ID
+from api.services.turn_trace import (
+    INTERRUPTED_TURN_ERROR,
+    LEASE_TTL_SECONDS,
+    PROCESS_INSTANCE_ID,
+)
 from api.services.waits import get_wait_store
 from api.turns.context import TurnSelection
 from specifications.interfaces.agent import TurnOverlay
@@ -65,6 +69,8 @@ class TurnChoices:
     reasoning_effort: str | None = None
     attachment_ids: tuple[str, ...] = ()
     synthetic: bool = False
+    # A mission run's pre-checks come before its first request.
+    pre_checks: bool = False
     # The interrupted turn this one carries on, and how many times the work was resumed.
     resumes: str | None = None
     resume_attempt: int = 0
@@ -82,6 +88,7 @@ class TurnChoices:
         attachment_ids: Sequence[str] | None = None,
         overlay: TurnOverlay | None = None,
         synthetic: bool = False,
+        pre_checks: bool = False,
         resumes: str | None = None,
         resume_attempt: int = 0,
     ) -> TurnChoices:
@@ -96,6 +103,7 @@ class TurnChoices:
             reasoning_effort=reasoning_effort,
             attachment_ids=tuple(files),
             synthetic=synthetic,
+            pre_checks=pre_checks,
             resumes=resumes,
             resume_attempt=resume_attempt,
             dynamic=overlay.dynamic if overlay else "",
@@ -436,6 +444,12 @@ async def reclaim_orphans(admin_db: Any, silent_since: int | None) -> list[tuple
             SessionQueuedMessageModel.owner_seen_at < silent_since,
         )
     )
+    # Or this process itself could neither run it nor give it back (its database was away).
+    dropped = and_(
+        SessionQueuedMessageModel.owner_instance == PROCESS_INSTANCE_ID,
+        SessionQueuedMessageModel.id.not_in(list(live_accepted)),
+        SessionQueuedMessageModel.owner_seen_at < int(time.time()) - LEASE_TTL_SECONDS,
+    )
     # A resume comes soon after the interruption or not at all: the person has moved on.
     too_old = and_(
         SessionQueuedMessageModel.id.startswith(resume_id("")),
@@ -445,7 +459,7 @@ async def reclaim_orphans(admin_db: Any, silent_since: int | None) -> list[tuple
         reclaimed = (
             await session.execute(
                 update(SessionQueuedMessageModel)
-                .where(SessionQueuedMessageModel.status == ACCEPTED, gone)
+                .where(SessionQueuedMessageModel.status == ACCEPTED, or_(gone, dropped))
                 .values(
                     status=case((too_old, CANCELLED), else_=PENDING),
                     owner_instance=None,

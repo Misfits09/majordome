@@ -24,8 +24,9 @@ from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
 from api.services.mission_records import RUN_ID_KEY, RunStore
 from api.services.queued_messages import MergedMessage, QueuedMessage, QueuedMessageStore
+from api.services.shutdown import is_draining
 from api.services.turn_resume import RESUME_NOTICE, resume_id
-from api.turns.context import TurnRequest
+from api.turns.context import TurnRequest, WorkspaceStep
 from api.turns.limits import (
     is_guest,
     last_guest_limits,
@@ -103,6 +104,7 @@ async def _accept(req: TurnRequest, ends_waits: Sequence[str] = ()) -> TurnReque
             attachment_ids=req.attachment_ids,
             overlay=req.overlay,
             synthetic=req.synthetic_prompt,
+            pre_checks=req.workspace_step is not None,
         ),
         ends_waits=ends_waits,
     )
@@ -125,18 +127,27 @@ async def run_guarded_turn(**request: Any) -> None:
         await run_traced(req.session_id, runner)
         await runner.aftercare()
         return
-    # The session's lock first: a turn waiting behind another of its session works on nothing,
-    # so it must not keep a slot from the other sessions.
-    async with req.session_locks.lock(req.session_id):
-        if not await runner.may_run():
-            return
-        async with AsyncExitStack() as held:
-            try:
-                with runner.stop.interrupts():
-                    await held.enter_async_context(req.concurrency_gate.slot())
-            except TurnStoppedError:
-                pass  # ``run`` records that the turn was stopped.
-            await run_traced(req.session_id, runner)
+    reached = False
+    try:
+        # The session's lock first: a turn waiting behind another of its session works on
+        # nothing, so it must not keep a slot from the other sessions.
+        async with req.session_locks.lock(req.session_id):
+            if not await runner.may_run():
+                if req.accepted is not None and not is_draining():
+                    await follow_turn(req, req.accepted.org_id)
+                return
+            async with AsyncExitStack() as held:
+                try:
+                    with runner.stop.interrupts():
+                        await held.enter_async_context(req.concurrency_gate.slot())
+                except TurnStoppedError:
+                    pass  # ``run`` records that the turn was stopped.
+                reached = True
+                await run_traced(req.session_id, runner)
+    except BaseException:
+        if not reached:
+            await runner.give_back()
+        raise
     # A suggestion, a title and a summary call a model: the next turn does not wait for them.
     await runner.aftercare()
 
@@ -282,11 +293,11 @@ async def start_turn_on_session(
 
 
 async def start_next_turn(
-    services: Mapping[str, Any], org_id: str, session_id: str
+    services: Mapping[str, Any], org_id: str, session_id: str, app: FastAPI | None = None
 ) -> MergedMessage | None:
     """Start the turn of the session's oldest message that no turn took; what it runs. One that
     was to carry on an interrupted turn is returned without being started: ``start_queued_turns``
-    knows how."""
+    knows how. Without the ``app``, a mission run that has pre-checks is left to the sweeper."""
     db_mgr, sessions = services["db_mgr"], services["store"]
     record = await sessions.get_session(session_id, include_history=False)
     if record is None:
@@ -297,6 +308,12 @@ async def start_next_turn(
     if group is None or group.message.choices.resumes:
         return group
     message, choices = group.message, group.message.choices
+    pre_checks: WorkspaceStep | None = None
+    if choices.pre_checks:
+        if app is None:
+            await AcceptedTurnStore(db_mgr).release(group.accepted)
+            return group
+        pre_checks = await _pre_checks_of(app, record)
     await _start(
         TurnRequest(
             session_id=session_id,
@@ -309,11 +326,27 @@ async def start_next_turn(
             reasoning_effort=choices.reasoning_effort,
             attachment_ids=list(choices.attachment_ids),
             synthetic_prompt=choices.synthetic,
+            workspace_step=pre_checks,
             overlay=choices.onto(await queued_overlay(db_mgr, record, message)),
             accepted=group.accepted,
         )
     )
     return group
+
+
+async def _pre_checks_of(app: FastAPI, record: SessionRecord) -> WorkspaceStep | None:
+    """The pre-checks of the mission run the session works for, as its start would run them."""
+    from api.services.mission_delayed import event_from_json
+    from api.services.mission_delivery import mission_store
+    from api.services.mission_pre_checks import pre_check_step
+
+    run_id = str(record.metadata.get(RUN_ID_KEY) or "")
+    found = await RunStore(getattr(app.state, "db_manager", None)).get(record.tenant_org_id, run_id)
+    event = found[1].get("event") if found is not None else None
+    if found is None or not isinstance(event, dict):
+        return None
+    mission = await mission_store(app).get(record.tenant_org_id, found[0].mission_id)
+    return pre_check_step(app, mission, event_from_json(event), run_id) if mission else None
 
 
 async def follow_turn(req: TurnRequest, org_id: str) -> bool:
@@ -333,7 +366,7 @@ async def start_queued_turns(app: FastAPI, org_id: str, session_id: str) -> int:
     """
     token = current_tenant_org_id.set(org_id)
     try:
-        group = await start_next_turn(_services_of(app.state), org_id, session_id)
+        group = await start_next_turn(_services_of(app.state), org_id, session_id, app)
         resumes = group.message.choices.resumes if group is not None else None
         if group is not None and resumes is not None:
             turn = ResumableTurn(

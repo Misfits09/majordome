@@ -593,6 +593,9 @@ class TurnCallbacks:
     # Called once the turn's opening message is stored and before the model is asked anything:
     # the host records that the turn started. ``False``: it was stopped, or is no longer needed.
     opened: Callable[[], Awaitable[bool]] | None = None
+    # Asked before anything of the turn is written to the conversation's log. ``False``: another
+    # replica, which took this one for dead, carries the turn on, and only its account counts.
+    holds: Callable[[], Awaitable[bool]] | None = None
     ensure_sandbox: Callable[[str], Awaitable[None]] | None = None
     rename: Callable[[str, str], Awaitable[None]] | None = None
     kb_search: Callable[[str, str | None, int], Awaitable[str]] | None = None

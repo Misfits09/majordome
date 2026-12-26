@@ -7,6 +7,7 @@ from typing import Any
 
 from agent_core.context import threshold
 
+from api.services.interrupted_work import drop_saved_work
 from api.services.memory import MemoryService, write_session_summary
 from api.services.metrics import record_turn
 from api.services.settings import effective_settings
@@ -122,6 +123,7 @@ async def record_answer(ctx: TurnContext, outcome: Outcome) -> str:
     # Atomic: the title task writes the same record while the turn is finishing.
 
     def append_answer(record: SessionRecord) -> None:
+        drop_saved_work(record, ctx.trace.trace_id)
         if outcome is Outcome.STEP_LIMIT:
             record.conversation_history.append(
                 ChatMessage(

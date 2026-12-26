@@ -595,7 +595,10 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self, session_id: str, org_id: str, conversation: list[ChatMessage]
     ) -> None:
         """Write what is left of a turn's conversation, and note the log as this process left it."""
-        await self._flush_transcript(session_id, org_id, conversation)
+        if not await self._flush_transcript(session_id, org_id, conversation):
+            self._session_histories.pop(session_id, None)
+            self._log_states.pop(session_id, None)
+            return
         if self.transcript_store is None:
             return
         try:
@@ -657,13 +660,18 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
     async def _flush_transcript(
         self, session_id: str, org_id: str, conversation: list[ChatMessage]
-    ) -> None:
-        """Persist messages appended since the last flush; failures are retried next time."""
+    ) -> bool:
+        """Persist messages appended since the last flush; failures are retried next time.
+        ``False`` when the turn is no longer this process's, which then writes nothing."""
         if self.transcript_store is None or not isinstance(conversation, RecordingList):
-            return
+            return True
         pending = conversation.take_pending()
         if not pending:
-            return
+            return True
+        ctx = current_execution_ctx.get()
+        if ctx is not None and ctx.session_id == session_id and ctx.callbacks.holds is not None:
+            if not await ctx.callbacks.holds():
+                return False
         redact, redact_prose = self._redactions()
         try:
             await self.transcript_store.append(
@@ -674,6 +682,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         except Exception:
             logger.exception("Transcript flush failed for session %s", session_id)
             conversation.restore_pending(pending)
+        return True
 
     def _evict_idle_sessions(self) -> None:
         """Drop least-recently-used conversations beyond the cache bound.
@@ -2022,6 +2031,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         for step in range(run.turn_limit) if limited else itertools.count():
             if run.is_stopped:
                 self._session_states[run.session_id] = OrchestratorState.CANCELLED.value
+                run.conversation.append(stopped_message(""))
                 return
             if await self._react_step(run, step, soft_warn_at):
                 return

@@ -41,6 +41,7 @@ from api.services.github_watches import GithubWatchStore
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
+from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
 from api.services.mission_records import forge_writes_of
@@ -183,11 +184,16 @@ class TurnRunner:
             await self._records.release(accepted)
             return False
         standing = await self._records.standing(accepted)
-        if standing == "stopped" and accepted.resumes is None:
+        if standing == "stopped" and not self.req.synthetic_prompt:
             # Stopped from another replica: what the person sent is still kept.
             self.stop.stop()
             return True
         return standing == "ours"
+
+    async def give_back(self) -> None:
+        """The turn could not even wait for its session: another start is to be tried."""
+        if self.req.accepted is not None:
+            await _attempt("give the turn back", self._records.release(self.req.accepted))
 
     async def run(self) -> None:
         self._start_turn_hold()
@@ -236,7 +242,7 @@ class TurnRunner:
         except Exception:
             logger.exception("Could not check the lease of turn %s", trace.trace_id)
             return True
-        if standing == "stopped":
+        if standing != "ours":
             self.stop.mark()
         return standing != "gone"
 
@@ -813,7 +819,9 @@ class TurnRunner:
                 if overlay is not None
                 else ...
             ),
-            callbacks=replace(callbacks, stop=self.stop, opened=self._begin),
+            callbacks=replace(
+                callbacks, stop=self.stop, opened=self._begin, holds=self._still_ours
+            ),
             synthetic_prompt=self.req.synthetic_prompt or bool(self.req.resume_attempt),
         )
 
@@ -1068,6 +1076,8 @@ class TurnRunner:
             done = [] if isinstance(err, HarnessUnavailableError) else work_entries(state, ctx)
 
             def record_failure(record: SessionRecord) -> None:
+                if state.trace is not None:
+                    drop_saved_work(record, state.trace.trace_id)
                 record.conversation_history.extend([*done, failure])
                 metadata = dict(record.metadata) if isinstance(record.metadata, dict) else {}
                 metadata[LAST_TURN_ERROR_KEY] = noted
