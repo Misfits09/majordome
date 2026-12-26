@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Square,
   Wrench,
   X,
 } from "lucide-react";
@@ -35,6 +36,7 @@ const STATUS_STYLES: Record<string, string> = {
   completed: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   error: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
   interrupted: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  cancelled: "border-surface-border bg-surface-card text-neutral-600 dark:text-neutral-300",
   running: "border-brand/40 bg-brand/10 text-brand",
 };
 
@@ -42,6 +44,7 @@ const STATUS_ICONS: Record<string, React.ReactNode> = {
   completed: <CheckCircle2 className="w-3 h-3" />,
   error: <AlertTriangle className="w-3 h-3" />,
   interrupted: <AlertTriangle className="w-3 h-3" />,
+  cancelled: <Square className="w-3 h-3" />,
   running: <CircleDashed className="w-3 h-3 animate-spin" />,
 };
 

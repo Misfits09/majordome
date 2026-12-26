@@ -236,7 +236,19 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 ## Outbound webhooks
 
-**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn completes or fails, a pull request is opened, or a spend limit blocks a turn, whatever started it. Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
+**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn ends, a pull request is opened, or a spend limit blocks a turn, whatever started it. Choose the events of each URL:
+
+| Event | Sent when |
+| :--- | :--- |
+| `turn.completed` | A turn reached an answer, or paused to wait for something. |
+| `turn.failed` | A turn failed, or reached its cost limit before it had an answer. |
+| `turn.cancelled` | A person stopped a turn. |
+| `pr.opened` | The agent opened a pull request. |
+| `budget.blocked` | A spend limit refused a turn. |
+
+The report of a turn has an `outcome` (`completed`, `step_limit`, `cost_limit`, `waiting`, `cancelled` or `failed`). A stopped turn used to be reported as `turn.completed`: a URL added before this event existed must choose it to hear of stopped turns.
+
+ Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
 
 ## GitLab and Bitbucket
 

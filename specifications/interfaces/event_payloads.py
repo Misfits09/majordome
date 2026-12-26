@@ -70,7 +70,7 @@ class StatusPayload(TypedDict):
     context_source: NotRequired[str]
     context_tier2_tokens: NotRequired[int]
     context_tier3_tokens: NotRequired[int]
-    # On the closing status of a completed or waiting turn: what its model calls cost.
+    # On the closing status of a turn that did not fail: what its model calls cost.
     cost_usd: NotRequired[float]
     # The external harness running the turn (``claude_code``, ``codex``); absent: the native loop.
     runtime: NotRequired[str]

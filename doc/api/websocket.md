@@ -37,7 +37,7 @@ session record was being read) it is `{"from_seq": 398, "events": [...]}`: the e
 record cannot hold yet, to apply on top of `session`. `running_turn` provides the in-flight turn metadata, `current_reasoning` and `current_text` (what it has streamed since its last step: the thought in progress, and a preface or the answer so far), `seq` (the sequence those two cover through: every `token`/`reasoning_token` up to it is in them, none after it), and its completed steps (`steps` list with `id`, `name`, `arguments`, `result`, `status`, `duration_ms`, `redacted`, `seq`, and `reasoning`: what the model thought before the call, on the first call of each step) so a client connecting or refreshing mid-turn renders the full flight log without waiting for the turn to complete. Events are idempotent by `seq`, and
 tokens of an answer that is already stored are ignored, so overlap with the record is safe. `catch_up` starts where the running turn began, so it also holds the events of the steps `running_turn` already lists: a client showing them skips the catch-up's `tool_started` for a listed call, and every `token`/`reasoning_token` up to `running_turn.seq` (or, without it, up to the highest step `seq`, the sequence just after that step's `tool_completed`), in the catch-up and among the live events that follow alike. On a replica that is not running the turn, `running_turn` holds the stored steps and the live part reported by the replica that is, and there may be no `catch_up`. A client that applies a `sync` with a `catch_up` must rewind its resume cursor to `from_seq` first: the snapshot replaced the transcript, so anything it had applied beyond that point has to be applied again.
 
-A turn is over when a `status_changed` event with `"final": true` arrives (completed, or error). The orchestrator also reports `completed` earlier, before the answer is stored, which is why that one does not carry the flag. A failed turn's closing status, and its `error` event, carry `error_kind`: `provider` (keys, quota or an outage at the provider), `budget` (a spend limit), `model` (the model is unknown or not allowed), `sandbox` (the workspace), `access` (the sender may not use the session's agent) or `internal`, so a client can offer the right way out without reading the message. A turn of an agent that runs an external harness (Claude Code, Codex) may also end with `harness_auth` (no sign-in or key it may use), `harness_unavailable` (the program or the member's runner could not run), `harness_limit` (a subscription's usage limit, with `resets_at`) or `model_not_allowed` (the program used a model the organization does not allow).
+A turn is over when a `status_changed` event with `"final": true` arrives. Its `status` is `completed`, `waiting`, `cancelled` or `error`, and its `outcome` says how the turn ended: `completed`, `step_limit` (it answered with what it had at the step limit), `cost_limit` (it reached its cost limit; its last message says what was left undone), `waiting`, `cancelled` (a person stopped it) or `failed`. The orchestrator also reports `completed` earlier, before the answer is stored, which is why that one does not carry the flag. A failed turn's closing status, and its `error` event, carry `error_kind`: `provider` (keys, quota or an outage at the provider), `budget` (a spend limit), `model` (the model is unknown or not allowed), `sandbox` (the workspace), `access` (the sender may not use the session's agent) or `internal`, so a client can offer the right way out without reading the message. A turn of an agent that runs an external harness (Claude Code, Codex) may also end with `harness_auth` (no sign-in or key it may use), `harness_unavailable` (the program or the member's runner could not run), `harness_limit` (a subscription's usage limit, with `resets_at`) or `model_not_allowed` (the program used a model the organization does not allow).
 
 The cockpit consumes this frame to repopulate its store after a reconnect, and stores
 `last_seq` so it can ask for exactly the events it missed (see §3 F). The server closes
@@ -134,7 +134,7 @@ Reports one edit the agent made to a file, with its unified diff. It is also the
 ```
 
 ### E. Status, Plans, Subagents, Synthesis, and Errors
-The remaining catalogue uses the same envelope: `token`, `status_changed` (payload: `status`, `message`, `context_tokens`, `context_limit`, `context_model_limit`, `context_target_tokens`, `context_source`, `context_tier2_tokens`, `context_tier3_tokens`, `step` (the model call a running turn is on, from 1), `error_kind` (on a failed turn's closing status), `turn_start` and `message_id` (on the first `running` status of a turn: where it begins, and the id of the message that started it when the sender gave one); `cost_usd` (on the closing status of a completed or waiting turn: what its model calls cost); `runtime` (`claude_code` or `codex` while an external harness runs the turn); `resets_at` (on a `harness_limit` failure: when the limit resets, epoch seconds); while a step runs tools, `status: "running"` carries a short action such as `Reading files...` or `Running a command...`, never the model's own text, which arrives as `token` events; `context_tokens` and `context_limit` provide live context window gauge metrics with pruning and compaction thresholds),
+The remaining catalogue uses the same envelope: `token`, `status_changed` (payload: `status`, `message`, `context_tokens`, `context_limit`, `context_model_limit`, `context_target_tokens`, `context_source`, `context_tier2_tokens`, `context_tier3_tokens`, `step` (the model call a running turn is on, from 1), `outcome` (on the closing status: how the turn ended), `error_kind` (on a failed turn's closing status), `turn_start` and `message_id` (on the first `running` status of a turn: where it begins, and the id of the message that started it when the sender gave one); `cost_usd` (on the closing status of a turn that did not fail: what its model calls cost); `runtime` (`claude_code` or `codex` while an external harness runs the turn); `resets_at` (on a `harness_limit` failure: when the limit resets, epoch seconds); while a step runs tools, `status: "running"` carries a short action such as `Reading files...` or `Running a command...`, never the model's own text, which arrives as `token` events; `context_tokens` and `context_limit` provide live context window gauge metrics with pruning and compaction thresholds),
 `plan_updated`, `post_failure_synthesis`, `subagent_started` (payload: `subagent_id`, `role`, `name`, `task`, `parent_tool_call_id`, `model`, `isolation`, `background`),
 `subagent_progress` (payload: `subagent_id`, `delta`, `is_reasoning`; merged, at most one event per 250 ms or 200 characters), `subagent_completed` (payload: `subagent_id`, `role`, `task`, `summary`, `status`: `completed`, `partial`, `blocked`, `failed` or `cancelled`, `duration_ms`, `turns_taken`, `tool_calls_count`, `tokens`, `cost`, `changed_files`, `artefacts`, `parent_tool_call_id`, `model`, `branch` holding its changes, and `report`: the whole structured report with `status`, `summary`, `findings` (`file`, `line`, `severity`, `evidence`), `changes` (`branch`, `diff_stat`, `files`), `open_questions`, `next_steps`, `data`), `followup_suggestion`,
 `session_updated`, `sandbox_state` (payload: `state`, `message`; `state: "failed"` means the sandbox could not start and `message` says why, for example an image that cannot be pulled), `decision_submitted`, `user_message` (payload: `message_id`, `role`, `content`, `author_user_id`, and `turn_index`: which of the person's messages it is, counted from 1 in the conversation), `message_pending` (payload: `message_id`, `delivery`, `content`, `author_user_id`, and `reason` when a message meant for the running turn waits for one of its own), `message_cancelled` (payload: `message_id`), `process_started`,
@@ -255,7 +255,7 @@ and show the line in the conversation; `summary` is what the publishing path ans
 
 ### H. Graceful Drain (`draining`)
 When the pod is draining for a rollout, a newly accepted socket is told immediately,
-then closed with code `1001` so the client reconnects to a healthy pod instead of hanging on a
+and with several replicas an open one is told too, then closed with code `1001` so the client reconnects to a healthy pod instead of hanging on a
 connection that is about to die:
 ```json
 {
@@ -282,13 +282,14 @@ only**: the model receives image blocks or inlined text on this dispatch,
 and the bytes are never re-sent on later turns, which keeps the provider's cached prefix
 stable.
 
-**While a turn is running**, a `turn` frame without attachments does not wait for it to end:
+**While a turn is running**, a `turn` frame does not wait for it to end:
 the running turn reads the message at its next step, as part of the conversation, and the
 server broadcasts it as `user_message` (with the frame's `message_id`) at that moment. The
 session history then reads in the order the agent saw it: the work before the message, the
-message, the work after it. A message that arrives as the turn finishes, one with attachments,
-or one sent while the turn runs on another replica, starts the next turn instead (after the
-running one).
+message, the work after it. A message that arrives as the turn finishes, or one with
+attachments, starts the next turn instead (after the running one): until then it is announced as
+`message_pending`, listed after a reconnection, and can be withdrawn. A frame whose `message_id`
+the session already has is ignored, so a client may send one again after a lost connection.
 
 ### B. Answering a Decision Gate
 Handled by the `answer_question` frame; the payload fields mirror the pending
@@ -309,7 +310,7 @@ Halts model reasoning and background tool execution immediately:
   "type": "cancel"
 }
 ```
-The server aborts active tool tasks, emits `status_changed` with status `"cancelled"`, and stands by for the next message (a message sent during the turn that it had not read yet starts the next turn).
+The server aborts active tool tasks, keeps what the agent had written, emits `status_changed` with status `"cancelled"`, then the turn's closing one (`"final": true`, `"outcome": "cancelled"`), and stands by for the next message (a message sent during the turn that it had not read yet starts the next turn). The Stop is stored first: a turn that is still waiting to start does not start, on any replica, and no restart takes the work up again.
 
 ### D. Submitting an Approval Decision
 Resolves a pending `approval_required` gate:

@@ -17,6 +17,7 @@ interface Webhook {
 const EVENTS: { value: string; label: string }[] = [
   { value: "turn.completed", label: "A turn completed" },
   { value: "turn.failed", label: "A turn failed" },
+  { value: "turn.cancelled", label: "A person stopped a turn" },
   { value: "pr.opened", label: "A pull request was opened" },
   { value: "budget.blocked", label: "A spend limit blocked a turn" },
 ];

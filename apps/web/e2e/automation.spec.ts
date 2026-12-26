@@ -29,6 +29,20 @@ test.describe("Automation: outbound webhooks", () => {
     await expect(panel.getByRole("alert")).toContainText("https://");
   });
 
+  test("a webhook can report the turns a person stopped", async ({ page }) => {
+    let asked: string[] = [];
+    await page.route("**/v1/admin/webhooks", async (route) => {
+      if (route.request().method() === "POST") asked = route.request().postDataJSON().events;
+      await route.fulfill({ json: { webhooks: [] } });
+    });
+    await page.goto("/settings/org/automation");
+    const panel = page.getByTestId("webhooks-panel");
+    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/stopped");
+    await panel.getByLabel("A person stopped a turn").check();
+    await panel.getByTestId("webhook-add").click();
+    await expect.poll(() => asked).toEqual(["turn.completed", "turn.failed", "turn.cancelled"]);
+  });
+
   test("a new webhook shows its signing secret once", async ({ page }) => {
     await page.route("**/v1/admin/webhooks", async (route) => {
       if (route.request().method() === "POST") {

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- **Outbound webhooks: a stopped turn sends the new `turn.cancelled` event**, no longer
+  `turn.completed`; choose it on the webhooks that should hear of it. Turn reports have an
+  `outcome`, and a turn that reached its cost limit without an answer sends `turn.failed`.
 - **Helm: the backend no longer autoscales by default**, and more than one replica needs an S3
   bucket for uploaded files (`backend.attachments.s3.bucket`); the chart refuses to install
   otherwise. To autoscale as before, name the bucket and set `backend.autoscaling.enabled: true`;
@@ -33,6 +36,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
+- **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
+  preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
+  again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:
+  no outcome is posted to its ticket, no next message is suggested, and a stopped mission run
+  delivers nothing. What the agent had written stays, for the agent too, which used to forget it.
+- **A turn that fails in the middle of its answer is reported as failed** (closing event, webhook,
+  mission run), with its text kept; an internal error no longer starts a continuation "because the
+  step limit was reached".
+- **Nothing sent is lost or run twice when a server stops.** Messages with files, queued messages,
+  waits that ended and resumed turns are stored before they run, and another server runs them once.
+  The commands that were running when the server stopped are named to the agent, which used to run
+  them again; a server that was only slow no longer answers beside the one that replaced it.
+- A message with files sent during a turn waits in the list above the composer like the others: it
+  can be withdrawn, and survives a reload.
+- With several replicas, the agent no longer forgets what was said in turns that ran on another
+  one. When the conversation cannot be read, the turn fails and says so instead of starting without
+  its history.
+- A turn that reaches its cost limit says so, with what was left undone and how to go on, and its
+  last answer is kept.
+- Turns that wait for their session no longer use up the server's turn slots, which could block
+  every session; and a message sent right after an answer no longer waits for the summary and the
+  title of the conversation.
+- An error while a turn is cleaned up no longer leaves its session busy.
+- A server that is stopping starts no new turn: messages sent to it are refused with 503 or left to
+  another server, and open conversations reconnect elsewhere.
+- Deleting a session, or resetting them all, stops its running turn, its subagents and its waits,
+  and no sandbox is created for it again.
 - `sandbox`: **forks start with the parent's workspace, and subagents with a sandbox of their own start at all.** The whole workspace is copied (binary files, permissions, links, history), under the parent's network limits, also while the parent's tests or watchers create and delete files; a fork whose copy fails says so. Both Compose files pass `DOCKER_SNAPSHOT_HELPER_IMAGE`, the image that copies, for air-gapped installs.
 - `sandbox`: commands report what happened. A lost connection no longer counts as success; running out of memory, a deleted pod and a restarted sandbox are said; long commands and files over 49 KB work; accented text is no longer damaged; a command that leaves a server in the background returns within a few seconds.
 - `sandbox`: file tools follow links, refuse folders, keep permissions and never leave a file half written; an odd or vanishing file no longer hides a folder, and the Files panel says when a folder has too many entries to show them all.
