@@ -53,7 +53,13 @@ from api.services.harness.runners import (
 from api.services.harness.terms import TERMS_TEXT, TERMS_VERSION
 from api.services.model_credentials import NewCredential, StoredCredential
 from api.services.settings import effective_settings
-from specifications.interfaces.harness import HARNESS_KINDS, HARNESS_PROVIDERS, HARNESS_TITLES
+from specifications.interfaces.harness import (
+    HARNESS_KINDS,
+    HARNESS_LIMITS,
+    HARNESS_MISSING_TOOLS,
+    HARNESS_PROVIDERS,
+    HARNESS_TITLES,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["External harnesses"])
@@ -80,6 +86,7 @@ class HarnessKindView(BaseModel):
     enabled: bool = Field(description="Whether agents may run through it in this organization")
     problem: str | None = Field(default=None, description="Why it cannot run, when it cannot")
     models: list[HarnessModelView]
+    limits: list[str] = Field(description="What an agent gives up when it runs through this CLI")
 
 
 class HarnessOverview(BaseModel):
@@ -90,6 +97,9 @@ class HarnessOverview(BaseModel):
     org_keys: bool
     terms_version: str
     terms_text: str
+    missing_tools: list[str] = Field(
+        description="Platform tools no external harness offers and its CLI has no equivalent of"
+    )
 
 
 class SubscriptionRefusal(BaseModel):
@@ -237,6 +247,7 @@ async def harness_overview(request: Request) -> HarnessOverview:
                 enabled=problem is None,
                 problem=problem,
                 models=[HarnessModelView(**m) for m in catalogue_for(kind)],  # type: ignore[arg-type]
+                limits=list(HARNESS_LIMITS[kind]),
             )
         )
     return HarnessOverview(
@@ -247,6 +258,7 @@ async def harness_overview(request: Request) -> HarnessOverview:
         org_keys=bool(settings.get("org_keys")),
         terms_version=TERMS_VERSION,
         terms_text=TERMS_TEXT,
+        missing_tools=list(HARNESS_MISSING_TOOLS),
     )
 
 

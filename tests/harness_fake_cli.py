@@ -12,6 +12,16 @@ Script: ``{"session_id": str, "turns": [[step, ...], ...]}``; a step is one of
 ``{"mcp": tool, "input": {...}}``, ``{"rate_limit": {...}}``, ``{"model": id}`` (a message
 from another model), ``{"wait_for_steer": true}``, ``{"answer": text}`` (the turn's result) and
 ``{"refused": {"status": 401, "text": ...}}`` (the API refused the credential: an error result).
+
+As the CLI does with ``--replay-user-messages``, it echoes a message when it takes it into a
+turn. For the CLI's harder behaviours: ``{"wait_for_late": true}`` (a message that arrives too
+late for this turn: it starts one of its own after the result), ``{"unasked_after": [step, ...]}``
+(a turn the CLI starts by itself once this one ended), ``{"stubborn": seconds}`` (an interrupt
+is ignored) and ``{"abort_tools": true}`` (interrupted while a tool ran). A script with
+``"lost_thread": true`` refuses ``--resume``, as a CLI whose state is gone. In
+``bypassPermissions`` mode it asks only about the tools its settings list under
+``permissions.ask``, as the CLI does; ``{"usage": output_tokens}`` makes the following messages
+cost that much.
 """
 
 from __future__ import annotations
@@ -23,9 +33,12 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
+# Tools the CLI runs without asking in its default mode.
 READ_ONLY = {"Read", "Glob", "Grep", "LS", "TodoWrite", "WebFetch", "WebSearch"}
+READ_ONLY |= {"TaskCreate", "TaskUpdate"}
 _ids = itertools.count(1)
 
 
@@ -102,6 +115,11 @@ class FakeClaude:
         self.mcp: McpClient | None = None
         self.permission_tool = _arg(argv, "--permission-prompt-tool")
         self.steered = False
+        self.backlog: list[dict[str, Any]] = []
+        self.abort_reason = "aborted_streaming"
+        self.unasked: list[dict[str, Any]] = []
+        self.output_tokens = 4
+        self.asked: set[str] = set()
 
     def start(self) -> None:
         secret = None
@@ -121,6 +139,9 @@ class FakeClaude:
                 "small_model": os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
             }
         )
+        if settings := _arg(self.argv, "--settings"):
+            with open(_local(settings), encoding="utf-8") as handle:
+                self.asked = set(json.load(handle).get("permissions", {}).get("ask", []))
         config_path = _arg(self.argv, "--mcp-config")
         if config_path:
             with open(_local(config_path), encoding="utf-8") as handle:
@@ -128,6 +149,8 @@ class FakeClaude:
             self.mcp = McpClient(server["command"], server["args"])
             _log({"mcp_tools": self.mcp.tools})
         threading.Thread(target=self._read_stdin, daemon=True).start()
+        if self.script.get("lost_thread") and "--resume" in self.argv:
+            return
         _emit(
             {
                 "type": "system",
@@ -146,14 +169,37 @@ class FakeClaude:
     def run(self) -> None:
         self.start()
         while True:
-            message = self.inbox.get()
+            message = self.backlog.pop(0) if self.backlog else self.inbox.get()
             if message.get("type") == "eof":
                 return
             if message.get("type") == "control_request":
                 self._control(message)
             elif message.get("type") == "user":
+                if self.script.get("lost_thread") and "--resume" in self.argv:
+                    return self._no_thread()
                 _log({"user": message["message"]["content"]})
+                self._replay(message)
                 self._turn()
+                if self.unasked:
+                    time.sleep(0.3)
+                    steps, self.unasked = self.unasked, []
+                    self._turn(steps)
+
+    def _replay(self, message: dict[str, Any]) -> None:
+        _emit({**message, "isReplay": True})
+
+    def _no_thread(self) -> None:
+        thread = _arg(self.argv, "--resume")
+        _emit(
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "startup_failure_reason": "resume_target_not_found",
+                "errors": [f"No conversation found with session ID: {thread}"],
+                "modelUsage": {},
+            }
+        )
 
     def _control(self, message: dict[str, Any]) -> bool:
         subtype = message["request"]["subtype"]
@@ -190,25 +236,40 @@ class FakeClaude:
                 continue
             if message.get("type") == "user":
                 _log({"steer": message["message"]["content"]})
+                self._replay(message)
                 self.steered = True
                 return False
             if not block:
                 continue
             return False
 
-    def _turn(self) -> None:
-        turns = self.script.get("turns", [])
-        steps = turns[self.turn_index] if self.turn_index < len(turns) else [{"answer": "ok"}]
-        self.turn_index += 1
+    def _turn(self, steps: list[dict[str, Any]] | None = None) -> None:
+        if steps is None:
+            turns = self.script.get("turns", [])
+            steps = turns[self.turn_index] if self.turn_index < len(turns) else [{"answer": "ok"}]
+            self.turn_index += 1
         answer = ""
+        self.abort_reason = "aborted_streaming"
         for step in steps:
             if "wait_for_steer" in step:
                 if not self.steered and self._pending_interrupt(block=True):
                     return self._interrupted()
                 continue
-            if self.inbox.qsize() and self._pending_interrupt():
+            if "wait_for_late" in step:
+                self.backlog.append(self.inbox.get(timeout=30))
+                _log({"late": True})
+                continue
+            if self.inbox.qsize() and not self.backlog and self._pending_interrupt():
                 return self._interrupted()
-            if "say" in step:
+            if "unasked_after" in step:
+                self.unasked = step["unasked_after"]
+            elif "usage" in step:
+                self.output_tokens = step["usage"]
+            elif "stubborn" in step:
+                time.sleep(step["stubborn"])
+            elif "abort_tools" in step:
+                self.abort_reason = "aborted_tools"
+            elif "say" in step:
                 self._say(step["say"])
             elif "tool" in step:
                 self._tool(step["tool"], step.get("input", {}), step.get("result", "done"))
@@ -227,6 +288,7 @@ class FakeClaude:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
+                "terminal_reason": "completed",
                 "result": answer,
                 "modelUsage": {
                     self.model: {
@@ -260,7 +322,7 @@ class FakeClaude:
                 "type": "result",
                 "subtype": "error_during_execution",
                 "is_error": False,
-                "terminal_reason": "aborted_streaming",
+                "terminal_reason": self.abort_reason,
                 "result": "",
             }
         )
@@ -269,7 +331,7 @@ class FakeClaude:
         message_id = f"msg_{next(_ids)}"
         usage = {
             "input_tokens": 3,
-            "output_tokens": 4,
+            "output_tokens": self.output_tokens,
             "cache_read_input_tokens": 100,
             "cache_creation_input_tokens": 20,
         }
@@ -303,7 +365,7 @@ class FakeClaude:
         )
         usage = {
             "input_tokens": 3,
-            "output_tokens": 4,
+            "output_tokens": self.output_tokens,
             "cache_read_input_tokens": 100,
             "cache_creation_input_tokens": 20,
         }
@@ -319,6 +381,8 @@ class FakeClaude:
                 "parent_tool_use_id": None,
             }
         )
+        for inner in ({"type": "message_delta", "usage": usage}, {"type": "message_stop"}):
+            _emit({"type": "stream_event", "event": inner, "parent_tool_use_id": None})
 
     def _tool(self, name: str, arguments: dict[str, Any], result: str) -> None:
         call_id = f"toolu_{next(_ids)}"
@@ -326,7 +390,9 @@ class FakeClaude:
             self.model, [{"type": "tool_use", "id": call_id, "name": name, "input": arguments}]
         )
         allowed, reason = True, ""
-        if self.mcp is not None and self.permission_tool and name not in READ_ONLY:
+        bypass = _arg(self.argv, "--permission-mode") == "bypassPermissions"
+        asks = name in self.asked or (not bypass and name not in READ_ONLY)
+        if self.mcp is not None and self.permission_tool and asks:
             text, _ = self.mcp.tool(
                 "approve", {"tool_name": name, "input": arguments, "tool_use_id": call_id}
             )

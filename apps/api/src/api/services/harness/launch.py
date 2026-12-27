@@ -48,7 +48,7 @@ _CLI_COUNTERPARTS: dict[str, tuple[str, ...]] = {
     "file_edit": ("Edit", "MultiEdit", "NotebookEdit"),
     "web_fetch": ("WebFetch",),
     "web_search": ("WebSearch",),
-    "delegate_subagent": ("Task",),
+    "delegate_subagent": ("Task", "Agent"),
 }
 
 
@@ -65,6 +65,12 @@ def thread_of(
     if not isinstance(entry, dict) or not entry.get("id"):
         return None, 0
     return str(entry["id"]), int(entry.get("seen") or 0)
+
+
+def turns_of(metadata: dict[str, Any], spec: HarnessSpec, requester: str = "") -> int:
+    """How many platform turns have run on the session's thread for this harness and host."""
+    entry = (metadata.get(THREADS_KEY) or {}).get(thread_key(spec.kind, spec.host, requester))
+    return int(entry.get("turns") or 0) if isinstance(entry, dict) else 0
 
 
 NOT_SHOWN = "(Another participant's messages and the answers to them are not shown.)"
@@ -191,10 +197,16 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
     memories = await registry.build_memory_context(prompt) if registry is not None else ""
     thread_id, seen = thread_of(session.metadata or {}, spec, requester)
     # A runner is one member's machine: it reads and obeys nobody else.
-    unseen = session.conversation_history[seen:]
+    unseen, history = session.conversation_history[seen:], session.conversation_history
     if spec.host == "runner":
         unseen = messages_of(unseen, requester, session.tenant_user_id)
+        history = messages_of(history, requester, session.tenant_user_id)
     files = await skill_files(ctx)
+    checklist = session.checklist or (session.metadata or {}).get("checklist") or []
+    gate_every_call = bool(
+        ctx.binding.policy.gated_tools
+        or any(hook.event == "pre_tool" for hook in ctx.binding.policy.hooks)
+    )
     overlay = ctx.req.overlay
     listed = ctx.binding.whitelisted_tools
     blocked = (
@@ -221,7 +233,11 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
             part.strip() for part in (system.dynamic, memories) if part and part.strip()
         ),
         seed_transcript=seed_transcript(unseen, 0),
+        transcript=seed_transcript(history, 0),
+        checklist=tuple(dict(task) for task in checklist if isinstance(task, dict)),
+        gate_every_call=gate_every_call,
         thread_id=thread_id,
+        thread_turns=turns_of(session.metadata or {}, spec, requester),
         files=files,
         home=HARNESS_HOME_DIR,
         tools_dir=os.getenv(TOOLS_DIR_ENV) or HARNESS_TOOLS_DIR,
@@ -241,6 +257,7 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
             credential.credential_id if credential else "",
             ctx.binding.policy.permission_mode,
             blocked,
+            gate_every_call,
             # A warm CLI is never another person's, nor on another runner.
             requester,
             host.connection.runner_id if host is not None else "",
@@ -286,7 +303,7 @@ def thread_callback(ctx: TurnContext) -> Callable[[str, str], Awaitable[None]]:
             entry = threads.get(key)
             previous: dict[str, Any] = entry if isinstance(entry, dict) else {}
             seen = previous.get("seen", 0) if previous.get("id") == thread_id else 0
-            threads[key] = {"id": thread_id, "seen": seen}
+            threads[key] = {**previous, "id": thread_id, "seen": seen}
             metadata[THREADS_KEY] = threads
             record.metadata = metadata
 
@@ -303,7 +320,8 @@ def note_thread_seen(record: Any, marker: dict[str, Any]) -> None:
     threads = dict(metadata.get(THREADS_KEY) or {})
     entry = threads.get(key)
     if isinstance(entry, dict) and entry.get("id"):
-        threads[key] = {**entry, "seen": len(record.conversation_history)}
+        turns = int(entry.get("turns") or 0) + 1
+        threads[key] = {**entry, "seen": len(record.conversation_history), "turns": turns}
         metadata[THREADS_KEY] = threads
 
 

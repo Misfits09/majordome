@@ -3,19 +3,23 @@
 One supervisor process per session stays warm between turns while the conversation is active
 (``idle_seconds``), so a follow-up skips the sandbox start, the CLI start and the session load.
 Each turn rebinds the process to its own context: the frames it reads are handled in the turn's
-task, so the bridge's tool calls run with that turn's gates, callbacks and events.
+task, so the bridge's tool calls run with that turn's gates, callbacks and events. A process is
+kept only when its turn ended cleanly: one that may still write, run a command or answer a
+message of its own is closed, and the next turn starts another on the same thread.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import json
 import logging
 import shlex
 import time
 import uuid
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from llm_gateway.pricing import estimate_cost_usd
@@ -26,9 +30,12 @@ from agent_core.harness.channel import SupervisorChannel
 from agent_core.harness.claude import ClaudeCodeAdapter
 from agent_core.harness.cli_tools import PlatformCall
 from agent_core.harness.codex import CodexAdapter
-from agent_core.harness.protocol import CliAdapter, StepUsage, TurnEnd
+from agent_core.harness.protocol import CliAdapter, CliImage, StepUsage, TurnEnd
+from agent_core.harness.spend import HarnessSpend, first_step_estimate
 from agent_core.harness.workspace_diff import RunCommand, file_diff
 from agent_core.notes import automatic_turn_prompt
+from agent_core.tools.clamp import clamp_output
+from agent_core.tools.images import MAX_IMAGE_BYTES
 from agent_core.tools.registry import ToolRegistry
 from specifications.interfaces.agent import AgentEvent, SteeringMessage
 from specifications.interfaces.harness import (
@@ -40,8 +47,16 @@ from specifications.interfaces.harness import (
     HarnessQuota,
     HarnessSpec,
     HarnessUnavailableError,
+    SupervisorFrame,
 )
-from specifications.interfaces.llm import UsageEvent, UsageSinkProtocol, current_model_scope
+from specifications.interfaces.llm import (
+    AttachmentRef,
+    BudgetExceededError,
+    BudgetGuardProtocol,
+    UsageEvent,
+    UsageSinkProtocol,
+    current_model_scope,
+)
 from specifications.interfaces.sandbox import ExecResult, ProcessChannel, SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -51,6 +66,23 @@ READY_TIMEOUT_SECONDS = 60.0
 # After the CLI ends a turn, its answers to our control requests (context usage) may follow.
 SETTLE_SECONDS = 2.0
 INTERRUPT_GRACE_SECONDS = 10.0
+# How long a CLI may stay silent after a turn of its own while it still owes the platform's
+# message an answer (it starts at once; this only keeps a CLI that never does from hanging).
+FOLLOW_UP_SECONDS = 30.0
+# Attachments as the CLI is given them: a text file's content, all contents together, the
+# files named one by one, and a failed hook's report.
+MAX_ATTACHMENT_BYTES = 48_000
+MAX_ATTACHMENTS_BYTES = 96_000
+MIN_EXCERPT_BYTES = 2_000
+MAX_LISTED_ATTACHMENTS = 40
+# Images the provider accepts, few and small enough that their base64 stays within one
+# supervisor frame (``MAX_FRAME_BYTES``): a larger frame is dropped and the turn never ends.
+CLI_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+MAX_SENT_IMAGES = 20
+MAX_SENT_IMAGES_BYTES = 20 * 1024 * 1024
+MAX_HOOK_NOTE_CHARS = 1500
+# What a CLI writes while it works on a turn.
+_TURN_EVENTS = frozenset({"assistant", "stream_event", "result"})
 SOCKET_DIR = "/tmp/majordome-harness"
 # Platform tools that act on the session's cloud sandbox: off when the CLI runs on a runner.
 SANDBOX_BOUND_TOOLS = frozenset(
@@ -64,6 +96,8 @@ SANDBOX_BOUND_TOOLS = frozenset(
         "process_output",
         "process_stop",
         "process_wait",
+        "browser_inspect",
+        "browser_session",
     }
 )
 RUNNER_NOTE = (
@@ -121,8 +155,45 @@ class _Process:
     kind: str
     bridges: dict[int, McpBridge] = field(default_factory=dict)
     thread_id: str | None = None
+    # The thread's turn count the next turn finds when no other process ran one in between.
+    next_turn: int = 0
     idle: asyncio.TimerHandle | None = None
     alive: bool = True
+
+    def worked_while_idle(self) -> bool:
+        """Whether the CLI began something since its last turn: what it writes now would be
+        taken for the next turn's."""
+        frames = [self.channel.frames.get_nowait() for _ in range(self.channel.frames.qsize())]
+        for frame in frames:
+            self.channel.frames.put_nowait(frame)
+        return any(_is_work(frame) for frame in frames)
+
+
+def _is_work(frame: SupervisorFrame) -> bool:
+    kind, data = frame.get("t"), str(frame.get("data") or "")
+    if kind == "mcp":
+        return '"tools/call"' in data
+    if kind != "cli":
+        return kind in ("exit", "closed")
+    try:
+        event = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(event, dict) and (
+        event.get("type") in _TURN_EVENTS or str(event.get("method", "")).startswith("turn/")
+    )
+
+
+@dataclass
+class _Steered:
+    """A message handed to the running CLI: the person's, or a note of the platform's own."""
+
+    key: str
+    text: str
+    message: SteeringMessage | None = None
+    sent: bool = False
+    refused: bool = False
+    withdrawn: bool = False
 
 
 class HarnessEngine:
@@ -139,6 +210,7 @@ class HarnessEngine:
         self.run_tool = run_tool
         self.idle_seconds = idle_seconds
         self.usage_sink: UsageSinkProtocol | None = None
+        self.budget_guard: BudgetGuardProtocol | None = None
         self._processes: dict[str, _Process] = {}
         self._runs: dict[str, _Run] = {}
         self._closing: set[asyncio.Future[None]] = set()
@@ -176,13 +248,15 @@ class HarnessEngine:
         prompt: str,
         exec_ctx: ExecutionContext,
         synthetic: bool = False,
+        attachments: Sequence[AttachmentRef] = (),
     ) -> TurnEnd:
         """Run one turn; the events go to the turn's queue. Never raises for a harness failure:
-        the turn ends with an ``error`` status carrying its ``error_kind``."""
+        the turn ends with an ``error`` status carrying its ``error_kind``. A spend limit
+        refuses it as it refuses a model call: ``BudgetExceededError``."""
         run = _Run(self, spec, exec_ctx)
         self._runs[exec_ctx.session_id] = run
         try:
-            return await run.execute(prompt, synthetic)
+            return await run.execute(prompt, synthetic, attachments)
         finally:
             self._runs.pop(exec_ctx.session_id, None)
             await run.return_untaken_steering()
@@ -197,7 +271,18 @@ class HarnessEngine:
             return None
         # A channel that ended while idle (its connection dropped) has no CLI behind it.
         usable = process.alive and not process.channel.closed
-        if usable and process.digest == launch.digest and process.host.name == host_name:
+        # A thread dropped since (a rewind) is not the one to go on, and one another replica
+        # ran a turn on holds more than this process does.
+        same = process.thread_id is None or (
+            process.thread_id == launch.thread_id and process.next_turn == launch.thread_turns
+        )
+        if (
+            usable
+            and same
+            and process.digest == launch.digest
+            and process.host.name == host_name
+            and not process.worked_while_idle()
+        ):
             if process.idle is not None:
                 process.idle.cancel()
                 process.idle = None
@@ -246,10 +331,18 @@ class _Run:
         self.process: _Process | None = None
         self.violation: str | None = None
         self.waiting = False
-        self._steering: list[SteeringMessage] = []
+        self._refusals: set[str] = set()
+        self._steering: list[_Steered] = []
         self._delivering = asyncio.Lock()
         self._live = False
+        self._sent = False
         self._tasks: set[asyncio.Task[None]] = set()
+        self._diffs: set[asyncio.Task[None]] = set()
+        self._diffing = asyncio.Lock()
+        self._spend: HarnessSpend | None = None
+        self._over_budget: BudgetExceededError | None = None
+        self._spent_usd = 0.0
+        self._capped = False
         self._title = HARNESS_TITLES.get(spec.kind, spec.kind)
 
     # -- HarnessSink ------------------------------------------------------------------------
@@ -264,7 +357,10 @@ class _Run:
             await self.process.channel.send({"t": "stdin", "data": line})
 
     async def gate(self, call: PlatformCall) -> str | None:
-        return await self.engine.registry.gate_call(call.name, call.arguments)
+        refusal = await self.engine.registry.gate_call(call.name, call.arguments)
+        if refusal is not None:
+            self._refusals.add(refusal)
+        return refusal
 
     async def model_seen(self, model: str) -> None:
         launch = self.launch
@@ -298,6 +394,7 @@ class _Run:
         cost = list_cost if paid else 0.0
         if paid:
             self.ctx.turn_spend.parent_usd += cost
+            await self._hold_limits(cost)
         self.ctx.measured_prompt_tokens = step.prompt_tokens
         await self.emit(
             "model_usage",
@@ -316,6 +413,22 @@ class _Run:
             },
         )
         await self._record_usage(model_id, step, cost, credential)
+
+    async def _hold_limits(self, cost: float) -> None:
+        """Count the step on the spend limits and the turn's own cap; stop the CLI at either."""
+        self._spent_usd += cost
+        refusal = await self._spend.step(cost) if self._spend is not None else None
+        cap = self.launch.max_budget_usd if self.launch is not None else None
+        process = self.process
+        if process is None:
+            return
+        capped = (
+            cap is not None and not process.adapter.enforces_budget and self._spent_usd >= cap > 0
+        )
+        if refusal is not None or (capped and not self._capped):
+            self._over_budget = self._over_budget or refusal
+            self._capped = self._capped or capped
+            await process.adapter.interrupt()
 
     async def _record_usage(
         self, model_id: str, step: StepUsage, cost: float, credential: Any
@@ -383,14 +496,36 @@ class _Run:
                 await remember(self.spec.kind, thread_id)
 
     async def file_changed(self, path: str) -> None:
+        # Beside the frame loop, so the CLI's output keeps streaming; one command at a time.
+        task = asyncio.ensure_future(self._show_diff(path))
+        self._diffs.add(task)
+
+    async def _show_diff(self, path: str) -> None:
         on_diff = self.ctx.callbacks.diff
         run = self._command_runner()
         if on_diff is None or run is None:
             return
         with contextlib.suppress(Exception):
-            diff = await file_diff(run, path)
+            async with self._diffing:
+                diff = await file_diff(run, path)
             if diff is not None:
                 on_diff(diff)
+
+    async def after_tool(self, call: PlatformCall, result: str) -> str | None:
+        """Run the organization's ``post_tool`` hooks on one of the CLI's own actions, and
+        tell the CLI about a failure: the step's result has already reached its model."""
+        if any(refusal in result for refusal in self._refusals):
+            return None  # the platform refused it: nothing ran
+        failure = await self.engine.registry.after_call(call.name, call.arguments, result)
+        if failure:
+            self._hand_over(
+                _Steered(
+                    uuid.uuid4().hex,
+                    f"<system-reminder>\nA post_tool hook failed after your {call.name} call: "
+                    f"{failure[:MAX_HOOK_NOTE_CHARS]}\n</system-reminder>",
+                )
+            )
+        return failure
 
     def _command_runner(self) -> RunCommand | None:
         """Where short commands (diffs) run: the host itself when it can (a runner), else the
@@ -425,37 +560,63 @@ class _Run:
         sole = self.launch.sole_author if self.launch is not None else ""
         if sole and message.author_user_id != sole:
             return False  # it stays stored, and runs as a turn of its author's own
-        self._steering.append(message)
-        task = asyncio.ensure_future(self._deliver_steering())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._hand_over(_Steered(uuid.uuid4().hex, message.content, message))
         return True
 
     def withdraw(self, message_id: str) -> None:
-        self._steering = [m for m in self._steering if m.message_id != message_id]
+        for entry in self._steering:
+            if entry.message is not None and entry.message.message_id == message_id:
+                entry.withdrawn = True
+
+    def _hand_over(self, entry: _Steered) -> None:
+        self._steering.append(entry)
+        self._deliver_soon()
+
+    def _deliver_soon(self) -> None:
+        task = asyncio.ensure_future(self._deliver_steering())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _unsent(self) -> _Steered | None:
+        return next((e for e in self._steering if not (e.sent or e.withdrawn)), None)
 
     async def _deliver_steering(self) -> None:
         async with self._delivering:
-            while self._steering and self._live and self.process is not None:
-                message, before = self._steering[0], self.ctx.turn
-                await self._checkpoint_before_message()
-                # The turn may have ended, or the message been withdrawn, during the snapshot.
-                if not self._live or message not in self._steering:
-                    self.ctx.turn = before
-                    continue
-                self._steering.remove(message)
-                if not await self.process.adapter.steer(message.content):
-                    self.ctx.turn = before
-                    self._steering.insert(0, message)
-                    return
-                await self.emit(
-                    "user_steer",
-                    {
-                        "content": message.content,
-                        "message_id": message.message_id,
-                        "author_user_id": message.author_user_id,
-                    },
-                )
+            while self._live and self.process is not None and (entry := self._unsent()):
+                before = self.ctx.turn
+                if entry.message is not None:
+                    await self._checkpoint_before_message()
+                    # The turn may have ended, or the message been withdrawn, meanwhile.
+                    if not self._live or entry.withdrawn:
+                        self.ctx.turn = before
+                        continue
+                entry.sent = True
+                if not await self.process.adapter.steer(entry.key, entry.text):
+                    entry.sent, self.ctx.turn = False, before
+                    return  # not yet: tried again as the CLI goes on
+
+    async def taken(self, key: str) -> None:
+        """The CLI has the message in its turn: only now is it said to be received."""
+        entry = next((e for e in self._steering if e.key == key), None)
+        if entry is None:
+            return
+        self._steering.remove(entry)
+        if entry.message is None:
+            return
+        await self.emit(
+            "user_steer",
+            {
+                "content": entry.message.content,
+                "message_id": entry.message.message_id,
+                "author_user_id": entry.message.author_user_id,
+            },
+        )
+
+    async def refused(self, key: str) -> None:
+        for entry in self._steering:
+            if entry.key == key:
+                entry.refused = True
+        logger.info("%s refused a message sent during the turn", self._title)
 
     async def _checkpoint_before_message(self) -> None:
         """The CLI may act on a message as soon as it has it, so the snapshot comes first."""
@@ -467,8 +628,9 @@ class _Run:
 
     async def return_untaken_steering(self) -> None:
         self._live = False
-        if self._steering:
-            untaken, self._steering = self._steering, []
+        untaken = [e.message for e in self._steering if e.message and not e.withdrawn]
+        self._steering = []
+        if untaken:
             await self.emit(
                 "steering_untaken",
                 {
@@ -497,21 +659,35 @@ class _Run:
             },
         )
 
-    async def execute(self, prompt: str, synthetic: bool) -> TurnEnd:
+    async def execute(
+        self, prompt: str, synthetic: bool, attachments: Sequence[AttachmentRef]
+    ) -> TurnEnd:
         try:
-            end = await self._execute(prompt, synthetic)
+            end = await self._execute(prompt, synthetic, attachments)
         except HarnessUnavailableError as err:
+            await self._discard()
             end = TurnEnd(error=str(err), error_kind=err.error_kind, resets_at=err.resets_at)
         except asyncio.CancelledError:
+            self._live = False
+            await self._cancel_tasks()
             await self._interrupt_quietly()
+            raise
+        except BudgetExceededError:
+            await self._discard()
+            await self._cancel_tasks()
             raise
         except Exception as err:
             logger.exception("Harness turn failed in %s", self.session_id)
+            await self._discard()
             end = TurnEnd(error=f"{self._title} failed: {err}", error_kind="harness_unavailable")
+        finally:
+            await self._close_spend()
         await self._finish(end)
         return end
 
-    async def _execute(self, prompt: str, synthetic: bool) -> TurnEnd:
+    async def _execute(
+        self, prompt: str, synthetic: bool, attachments: Sequence[AttachmentRef]
+    ) -> TurnEnd:
         resolve = self.ctx.callbacks.harness_launch
         if resolve is None:
             raise HarnessUnavailableError(
@@ -529,19 +705,90 @@ class _Run:
             # The repositories live in the sandbox the registry's tools reach (a runner's are on
             # the member's machine, out of their reach).
             await self.engine.registry.checkpoint_turn()
+        if not synthetic:
+            prompt = "\n\n".join((prompt, *attached(attachments, host.name)))
+        images = [
+            CliImage(a.mime, base64.b64encode(a.data or b"").decode())
+            for a in ([] if synthetic else sent_images(attachments))
+        ]
         message = compose_message(prompt, launch, synthetic=synthetic, host=host.name)
-        process = await self._begin(launch, host, message)
+        await self._open_spend(launch, len(message) + len(launch.instructions))
+        end = await self._converse(launch, host, message, images)
+        if end.lost_thread:
+            # The CLI's own state is gone (a released workspace, another machine): the same
+            # turn goes on in a new thread, told the conversation so far.
+            logger.info("%s lost the thread of %s; starting anew", self._title, self.session_id)
+            await self._discard()
+            launch = replace(launch, thread_id=None, seed_transcript=launch.transcript)
+            self.launch = launch
+            message = compose_message(prompt, launch, synthetic=synthetic, host=host.name)
+            end = await self._converse(launch, host, message, images)
+        if self._over_budget is not None and (end.interrupted or end.error):
+            raise self._over_budget
+        await self._keep_or_close(end)
+        return end
+
+    async def _converse(
+        self,
+        launch: HarnessLaunch,
+        host: HarnessHostProtocol,
+        message: str,
+        images: list[CliImage],
+    ) -> TurnEnd:
+        process = await self._begin(launch, host, message, images)
         # Only now: a message steered in before the person's own would reach the CLI first.
         self._live = True
         await self.status("Thinking…")
         end = await self._pump(process)
+        self._live = False
+        if self._diffs:
+            await asyncio.gather(*self._diffs, return_exceptions=True)
+        return end
+
+    async def _keep_or_close(self, end: TurnEnd) -> None:
+        process = self.process
+        if process is None:
+            return
         await self._settle(process)
-        if process.alive and end.error_kind not in ("harness_auth", "harness_unavailable"):
+        # A turn the platform cut short may have left a command running, which only ending the
+        # process stops.
+        running = not process.adapter.stops_commands and (end.interrupted or self._stopping)
+        if (
+            process.alive
+            and end.error_kind not in ("harness_auth", "harness_unavailable")
+            and not process.adapter.owes_answer
+            and not running
+        ):
             self.engine.keep_warm(self.session_id, process)
         else:
+            await self._discard()
+
+    async def _discard(self) -> None:
+        """Close the turn's process: it must serve no other turn."""
+        process = self.process
+        if process is None:
+            return
+        if self.engine._processes.get(self.session_id) is process:
             self.engine._processes.pop(self.session_id, None)
-            await _close(process)
-        return end
+        await _close(process)
+
+    async def _open_spend(self, launch: HarnessLaunch, sent_chars: int) -> None:
+        """Refuse the turn before the CLI starts when a spend limit has no room."""
+        guard, scope = self.engine.budget_guard, current_model_scope.get()
+        credential = launch.credential
+        if guard is None or scope is None or credential is None or credential.kind != "api_key":
+            return
+        model = f"{HARNESS_PROVIDERS.get(self.spec.kind, '')}/{launch.model}"
+        self._spend = HarnessSpend(guard, scope, credential.key_source)
+        await self._spend.reserve(first_step_estimate(model, sent_chars))
+
+    async def _close_spend(self) -> None:
+        if self._spend is None:
+            return
+        try:
+            await asyncio.shield(self._spend.close())
+        except Exception as err:  # the sweeper releases what is left
+            logger.warning("Harness spend reservation not released: %s", err)
 
     def _sandbox_host(self) -> SandboxHost:
         driver = self.engine.registry.driver
@@ -554,24 +801,33 @@ class _Run:
         )
 
     async def _begin(
-        self, launch: HarnessLaunch, host: HarnessHostProtocol, message: str
+        self,
+        launch: HarnessLaunch,
+        host: HarnessHostProtocol,
+        message: str,
+        images: Sequence[CliImage] = (),
     ) -> _Process:
         """Send the turn's message to the warm CLI, or to a new one (it resumes the thread)."""
         process = self.engine.warm_process(self.session_id, launch, host.name)
         if process is not None:
             process.adapter.rebind(launch, self)
+            process.next_turn = launch.thread_turns + 1
             self.process = process
             try:
-                await process.adapter.start_turn(message)
+                self._sent = True
+                await process.adapter.start_turn(message, images)
                 return process
             except (ConnectionError, OSError) as err:
                 # The connection died between the liveness check and this write.
                 logger.info("The warm %s was gone (%s); starting a new one", self._title, err)
                 self.engine._processes.pop(self.session_id, None)
                 await _close(process)
+        self._sent = False
         process = await self._start(launch, host)
+        process.next_turn = launch.thread_turns + 1
         self.process = process
-        await process.adapter.start_turn(message)
+        self._sent = True
+        await process.adapter.start_turn(message, images)
         return process
 
     async def _start(self, launch: HarnessLaunch, host: HarnessHostProtocol) -> _Process:
@@ -624,7 +880,10 @@ class _Run:
                 raise HarnessUnavailableError(
                     "harness_unavailable", f"{self._title}'s supervisor did not start."
                 )
-            frame = await asyncio.wait_for(channel.next_frame(), remaining)
+            try:
+                frame = await asyncio.wait_for(channel.next_frame(), remaining)
+            except TimeoutError:
+                continue  # the deadline says it below, with what it means
             if frame.get("t") == "ready":
                 return
             if frame.get("t") in ("closed", "exit"):
@@ -636,23 +895,34 @@ class _Run:
                 )
 
     async def _pump(self, process: _Process) -> TurnEnd:
-        """Handle the CLI's frames until it ends the turn."""
+        """Handle the CLI's frames until it ends the turn, and has answered all it was sent."""
+        pending: TurnEnd | None = None
         while True:
-            frame = await process.channel.next_frame()
+            timeout = FOLLOW_UP_SECONDS if pending and process.adapter.owes_answer else None
+            try:
+                frame = await asyncio.wait_for(process.channel.next_frame(), timeout)
+            except TimeoutError:
+                return self._judged(replace(cast(TurnEnd, pending), more=False))
             kind = frame.get("t")
             if kind == "cli":
                 end = await process.adapter.on_line(str(frame.get("data") or ""))
-                if end is not None:
-                    return self._judged(end)
-            elif kind == "mcp_open":
-                excluded = SANDBOX_BOUND_TOOLS if process.host.name != "sandbox" else frozenset()
-                process.bridges[int(frame.get("conn") or 0)] = McpBridge(
-                    self.engine.registry, self.engine.run_tool, self.gate, excluded
-                )
+                if self._unsent() is not None and not self._delivering.locked():
+                    self._deliver_soon()
+                if end is None:
+                    continue
+                cut = end.error or end.interrupted or self._stopping
+                if not (cut or self._over_budget or self._capped or self.violation or self.waiting):
+                    # What was handed over while the CLI worked (a failed hook's report, a
+                    # message) reaches it before the turn is judged over.
+                    await self._deliver_steering()
+                if not cut and (end.more or process.adapter.owes_answer):
+                    pending = end
+                    continue
+                return self._judged(end)
             elif kind == "mcp":
                 self._serve_mcp(process, int(frame.get("conn") or 0), str(frame.get("data") or ""))
-            elif kind == "mcp_close":
-                process.bridges.pop(int(frame.get("conn") or 0), None)
+            elif kind in ("mcp_open", "mcp_close"):
+                self._connection(process, str(kind), int(frame.get("conn") or 0))
             elif kind == "error":
                 logger.info("Harness supervisor: %s", frame.get("message"))
             elif kind in ("exit", "closed"):
@@ -664,6 +934,38 @@ class _Run:
                         error_kind="harness_unavailable",
                     )
                 )
+
+    @property
+    def _stopping(self) -> bool:
+        """The platform is ending the turn: what the CLI still owes is not waited for."""
+        return bool(self.waiting or self.violation or self._over_budget or self._capped)
+
+    def _connection(self, process: _Process, kind: str, conn: int) -> None:
+        if kind == "mcp_close":
+            process.bridges.pop(conn, None)
+            return
+        excluded = SANDBOX_BOUND_TOOLS if process.host.name != "sandbox" else frozenset()
+        process.bridges[conn] = McpBridge(
+            self.engine.registry, self.engine.run_tool, self.gate, excluded
+        )
+
+    async def _after_the_turn(self, process: _Process, frame: SupervisorFrame) -> None:
+        """A frame that is not the running turn's: a tool call gets a refusal, never silence."""
+        kind, conn = str(frame.get("t")), int(frame.get("conn") or 0)
+        if kind in ("mcp_open", "mcp_close"):
+            self._connection(process, kind, conn)
+        elif kind == "mcp":
+            data = str(frame.get("data") or "")
+            if '"tools/call"' not in data:
+                self._serve_mcp(process, conn, data)
+                return
+            with contextlib.suppress(Exception):
+                refusal = {
+                    "jsonrpc": "2.0",
+                    "id": json.loads(data).get("id"),
+                    "error": {"code": -32000, "message": "The turn has ended."},
+                }
+                await process.channel.send({"t": "mcp", "conn": conn, "data": json.dumps(refusal)})
 
     async def _end_if_waiting(self, process: _Process) -> None:
         """A wait registered by the call just answered ends the turn, as in the native loop:
@@ -678,6 +980,11 @@ class _Run:
     def _judged(self, end: TurnEnd) -> TurnEnd:
         if self.waiting and end.error is None:
             return TurnEnd(answer=end.answer, waiting=True)
+        if self._capped and end.interrupted:
+            return TurnEnd(
+                answer=end.answer,
+                error=f"{self._title} reached the turn's spend limit and was stopped.",
+            )
         if self.violation:
             return TurnEnd(
                 error=(
@@ -723,34 +1030,53 @@ class _Run:
                 await process.adapter.on_line(str(frame.get("data") or ""))
             elif frame.get("t") in ("exit", "closed"):
                 process.alive = False
+            else:
+                await self._after_the_turn(process, frame)
         process.adapter.awaiting_controls.clear()
 
+    async def _cancel_tasks(self) -> None:
+        """Stop the turn's tool calls and deliveries, and wait for them to have stopped."""
+        tasks = [*self._tasks, *self._diffs]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=INTERRUPT_GRACE_SECONDS)
+
     async def _interrupt_quietly(self) -> None:
-        """The person stopped the turn: interrupt the CLI and let it end, keeping the process."""
-        self._live = False
+        """The person stopped the turn: interrupt the CLI and let it end. The process is kept
+        only when it did, and nothing it started runs on."""
         process = self.process
-        if process is None or not process.alive:
+        if process is None:
             return
 
         async def wind_down() -> None:
-            await process.adapter.interrupt()
-            deadline = time.monotonic() + INTERRUPT_GRACE_SECONDS
-            while time.monotonic() < deadline:
-                frame = await asyncio.wait_for(
-                    process.channel.next_frame(), deadline - time.monotonic()
-                )
-                if frame.get("t") == "cli" and await process.adapter.on_line(
-                    str(frame.get("data") or "")
-                ):
-                    self.engine.keep_warm(self.session_id, process)
-                    return
-                if frame.get("t") in ("exit", "closed"):
-                    break
-            self.engine._processes.pop(self.session_id, None)
-            await _close(process)
+            ended = False
+            if process.alive and self._sent:
+                try:
+                    ended = await self._let_it_end(process)
+                except (TimeoutError, ConnectionError, OSError) as err:
+                    logger.info("%s did not end when stopped: %r", self._title, err)
+            if ended and process.adapter.stops_commands and not process.adapter.owes_answer:
+                self.engine.keep_warm(self.session_id, process)
+            else:
+                await self._discard()
 
         with contextlib.suppress(Exception):
             await asyncio.shield(wind_down())
+
+    async def _let_it_end(self, process: _Process) -> bool:
+        await process.adapter.interrupt()
+        deadline = time.monotonic() + INTERRUPT_GRACE_SECONDS
+        while (remaining := deadline - time.monotonic()) > 0:
+            frame = await asyncio.wait_for(process.channel.next_frame(), remaining)
+            if frame.get("t") == "cli":
+                if await process.adapter.on_line(str(frame.get("data") or "")):
+                    return True
+            elif frame.get("t") in ("exit", "closed"):
+                break
+            else:
+                await self._after_the_turn(process, frame)
+        return False
 
     async def _finish(self, end: TurnEnd) -> None:
         self._live = False
@@ -792,6 +1118,49 @@ class _Run:
                 "runtime": self.spec.kind,
             },
         )
+
+
+def sent_images(attachments: Sequence[AttachmentRef]) -> list[AttachmentRef]:
+    """The attached images that travel with the message itself."""
+    sent: list[AttachmentRef] = []
+    room = MAX_SENT_IMAGES_BYTES
+    for item in attachments:
+        size = len(item.data or b"")
+        if (
+            item.is_image
+            and item.mime in CLI_IMAGE_MIMES
+            and 0 < size <= min(MAX_IMAGE_BYTES, room)
+            and len(sent) < MAX_SENT_IMAGES
+        ):
+            sent.append(item)
+            room -= size
+    return sent
+
+
+def attached(attachments: Sequence[AttachmentRef], host: str) -> list[str]:
+    """What the message says about its attached files: a text file's content while there is
+    room for it, else where the file is."""
+    lines = []
+    room = MAX_ATTACHMENTS_BYTES
+    images = sent_images(attachments)
+    for item in attachments[:MAX_LISTED_ATTACHMENTS]:
+        where = item.workspace_path if host == "sandbox" else ""
+        if item.text and room >= MIN_EXCERPT_BYTES:
+            body = clamp_output(item.text, max_bytes=min(MAX_ATTACHMENT_BYTES, room))
+            room -= len(body.encode())
+            if body != item.text and where:
+                body += f"\n[The whole file is at {where}]"
+            lines.append(f"[Attached file {item.name}]\n{body}")
+        elif where:
+            lines.append(f"[Attached file {item.name} ({item.mime}), saved at {where}]")
+        elif item in images:
+            lines.append(f"[Attached image {item.name}]")
+        else:
+            lines.append(f"[Attached file {item.name} ({item.mime}): it could not be given to you]")
+    if unlisted := len(attachments[MAX_LISTED_ATTACHMENTS:]):
+        place = " (they are under /workspace/.attachments)" if host == "sandbox" else ""
+        lines.append(f"[{unlisted} more attached files are not listed{place}]")
+    return lines
 
 
 def compose_message(

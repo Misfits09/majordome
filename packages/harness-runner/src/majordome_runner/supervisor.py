@@ -355,9 +355,9 @@ class Supervisor:
     async def to_cli(self, data: str) -> None:
         if self.cli is None or self.cli.stdin is None or self.cli.stdin.is_closing():
             return
+        # Not drained: a CLI may read a large message only once its MCP server answered, and
+        # that answer is a later frame of the loop that would be waiting here.
         self.cli.stdin.write(data.encode() + b"\n")
-        with contextlib.suppress(ConnectionError):
-            await self.cli.stdin.drain()
 
     async def to_mcp(self, conn: int, data: str) -> None:
         writer = self.conns.get(conn)

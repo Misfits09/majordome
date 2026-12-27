@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = "2025-06-18"
 # Results the CLI receives from a platform tool are clamped like the native loop's.
 MAX_RESULT_BYTES = 48_000
+# The plan a person is asked to approve when Claude Code leaves plan mode.
+MAX_PLAN_CHARS = 20_000
 
 # Runs a platform tool under the session's limits (the dispatcher's guarded path).
 ToolRunner = Callable[[str, str, dict[str, Any]], Awaitable[str]]
@@ -132,11 +134,16 @@ class McpBridge:
         return listed
 
     def platform_definitions(self) -> list[ToolDefinition]:
-        """Platform tools a CLI lacks, and the agent's MCP servers, that the turn allows."""
+        """Platform tools a CLI lacks, the turn's toolsets (Slack's) and the agent's MCP
+        servers, as far as the turn allows them."""
         return [
             d
             for d in self._registry.get_tool_definitions()
-            if (d.name in HARNESS_PLATFORM_TOOLS or self._registry.is_external(d.name))
+            if (
+                d.name in HARNESS_PLATFORM_TOOLS
+                or self._registry.is_external(d.name)
+                or self._registry.toolset_of(d.name) is not None
+            )
             and d.name not in self._excluded
             and not self._registry.blocked_for_turn(d.name)
         ]
@@ -176,11 +183,25 @@ class McpBridge:
 
     async def _approve(self, args: dict[str, Any]) -> dict[str, Any]:
         tool_input = args.get("input") if isinstance(args.get("input"), dict) else {}
-        call = claude_gate(str(args.get("tool_name") or ""), tool_input or {})
-        refusal = await self._gate(call) if call is not None else None
+        name = str(args.get("tool_name") or "")
+        if name == "ExitPlanMode":
+            refusal = await self._plan_refusal(str((tool_input or {}).get("plan") or ""))
+        else:
+            call = claude_gate(name, tool_input or {})
+            refusal = await self._gate(call) if call is not None else None
         if refusal is None:
             return {"behavior": "allow", "updatedInput": tool_input}
         return {"behavior": "deny", "message": refusal}
+
+    async def _plan_refusal(self, plan: str) -> str | None:
+        """Claude Code asks to leave plan mode: the platform's plan approval answers."""
+        ctx = current_execution_ctx.get()
+        if ctx is None or not ctx.plan_mode:
+            return None
+        outcome = await self._run_tool(
+            ctx.session_id, "exit_plan_mode", {"summary": plan[:MAX_PLAN_CHARS]}
+        )
+        return clamp_output(outcome, max_bytes=MAX_RESULT_BYTES) if ctx.plan_mode else None
 
 
 class _MethodNotFoundError(Exception):

@@ -1024,7 +1024,12 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         if harness_spec is not None and self.harness is not None:
             harness_task = asyncio.create_task(
                 self._run_harness_turn(
-                    session_id, user_message, event_queue, exec_ctx, synthetic_prompt
+                    session_id,
+                    user_message,
+                    event_queue,
+                    exec_ctx,
+                    synthetic_prompt,
+                    attachments or [],
                 )
             )
             return self._drain(session_id, event_queue, harness_task, exec_ctx)
@@ -1093,6 +1098,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         event_queue: asyncio.Queue[AgentEvent | None],
         exec_ctx: ExecutionContext,
         synthetic_prompt: bool,
+        attachments: list[AttachmentRef],
     ) -> None:
         """Run the turn through the agent's external harness instead of the ReAct loop."""
         # The CLI has no context note the platform rebuilds each step: guidance and a cloned
@@ -1110,7 +1116,11 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             if not await self._opened(session_id, org_id, conversation, exec_ctx):
                 return
             end = await self.harness.run_turn(
-                spec=spec, prompt=user_message, exec_ctx=exec_ctx, synthetic=synthetic_prompt
+                spec=spec,
+                prompt=user_message,
+                exec_ctx=exec_ctx,
+                synthetic=synthetic_prompt,
+                attachments=attachments,
             )
             # The exchange joins the model transcript, so a native turn later in the session
             # (the agent switched back) reads it like any earlier turn.

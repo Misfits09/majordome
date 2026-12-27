@@ -20,8 +20,20 @@ def test_claude_tools_map_onto_platform_tools() -> None:
     )
 
 
-def test_reads_and_bridge_calls_are_not_gated_twice() -> None:
-    assert claude_gate("Read", {"file_path": "x"}) is None
+def test_bridge_calls_are_not_gated_twice_and_reads_are_judged_as_reads() -> None:
+    # A read asked about (hooks apply to it) is a read to the platform, never a command.
+    for name in ("Read", "NotebookRead", "Grep", "Glob", "LS", "WebFetch", "WebSearch"):
+        call = claude_gate(name, {"file_path": "x"})
+        assert call is not None
+        assert call.name in {
+            "file_read",
+            "grep_search",
+            "glob_files",
+            "list_dir",
+            "web_fetch",
+            "web_search",
+        }
+    assert claude_gate("TodoWrite", {"todos": []}) is None
     assert claude_gate("mcp__majordome__git_push", {}) is None
     assert claude_gate("Bash", {"command": "rm -rf /"}).name == "bash_exec"  # type: ignore[union-attr]
     unknown = claude_gate("SomethingNew", {})
@@ -37,3 +49,22 @@ def test_mcp_names_round_trip_through_the_bridge() -> None:
     assert exposed_tool_name("mcp__linear__create_issue") == "linear__create_issue"
     assert bridge_tool_name("linear__create_issue") == "mcp__linear__create_issue"
     assert bridge_tool_name("git_push") == "git_push"
+
+
+def test_the_pinned_claude_codes_own_bookkeeping_tools_are_never_judged_as_commands() -> None:
+    # As offered by the pinned Claude Code, and by the next releases' task tools.
+    for name in (
+        "Agent",
+        "DeferredToolPlaceholder",
+        "ReportFindings",
+        "Skill",
+        "TaskCreate",
+        "TaskGet",
+        "TaskList",
+        "TaskOutput",
+        "TaskStop",
+        "TaskUpdate",
+        "ToolSearch",
+    ):
+        assert claude_gate(name, {}) is None, name
+    assert claude_display("Agent", {"prompt": "look"}).name == "delegate_subagent"

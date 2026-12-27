@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.harness.bridge import McpBridge
 from agent_core.harness.cli_tools import PlatformCall
 from api.services.harness.admission import is_private
@@ -18,6 +19,8 @@ from api.services.harness.launch import disallowed_cli_tools, seed_transcript, t
 from api.services.harness.preamble import HARNESS_PREAMBLE
 
 from specifications.interfaces.harness import (
+    HARNESS_EXCLUDED_TOOLS,
+    HARNESS_PLATFORM_TOOLS,
     MAX_SEED_TRANSCRIPT_CHARS,
     HarnessSpec,
     HarnessUnavailableError,
@@ -110,6 +113,9 @@ class _Registry:
 
     def blocked_for_turn(self, name: str) -> bool:
         return False
+
+    def toolset_of(self, name: str) -> str | None:
+        return None
 
     async def put_guidance_in_effect(self, servers: object) -> list[object]:
         return []
@@ -309,3 +315,64 @@ async def test_only_the_clis_own_client_reaches_the_platform_tools(
         return
     assert heard == ["client"]
     assert "not started by the CLI" in reasons[0] and "second connection" in reasons[1]
+
+
+def test_every_platform_tool_is_offered_to_a_harness_or_excluded_with_a_reason() -> None:
+    """A new tool is decided for harness agents too, never left out in silence."""
+    catalogue = json.loads(
+        (Path(__file__).parents[2] / "golden" / "tool_catalogue.json").read_text()
+    )
+    names = {tool["name"] for tool in catalogue}
+
+    assert names - set(HARNESS_PLATFORM_TOOLS) - set(HARNESS_EXCLUDED_TOOLS) == set()
+    assert set(HARNESS_PLATFORM_TOOLS) & set(HARNESS_EXCLUDED_TOOLS) == set()
+    assert set(HARNESS_EXCLUDED_TOOLS) <= names
+
+
+async def test_leaving_claudes_plan_mode_asks_the_person_and_toolsets_are_offered() -> None:
+    """Claude Code's plan approval is the platform's; a turn's toolset (Slack's) reaches it."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+    context = ExecutionContext(session_id="s", event_queue=asyncio.Queue(), parent_model="m")
+    context.plan_mode = True
+
+    async def run_tool(session_id: str, name: str, arguments: dict[str, Any]) -> str:
+        asked.append((name, arguments))
+        if "reject" in arguments["summary"]:
+            return "The person did not approve the plan."
+        context.plan_mode = False  # as exit_plan_mode does once approved
+        return "Approved."
+
+    class WithSlack(_Registry):
+        def get_tool_definitions(self) -> list[ToolDefinition]:
+            return [ToolDefinition("slack_post", "Post.", {"type": "object"})]
+
+        def toolset_of(self, name: str) -> str | None:
+            return "slack" if name == "slack_post" else None
+
+    async def gate(call: PlatformCall) -> str | None:
+        raise AssertionError("plan approval is not a gated call")
+
+    bridge = McpBridge(WithSlack(), run_tool, gate)  # type: ignore[arg-type]
+
+    async def rpc(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        reply = await bridge.handle(
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        )
+        assert reply is not None
+        return dict(json.loads(reply)["result"])
+
+    async def leave(plan: str) -> str:
+        arguments = {"tool_name": "ExitPlanMode", "input": {"plan": plan}}
+        reply = await rpc("tools/call", {"name": "approve", "arguments": arguments})
+        return str(json.loads(reply["content"][0]["text"])["behavior"])
+
+    token = current_execution_ctx.set(context)
+    try:
+        offered = [tool["name"] for tool in (await rpc("tools/list", {}))["tools"]]
+        assert "slack_post" in offered
+        assert await leave("reject this") == "deny" and context.plan_mode
+        assert await leave("x" * 100_000) == "allow"
+    finally:
+        current_execution_ctx.reset(token)
+    assert [name for name, _ in asked] == ["exit_plan_mode", "exit_plan_mode"]
+    assert len(asked[1][1]["summary"]) == 20_000

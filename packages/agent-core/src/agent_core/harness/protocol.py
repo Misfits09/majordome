@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -31,6 +32,14 @@ class StepUsage:
         return self.input_tokens + self.cache_read_tokens + self.cache_creation_tokens
 
 
+@dataclass(frozen=True)
+class CliImage:
+    """An image attached to the person's message, as the CLI is given it."""
+
+    mime: str
+    data: str  # base64
+
+
 @dataclass
 class TurnEnd:
     """How the CLI ended the turn."""
@@ -43,6 +52,10 @@ class TurnEnd:
     # A platform tool registered a durable wait (``wait_for``): the turn ends ``waiting`` and a
     # later turn wakes the thread with the result.
     waiting: bool = False
+    # The CLI no longer has the thread it was asked to resume.
+    lost_thread: bool = False
+    # Not the end yet: the CLI has a message of this turn to answer still.
+    more: bool = False
 
 
 class HarnessSink(Protocol):
@@ -80,12 +93,29 @@ class HarnessSink(Protocol):
         """The CLI changed a file: show its diff."""
         ...
 
+    async def taken(self, key: str) -> None:
+        """The CLI took into the turn the message steered under ``key``."""
+        ...
+
+    async def refused(self, key: str) -> None:
+        """The CLI will not take the message steered under ``key``."""
+        ...
+
+    async def after_tool(self, call: PlatformCall, result: str) -> str | None:
+        """One of the CLI's own actions is done: what a ``post_tool`` hook reported, if it
+        failed."""
+        ...
+
 
 class CliAdapter(ABC):
     """One CLI process's protocol. Lives as long as the (possibly warm) process."""
 
     kind: str = ""
     supports_steering: bool = True
+    # An interrupt also stops the commands the turn started (else the process is closed).
+    stops_commands: bool = True
+    # The CLI holds the turn's spend cap itself (else the engine does).
+    enforces_budget: bool = False
     # The session's permission mode (``plan`` ... ``bypass``), set by the engine at start.
     permission_mode: str = "auto"
 
@@ -131,16 +161,23 @@ class CliAdapter(ABC):
         """Once the process runs: handshakes before the first turn."""
         return None
 
+    @property
+    def owes_answer(self) -> bool:
+        """A message was sent that the CLI has not taken into a turn yet: it may start one for
+        it by itself, so the process must not serve another turn."""
+        return False
+
     @abstractmethod
-    async def start_turn(self, prompt: str) -> None:
+    async def start_turn(self, prompt: str, images: Sequence[CliImage] = ()) -> None:
         """Send the person's message (with the turn's context in front)."""
 
     @abstractmethod
     async def on_line(self, line: str) -> TurnEnd | None:
         """Handle one line the CLI wrote; the turn's end once the CLI finished it."""
 
-    async def steer(self, text: str) -> bool:
-        """Hand a message sent during the turn to the CLI; False when it cannot take it."""
+    async def steer(self, key: str, text: str) -> bool:
+        """Hand a message sent during the turn to the CLI; False when it cannot be sent now.
+        ``HarnessSink.taken`` or ``refused`` says what became of it."""
         return False
 
     @abstractmethod

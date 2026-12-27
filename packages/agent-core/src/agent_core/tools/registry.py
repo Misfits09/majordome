@@ -759,6 +759,11 @@ class ToolRegistry:
             return f"Blocked by an organization hook: {blocked}"
         return None
 
+    async def after_call(self, name: str, arguments: dict[str, Any], result: str) -> str | None:
+        """Run the ``post_tool`` hooks of an action made outside the registry (an external
+        harness's own tool); the first failure's report."""
+        return await self._run_hooks("post_tool", name, arguments, result=result)
+
     def _is_known_tool(self, name: str) -> bool:
         provider = self._external_provider()
         return (

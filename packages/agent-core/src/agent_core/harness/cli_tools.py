@@ -26,26 +26,55 @@ _SHELLS = frozenset({"bash", "sh", "zsh"})
 _MCP_PREFIX = "mcp__"
 _PLATFORM_NAMES = frozenset(HARNESS_PLATFORM_TOOLS)
 
-# Claude Code tools that only read or plan: never gated, allowed in plan mode.
-CLAUDE_READ_TOOLS: frozenset[str] = frozenset(
+# Claude Code tools that act on nothing the platform judges: planning, its own task list and
+# subagents (whose tool calls are judged one by one), loading tools and skills.
+CLAUDE_UNGATED_TOOLS: frozenset[str] = frozenset(
     {
-        "Read",
-        "Glob",
-        "Grep",
-        "LS",
-        "NotebookRead",
-        "WebFetch",
-        "WebSearch",
-        "TodoWrite",
-        "Task",
-        "Skill",
-        "ToolSearch",
-        "BashOutput",
-        "ExitPlanMode",
+        "Agent",
         "AskUserQuestion",
+        "BashOutput",
+        "DeferredToolPlaceholder",
+        "EnterPlanMode",
+        "ExitPlanMode",
         "ListMcpResourcesTool",
         "ReadMcpResourceTool",
+        "ReportFindings",
+        "Skill",
+        "Task",
+        "TaskCreate",
+        "TaskGet",
+        "TaskList",
+        "TaskOutput",
+        "TaskStop",
+        "TaskUpdate",
+        "TodoWrite",
+        "ToolSearch",
     }
+)
+# Claude Code tools no harness turn has: they would start work (a turn of the CLI's own) later,
+# reach other sessions on the machine, or ask a person past the platform.
+CLAUDE_UNAVAILABLE_TOOLS: tuple[str, ...] = (
+    "AskUserQuestion",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "ListAgents",
+    "Monitor",
+    "ScheduleWakeup",
+    "SendMessage",
+    "Workflow",
+)
+# What the CLI must ask about, even where it would not, when hooks or gated tools apply.
+CLAUDE_ASKED_TOOLS: tuple[str, ...] = (
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "NotebookEdit",
+    "Read",
+    "WebFetch",
+    "WebSearch",
+    "Write",
 )
 
 
@@ -71,6 +100,7 @@ def claude_display(name: str, arguments: Mapping[str, Any]) -> PlatformCall:
     mapped: dict[str, tuple[str, dict[str, Any]]] = {
         "Bash": ("bash_exec", {"command": args.get("command", "")}),
         "Read": ("file_read", {"path": _path(args)}),
+        "NotebookRead": ("file_read", {"path": _path(args)}),
         "Write": ("file_write", {"path": _path(args), "content": args.get("content", "")}),
         "Edit": (
             "file_edit",
@@ -93,6 +123,7 @@ def claude_display(name: str, arguments: Mapping[str, Any]) -> PlatformCall:
             {"role": args.get("subagent_type", ""), "task": args.get("prompt", "")},
         ),
     }
+    mapped["Agent"] = mapped["Task"]
     if name in mapped:
         platform_name, platform_args = mapped[name]
         return PlatformCall(platform_name, {**args, **platform_args})
@@ -107,7 +138,7 @@ def claude_gate(name: str, arguments: Mapping[str, Any]) -> PlatformCall | None:
     """
     if name == HARNESS_APPROVAL_TOOL_FULL or name.startswith(BRIDGE_PREFIX):
         return None
-    if name in CLAUDE_READ_TOOLS:
+    if name in CLAUDE_UNGATED_TOOLS:
         return None
     if name in ("KillShell", "KillBash"):
         return PlatformCall("process_stop", dict(arguments))

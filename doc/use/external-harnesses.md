@@ -73,13 +73,41 @@ On a runner the work happens on your machine, so the session's **Changes** and *
 
 The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. The agent's tool list and the Slack channel's apply to them: without `bash_exec` there is no shell, without `file_edit` no edits (Codex can still run its own read-only commands, such as `ls` and `cat`). Through Majordome it also gets:
 
-* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, `ask_question` and `request_approval`, artifacts, change proposals and mission deliveries;
+* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, **skills** (those that run Python included), `ask_question` and `request_approval`, artifacts, change proposals, mission deliveries and Slack's tools in a Slack thread;
 * **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
 * **publishing**: `git_push` and `git_open_pr` with your identity and the organization's signing (the sandbox holds no forge credential, so the program cannot push by itself);
-* **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request;
-* your **permission mode**: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass. Your organization's hooks run before the commands and edits it asks about, in every mode but Plan. Codex runs its own list of read-only commands (`ls`, `cat`, `grep`, `git status` and the like) without asking, so neither an approval nor a hook sees those. To be asked for nothing again, choose *No approvals* (Bypass), where your organization allows it.
+* **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request. The program's own schedulers and background tasks are off;
+* the **browser** tools, your **other sessions** (list and read), the session's title and its **checklist**.
 
-Not available in a harness turn: Majordome's own subagent roles and the checklist reminders. GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes) are not offered: clone and publish with git on your machine.
+### What works with each program
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Images and files attached to a message | Yes | Yes |
+| A message sent while it works | Yes | Yes |
+| Stop, rewind, *Edit and resend*, *Regenerate* | Yes | Yes |
+| Permission modes, approvals, dangerous-command gates | Yes | Yes; its own read-only commands are never asked about |
+| Organization hooks on its own tools | Every mode, Bypass included | Every mode but Plan; not on its read-only commands or web searches |
+| Approving a plan to leave Plan mode | Yes | No: change the session's permission mode |
+| Reasoning effort, turn cost limit, spend limits | Yes | Yes |
+| **Changes** entry for files written by shell commands | No | No |
+| Majordome's subagent roles | No, it runs its own | No, it runs its own |
+| Variables set with `env_set` | No | No |
+| The agent's **Model** settings (model, temperature) | No: the Runtime section chooses | No: the Runtime section chooses |
+| Checklist reminders | No | No |
+
+The agent editor says the same under **Runtime**, and warns when the agent's tool list names a tool the program will not have. A failing `post_tool` hook on one of the program's own tools is shown on the step and sent to the program as a message.
+
+With permission modes: in Ask and Auto-edit modes its commands and edits wait for your approval like any other; Plan mode refuses changes; dangerous commands are gated in every mode but Bypass. Codex runs its own list of read-only commands (`ls`, `cat`, `grep`, `git status` and the like) without asking, so neither an approval nor a hook sees those, nor its web searches (leave `web_search` out of the agent's tools to turn them off). To be asked for nothing again, choose *No approvals* (Bypass), where your organization allows it; hooks still run.
+
+### While a turn runs, and after
+
+* A message sent during a turn reaches the program at its next step. One that arrives as it finishes is answered right after, in the same turn; one it refuses runs as the next turn.
+* **Stop** interrupts the program and ends the tool calls it was making. A program that does not end is closed, with what it was running.
+* Attached PNG, JPEG, GIF and WebP images go to the program as images (up to 5 MB each and 20 MB per message), text files with the message (long ones cut, within one budget for all of them), and the rest, larger images included, are named at their place in the sandbox. A runner cannot open those.
+* If the program's own record of the conversation is gone (a released workspace, another machine), or you rewind the session, it starts a new one from the conversation kept here.
+
+GitHub activity on a pull request the session follows still starts a new turn. On a runner, the sandbox's tools (`clone_repository`, `git_push`, background processes, the browser) are not offered: clone and publish with git on your machine.
 
 ### In missions
 

@@ -84,6 +84,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A saved tool output is now the whole output, even when the tool showed only its start and end, and the excerpt gives the real line count. Two calls with the same or a very long call id no longer overwrite each other's file or fail to save it.
 - Large JSON results keep every field, including nulls. Only forge and ticket results are still trimmed, and the result then says what was left out and where the full copy is.
 - Updating the task checklist no longer overwrites the agent's `.majordome/PLAN.md` and no longer starts a sandbox; editing a `PLAN.md` no longer replaces the checklist you see. The plan stays available to the agent after its sandbox has stopped.
+- **Claude Code and Codex turns** no longer get stuck or answer the wrong question:
+  - a session whose program lost its own record (a released workspace, another runner) starts a new
+    one from the conversation, instead of failing for good;
+  - a message sent as a Claude Code turn ends, and a turn the program starts by itself, no longer
+    hang or delay later answers;
+  - a message sent during a Codex turn reaches it, and is shown as received only once it has;
+  - **Stop** ends the tool calls the program was making;
+  - rewinding a session rewinds what the program remembers;
+  - a waiting turn no longer ends as an error, and a program that cannot start says why;
+  - a resumed Codex session takes the current model and permission mode.
+- Claude Code and Codex agents receive attached images and files, run Python skills, and get the
+  browser, session and checklist tools; Claude Code's plan approval asks you. Codex now follows the
+  agent's reasoning effort, tool list and turn cost limit, and waits for your answers.
+- The agent editor and the documentation say what each runtime does not do.
 - **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
   preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
   again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:
@@ -220,6 +234,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Embeddings for knowledge bases, memories and code search use the organization's keys, spend
   limits, data rules and usage ledger; a provider failure fails a document import instead of storing
   placeholder vectors.
+- Organization hooks and always-gated tools apply to Claude Code's and Codex's own commands in
+  every permission mode, Bypass included, and `post_tool` hooks run after them.
+- Spend limits block and count Claude Code and Codex turns paid with an API key.
+- A Codex session switched to Plan or Ask after a turn with full access no longer keeps that access.
 - A command that wipes the workspace or the machine now waits for a person in more spellings (quotes, long options, `cd` then `*`, `find -delete`, `sh -c`) and also when sent to the test, build, lint and type-check tools. Cleaning build and dependency folders still runs without asking.
 - `sandbox`: with PostgreSQL, the optional idle clean-up (`SANDBOX_INACTIVITY_CLEANUP_SECONDS`) treated every session as deleted and could purge the workspace of a live one. It now purges only sessions that no longer exist.
 - `sandbox` (Docker): file tools act as the sandbox's user instead of root, so they can no longer change system files or read-only ones. `SANDBOX_FILE_TOOLS_AS_ROOT=true` restores the old behaviour.

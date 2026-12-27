@@ -4162,6 +4162,14 @@
             "title": "Kind",
             "type": "string"
           },
+          "limits": {
+            "description": "What an agent gives up when it runs through this CLI",
+            "items": {
+              "type": "string"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/HarnessModelView"
@@ -4195,7 +4203,8 @@
           "title",
           "provider",
           "enabled",
-          "models"
+          "models",
+          "limits"
         ],
         "title": "HarnessKindView",
         "type": "object"
@@ -4248,6 +4257,14 @@
             "title": "Kinds",
             "type": "array"
           },
+          "missing_tools": {
+            "description": "Platform tools no external harness offers and its CLI has no equivalent of",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Tools",
+            "type": "array"
+          },
           "org_keys": {
             "title": "Org Keys",
             "type": "boolean"
@@ -4276,7 +4293,8 @@
           "subscriptions_in_sandboxes",
           "org_keys",
           "terms_version",
-          "terms_text"
+          "terms_text",
+          "missing_tools"
         ],
         "title": "HarnessOverview",
         "type": "object"
