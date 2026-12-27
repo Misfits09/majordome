@@ -69,9 +69,10 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
         "is_multi_select": False,
         "default_recommended_option": None,
     }
-    started: list[str] = []
+    spawned: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+        "api.turns.tasks._spawn_background_turn",
+        lambda **kw: spawned.append((kw["session_id"], kw["prompt"])),
     )
 
     with TestClient(app) as client:
@@ -122,6 +123,8 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
 
         assert client.portal.call(remaining) is None  # type: ignore[union-attr]
 
+    # The server may also resume turns other tests left interrupted in this database.
+    started = [prompt for session, prompt in spawned if session == session_id]
     assert len(started) == 1
     assert "Which repository should I clone?" in started[0] and "b/two" in started[0]
     assert "the private one" in started[0]
