@@ -218,24 +218,6 @@ async def test_git_open_pr_from_the_base_branch_is_refused_before_anything_is_pu
 # --------------------------------------------------------------------------- #
 
 
-def test_language_for_path_mapping() -> None:
-    assert code_search.language_for_path("src/app/main.py") == "python"
-    assert code_search.language_for_path("web/index.tsx") == "tsx"
-    assert code_search.language_for_path("README.md") is None
-
-
-def test_build_symbol_query_matches_definitions() -> None:
-    pattern = code_search.build_symbol_query("Orchestrator", kind_any=False)
-    assert "Orchestrator" in pattern
-    assert pattern.startswith("^")
-
-
-def test_tree_sitter_is_optional_not_required() -> None:
-    # The tool must work without the optional grammar pack installed.
-    assert isinstance(code_search.tree_sitter_available(), bool)
-    assert code_search.extract_symbols("def foo(): pass", "python") == [] or True
-
-
 @pytest.mark.asyncio
 async def test_search_code_builds_ripgrep_command_with_fallback() -> None:
     driver = FakeDriver([ExecResult(0, "src/a.py:12:def parse_config(", "", 1)])
@@ -249,7 +231,7 @@ async def test_search_code_builds_ripgrep_command_with_fallback() -> None:
 async def test_search_code_reports_no_symbols() -> None:
     driver = FakeDriver([ExecResult(1, "", "", 1)])
     out = await code_search.search_code(driver, "s1", "nope")
-    assert "No symbols found" in out
+    assert "No definition of 'nope' found" in out
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +335,7 @@ def test_format_results_renders_path_and_score() -> None:
     ]
     rendered = code_index.format_results(results)
     assert "a.py:12" in rendered
-    assert "0.870" in rendered
+    assert "0.87" in rendered
     assert code_index.format_results([]) == ""
 
 

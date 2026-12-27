@@ -26,6 +26,7 @@ from agent_core.tools.globbing import (
 )
 from agent_core.tools.globbing import sh_quote as _sh_quote
 from agent_core.tools.live_output import live_chunk
+from agent_core.tools.project_tool import FIND_PYTHON_TOOL
 from agent_core.tools.text_files import (
     FILE_WINDOW_LINES,
     NotUtf8Error,
@@ -59,12 +60,7 @@ async def bash_exec(
             on_stdout_chunk=live_chunk(),
         )
     except SandboxTimeoutError as err:
-        sections = [
-            f"Command timed out after {timeout_seconds}s and was stopped. For a server, a "
-            "watcher or a long build use process_start instead (it returns at once)."
-        ]
-        sections += _streams(err.stdout, err.stderr, "Output before it was stopped")
-        return "\n\n".join(sections)
+        return timed_out_report(err, timeout_seconds)
 
     if result.exit_code == 0:
         stdout = result.stdout or ""
@@ -81,6 +77,17 @@ async def bash_exec(
             *_streams(result.stdout, result.stderr, None),
         ]
     )
+
+
+def timed_out_report(err: SandboxTimeoutError, timeout_seconds: int) -> str:
+    """A command its own deadline stopped: what it printed until then, and what to do instead."""
+    sections = [
+        f"Command timed out after {timeout_seconds}s and was stopped. Give it a larger "
+        "timeout_seconds, or run a server, a watcher or a long build with process_start "
+        "(it returns at once)."
+    ]
+    sections += _streams(err.stdout, err.stderr, "Output before it was stopped")
+    return "\n\n".join(sections)
 
 
 def _streams(stdout: str, stderr: str, title: str | None) -> list[str]:
@@ -658,13 +665,16 @@ async def run_tests(
     else:
         test_cmd, framework = _detect_test_command()
 
-    result = await driver.exec_command(
-        session_id=session_id,
-        command=test_cmd,
-        workdir=workdir,
-        timeout_seconds=timeout_seconds,
-        on_stdout_chunk=live_chunk(),
-    )
+    try:
+        result = await driver.exec_command(
+            session_id=session_id,
+            command=test_cmd,
+            workdir=workdir,
+            timeout_seconds=timeout_seconds,
+            on_stdout_chunk=live_chunk(),
+        )
+    except SandboxTimeoutError as err:
+        return timed_out_report(err, timeout_seconds)
     raw = "\n".join(
         part for part in ((result.stdout or "").strip(), (result.stderr or "").strip()) if part
     )
@@ -681,46 +691,48 @@ async def run_tests(
 def _detect_test_command() -> tuple[str, str]:
     """Detect the test runner for the workspace, returning (command, framework_label)."""
     return (
+        f"{FIND_PYTHON_TOOL}"
         "if [ -f package.json ] && command -v npm >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:npm'; npm test --silent; "
         "elif [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:cargo'; cargo test; "
         "elif [ -f go.mod ] && command -v go >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:go'; go test ./...; "
+        "elif [ ! -f pyproject.toml ] && [ ! -f pytest.ini ] && [ ! -f tox.ini ] "
+        "&& grep -qsE '^test:' Makefile && command -v make >/dev/null 2>&1; then "
+        "echo '__MAJORDOME_FRAMEWORK__:make'; make test; "
         "elif [ -f pyproject.toml ] || [ -f pytest.ini ] || [ -f tox.ini ] || [ -d tests ]; then "
         "echo '__MAJORDOME_FRAMEWORK__:pytest'; "
-        "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m pytest -q; fi; "
+        'if __mj_find pytest; then $MJ_RUN "$MJ_BIN" -q; else python3 -m pytest -q; fi; '
         "else echo '__MAJORDOME_FRAMEWORK__:none'; "
-        "echo 'No supported test framework detected (npm, cargo, go, pytest).'; exit 2; fi",
+        "echo 'No supported test framework detected (npm, cargo, go, pytest, make).'; exit 2; fi",
         "auto",
     )
 
 
 def _extract_framework(output: str) -> str:
     """Read the framework marker emitted by the auto-detection script, if present."""
-    import re
-
     match = re.search(r"__MAJORDOME_FRAMEWORK__:(\w+)", output)
     return match.group(1) if match else ""
 
 
-def _summarize_test_output(output: str) -> str:
-    """Extract a concise pass/fail summary line from common test-runner output."""
-    import re
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# The line each runner closes with: pytest, jest and vitest (whose suites can fail while every
+# test passes), cargo, go, mocha.
+_SUMMARY_LINE = re.compile(
+    r"^[= ]*(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*"
+    r"|no tests ran.*|(?:Tests:?|Test (?:Suites:|Files))\s+\d.*|test result: .*|(?:ok|FAIL)\s+\S+.*|--- FAIL: .*"
+    r"|\d+ (?:passing|failing)\b.*)$"
+)
+_FAILURE_LINE = re.compile(r"\b[1-9]\d* (?:failed|failing|errors?)\b|^(?:FAIL\b|--- FAIL)|FAILED")
+MAX_SUMMARY_CHARS = 200
 
-    if not output:
+
+def _summarize_test_output(output: str) -> str:
+    """The whole summary line of a test run; one that reports a failure comes first."""
+    lines = (_ANSI.sub("", line).strip() for line in output.splitlines())
+    summaries = [line for line in lines if _SUMMARY_LINE.match(line)]
+    failures = [line for line in summaries if _FAILURE_LINE.search(line)]
+    if not summaries:
         return ""
-    patterns = [
-        r"\d+ passed[^\n]*",
-        r"\d+ failed[^\n]*",
-        r"test result: [^\n]*",
-        r"Tests:\s+[^\n]*",
-        r"\d+ passing[^\n]*",
-        r"\bok\s+\S+",
-        r"FAILED[^\n]*",
-    ]
-    for pattern in patterns:
-        found = re.search(pattern, output)
-        if found:
-            return found.group(0).strip()
-    return ""
+    return (failures or summaries)[-1].strip("= ")[:MAX_SUMMARY_CHARS]

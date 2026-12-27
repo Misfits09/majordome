@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import fnmatch
+import itertools
 import os
 import posixpath
 import re
@@ -625,14 +626,16 @@ def _handle_find(command: str, files: dict[str, str]) -> ExecResult | None:
     if not command.startswith("find "):
         return None
     tokens = command.split()
-    name_filter = ""
-    if "-name" in tokens:
-        index = tokens.index("-name")
-        if index + 1 < len(tokens):
-            name_filter = tokens[index + 1].strip("'\"")
+    # What follows ``-prune`` selects files; the names before it are the folders left out.
+    selected = tokens[tokens.index("-prune") :] if "-prune" in tokens else tokens
+    names = [
+        value.strip("'\"") for option, value in itertools.pairwise(selected) if option == "-name"
+    ]
 
     matches = [
-        path for path in sorted(files) if not name_filter or fnmatch.fnmatch(path, name_filter)
+        path
+        for path in sorted(files)
+        if not names or any(fnmatch.fnmatch(path, name) for name in names)
     ]
     lines = "".join(f"{DEFAULT_WORKSPACE_PREFIX}/{path}\n" for path in matches)
     return ExecResult(0, lines, "", 0)

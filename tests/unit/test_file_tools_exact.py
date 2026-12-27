@@ -808,7 +808,8 @@ async def test_searches_look_deeper_when_the_folder_itself_has_no_match(
     grep = await tier2.grep_search(driver, "s", "function needle", **where)  # type: ignore[arg-type]
     symbols = await search_code(driver, "s", "function needle", **where)  # type: ignore[arg-type]
 
-    for out in (grep, symbols):
+    assert symbols.splitlines()[0] == "Definitions:"
+    for out in (grep, symbols.partition("\n")[2]):
         found, note = out.splitlines()
         assert found.startswith("/workspace/proj/src/r.ts:1:") and "any depth" in note
 

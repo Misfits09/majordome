@@ -288,11 +288,11 @@ async def test_the_code_index_uses_the_organizations_model(monkeypatch: pytest.M
         used.append(model)
         return [0.5, 0.5]
 
-    async def files(*_: Any, **__: Any) -> list[str]:
-        return ["/workspace/a.py"]
+    async def files(*_: Any, **__: Any) -> Any:
+        return code_index.Survey(["a.py"], 1, "f")
 
     monkeypatch.setattr(code_index, "compute_embedding", embed)
-    monkeypatch.setattr(code_index, "list_source_files", files)
+    monkeypatch.setattr(code_index, "survey_source_files", files)
     driver = SimpleNamespace(read_file=AsyncMock(return_value="def f():\n    return 1\n"))
     index = await build_code_index(driver, "s1", model="gemini/gemini-embedding-001")  # type: ignore[arg-type]
     await code_index.search_code_index(index, "f")

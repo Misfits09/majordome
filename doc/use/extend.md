@@ -68,7 +68,7 @@ Upload documents (architecture notes, runbooks, API docs) and the agent searches
 
 **Searching.** One search covers every collection you and the agent may read, and names them. A collection with hybrid search on (the default) is searched by meaning and by exact words, so an error code or a service name is found even when no passage reads like the question.
 
-**Code search.** The agent's `code_search` embeds the workspace's code with the same model; each chunk's embedding is kept by its content, so unchanged code is never embedded twice, in any session.
+**Code search.** The agent's `code_search` answers "where is this defined" from the declarations of the whole repository, read as it is at that moment, at no model cost. Only a query with no definition also asks the semantic index, which embeds the source files with the same model (each chunk's embedding is kept by its content, so unchanged code is never embedded twice, in any session), says how many of the files it covers, and leaves out what is not close enough. Without an embedding model the search stays textual. It can also list every use of a name before a change: asked for `Class.method` in Python, it separates that class's uses from the same method name on other classes, and says which it cannot tell; other languages are matched by word.
 
 ## Agents (personas)
 

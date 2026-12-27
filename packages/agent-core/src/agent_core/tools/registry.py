@@ -61,6 +61,9 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStat
 
 logger = logging.getLogger(__name__)
 
+# (query, folder indexed, folder searched, file filter) -> what a semantic index adds.
+CodeSearchCallback = Callable[[str, str, str, str | None], Awaitable[str]]
+
 # Tools that run commands in a folder: the organization's setup for that folder runs first.
 FOLDER_COMMAND_TOOLS = frozenset(
     {"bash_exec", "run_tests", "build", "lint", "typecheck", "package_manager", "process_start"}
@@ -134,7 +137,7 @@ class ToolRegistry:
         )
         self._on_ensure_sandbox_callback: Callable[[str], Awaitable[None]] | None = None
         self._on_approval_callback: Callable[[str, str, str], Awaitable[str]] | None = None
-        self._on_code_search_callback: Callable[[str, int], Awaitable[str]] | None = None
+        self._on_code_search_callback: CodeSearchCallback | None = None
         self._on_memory_remember_callback: memory_tools.RememberCallback | None = None
         self._on_memory_forget_callback: Callable[[str], Awaitable[str]] | None = None
         self._on_memory_context_callback: memory_tools.RecallCallback | None = None
@@ -189,8 +192,9 @@ class ToolRegistry:
         """Register an async callback invoked to request human approval."""
         self._on_approval_callback = cb
 
-    def set_code_search_callback(self, cb: Callable[[str, int], Awaitable[str]]) -> None:
-        """Register an async callback for semantic (indexed) code search."""
+    def set_code_search_callback(self, cb: CodeSearchCallback) -> None:
+        """Register what a semantic index adds to ``code_search``: called with the query, the
+        folder indexed, the folder searched and its file filter."""
         self._on_code_search_callback = cb
 
     def bind_git_engine(self, engine: Any) -> None:

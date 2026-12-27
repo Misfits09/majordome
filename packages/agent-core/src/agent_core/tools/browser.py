@@ -81,11 +81,29 @@ SESSION_ACTIONS = (
     "click",
     "type",
     "press",
+    "select",
+    "hover",
+    "scroll",
+    "upload",
+    "viewport",
+    "evaluate",
     "wait",
     "snapshot",
     "screenshot",
     "close",
 )
+
+
+# What an action cannot do without.
+_NEEDED: dict[str, tuple[str, ...]] = {
+    "click": ("selector",),
+    "type": ("selector",),
+    "select": ("selector", "text"),
+    "hover": ("selector",),
+    "upload": ("selector", "path"),
+    "viewport": ("width", "height"),
+    "evaluate": ("script",),
+}
 
 
 def _session_action(action: dict[str, object], index: int, stamp: int) -> dict[str, object] | str:
@@ -94,11 +112,13 @@ def _session_action(action: dict[str, object], index: int, stamp: int) -> dict[s
         return f"action {index + 1}: 'do' is one of {', '.join(SESSION_ACTIONS)}"
     if kind == "navigate" and not _URL.match(str(action.get("url") or "")):
         return f"action {index + 1}: navigate needs a full http(s) url"
-    if kind in ("click", "type") and not str(action.get("selector") or "").strip():
-        return f"action {index + 1}: {kind} needs a selector"
+    missing = [field for field in _NEEDED.get(kind, ()) if not str(action.get(field) or "").strip()]
+    if missing:
+        return f"action {index + 1}: {kind} needs {' and '.join(missing)}"
     if kind == "screenshot":
         return {"do": kind, "path": f"{SCREENSHOT_DIR}/session-{stamp}-{index + 1}.png"}
     allowed = {"do", "url", "selector", "text", "key", "ms", "record"}
+    allowed |= {"path", "width", "height", "y", "script"}
     return {key: value for key, value in action.items() if key in allowed and value is not None}
 
 
@@ -158,7 +178,11 @@ def _describe_session(report: dict[str, object]) -> str:
     if report.get("error"):
         lines.append(f"Stopped on an error: {report['error']}")
     lines.append(f"Current page: {report.get('url') or '(none)'}")
-    errors = report.get("console_errors")
-    if isinstance(errors, list) and errors:
-        lines += ["Console errors:", *[f"- {e}" for e in errors]]
+    for title, key in (
+        ("Console errors:", "console_errors"),
+        ("Failed requests:", "failed_requests"),
+    ):
+        found = report.get(key)
+        if isinstance(found, list) and found:
+            lines += [title, *[f"- {entry}" for entry in found]]
     return "\n".join(lines)

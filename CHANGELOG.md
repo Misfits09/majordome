@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 - Prompt cache duration (`models.prompt_cache_duration`): keep Claude's prompt cache for an hour
   instead of five minutes, for sessions that often wait for CI or an answer.
+- `code_search` can list every use of a symbol; for a Python `Class.method` it separates that class's uses from the same method name on other classes and says which it cannot tell.
+- The agent's browser can pick from a list, hover, scroll, upload a workspace file, change the screen size and run a script in the page, and `browser_session` reports failed requests. Rebuild the browser sandbox image to get the new actions.
 
 ### Changed
 - Compaction summaries are written by the session's own model, from the conversation it has already
@@ -287,6 +289,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `agent`: **a subagent's work is no longer lost when it cannot be brought back**, because the main agent changed the same files or the change was large. It arrives on its branch whatever its size; if that fails, its copy is kept, the result says so and the agent can merge it later. Merging works on files edited or created meanwhile, and a conflict leaves your files untouched instead of filling them with conflict markers. A subagent that switched to another branch brings back its own changes only, never the removal of your uncommitted ones. Work it left on several branches or commits all comes back, each on a branch of its own that the agent is told about. The sandbox of a subagent interrupted by a restart is deleted with its session.
 - `skills`: disconnecting a source keeps the scripts and other files of its skills; they were deleted. Skills already disconnected need their files again: import them, or attach the files.
 - `sandboxes`: a forked session no longer lists, restores or deletes the workspace snapshots of the session it came from, forks made by earlier versions included.
+- `run_tests` reports the runner's whole summary line, with failures first: a failing run is no longer announced as "10 passed".
+- A background process that prints more than 10 MB no longer dies with its exit code lost (it was then reported as lost in a sandbox restart), and runs in bash like `bash_exec`.
+- A long test run, lint, type check, build or install now gets the `timeout_seconds` it asks for, past the 600-second tool budget, and a command that times out keeps what it had printed; `repo_foreach` takes a timeout and keeps the other repositories' results.
+- `run_tests`, `lint`, `typecheck` and `build` find a project's own tools (through `uv run` or `poetry run` when the lockfile lists them, else `.venv`), accept a `typecheck` npm script, and run the Makefile target that exists.
+- `package_manager` installs yarn, bun and requirements.txt projects with their own tools (a yarn project was installed with npm), finds the lockfile up to the repository root from a workspace folder, and names the cause of npm 10+ failures.
+- The check after an edit runs the project's own `ruff` or `tsc` with its settings (no more "ruff: command not found", rules the project disabled, or JSX and path-alias errors), and reports only what the edit is answerable for.
+- `workspace_status` reads dependencies between repositories from their manifests' dependency fields: a repository named `api` or `web` is no longer reported as a dependency of anything that merely mentions the word. Its unused `refresh` parameter is gone.
+- `code_search` finds a symbol's definition wherever it is in the repository (it read only the first 300 files and answered with unrelated code), honours `path` and `file_glob`, and adds semantically close code only when nothing defines the query, above a relevance threshold and saying how much of the repository that covers.
 
 ### Security
 - In a shared session, another person's message no longer reads or writes the session owner's personal

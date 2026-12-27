@@ -161,7 +161,7 @@ class ToolDispatcher:
                 if remaining <= 0 and not slot.waiting:
                     task.cancel()
                     await asyncio.wait({task})
-                    raise TimeoutError
+                    raise TimeoutError(round(slot.budget_seconds))
                 timeout = _WATCH_INTERVAL_SECONDS if slot.waiting else remaining
                 done, _ = await asyncio.wait({task}, timeout=min(timeout, _WATCH_INTERVAL_SECONDS))
                 if done:
@@ -287,7 +287,9 @@ class ToolDispatcher:
                 with capturing_cuts() as cuts:
                     output = await self.run_guarded(session_id, tool_name, args)
                 status = "completed"
-            except TimeoutError:
+            except TimeoutError as err:
+                if err.args and isinstance(err.args[0], int):
+                    timeout_seconds = err.args[0]  # a command's deadline had raised the budget
                 # Distinguish an over-budget tool from a failed one: the trace records both the
                 # status and the limit so a hung tool is attributable rather than a generic error.
                 output = f"Tool execution timed out after {timeout_seconds}s"

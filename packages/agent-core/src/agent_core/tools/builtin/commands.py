@@ -6,10 +6,11 @@ import re
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, Field
-from sandbox_driver.workspace import RepositoryNotFoundError
+from sandbox_driver.workspace import WORKSPACE, RepositoryNotFoundError
 
 from agent_core.context import current_execution_ctx
 from agent_core.own_tree import command_in_own_tree, in_own_tree
+from agent_core.tool_slot import allow_command_time
 from agent_core.tools import browser as browser_tools
 from agent_core.tools import git_tools, tier2, verification, workspace_changes
 from agent_core.tools import images as image_tools
@@ -35,14 +36,33 @@ class BrowserAction(BaseModel):
     """One step of ``browser_session``."""
 
     do: Literal[
-        "start", "navigate", "click", "type", "press", "wait", "snapshot", "screenshot", "close"
+        "start",
+        "navigate",
+        "click",
+        "type",
+        "press",
+        "select",
+        "hover",
+        "scroll",
+        "upload",
+        "viewport",
+        "evaluate",
+        "wait",
+        "snapshot",
+        "screenshot",
+        "close",
     ] = Field(description="What to do.")
     url: str | None = Field(default=None, description="navigate: full http(s) URL.")
-    selector: str | None = Field(default=None, description="click, type: a Playwright selector.")
-    text: str | None = Field(default=None, description="type: the text to enter.")
+    selector: str | None = Field(default=None, description="A Playwright selector.")
+    text: str | None = Field(default=None, description="type: the text; select: value or label.")
     key: str | None = Field(default=None, description="press: a key, e.g. Enter.")
     ms: int | None = Field(default=None, description="wait: milliseconds (at most 10000).")
     record: bool | None = Field(default=None, description="start: record a video of the session.")
+    path: str | None = Field(default=None, description="upload: a file of the workspace.")
+    width: int | None = Field(default=None, description="viewport: pixels.", ge=100, le=4000)
+    height: int | None = Field(default=None, description="viewport: pixels.", ge=100, le=4000)
+    y: int | None = Field(default=None, description="scroll: pixels down, without a selector.")
+    script: str | None = Field(default=None, description="evaluate: JavaScript run in the page.")
 
 
 ProjectPath = Annotated[
@@ -185,6 +205,7 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
             live.workdir = workdir
         if (seconds := long_sleep_in(command)) is not None:
             return LONG_SLEEP_REFUSAL.format(seconds=seconds)
+        allow_command_time(timeout_seconds, 120)
         await _maybe_auto_checkpoint(driver, session_id, command, workdir)
         before = await workspace_changes.snapshot(driver, session_id, workdir)
         output = await tier2.bash_exec(driver, session_id, command, timeout_seconds, workdir)
@@ -206,8 +227,8 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
     @registry._tool(
         description=(
             "Install or manage project dependencies through the workspace's declared "
-            "package manager (uv, pnpm, npm or poetry). Lockfile-aware; returns a "
-            "parsed failure cause when an install fails."
+            "package manager (uv, poetry, pip with requirements.txt, pnpm, npm, yarn or "
+            "bun). Lockfile-aware; returns a parsed failure cause when an install fails."
         )
     )
     async def package_manager(
@@ -220,7 +241,7 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
             Field(description="Package names to add or remove (e.g. ['pytest', 'ruff'])."),
         ] = None,
         manager: Annotated[
-            Literal["uv", "pnpm", "npm", "poetry"] | None,
+            Literal["uv", "pnpm", "npm", "poetry", "yarn", "bun", "pip"] | None,
             Field(description="Explicit package manager override (auto-detected if omitted)."),
         ] = None,
         dev: Annotated[
@@ -233,6 +254,7 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         driver, session_id, folder = resolved
+        allow_command_time(timeout_seconds, 600)
         return await package_manager_tools.package_manager(
             driver, session_id, action, packages, manager, dev, timeout_seconds, folder
         )
@@ -260,6 +282,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
             return resolved
         driver, session_id, folder = resolved
         command = command_in_own_tree(command) if command else command
+        allow_command_time(timeout_seconds, 600)
         return await tier2.run_tests(driver, session_id, command, timeout_seconds, folder)
 
     @registry._tool(
@@ -278,6 +301,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
             return resolved
         driver, session_id, folder = resolved
         command = command_in_own_tree(command) if command else command
+        allow_command_time(timeout_seconds, 600)
         return await verification.run_check(
             driver, session_id, "lint", command, timeout_seconds, folder
         )
@@ -298,6 +322,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
             return resolved
         driver, session_id, folder = resolved
         command = command_in_own_tree(command) if command else command
+        allow_command_time(timeout_seconds, 600)
         return await verification.run_check(
             driver, session_id, "typecheck", command, timeout_seconds, folder
         )
@@ -316,6 +341,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
             return resolved
         driver, session_id, folder = resolved
         command = command_in_own_tree(command) if command else command
+        allow_command_time(timeout_seconds, 600)
         return await verification.run_check(
             driver, session_id, "build", command, timeout_seconds, folder
         )
@@ -351,8 +377,11 @@ def _register_inspection_tools(registry: "ToolRegistry") -> None:
             "Use a browser step by step inside the sandbox; it keeps its cookies and page "
             "between calls (log in once, then work). Send actions in order: start (record=true "
             "saves a video), navigate (url), click (selector: any Playwright selector, e.g. "
-            "'text=Sign in' or '#submit'), type (selector, text), press (key), wait (ms), "
-            "snapshot (what the page shows), screenshot, close. At most 20 per call."
+            "'text=Sign in' or '#submit'), type (selector, text), press (key), select "
+            "(selector, text), hover (selector), scroll (selector or y), upload (selector, "
+            "path), viewport (width, height; e.g. 390x844 for a phone), evaluate (script), "
+            "wait (ms), snapshot (what the page shows), screenshot, close. Console errors and "
+            "failed requests are reported. At most 20 per call."
         )
     )
     async def browser_session(
@@ -366,9 +395,13 @@ def _register_inspection_tools(registry: "ToolRegistry") -> None:
             return "Error: Sandbox not initialized for browser_session"
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
-        return await browser_tools.browser_session(
-            driver, session_id, [a.model_dump(exclude_none=True) for a in actions]
-        )
+        prepared = [a.model_dump(exclude_none=True) for a in actions]
+        for action in prepared:
+            if path := action.get("path"):
+                action["path"] = await registry.resolve_path(session_id, path, test="-e")
+                if not action["path"].startswith(f"{WORKSPACE}/"):
+                    return f"Error: upload a file of the workspace, not {path!r}."
+        return await browser_tools.browser_session(driver, session_id, prepared)
 
     @registry._tool(
         description=(

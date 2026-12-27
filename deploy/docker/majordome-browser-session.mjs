@@ -9,6 +9,10 @@
 //   {"do":"click","selector":"text=Sign in"}   (any Playwright selector)
 //   {"do":"type","selector":"#email","text":"a@b.c"}   {"do":"press","key":"Enter"}
 //   {"do":"wait","ms":500}   {"do":"snapshot"}   {"do":"screenshot","path":"/workspace/..."}
+//   {"do":"select","selector":"#plan","text":"Pro"}   (by value or label)
+//   {"do":"hover","selector":"nav >> text=More"}   {"do":"scroll","selector":"#end"} or {"y":600}
+//   {"do":"upload","selector":"input[type=file]","path":"/workspace/..."}
+//   {"do":"viewport","width":390,"height":844}   {"do":"evaluate","script":"document.title"}
 //   {"do":"close"}
 // The browser runs in the sandbox, so it reaches exactly what the sandbox may reach.
 import http from "node:http";
@@ -19,6 +23,7 @@ import { chromium } from "playwright-core";
 const SOCKET = process.env.MAJORDOME_BROWSER_SOCKET || "/tmp/majordome-browser.sock";
 const VIDEO_DIR = "/workspace/.majordome/recordings";
 const IDLE_EXIT_MS = 15 * 60 * 1000;
+const SCRIPT_TIMEOUT_MS = 10000;
 const clip = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}\n… [truncated]` : text);
 
 async function serve() {
@@ -27,6 +32,7 @@ async function serve() {
   let page = null;
   let recording = false;
   const consoleErrors = [];
+  const failedRequests = [];
   let idle = setTimeout(() => process.exit(0), IDLE_EXIT_MS);
 
   const open = async (record) => {
@@ -41,6 +47,9 @@ async function serve() {
     page = await context.newPage();
     page.on("console", (m) => m.type() === "error" && consoleErrors.push(clip(m.text(), 300)));
     page.on("pageerror", (e) => consoleErrors.push(clip(String(e), 300)));
+    page.on("requestfailed", (r) =>
+      failedRequests.push(clip(`${r.method()} ${r.url()} ${r.failure()?.errorText ?? ""}`.trim(), 300)),
+    );
   };
 
   const close = async () => {
@@ -50,6 +59,25 @@ async function serve() {
     browser = context = page = null;
     recording = false;
     return video;
+  };
+
+  // A script that never returns would hold the page for every later call: it loses the browser.
+  const evaluate = async (script) => {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The script did not finish; the browser was closed.")), SCRIPT_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([page.evaluate(script), late]);
+    } catch (error) {
+      if (String(error).includes("did not finish")) {
+        await browser?.close();
+        browser = context = page = null;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const run = async (action) => {
@@ -69,6 +97,30 @@ async function serve() {
         await open(false);
         await page.locator(action.selector).first().fill(String(action.text ?? ""), { timeout: 10000 });
         return { typed: action.selector };
+      case "select":
+        await open(false);
+        return { selected: await page.locator(action.selector).first().selectOption(String(action.text ?? ""), { timeout: 10000 }) };
+      case "hover":
+        await open(false);
+        await page.locator(action.selector).first().hover({ timeout: 10000 });
+        return { hovered: action.selector };
+      case "scroll":
+        await open(false);
+        if (action.selector) await page.locator(action.selector).first().scrollIntoViewIfNeeded({ timeout: 10000 });
+        else await page.mouse.wheel(0, Number(action.y ?? 600));
+        await page.waitForTimeout(100);
+        return { scrolled_to: await page.evaluate("Math.round(window.scrollY)") };
+      case "upload":
+        await open(false);
+        await page.locator(action.selector).first().setInputFiles(action.path, { timeout: 10000 });
+        return { uploaded: action.path };
+      case "viewport":
+        await open(false);
+        await page.setViewportSize({ width: Number(action.width), height: Number(action.height) });
+        return { viewport: page.viewportSize() };
+      case "evaluate":
+        await open(false);
+        return { value: clip(JSON.stringify(await evaluate(action.script)) ?? "undefined", 3000) };
       case "press":
         await open(false);
         await page.keyboard.press(String(action.key));
@@ -96,6 +148,12 @@ async function serve() {
     }
   };
 
+  // What went wrong since the last call, said once.
+  const problems = () => ({
+    console_errors: consoleErrors.splice(0, 20),
+    failed_requests: failedRequests.splice(0, 20),
+  });
+
   if (fs.existsSync(SOCKET)) fs.unlinkSync(SOCKET);
   http
     .createServer((req, res) => {
@@ -107,10 +165,11 @@ async function serve() {
         const results = [];
         try {
           for (const action of JSON.parse(body)) results.push({ do: action.do, ...(await run(action)) });
-          const errors = consoleErrors.splice(0, 20);
-          res.end(JSON.stringify({ results, url: page?.url() ?? null, console_errors: errors }));
+          res.end(JSON.stringify({ results, url: page?.url() ?? null, ...problems() }));
         } catch (error) {
-          res.end(JSON.stringify({ results, error: clip(String(error), 500), url: page?.url() ?? null }));
+          res.end(
+            JSON.stringify({ results, error: clip(String(error), 500), url: page?.url() ?? null, ...problems() }),
+          );
         }
       });
     })

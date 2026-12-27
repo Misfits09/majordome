@@ -358,7 +358,7 @@ Operational environment variables (rendered into the ConfigMap and consumed by t
 | `MAJORDOME_DB_PING_TIMEOUT_SECONDS` | `2` | Deadline for the `/v1/ready` PostgreSQL ping |
 | `MAJORDOME_TOOL_MAX_CONCURRENCY` | `8` | Concurrent tool calls per session |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | `64` | Concurrent tool calls per API process (all sessions) |
-| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | `600` | Per-tool working-time budget (waits for a person excluded) |
+| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | `600` | Per-tool working-time budget (waits for a person excluded); a command's own longer `timeout_seconds` raises it for that call |
 
 ---
 

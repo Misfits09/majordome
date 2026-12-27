@@ -14,6 +14,7 @@ from agent_core.tools.folder_instructions import load_folder_instructions
 from agent_core.tools.lsp import run_diagnostics_on_file
 from agent_core.tools.offload import read_offloaded
 from agent_core.tools.patch_files import apply_patch_files
+from agent_core.tools.references import find_references
 from agent_core.tools.scratch_files import scratch_files
 from agent_core.tools.text_files import render_window
 from specifications.interfaces.agent import AgentEvent, FileDiff
@@ -158,7 +159,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         ws_path = registry.workspace_file(path)
         msg, diff = await tier2.file_write(registry._driver, s_id, ws_path, content, overwrite)
         emit_file_diff(registry, diff)
-        diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
+        diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path, diff)
         if diag:
             msg += diag
         return msg + await load_folder_instructions(registry, s_id, [ws_path])
@@ -192,7 +193,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
             registry._driver, s_id, ws_path, target_block, replacement_block, replace_all
         )
         emit_file_diff(registry, diff)
-        diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
+        diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path, diff)
         if diag:
             msg += diag
         rules = await load_folder_instructions(registry, s_id, [ws_path])
@@ -220,7 +221,7 @@ def _register_patch_tools(registry: "ToolRegistry") -> None:
         )
         for ws_path, diff in changes:
             emit_file_diff(registry, diff)
-            diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
+            diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path, diff)
             if diag:
                 msg += diag
         written = [ws_path for ws_path, _ in changes]
@@ -314,8 +315,9 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
 
     @registry._tool(
         description=(
-            "Search the codebase for symbols (functions, classes, types) matching a "
-            "name or term. Prefer this for 'where is X defined' questions."
+            "Find where a symbol (function, class, type, constant) is defined, over the whole "
+            "repository; without a definition, the lines that mention it. Prefer this for "
+            "'where is X defined' questions."
         )
     )
     async def code_search(
@@ -327,23 +329,33 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
         max_results: Annotated[
             int, Field(description="Maximum results to return (default: 100).")
         ] = 100,
+        references: Annotated[
+            bool,
+            Field(
+                description="List every use instead, e.g. before a rename. With 'Class.method', "
+                "Python uses are sorted by the class they are on."
+            ),
+        ] = False,
     ) -> str:
-        ctx = current_execution_ctx.get()
-        active_session = ctx.session_id if ctx else registry._session_id
-        if registry._on_code_search_callback and active_session:
-            try:
-                semantic = await registry._on_code_search_callback(query, max_results)
-                if semantic:
-                    return semantic
-            except Exception:
-                # Semantic index unavailable for this session; fall back to symbols.
-                pass
         target = registry._sandbox_target("code_search")
         if not target:
             return "Error: Sandbox not initialized for code_search"
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
         folder = await _readable(registry, session_id, path)
+        if references:
+            return await find_references(driver, session_id, query, folder, file_glob, max_results)
+
+        async def related() -> str:
+            add = registry._on_code_search_callback
+            if add is None:
+                return ""
+            try:
+                return await add(query, registry.workspace_file("."), folder, file_glob)
+            except Exception:
+                logger.warning("The semantic code index added nothing", exc_info=True)
+                return ""
+
         return await code_search_tools.search_code(
-            driver, session_id, query, folder, file_glob, max_results
+            driver, session_id, query, folder, file_glob, max_results, related
         )

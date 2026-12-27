@@ -833,10 +833,6 @@
     "name": "workspace_status",
     "parameters": {
       "properties": {
-        "refresh": {
-          "description": "Whether to force re-scanning every repository from disk.",
-          "type": "boolean"
-        },
         "scan_dependencies": {
           "description": "Whether to scan package manifests for inter-repository dependencies.",
           "type": "boolean"
@@ -874,6 +870,10 @@
         "repos": {
           "description": "Comma-separated repository names to target (default: all).",
           "type": "string"
+        },
+        "timeout_seconds": {
+          "description": "Timeout per repository (default: 120).",
+          "type": "integer"
         }
       },
       "required": [
@@ -1591,7 +1591,7 @@
     }
   },
   {
-    "description": "Search the codebase for symbols (functions, classes, types) matching a name or term. Prefer this for 'where is X defined' questions.",
+    "description": "Find where a symbol (function, class, type, constant) is defined, over the whole repository; without a definition, the lines that mention it. Prefer this for 'where is X defined' questions.",
     "name": "code_search",
     "parameters": {
       "properties": {
@@ -1610,6 +1610,10 @@
         "query": {
           "description": "Symbol name or search term.",
           "type": "string"
+        },
+        "references": {
+          "description": "List every use instead, e.g. before a rename. With 'Class.method', Python uses are sorted by the class they are on.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1643,7 +1647,7 @@
     }
   },
   {
-    "description": "Install or manage project dependencies through the workspace's declared package manager (uv, pnpm, npm or poetry). Lockfile-aware; returns a parsed failure cause when an install fails.",
+    "description": "Install or manage project dependencies through the workspace's declared package manager (uv, poetry, pip with requirements.txt, pnpm, npm, yarn or bun). Lockfile-aware; returns a parsed failure cause when an install fails.",
     "name": "package_manager",
     "parameters": {
       "properties": {
@@ -1666,7 +1670,10 @@
             "uv",
             "pnpm",
             "npm",
-            "poetry"
+            "poetry",
+            "yarn",
+            "bun",
+            "pip"
           ],
           "type": "string"
         },
@@ -1798,7 +1805,7 @@
     }
   },
   {
-    "description": "Use a browser step by step inside the sandbox; it keeps its cookies and page between calls (log in once, then work). Send actions in order: start (record=true saves a video), navigate (url), click (selector: any Playwright selector, e.g. 'text=Sign in' or '#submit'), type (selector, text), press (key), wait (ms), snapshot (what the page shows), screenshot, close. At most 20 per call.",
+    "description": "Use a browser step by step inside the sandbox; it keeps its cookies and page between calls (log in once, then work). Send actions in order: start (record=true saves a video), navigate (url), click (selector: any Playwright selector, e.g. 'text=Sign in' or '#submit'), type (selector, text), press (key), select (selector, text), hover (selector), scroll (selector or y), upload (selector, path), viewport (width, height; e.g. 390x844 for a phone), evaluate (script), wait (ms), snapshot (what the page shows), screenshot, close. Console errors and failed requests are reported. At most 20 per call.",
     "name": "browser_session",
     "parameters": {
       "properties": {
@@ -1815,12 +1822,24 @@
                   "click",
                   "type",
                   "press",
+                  "select",
+                  "hover",
+                  "scroll",
+                  "upload",
+                  "viewport",
+                  "evaluate",
                   "wait",
                   "snapshot",
                   "screenshot",
                   "close"
                 ],
                 "type": "string"
+              },
+              "height": {
+                "description": "viewport: pixels.",
+                "maximum": 4000,
+                "minimum": 100,
+                "type": "integer"
               },
               "key": {
                 "description": "press: a key, e.g. Enter.",
@@ -1830,21 +1849,39 @@
                 "description": "wait: milliseconds (at most 10000).",
                 "type": "integer"
               },
+              "path": {
+                "description": "upload: a file of the workspace.",
+                "type": "string"
+              },
               "record": {
                 "description": "start: record a video of the session.",
                 "type": "boolean"
               },
+              "script": {
+                "description": "evaluate: JavaScript run in the page.",
+                "type": "string"
+              },
               "selector": {
-                "description": "click, type: a Playwright selector.",
+                "description": "A Playwright selector.",
                 "type": "string"
               },
               "text": {
-                "description": "type: the text to enter.",
+                "description": "type: the text; select: value or label.",
                 "type": "string"
               },
               "url": {
                 "description": "navigate: full http(s) URL.",
                 "type": "string"
+              },
+              "width": {
+                "description": "viewport: pixels.",
+                "maximum": 4000,
+                "minimum": 100,
+                "type": "integer"
+              },
+              "y": {
+                "description": "scroll: pixels down, without a selector.",
+                "type": "integer"
               }
             },
             "required": [

@@ -8,7 +8,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from agent_core.tools.lsp import _build_diagnostic_command, _resolve_binary, run_diagnostics_on_file
+from agent_core.tools.lsp import _Checker, _diagnostic_command, run_diagnostics_on_file
 from agent_core.tools.processes import is_valid_id
 from api.auth.context import RequestContext
 from api.bootstrap.chat import _follow_sessions
@@ -21,6 +21,7 @@ from api.services.waits import InMemoryWaitStore, SessionWait, claim_due_waits
 from api.store import InMemorySessionStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
+from specifications.interfaces.agent import FileDiff
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
     GoalStatus,
@@ -199,22 +200,14 @@ async def test_fork_metadata_sanitization() -> None:
 
 @pytest.mark.asyncio
 async def test_diagnostics_probe_hardening() -> None:
-    """H7: Diagnostics probe quotes file paths and resolves local binaries safely."""
-    # Command builder quotes paths
-    cmd_info = _build_diagnostic_command(".py", "bad file'name.py", "/workspace/dir with spaces")
-    assert cmd_info is not None
-    binary, command = cmd_info
-    assert binary == "ruff"
-    assert shlex.quote("bad file'name.py") in command
+    """H7: a checker's command quotes the paths, and nothing happens without a checker."""
+    path = "/workspace/dir with spaces/bad file'name.py"
+    checker = _Checker("ruff", "/workspace/my venv/ruff", "/workspace", "")
+    command, _, _ = _diagnostic_command(checker, path)
+    assert shlex.quote(path) in command and shlex.quote(checker.path) in command
 
-    # Resolver checks without error
-    driver = FakeSandboxDriver()
-    res = await _resolve_binary(driver, "sess_h7", "ruff", "/workspace")
-    # Fake driver returns empty/fail for command check, so returns None safely without exception
-    assert res is None or res == "ruff"
-
-    # Execution returns None cleanly when no binary is found
-    diag = await run_diagnostics_on_file(driver, "sess_h7", "test.py")
+    edit = FileDiff(path="test.py", diff_content="@@ -0,0 +1 @@\n+x\n")
+    diag = await run_diagnostics_on_file(FakeSandboxDriver(), "sess_h7", "test.py", edit)
     assert diag is None
 
 

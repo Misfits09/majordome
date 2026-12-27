@@ -15,14 +15,12 @@ from api.services.code_index import (
     CodeEmbeddings,
     CodeIndexCache,
     build_code_index,
-    format_results,
-    search_code_index,
+    related_code,
+    survey_source_files,
 )
 from api.services.memory import configured_embedding_model
 from api.services.settings import effective_settings
 from specifications.interfaces.sandbox import SandboxDriverProtocol
-
-MAX_RESULTS = 20
 
 
 def _int_setting(name: str, default: int) -> int:
@@ -44,26 +42,30 @@ def _code_index_budgets() -> tuple[int, int, float, int, int]:
 def register_code_search(
     registry: ToolRegistry, driver: SandboxDriverProtocol | None, db_mgr: Any = None
 ) -> CodeIndexCache:
-    """Bind a session-scoped semantic code-search callback to the tool registry.
+    """Bind what the semantic index adds to ``code_search`` (which finds definitions itself).
 
-    The index is built lazily on first use and cached per session in a bounded LRU +
-    byte budget (``CodeIndexCache``), so long sessions do not re-embed the workspace on
-    every query while a busy process cannot grow without limit. The cache is returned
-    so the application can evict an entry when its session is deleted or archived.
+    The index is built on the first search that needs it, rebuilt when the files changed (an
+    unchanged chunk is not embedded again), and cached per session in a bounded LRU + byte
+    budget (``CodeIndexCache``), so a busy process cannot grow without limit. The cache is
+    returned so the application can evict an entry when its session is deleted or archived.
     """
     max_sessions, max_bytes, ttl_seconds, max_files, max_chunks = _code_index_budgets()
     cache = CodeIndexCache(max_sessions=max_sessions, max_bytes=max_bytes, ttl_seconds=ttl_seconds)
     embeddings = CodeEmbeddings(db_mgr)
 
-    async def _code_search(query: str, limit: int) -> str:
+    async def _code_search(query: str, root: str, folder: str, file_glob: str | None) -> str:
         ctx = current_execution_ctx.get()
         session_id = ctx.session_id if ctx else None
         if not session_id or driver is None:
             return ""
+        org_id = ctx.tenant_org_id if ctx else "default_org"
+        model = configured_embedding_model(await effective_settings(db_mgr, org_id, "memory"))
+        if not model:
+            return ""
+        survey = await survey_source_files(driver, session_id, max_files, root)
         index = cache.get(session_id)
-        if index is None:
-            org_id = ctx.tenant_org_id if ctx else "default_org"
-            memory_settings = await effective_settings(db_mgr, org_id, "memory")
+        current = (root, survey.fingerprint, model)
+        if index is None or (index.root, index.fingerprint, index.model) != current:
             index = await build_code_index(
                 driver,
                 session_id,
@@ -72,11 +74,12 @@ def register_code_search(
                 max_bytes=max_bytes,
                 embeddings=embeddings,
                 org_id=org_id,
-                model=configured_embedding_model(memory_settings),
+                model=model,
+                root=root,
+                survey=survey,
             )
             cache.put(session_id, index)
-        results = await search_code_index(index, query, limit=min(limit, MAX_RESULTS))
-        return format_results(results)
+        return await related_code(index, query, folder, file_glob)
 
     registry.set_code_search_callback(_code_search)
     return cache

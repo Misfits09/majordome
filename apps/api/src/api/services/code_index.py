@@ -14,6 +14,9 @@ import asyncio
 import hashlib
 import logging
 import math
+import posixpath
+import re
+import shlex
 import time
 import uuid
 from array import array
@@ -21,6 +24,8 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from agent_core.tools.globbing import glob_to_regex, whole_path_globs
+from sandbox_driver.workspace import WORKSPACE
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -63,6 +68,10 @@ SOURCE_EXTENSIONS = (
     ".json",
     ".sql",
 )
+# Cosine similarity under which a chunk is not about the query: an index always has a nearest
+# chunk, however far from what was asked.
+MIN_RELATED_SCORE = 0.3
+RELATED_LIMIT = 5
 
 DEFAULT_MAX_FILES = 300
 DEFAULT_MAX_CHUNKS = 1500
@@ -119,6 +128,11 @@ class CodeIndex:
     byte_size: int = 0
     # The embedding model the chunks were embedded with: a query is embedded with the same one.
     model: str = "text-embedding-3-small"
+    # The folder indexed, what its files looked like, and how many of them the index reached.
+    root: str = WORKSPACE
+    fingerprint: str = ""
+    covered: int = 0
+    total: int = 0
 
     @property
     def size(self) -> int:
@@ -197,22 +211,49 @@ def _is_indexable(path: str) -> bool:
     return lowered.endswith(SOURCE_EXTENSIONS)
 
 
-async def list_source_files(
-    driver: SandboxDriverProtocol, session_id: str, limit: int = DEFAULT_MAX_FILES
-) -> list[str]:
-    """List candidate source files in the workspace, excluding vendor directories."""
-    excludes = " ".join(f"-path '*{frag}*' -prune -o" for frag in EXCLUDED_DIR_FRAGMENTS)
+@dataclass(frozen=True)
+class Survey:
+    """The source files under a folder, as they are now."""
+
+    paths: list[str]  # the ones an index would hold, relative to the folder
+    total: int  # how many there are
+    fingerprint: str  # changes when one of ``paths`` or the list of files does
+
+
+async def survey_source_files(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    limit: int = DEFAULT_MAX_FILES,
+    root: str = WORKSPACE,
+) -> Survey:
+    """List the source files under ``root``. Only source files count against ``limit``: a
+    repository's images or fixtures do not push its code out of the index."""
+    folders = (fragment.strip("/") for fragment in EXCLUDED_DIR_FRAGMENTS)
+    pruned = " -o ".join(f"-name {name}" for name in folders)
+    kinds = " -o ".join(f"-name '*{extension}'" for extension in SOURCE_EXTENSIONS)
     command = (
-        f"find /workspace {excludes} -type f -size -{MAX_FILE_BYTES}c -print 2>/dev/null "
-        f"| head -n {limit}"
+        f"find {shlex.quote(root)} \\( {pruned} \\) -prune -o -type f \\( {kinds} \\) "
+        f"-size -{MAX_FILE_BYTES}c -print 2>/dev/null | LC_ALL=C sort "
+        f"| awk -v n={limit} 'NR<=n{{print}} END{{print \"total \" NR}}' "
+        '| while IFS= read -r f; do case "$f" in "total "*) echo "$f";; *) cksum "$f";; esac; done'
     )
     result = await driver.exec_command(session_id=session_id, command=command, timeout_seconds=60)
-    paths = [
-        line.strip().removeprefix("/workspace/")
-        for line in (result.stdout or "").splitlines()
-        if line.strip()
-    ]
-    return [path for path in paths if _is_indexable(path)]
+    output = result.stdout or ""
+    paths: list[str] = []
+    total = 0
+    for line in output.splitlines():
+        if counted := re.fullmatch(r"total (\d+)", line.strip()):
+            total = int(counted[1])
+            continue
+        summed = re.match(r"\d+ \d+ (/.*)", line)
+        path = (summed[1] if summed else line.strip()).removeprefix(root.rstrip("/") + "/")
+        if path and _is_indexable(path):
+            paths.append(path)
+    return Survey(
+        paths=paths[:limit],
+        total=max(total, len(paths)),
+        fingerprint=hashlib.sha256(output.encode()).hexdigest(),
+    )
 
 
 def _budget_exhausted(index: CodeIndex, max_chunks: int, max_bytes: int) -> bool:
@@ -321,6 +362,8 @@ async def build_code_index(
     embeddings: CodeEmbeddings | None = None,
     org_id: str = "default_org",
     model: str = "text-embedding-3-small",
+    root: str = WORKSPACE,
+    survey: Survey | None = None,
 ) -> CodeIndex:
     """Build a semantic index over the workspace source files.
 
@@ -328,12 +371,13 @@ async def build_code_index(
     workspace can never make the process allocate an unbounded index.
     """
     store = embeddings or CodeEmbeddings()
-    index = CodeIndex(model=model)
-    for path in await list_source_files(driver, session_id, limit=max_files):
+    files = survey or await survey_source_files(driver, session_id, max_files, root)
+    index = CodeIndex(model=model, root=root, fingerprint=files.fingerprint, total=files.total)
+    for path in files.paths:
         if _budget_exhausted(index, max_chunks, max_bytes):
             break
         try:
-            content = await driver.read_file(session_id=session_id, path=path)
+            content = await driver.read_file(session_id=session_id, path=posixpath.join(root, path))
         except Exception as err:
             logger.debug("Skipping unreadable file %s: %s", path, err)
             continue
@@ -352,7 +396,10 @@ async def build_code_index(
                 embeddings=store,
                 org_id=org_id,
                 model="",
+                root=root,
+                survey=files,
             )
+        index.covered += 1
         for (start_line, body), vector in zip(chunks, vectors, strict=True):
             if _budget_exhausted(index, max_chunks, max_bytes):
                 break
@@ -396,16 +443,64 @@ async def search_code_index(
     return index.search(query_vector, limit=limit, query_text=query)
 
 
-def format_results(results: list[tuple[float, CodeChunk]]) -> str:
+def _shown_line(chunk: CodeChunk, words: set[str]) -> tuple[int, str]:
+    """The line of a chunk that says most about the query, not just the chunk's first."""
+    lines = chunk.text.splitlines() or [""]
+    best = max(
+        range(len(lines)),
+        key=lambda n: (sum(word in lines[n].lower() for word in words), -n),
+    )
+    return chunk.start_line + best, lines[best].strip()[:160]
+
+
+def format_results(results: list[tuple[float, CodeChunk]], query: str = "", root: str = "") -> str:
     """Render search results as a compact, model-friendly listing."""
-    if not results:
-        return ""
-    lines = ["Semantic code search results:"]
+    words = {word for word in re.findall(r"[a-z0-9]+", query.lower()) if len(word) > 2}
+    lines = []
     for score, chunk in results:
-        stripped = chunk.text.strip()
-        preview = stripped.splitlines()[0][:120] if stripped else ""
-        lines.append(f"- {chunk.path}:{chunk.start_line} (score {score:.3f}) — {preview}")
+        number, shown = _shown_line(chunk, words)
+        lines.append(f"- {posixpath.join(root, chunk.path)}:{number} (score {score:.2f}) {shown}")
     return "\n".join(lines)
+
+
+def _asked(path: str, folder: str, file_glob: str | None) -> bool:
+    """Whether a file is one the search was asked to look in."""
+    if path != folder and not path.startswith(folder.rstrip("/") + "/"):
+        return False
+    if not file_glob:
+        return True
+    globs = whole_path_globs(file_glob, folder)
+    matched = any(re.search(glob_to_regex(glob.removeprefix("!")), path) for glob in globs)
+    return matched != globs[0].startswith("!")
+
+
+async def related_code(
+    index: CodeIndex, query: str, folder: str, file_glob: str | None = None
+) -> str:
+    """What the semantic index adds to a search that found no definition: the chunks close
+    enough to the query, among the files asked about, and how much of the folder was indexed.
+    Empty without a real embedding model: a word hash ranks nothing by meaning."""
+    if not index.model or index.size == 0:
+        return ""
+    try:
+        vector = await compute_embedding(query, index.model)
+    except EmbeddingError:
+        return ""
+    if vector == generate_deterministic_embedding(query):
+        return ""
+    close = [
+        (score, chunk)
+        for score, chunk in index.search(vector, limit=index.size)
+        if score >= MIN_RELATED_SCORE
+        and _asked(posixpath.join(index.root, chunk.path), folder, file_glob)
+    ]
+    if not close:
+        return ""
+    return (
+        f"Close in meaning (semantic index of {index.covered} of {index.total} source files "
+        f"under {index.root}; check before relying on it):\n"
+        f"{format_results(close[:RELATED_LIMIT], query, index.root)}"
+    )
 
 
 class CodeIndexCache:

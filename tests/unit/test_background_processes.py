@@ -112,3 +112,19 @@ def test_the_parser_ignores_noise_and_unknown_states() -> None:
     output = "login banner\nMAJORDOME_PROC\tp0a1b2c\tweird\t\t\tname\tcmd\nMAJORDOME_PROC\tshort\n"
     parsed = processes._parse(output)
     assert [(p.id, p.state) for p in parsed] == [("p0a1b2c", "lost")]
+
+
+async def test_a_process_printing_more_than_its_log_holds_still_ends_normally(
+    shell: _LocalShell, tmp_path: Path
+) -> None:
+    command = (
+        'sleep 1; python3 -c \'import sys; [sys.stdout.write("x" * 1023 + "\\n") for _ in range(25000)]\'; '
+        "echo the end; [[ -n $BASH_VERSION ]] && exit 7"
+    )
+    process_id = _id_from(await processes.start_process(shell, "s", command))
+
+    result = await processes.wait_for_process(shell, "s", process_id, timeout_seconds=60)
+
+    assert "exited with code 7" in result, result[-500:]
+    assert "the end" in result
+    assert (tmp_path / "proc" / process_id / "out.log").stat().st_size <= 10 * 1024 * 1024
