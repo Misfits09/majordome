@@ -5,7 +5,7 @@ description = "Dedicated runner for command (stdio) MCP servers, and the client 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115.0",
+    "fastapi>=0.168.3",
     "uvicorn>=0.30.0",
     "websockets>=13.0",
     "anyio>=4.0.0",

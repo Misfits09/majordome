@@ -5,7 +5,7 @@ description = "Native Slack Assistant Integration for Majordome using Socket Mod
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "slack-bolt>=1.20.0",
+    "slack-bolt>=1.31.2",
     "aiohttp>=3.9.0",
     "agent-core",
     "sandbox-driver",

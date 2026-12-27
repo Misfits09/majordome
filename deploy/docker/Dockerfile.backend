@@ -1,6 +1,6 @@
 # Multi-stage production Dockerfile for Majordome FastAPI Backend Control Plane
 # Stage 1: Build virtual environment and compile bytecode using uv
-FROM python:3.12-slim-bookworm AS builder
+FROM python:3.15-slim-bookworm AS builder
 
 # Install uv from the official binary distribution, pinned to the toolchain version
 # the workspace lockfiles were produced with. `uv:latest` is an unpinned supply-chain
@@ -48,7 +48,7 @@ RUN uv build --wheel --package majordome-runner --out-dir /app/runner
 
 
 # Stage 2: Minimal runtime image
-FROM python:3.12-slim-bookworm AS runner
+FROM python:3.15-slim-bookworm AS runner
 
 # Install essential runtime tools:
 # - git: needed by GitEngine for local git operations
