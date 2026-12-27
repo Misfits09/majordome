@@ -171,3 +171,24 @@ def test_fetches_go_through_the_configured_egress_proxy_after_vetting(
 
 async def _resolver(url: str) -> safe_http.ResolvedTarget:
     return safe_http.ResolvedTarget(host="docs.example.org", address="93.184.216.34")
+
+
+@pytest.mark.parametrize("status", [200, 202])
+def test_a_challenged_duckduckgo_search_is_unavailable_not_empty(
+    serve: Callable[[Handler], list[httpx.Request]], status: int
+) -> None:
+    challenge = '<html><body><div class="anomaly-modal">Select all ducks</div></body></html>'
+    serve(lambda request: httpx.Response(status, text=challenge))
+
+    shown = asyncio.run(tier1.web_search("majordome"))
+
+    assert shown.startswith("Search unavailable:") and "blocks automated searches" in shown
+
+
+def test_a_duckduckgo_search_with_no_match_is_empty(
+    serve: Callable[[Handler], list[httpx.Request]],
+) -> None:
+    page = '<div id="links" class="results"><div class="no-results">No results.</div></div>'
+    serve(lambda request: httpx.Response(200, text=page))
+
+    assert asyncio.run(tier1.web_search("qzxv")) == "No search results found for query: 'qzxv'"

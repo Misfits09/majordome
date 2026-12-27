@@ -4,7 +4,9 @@ import uuid
 
 import pytest
 from agent_core.tools import tier2
+from agent_core.tools.patch_files import apply_patch_files
 from sandbox_driver.docker_driver import DockerSandboxDriver
+from sandbox_driver.workspace import workspace_path
 
 from specifications.interfaces.sandbox import (
     ResourceLimits,
@@ -138,8 +140,8 @@ async def test_an_edit_through_a_link_changes_the_file_it_names() -> None:
         )
 
         edited, _ = await tier2.file_edit(driver, session_id, "CLAUDE.md", "one", "two")
-        patched, _ = await tier2.apply_patch(
-            driver, session_id, "CLAUDE.md", "@@ -1 +1 @@\n-two\n+three\n"
+        patched, _ = await apply_patch_files(
+            driver, session_id, "@@ -1 +1 @@\n-two\n+three\n", "CLAUDE.md", workspace_path
         )
 
         over_folder, _ = await tier2.file_write(driver, session_id, "guide", "text")

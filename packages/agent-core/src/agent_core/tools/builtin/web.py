@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 def register(registry: "ToolRegistry") -> None:
     @registry._tool(
-        description="Fetch content from a URL and convert HTML pages into clean Markdown."
+        description="Fetch a URL as text: HTML as Markdown, other text and PDFs as they read."
     )
     async def web_fetch(
         url: Annotated[str, Field(description="The HTTP or HTTPS URL to fetch.")],
@@ -26,7 +26,7 @@ def register(registry: "ToolRegistry") -> None:
             int, Field(description="Character offset to read from, to page through (default 0).")
         ] = 0,
         max_chars: Annotated[
-            int, Field(description="Characters to return, at most 20000 (default 20000).")
+            int, Field(description="Characters to return (default: all one result holds).")
         ] = 20_000,
     ) -> str:
         return await tier1.web_fetch(url, timeout_seconds, start, max_chars)

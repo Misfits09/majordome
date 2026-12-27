@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from agent_core.tools import tier2
+from agent_core.tools.patch_files import apply_patch_files
 
 from specifications.interfaces.sandbox import ExecResult
 
@@ -215,7 +216,7 @@ index 0000000..3333333
 
 
 class PatchDriver:
-    """Records patch application and replays read_file results for apply_diff_file."""
+    """Records patch application; a file with no result left to replay does not exist."""
 
     def __init__(self, read_results: list[str] | None = None) -> None:
         self.reads: list[str] = []
@@ -232,7 +233,7 @@ class PatchDriver:
         self.reads.append(path)
         if self._read_results:
             return self._read_results.pop(0)
-        return ""
+        raise FileNotFoundError(path)
 
     async def write_file(
         self, session_id: str, path: str, content: str, overwrite: bool = True
@@ -255,59 +256,42 @@ def test_split_file_patches_supports_plain_marker_diffs() -> None:
     assert [patch.path for patch in tier2.split_file_patches(plain)] == ["a.py", "b.py"]
 
 
-def test_extract_file_patch_selects_a_single_file() -> None:
-    patch = tier2.extract_file_patch(MULTI_FILE_DIFF, "a.py")
-    assert patch is not None
-    assert "+new a" in patch.content
-    assert "b.py" not in patch.content
-
-
-def test_extract_file_patch_reconstructs_new_file_content() -> None:
-    patch = tier2.extract_file_patch(MULTI_FILE_DIFF, "b.py")
-    assert patch is not None
-    assert patch.is_new_file
-    assert tier2._added_lines(patch.content) == "line1\nline2\n"
-
-
-def test_extract_file_patch_missing_file_returns_none() -> None:
-    assert tier2.extract_file_patch(MULTI_FILE_DIFF, "missing.py") is None
+async def _apply(driver: PatchDriver, path: str = "") -> tuple[str, list[tuple[str, Any]]]:
+    return await apply_patch_files(driver, "s1", MULTI_FILE_DIFF, path, str)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
-async def test_apply_diff_file_only_touches_requested_file() -> None:
+async def test_a_path_takes_only_its_section_of_a_diff_of_several_files() -> None:
     driver = PatchDriver(read_results=["old a\n"])
-    message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "a.py")
-    assert "Applied patch to 'a.py'" in message
+    message, changes = await _apply(driver, "a.py")
+    assert "successfully applied to 'a.py'" in message
     assert driver.writes == [("a.py", "new a\n", True)]
-    assert diff is not None
-    assert diff.path == "a.py"
-    assert diff.additions == 1
+    assert [(path, diff.additions) for path, diff in changes] == [("a.py", 1)]
 
 
 @pytest.mark.asyncio
-async def test_apply_diff_file_creates_new_file() -> None:
+async def test_a_path_creates_the_new_file_of_a_diff() -> None:
     driver = PatchDriver()
-    message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "b.py")
+    message, changes = await _apply(driver, "b.py")
     assert "Created 'b.py'" in message
     assert driver.writes == [("b.py", "line1\nline2\n", False)]
-    assert diff is not None
-    assert diff.is_new_file
+    assert changes[0][1].is_new_file
 
 
 @pytest.mark.asyncio
-async def test_apply_diff_file_reports_missing_file() -> None:
+async def test_a_path_the_diff_does_not_name_is_refused() -> None:
     driver = PatchDriver()
-    message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "missing.py")
-    assert "no diff section found" in message
-    assert diff is None
+    message, changes = await _apply(driver, "missing.py")
+    assert "0 sections for this file; it names: a.py, b.py" in message
+    assert changes == [] and driver.writes == []
 
 
 @pytest.mark.asyncio
-async def test_apply_diff_file_reports_failed_hunk_match() -> None:
+async def test_a_failed_hunk_in_a_section_shows_what_the_file_holds() -> None:
     driver = PatchDriver(read_results=["something else\n"])
-    message, diff = await tier2.apply_diff_file(driver, "s1", MULTI_FILE_DIFF, "a.py")
+    message, changes = await _apply(driver, "a.py")
     assert "does not match" in message and "something else" in message
-    assert diff is None and driver.writes == []
+    assert changes == [] and driver.writes == []
 
 
 @pytest.mark.asyncio

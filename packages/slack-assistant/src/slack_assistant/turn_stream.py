@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from agent_core.tools.patch_files import edited_paths
+
 from slack_assistant.artifacts import (
     combined_diff,
     diff_is_large,
@@ -163,7 +165,8 @@ class SlackTurnStreamMixin(SlackAssistantState):
             truncated_cmd = command[:35] + ("..." if len(command) > 35 else "")
             return f"Executing command: `{truncated_cmd}`"
         if tool_name in {"file_edit", "apply_patch"}:
-            path = arguments.get("path", "file")
+            paths = edited_paths(tool_name, arguments)
+            path = f"{len(paths)} files" if len(paths) > 1 else next(iter(paths), "file")
             return f"Applying edits to `{path}`..."
         if tool_name == "file_write":
             path = arguments.get("path", "file")

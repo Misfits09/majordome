@@ -1,33 +1,44 @@
 """Tier 1 in-process tools for web retrieval and search."""
 
-import json
-
+import anyio
 import httpx
-from bs4 import BeautifulSoup
-from markdownify import markdownify
 
+from agent_core.context import current_execution_ctx
+from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD
 from agent_core.tools.safe_http import UnsafeURLError, safe_get
 from agent_core.tools.search_providers import SearchProviderError, provider_from_env
+from agent_core.tools.web_content import UnreadableContentError, readable_text
 
 WEB_PAGE_CHARS = 20_000
+# Room for the line under a page that names it and says how to read on.
+_FOOTER_CHARS = 400
+_FOOTER_URL_CHARS = 200
+
+
+def _page_chars(asked: int) -> int:
+    """How long a page may be: what one result holds without being cut to an excerpt, so that
+    reading on from each footer reads the whole document."""
+    ctx = current_execution_ctx.get()
+    result = ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD
+    return max(1, min(max(1_000, asked), WEB_PAGE_CHARS, result - _FOOTER_CHARS))
 
 
 def _page(text: str, url: str, start: int, max_chars: int) -> str:
     """One window of a page's text, saying where it is and how to read on."""
-    size = max(1_000, min(max_chars, WEB_PAGE_CHARS))
+    size = _page_chars(max_chars)
     begin = max(0, start)
     window = text[begin : begin + size]
     end = begin + len(window)
     if begin == 0 and end >= len(text):
         return window
     more = f"call web_fetch with start={end} to continue" if end < len(text) else "end of page"
-    return f"{window}\n\n[{url}: characters {begin:,}-{end:,} of {len(text):,}; {more}]"
+    return f"{window}\n\n[{url[:_FOOTER_URL_CHARS]}: characters {begin:,}-{end:,} of {len(text):,}; {more}]"
 
 
 async def web_fetch(
     url: str, timeout_seconds: float = 15.0, start: int = 0, max_chars: int = WEB_PAGE_CHARS
 ) -> str:
-    """Fetch content from a URL and convert HTML pages into clean Markdown."""
+    """Fetch a URL as text: HTML becomes Markdown, other text stays as it is, PDFs are read."""
     clean_url = url.strip()
     if not clean_url.startswith(("http://", "https://")):
         return f"Error: Invalid URL scheme for '{url}'. Only http and https are supported."
@@ -47,24 +58,17 @@ async def web_fetch(
     except httpx.HTTPError as err:
         return f"Error fetching {url}: {err}"
 
-    content_type = response.headers.get("content-type", "").lower()
-    text = body.decode(response.encoding or "utf-8", errors="replace")
-
-    if "application/json" in content_type:
-        try:
-            return _page(json.dumps(json.loads(text), indent=2), clean_url, start, max_chars)
-        except json.JSONDecodeError:
-            return _page(text, clean_url, start, max_chars)
-
-    # Strip script and styling noise before markdown transformation
-    soup = BeautifulSoup(text, "html.parser")
-    for tag in soup(["script", "style", "noscript", "svg"]):
-        tag.decompose()
-
-    html_str = str(soup)
-    markdown_text = markdownify(html_str, heading_style="ATX").strip()
-
-    return _page(markdown_text or text, clean_url, start, max_chars)
+    try:
+        # A large page or PDF takes seconds to convert: off the event loop.
+        text = await anyio.to_thread.run_sync(
+            readable_text,
+            body,
+            response.headers.get("content-type", ""),
+            response.encoding or "utf-8",
+        )
+    except UnreadableContentError as err:
+        return f"Error: {url[:_FOOTER_URL_CHARS]} cannot be read as text: {err}"
+    return _page(text, clean_url, start, max_chars)
 
 
 async def web_search(query: str, max_results: int = 5) -> str:
@@ -76,7 +80,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
     try:
         results = await provider_from_env().search(clean_query, max_results)
     except SearchProviderError as err:
-        return f"Search provider misconfigured: {err}"
+        return f"Search unavailable: {err}"
     except httpx.HTTPError as err:
         return f"Search provider unavailable: {err}"
 

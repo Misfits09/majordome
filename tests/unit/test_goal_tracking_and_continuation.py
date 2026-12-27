@@ -52,6 +52,7 @@ def test_has_unfinished_work_detects_plan_and_checklist() -> None:
     # 1. Has unchecked task in plan_md
     ctx_plan = SimpleNamespace(
         session=SimpleNamespace(
+            checklist=[],
             metadata={"plan_md": "# Plan\n- [x] Step 1\n- [ ] Step 2"},
             conversation_history=[],
         )
@@ -61,6 +62,7 @@ def test_has_unfinished_work_detects_plan_and_checklist() -> None:
     # 2. Completed plan
     ctx_done = SimpleNamespace(
         session=SimpleNamespace(
+            checklist=[],
             metadata={"plan_md": "# Plan\n- [x] Step 1\n- [x] Step 2"},
             conversation_history=[],
         )
@@ -70,6 +72,7 @@ def test_has_unfinished_work_detects_plan_and_checklist() -> None:
     # 3. Open task in checklist
     ctx_checklist = SimpleNamespace(
         session=SimpleNamespace(
+            checklist=[],
             metadata={},
             conversation_history=[
                 ChatMessage(

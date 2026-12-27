@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
-from agent_core.tools.globbing import search_command, search_from
+from agent_core.tools.globbing import capped_matches, search_command, search_from
 from agent_core.tools.globbing import sh_quote as _sh_quote
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
@@ -95,11 +95,11 @@ async def search_code(
             path,
             glob,
         )
-        command = f"{{ {found}; }} 2>/dev/null | head -n {limit}"
+        command = f"{{ {found}; }} 2>/dev/null | head -n {limit + 1}"
         result = await driver.exec_command(
             session_id=session_id, command=command, timeout_seconds=60
         )
-        return clamp_output((result.stdout or "").strip())
+        return clamp_output(capped_matches((result.stdout or "").strip(), limit, 500))
 
     output = await search_from(search, path, file_glob)
     return output or f"No symbols found matching {query!r} under {path!r}."

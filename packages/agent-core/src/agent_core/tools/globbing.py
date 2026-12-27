@@ -204,6 +204,19 @@ def search_command(
     )
 
 
+def capped_matches(output: str, limit: int, most: int) -> str:
+    """The first ``limit`` lines of a search that asked for one more, saying when there were."""
+    lines = output.splitlines()
+    if len(lines) <= limit:
+        return output
+    advice = (
+        f"raise max_results (up to {most}) or narrow the search"
+        if limit < most
+        else ("narrow the search")
+    )
+    return "\n".join(lines[:limit]) + f"\n[stopped at {limit:,} lines, there are more: {advice}]"
+
+
 async def search_from(
     search: Callable[[str | None], Awaitable[str]], path: str, file_glob: str | None
 ) -> str:

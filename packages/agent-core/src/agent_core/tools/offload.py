@@ -2,15 +2,17 @@
 
 Tool results exceeding the threshold retain head (40 lines) and tail (20 lines)
 in active context while offloading the full content to `/workspace/.majordome/outputs/`.
+A tool that already cut its own output is saved and excerpted from the uncut text.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import OrderedDict
 from typing import Any
 
-from agent_core.tools.compact_json import compact_structured_payload
+from agent_core.tools.compact_json import compact_structured_payload, is_noisy_source
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionFilesProtocol
 
@@ -109,16 +111,26 @@ async def _remove_old_outputs(driver: Any, session_id: str) -> None:
         logger.debug("Could not clean old offloaded outputs for %s: %s", session_id, err)
 
 
+def _head_and_tail(text: str, size: int) -> str:
+    if len(text) <= size:
+        return text
+    marker = "\n\n[... output too large to keep whole: the middle is left out ...]\n\n"
+    half = (size - len(marker)) // 2
+    return text[:half] + marker + text[-half:]
+
+
 async def _keep_output(
     session_id: str, relative_path: str, output: str, session_files: SessionFilesProtocol | None
-) -> None:
+) -> bool:
+    """Keep ``output`` for the session; whether it had to be cut to fit."""
     if session_files is not None:
         try:
-            await session_files.put(relative_path, output, kind="output")
-            return
+            return (await session_files.put(relative_path, output, kind="output")).truncated
         except Exception as err:
             logger.warning("Session file store unavailable for %s: %s", relative_path, err)
-    store_cached_offload(session_id, relative_path, output)
+    kept = _head_and_tail(output, MAX_SESSION_CACHE_BYTES)
+    store_cached_offload(session_id, relative_path, kept)
+    return kept != output
 
 
 async def _write_into_running_sandbox(
@@ -178,40 +190,17 @@ def _by_characters(text: str, threshold: int, save_notice: str) -> str:
     return head_text + marker + tail_text
 
 
-async def offload_tool_output(
-    output: str,
-    session_id: str,
-    call_id: str,
-    threshold: int = DEFAULT_OFFLOAD_THRESHOLD,
-    driver: Any = None,
-    turn_index: int = 1,
-    session_files: SessionFilesProtocol | None = None,
-) -> str:
-    """Offload output exceeding ``threshold`` chars to a session file, returning head + tail.
+def _output_name(call_id: str, output: str) -> str:
+    """A file name of its own for this call's output: models reuse call ids across turns, and
+    some providers make ids far longer than a path may be."""
+    digest = hashlib.sha256(f"{call_id}\0{output}".encode(errors="replace")).hexdigest()
+    return f"{digest[:20]}.txt"
 
-    The full output goes to the session's durable files when the turn has them (PostgreSQL:
-    any replica, with or without a sandbox), else to the bounded in-process cache; and into
-    the sandbox too when one is running, so shell tools find it.
-    """
-    if not output or len(output) <= threshold:
-        return output
 
-    filename = f"{turn_index}_{call_id}.txt"
-    relative_path = f".majordome/outputs/{filename}"
-    display_path = f"{OUTPUT_DIRECTORY}/{filename}"
-
-    await _keep_output(session_id, relative_path, output, session_files)
-    await _write_into_running_sandbox(driver, session_id, relative_path, output)
-
-    compacted = compact_structured_payload(output)
-    if len(compacted) <= threshold:
-        return compacted
-
-    save_notice = f"Full output saved to {display_path}. Use file_read to inspect middle sections."
-
-    lines = compacted.splitlines(keepends=True)
+def _excerpt(text: str, threshold: int, save_notice: str) -> str:
+    lines = text.splitlines(keepends=True)
     if len(lines) <= OFFLOAD_HEAD_LINES + OFFLOAD_TAIL_LINES:
-        return _by_characters(compacted, threshold, save_notice)
+        return _by_characters(text, threshold, save_notice)
 
     head = [_short(line) for line in lines[:OFFLOAD_HEAD_LINES]]
     tail = [_short(line) for line in lines[-OFFLOAD_TAIL_LINES:]]
@@ -219,5 +208,48 @@ async def offload_tool_output(
     marker = f"\n... [{omitted:,} lines of {len(lines):,} omitted. {save_notice}] ...\n\n"
     excerpt = "".join(head) + marker + "".join(tail)
     if len(excerpt) > threshold * EXCERPT_SLACK:
-        return _by_characters(compacted, threshold, save_notice)
+        return _by_characters(text, threshold, save_notice)
     return excerpt
+
+
+async def offload_tool_output(
+    output: str,
+    session_id: str,
+    call_id: str,
+    threshold: int = DEFAULT_OFFLOAD_THRESHOLD,
+    driver: Any = None,
+    session_files: SessionFilesProtocol | None = None,
+    *,
+    tool_name: str = "",
+    full: str | None = None,
+) -> str:
+    """Offload output exceeding ``threshold`` chars to a session file, returning head + tail.
+
+    ``full`` is the output before the tool cut it: then it is what gets saved and excerpted.
+    The saved output goes to the session's durable files when the turn has them (PostgreSQL:
+    any replica, with or without a sandbox), else to the bounded in-process cache; and into
+    the sandbox too when one is running, so shell tools find it.
+    """
+    if not output or (full is None and len(output) <= threshold):
+        return output
+
+    whole = output if full is None else full
+    filename = _output_name(call_id, whole)
+    relative_path = f".majordome/outputs/{filename}"
+    display_path = f"{OUTPUT_DIRECTORY}/{filename}"
+
+    cut = await _keep_output(session_id, relative_path, whole, session_files)
+    await _write_into_running_sandbox(driver, session_id, relative_path, whole)
+
+    saved = "Output saved without its middle (too large)" if cut else "Full output saved"
+    save_notice = f"{saved} to {display_path}. Use file_read to inspect middle sections."
+    if full is not None and len(output) <= threshold:
+        return f"{output}\n[{save_notice}]"
+
+    removed: set[str] | None = set() if is_noisy_source(tool_name) else None
+    compacted = compact_structured_payload(whole, removed)
+    if removed:
+        save_notice = f"Left out: {', '.join(sorted(removed))}. {save_notice}"
+    if len(compacted) <= threshold:
+        return f"{compacted}\n[{save_notice}]" if removed else compacted
+    return _excerpt(compacted, threshold, save_notice)

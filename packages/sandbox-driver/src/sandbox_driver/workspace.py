@@ -73,6 +73,43 @@ async def list_repositories(driver: SandboxDriverProtocol, session_id: str) -> l
     return [workspace_path(line[1:]) for line in lines if line.startswith("@") and line[1:]]
 
 
+def _relative_candidates(requested: str, active: str | None) -> list[str]:
+    """Where a path given to a tool may be: inside the active repository, then ``/workspace``."""
+    cleaned = requested.strip()
+    if cleaned.startswith("/") or not active:
+        return [workspace_path(cleaned)]
+    inside = posixpath.normpath(posixpath.join(workspace_path(active), cleaned))
+    under = workspace_path(cleaned)
+    # ``../x`` climbs out of the repository into the workspace, never on out of the workspace.
+    if posixpath.commonpath([under, WORKSPACE]) != WORKSPACE:
+        return [inside]
+    return list(dict.fromkeys([inside, under]))
+
+
+async def resolve_relative(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    requested: str,
+    active: str | None,
+    *,
+    test: str = "-d",
+) -> str:
+    """The one place a relative path means, for every tool: the active repository, else
+    ``/workspace`` when only that one exists. ``test`` says what must exist (``-d``, ``-e``)."""
+    candidates = _relative_candidates(requested, active)
+    if len(candidates) == 1:
+        return candidates[0]
+    for candidate in candidates:
+        found = await driver.exec_command(
+            session_id,
+            f"test {test} {shlex.quote(candidate)}",
+            timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+        )
+        if found.exit_code == 0:
+            return candidate
+    return candidates[0]
+
+
 async def resolve_repository_dir(
     driver: SandboxDriverProtocol,
     session_id: str,
@@ -81,7 +118,12 @@ async def resolve_repository_dir(
 ) -> str:
     """The folder of the git repository a tool should act on (see the module docstring)."""
     if requested and requested.strip():
-        folder = workspace_path(requested)
+        candidates = _relative_candidates(requested, active)
+        folder = candidates[0]
+        for candidate in candidates:
+            if await _is_repository(driver, session_id, candidate):
+                folder = candidate
+                break
         if not await _is_repository(driver, session_id, folder):
             raise RepositoryNotFoundError(f"{folder} is not a git repository.")
         return folder
@@ -116,7 +158,7 @@ async def resolve_project_dir(
     no choice is still an error, because running in ``/workspace`` would test none of them.
     """
     if requested and requested.strip():
-        return workspace_path(requested)
+        return await resolve_relative(driver, session_id, requested, active)
     if active and await _is_repository(driver, session_id, workspace_path(active)):
         return workspace_path(active)
     found = await list_repositories(driver, session_id)

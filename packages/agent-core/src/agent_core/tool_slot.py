@@ -1,7 +1,7 @@
 """The concurrency permits and the time budget of one running tool call.
 
 A tool may wait for a person: ``ask_question``, an approval the permission mode requires, the
-approval inside ``apply_diff_file`` or a hard ``git_revert``. That wait can take hours, so it
+approval a tool asks for itself (a merge of a branch). That wait can take hours, so it
 must neither count against the tool's time budget nor hold a concurrency permit other calls need.
 Every human wait goes through :func:`human_wait`, which pauses the slot of the tool call it
 happens in: the permits are released and the clock stops until the person has answered.

@@ -28,7 +28,7 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 READ_ONLY_TOOLS = ("file_read", "grep_search", "glob_files", "list_dir", "code_search")
 WEB_TOOLS = ("web_search", "web_fetch")
 GIT_READ_TOOLS = ("git_diff", "git_status", "git_log")
-EDIT_TOOLS = ("file_write", "file_edit", "apply_patch", "apply_diff_file")
+EDIT_TOOLS = ("file_write", "file_edit", "apply_patch")
 COMMAND_TOOLS = ("bash_exec", "run_tests")
 EDIT_OR_COMMAND_TOOLS = frozenset((*EDIT_TOOLS, *COMMAND_TOOLS))
 

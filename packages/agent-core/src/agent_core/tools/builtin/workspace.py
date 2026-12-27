@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 from pydantic import Field
 from sandbox_driver.workspace import WORKSPACE, list_repositories
 
+from agent_core.tools.clamp import remember_cut
+
 if TYPE_CHECKING:
     from agent_core.tools.registry import ToolRegistry
 
@@ -351,10 +353,13 @@ def _filter_repos(all_repos: list[str], target_filter: str | None) -> list[str]:
 
 def _clamp_output(stdout: str | None, stderr: str | None) -> str:
     combined = (stdout or "") + ("\n" + stderr if stderr else "")
-    lines = combined.strip().splitlines()
+    combined = combined.strip()
+    lines = combined.splitlines()
     if len(lines) <= MAX_LINES_PER_REPO:
-        return combined.strip() or "(no output)"
+        return combined or "(no output)"
     head = lines[:14]
     tail = lines[-6:]
     omitted = len(lines) - 20
-    return "\n".join([*head, f"... [{omitted} lines omitted] ...", *tail])
+    shown = "\n".join([*head, f"... [{omitted} lines omitted] ...", *tail])
+    remember_cut(shown, combined)
+    return shown

@@ -57,7 +57,7 @@ def test_github_pr_payload_compaction() -> None:
         "body": "Implements durable compaction checkpoints in DB.",
     }
 
-    compacted = compact_structured_payload(json.dumps(github_payload))
+    compacted = compact_structured_payload(json.dumps(github_payload), set())
     assert "node_id" not in compacted
     assert "avatar_url" not in compacted
     assert "gravatar_id" not in compacted

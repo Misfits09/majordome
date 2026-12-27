@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, Field
-from sandbox_driver.workspace import RepositoryNotFoundError, workspace_path
+from sandbox_driver.workspace import RepositoryNotFoundError
 
 from agent_core.context import current_execution_ctx
 from agent_core.tools import browser as browser_tools
@@ -160,8 +160,8 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
         cwd: Annotated[
             str,
             Field(
-                description="Folder to run in, e.g. /workspace/api (absolute, or relative to "
-                "/workspace). Default: the active repository."
+                description="Folder to run in, e.g. /workspace/api; relative: in the active "
+                "repository, else /workspace. Default: the active repository."
             ),
         ] = "",
         timeout_seconds: Annotated[
@@ -173,7 +173,11 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
             return "Error: Sandbox not initialized for bash_exec"
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
-        workdir = workspace_path(cwd) if cwd.strip() else await registry.shell_dir(session_id)
+        workdir = (
+            await registry.resolve_path(session_id, cwd)
+            if cwd.strip()
+            else await registry.shell_dir(session_id)
+        )
         command, workdir = fold_leading_cd(command, workdir)
         if live := current_live_output.get():
             live.workdir = workdir
@@ -192,6 +196,8 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
         changed = workspace_changes.changed_paths(before, after)
         for diff in await workspace_changes.diffs_for(driver, session_id, after[0], changed):
             emit_file_diff(registry, diff)
+        if cwd.strip() and not cwd.strip().startswith("/"):
+            output = f"{output}\n\n[ran in {workdir}]"
         # Read by the gates of the loop: a shell edit counts as a change like an edit tool's.
         return f"{output}\n\n[workspace changes: {len(changed)} files]" if changed else output
 
@@ -367,7 +373,7 @@ def _register_inspection_tools(registry: "ToolRegistry") -> None:
         )
     )
     async def view_image(
-        path: Annotated[str, Field(description="Image path inside /workspace.")],
+        path: Annotated[str, Field(description="Image file (inside /workspace).")],
     ) -> str:
         target = registry._sandbox_target("view_image")
         if target is None:
@@ -376,5 +382,8 @@ def _register_inspection_tools(registry: "ToolRegistry") -> None:
         await registry._ensure_sandbox(session_id)
         ctx = current_execution_ctx.get()
         return await image_tools.load_image(
-            driver, session_id, path, ctx.turn_images if ctx is not None else None
+            driver,
+            session_id,
+            await registry.resolve_path(session_id, path, test="-e"),
+            ctx.turn_images if ctx is not None else None,
         )

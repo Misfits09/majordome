@@ -68,7 +68,7 @@ async def test_very_long_lines_do_not_defeat_the_excerpt() -> None:
     shown = await offload.offload_tool_output(blob, "s", "c1", threshold=6_000)
 
     assert len(shown) <= 6_000 * offload.EXCERPT_SLACK + 500
-    assert "Full output saved to /workspace/.majordome/outputs/1_c1.txt" in shown
+    assert "Full output saved to /workspace/.majordome/outputs/" in shown
 
 
 async def test_a_normal_output_keeps_its_head_and_tail_lines() -> None:

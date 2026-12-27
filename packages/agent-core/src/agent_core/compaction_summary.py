@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from agent_core.leaked_calls import contains_leaked_calls
+from agent_core.tools.patch_files import edited_paths
 from specifications.interfaces.llm import ChatMessage
 
 SUMMARY_STATUS_MODEL = "model"
@@ -107,6 +108,8 @@ _EXIT_CODE = re.compile(r"exit code (\d+)", re.IGNORECASE)
 _URL = re.compile(r"https://github\.com/[^\s)\]]+/pull/\d+")
 _HEAD = re.compile(r"Head: ([0-9a-f]{7,40})")
 _EDIT_TOOLS = frozenset({"file_edit", "file_write", "apply_patch", "apply_diff_file"})
+# Files of one patch named in a line of the rebuilt summary.
+_PATCH_FILES = 10
 
 
 def summary_prompt(messages: Sequence[ChatMessage]) -> str:
@@ -155,8 +158,8 @@ def _record(name: str, args: dict[str, Any], result: str) -> tuple[str, str] | N
     """(kind, line) for one call worth remembering, or ``None``."""
     first_line = result.strip().splitlines()[0][:160] if result.strip() else ""
     if name in _EDIT_TOOLS:
-        path = args.get("path") or args.get("file_path") or "(a patch)"
-        return "files", f"`{path}`"
+        paths = edited_paths(name, args) or ["(a patch)"]
+        return "files", ", ".join(f"`{path}`" for path in paths[:_PATCH_FILES])
     if name == "bash_exec":
         command = " ".join(str(args.get("command") or "").split())[:160]
         return "commands", f"`{command}` ({_outcome(result)})"

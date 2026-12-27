@@ -27,6 +27,11 @@ async def _do_process_start(
         return "Error: Sandbox not initialized for process_start"
     driver, session_id = target
     await registry._ensure_sandbox(session_id)
+    folder = (
+        await registry.resolve_path(session_id, workdir)
+        if workdir.strip()
+        else await registry.shell_dir(session_id)
+    )
     ctx = current_execution_ctx.get()
     limit = ctx.callbacks.max_background_processes if ctx is not None else 5
     result = await process_tools.start_process(
@@ -35,11 +40,11 @@ async def _do_process_start(
         command,
         name=name,
         port=port,
-        workdir=workdir,
+        workdir=folder,
         max_running=limit,
     )
     await registry._processes_changed(session_id)
-    return result
+    return f"{result}\n[in {folder}]"
 
 
 async def _do_process_list(registry: "ToolRegistry") -> str:
@@ -94,8 +99,8 @@ def register(registry: "ToolRegistry") -> None:
             int | None, Field(description="TCP port the process serves on, if any.")
         ] = None,
         workdir: Annotated[
-            str, Field(description="Directory to run in (default: /workspace).")
-        ] = "/workspace",
+            str, Field(description="Directory to run in (default: the active repository).")
+        ] = "",
     ) -> str:
         return await _do_process_start(registry, command, name, port, workdir)
 

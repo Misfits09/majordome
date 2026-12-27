@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -21,22 +22,43 @@ logger = logging.getLogger(__name__)
 
 _in_memory_goals = InMemoryGoalStore()
 
+# What a checklist once wrote behind a task's title in PLAN.md.
+_PLAN_STATUS = re.compile(r"\s*\((?:in progress|failed)\)\s*$")
+
 
 def get_goal_store(db_mgr: Any) -> GoalStoreProtocol:
     return PostgresGoalStore(db_mgr) if db_mgr is not None else _in_memory_goals
 
 
 def has_unfinished_work(ctx: TurnContext) -> bool:
-    """Whether the session still has pending or in-progress checklist or plan tasks."""
-    meta = ctx.session.metadata if isinstance(ctx.session.metadata, dict) else {}
-    plan_md = meta.get("plan_md") or ""
-    if "- [ ]" in plan_md or "[ ]" in plan_md:
+    """Whether the session still has pending or in-progress checklist or plan tasks.
+
+    The conversation only speaks for a session that never had a checklist.
+    """
+    checklist = [t for t in ctx.session.checklist if isinstance(t, dict)]
+    if any(t.get("status") in OPEN_STATUSES for t in checklist):
         return True
-    checklist = meta.get("checklist")
-    if isinstance(checklist, list):
-        if any(isinstance(t, dict) and t.get("status") in OPEN_STATUSES for t in checklist):
-            return True
-    return unfinished_notice(ctx.session.conversation_history) is not None
+    meta = ctx.session.metadata if isinstance(ctx.session.metadata, dict) else {}
+    if _open_in_plan(str(meta.get("plan_md") or ""), checklist):
+        return True
+    return not checklist and unfinished_notice(ctx.session.conversation_history) is not None
+
+
+def _task_name(text: object) -> str:
+    return " ".join(_PLAN_STATUS.sub("", str(text or "")).split())
+
+
+def _open_in_plan(plan_md: str, checklist: list[dict[str, Any]]) -> bool:
+    """Whether PLAN.md holds an unchecked box for something the checklist does not list.
+
+    The checklist decides for the tasks it lists: a session from before it stopped writing
+    PLAN.md still holds their boxes there, unchecked for good.
+    """
+    listed = {_task_name(t.get("title") or t.get("id")) for t in checklist}
+    return any(
+        "[ ]" in line and _task_name(line.split("[ ]", 1)[1]) not in listed
+        for line in plan_md.splitlines()
+    )
 
 
 async def check_and_schedule_continuation(ctx: TurnContext) -> bool:

@@ -1,11 +1,11 @@
 [
   {
-    "description": "Fetch content from a URL and convert HTML pages into clean Markdown.",
+    "description": "Fetch a URL as text: HTML as Markdown, other text and PDFs as they read.",
     "name": "web_fetch",
     "parameters": {
       "properties": {
         "max_chars": {
-          "description": "Characters to return, at most 20000 (default 20000).",
+          "description": "Characters to return (default: all one result holds).",
           "type": "integer"
         },
         "start": {
@@ -1377,13 +1377,17 @@
     }
   },
   {
-    "description": "Perform resilient block replacement in a workspace file.",
+    "description": "Replace a block of a file. It must occur exactly once unless replace_all.",
     "name": "file_edit",
     "parameters": {
       "properties": {
         "path": {
           "description": "File to edit. Relative paths are inside the active repository; absolute ones as given.",
           "type": "string"
+        },
+        "replace_all": {
+          "description": "Replace every occurrence (a rename).",
+          "type": "boolean"
         },
         "replacement_block": {
           "description": "New replacement content.",
@@ -1403,7 +1407,7 @@
     }
   },
   {
-    "description": "Apply a unified diff patch to a file in the workspace.",
+    "description": "Apply a unified diff to `path` (only its section of a longer diff), or without it to every file the diff names, all or none.",
     "name": "apply_patch",
     "parameters": {
       "properties": {
@@ -1417,29 +1421,7 @@
         }
       },
       "required": [
-        "path",
         "patch_content"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "description": "Apply only one file's hunks from a multi-file unified diff to the workspace, after human approval. Use it to accept a single file of a proposed multi-file patch.",
-    "name": "apply_diff_file",
-    "parameters": {
-      "properties": {
-        "diff_content": {
-          "description": "The full unified diff, possibly spanning several files.",
-          "type": "string"
-        },
-        "path": {
-          "description": "Workspace-relative file to apply from the diff.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "diff_content",
-        "path"
       ],
       "type": "object"
     }
@@ -1555,7 +1537,7 @@
           "type": "string"
         },
         "cwd": {
-          "description": "Folder to run in, e.g. /workspace/api (absolute, or relative to /workspace). Default: the active repository.",
+          "description": "Folder to run in, e.g. /workspace/api; relative: in the active repository, else /workspace. Default: the active repository.",
           "type": "string"
         },
         "timeout_seconds": {
@@ -1796,7 +1778,7 @@
     "parameters": {
       "properties": {
         "path": {
-          "description": "Image path inside /workspace.",
+          "description": "Image file (inside /workspace).",
           "type": "string"
         }
       },
@@ -1869,7 +1851,7 @@
           "type": "integer"
         },
         "workdir": {
-          "description": "Directory to run in (default: /workspace).",
+          "description": "Directory to run in (default: the active repository).",
           "type": "string"
         }
       },

@@ -110,6 +110,7 @@ from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
 from api.turns.shared import _turn_service, platform_default_model
+from api.turns.working_memory import sandbox_running
 from specifications.interfaces.agent import (
     DEFAULT_MAX_TURNS,
     AgentBinding,
@@ -419,6 +420,9 @@ class TurnRunner:
         if driver is None or not hasattr(driver, "read_file"):
             return
         session_id = self.req.session_id
+        # A stopped sandbox cannot be read, which says nothing about its files: keep the copy.
+        if not await sandbox_running(driver, session_id):
+            return
         active_repo = active_repository_of(ctx.session)
         repo_slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
         plan_paths = (

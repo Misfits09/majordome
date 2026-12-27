@@ -8,11 +8,11 @@ from pydantic import Field
 from sandbox_driver.workspace import WORKSPACE
 
 from agent_core.context import current_execution_ctx
-from agent_core.permissions import approval_details
 from agent_core.tools import code_search as code_search_tools
 from agent_core.tools import tier2
 from agent_core.tools.lsp import run_diagnostics_on_file
 from agent_core.tools.offload import read_offloaded
+from agent_core.tools.patch_files import apply_patch_files
 from agent_core.tools.scratch_files import scratch_files
 from agent_core.tools.text_files import render_window
 from specifications.interfaces.agent import AgentEvent, FileDiff
@@ -71,6 +71,14 @@ async def _kept_copy(session_id: str | None, *paths: str) -> str | None:
     return None
 
 
+async def _readable(registry: "ToolRegistry", session_id: str, path: str) -> str:
+    """The file or folder a reading tool means: an edit stays in the active repository, but a
+    read also finds what only exists under /workspace, like a command's folder."""
+    if path.strip() in ("", "."):
+        return registry.workspace_file(path)
+    return await registry.resolve_path(session_id, path, test="-e")
+
+
 def _register_file_editing_tools(registry: "ToolRegistry") -> None:
     @registry._tool(
         description=(
@@ -110,6 +118,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         if not registry._driver or not s_id:
             return "Error: Sandbox not initialized for file_read"
         await registry._ensure_sandbox(s_id)
+        target = await _readable(registry, s_id, path)
         result = await tier2.file_read(
             registry._driver, s_id, target, start_line, end_line, line_numbers
         )
@@ -152,19 +161,24 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
             msg += diag
         return msg
 
-    @registry._tool(description="Perform resilient block replacement in a workspace file.")
+    @registry._tool(
+        description=("Replace a block of a file. It must occur exactly once unless replace_all.")
+    )
     async def file_edit(
         path: Annotated[str, Field(description=RELATIVE_PATHS.format("File to edit"))],
         target_block: Annotated[
             str, Field(description="Exact or near-exact block of lines to replace.")
         ],
         replacement_block: Annotated[str, Field(description="New replacement content.")],
+        replace_all: Annotated[
+            bool, Field(description="Replace every occurrence (a rename).")
+        ] = False,
     ) -> str:
         ctx = current_execution_ctx.get()
         s_id = ctx.session_id if ctx else registry._session_id
         if (scratch := scratch_files()) is not None:
             msg, diff = await tier2.file_edit(
-                scratch, s_id or "", path, target_block, replacement_block
+                scratch, s_id or "", path, target_block, replacement_block, replace_all
             )
             emit_file_diff(registry, diff)
             return msg
@@ -173,7 +187,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         await registry._ensure_sandbox(s_id)
         ws_path = registry.workspace_file(path)
         msg, diff = await tier2.file_edit(
-            registry._driver, s_id, ws_path, target_block, replacement_block
+            registry._driver, s_id, ws_path, target_block, replacement_block, replace_all
         )
         emit_file_diff(registry, diff)
         diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
@@ -183,56 +197,29 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
 
 
 def _register_patch_tools(registry: "ToolRegistry") -> None:
-    @registry._tool(description="Apply a unified diff patch to a file in the workspace.")
+    @registry._tool(
+        description=(
+            "Apply a unified diff to `path` (only its section of a longer diff), or without it "
+            "to every file the diff names, all or none."
+        )
+    )
     async def apply_patch(
-        path: Annotated[str, Field(description=RELATIVE_PATHS.format("File to patch"))],
         patch_content: Annotated[str, Field(description="Unified diff patch content.")],
+        path: Annotated[str, Field(description=RELATIVE_PATHS.format("File to patch"))] = "",
     ) -> str:
         ctx = current_execution_ctx.get()
         s_id = ctx.session_id if ctx else registry._session_id
         if not registry._driver or not s_id:
             return "Error: Sandbox not initialized for apply_patch"
         await registry._ensure_sandbox(s_id)
-        ws_path = registry.workspace_file(path)
-        msg, diff = await tier2.apply_patch(registry._driver, s_id, ws_path, patch_content)
-        emit_file_diff(registry, diff)
-        diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
-        if diag:
-            msg += diag
-        return msg
-
-    @registry._tool(
-        description=(
-            "Apply only one file's hunks from a multi-file unified diff to the "
-            "workspace, after human approval. Use it to accept a single file of a "
-            "proposed multi-file patch."
+        msg, changes = await apply_patch_files(
+            registry._driver, s_id, patch_content, path, registry.workspace_file
         )
-    )
-    async def apply_diff_file(
-        diff_content: Annotated[
-            str, Field(description="The full unified diff, possibly spanning several files.")
-        ],
-        path: Annotated[str, Field(description="Workspace-relative file to apply from the diff.")],
-    ) -> str:
-        target = registry._sandbox_target("apply_diff_file")
-        if not target:
-            return "Error: Sandbox not initialized for apply_diff_file"
-        approve = registry._turn_callback("approval")
-        if approve:
-            decision = await approve(
-                "apply_diff_file",
-                f"Apply the patch section for '{path}' to the workspace.",
-                "medium",
-                approval_details(
-                    "apply_diff_file", {"path": path, "diff_content": diff_content}, ""
-                ),
-            )
-            if not decision.startswith("Approved"):
-                return f"Patch for '{path}' was not approved: {decision}"
-        driver, session_id = target
-        await registry._ensure_sandbox(session_id)
-        msg, diff = await tier2.apply_diff_file(driver, session_id, diff_content, path)
-        emit_file_diff(registry, diff)
+        for ws_path, diff in changes:
+            emit_file_diff(registry, diff)
+            diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
+            if diag:
+                msg += diag
         return msg
 
 
@@ -252,7 +239,8 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
         if not registry._driver or not s_id:
             return "Error: Sandbox not initialized for list_dir"
         await registry._ensure_sandbox(s_id)
-        result = await tier2.list_dir(registry._driver, s_id, registry.workspace_file(path))
+        folder = await _readable(registry, s_id, path)
+        result = await tier2.list_dir(registry._driver, s_id, folder)
         return registry.explain_missing(path, result)
 
     @registry._tool(
@@ -292,7 +280,7 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
             registry._driver,
             s_id,
             pattern,
-            registry.workspace_file(path),
+            await _readable(registry, s_id, path),
             file_glob,
             case_sensitive,
             max_results,
@@ -317,7 +305,7 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
             return "Error: Sandbox not initialized for glob_files"
         await registry._ensure_sandbox(s_id)
         return await tier2.glob_files(
-            registry._driver, s_id, pattern, registry.workspace_file(path)
+            registry._driver, s_id, pattern, await _readable(registry, s_id, path)
         )
 
     @registry._tool(
@@ -351,6 +339,7 @@ def _register_file_search_tools(registry: "ToolRegistry") -> None:
             return "Error: Sandbox not initialized for code_search"
         driver, session_id = target
         await registry._ensure_sandbox(session_id)
+        folder = await _readable(registry, session_id, path)
         return await code_search_tools.search_code(
-            driver, session_id, query, registry.workspace_file(path), file_glob, max_results
+            driver, session_id, query, folder, file_glob, max_results
         )

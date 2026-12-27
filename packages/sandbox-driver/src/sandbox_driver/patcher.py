@@ -71,10 +71,22 @@ def _starts_file(lines: list[str], index: int, hunk: _DiffHunk | None) -> bool:
         return True
     if _GIT_NAME.match(old) and _GIT_NAME.match(new):
         return True
-    # Models often announce more lines than they write, so a header that lacks lines proves little:
-    # they are changes when it lacks these very two, and what they hold is no name.
-    named = bool(_PLAIN_NAME.match(old) and _PLAIN_NAME.match(new))
-    return after.startswith("@@") and (named or hunk.missing() != (1, 1))
+    if not after.startswith("@@"):
+        return False
+    # A header that lacks these very two lines says they are changes. Models miscount, so two
+    # names of one file still start it; anything else is applied as changes, and fails when wrong.
+    if hunk.old_start is not None and hunk.missing() != (1, 1):
+        return True
+    return names_one_file(old, new)
+
+
+def names_one_file(old: str, new: str) -> bool:
+    """Whether ``--- old`` and ``+++ new`` read as the two names of one file in a plain diff."""
+    if not (_PLAIN_NAME.match(old) and _PLAIN_NAME.match(new)):
+        return False
+    names = [line[4:].split("\t")[0].strip().strip('"') for line in (old, new)]
+    stripped = [name.removeprefix(prefix) for name, prefix in zip(names, ("a/", "b/"), strict=True)]
+    return "/dev/null" in names or stripped[0] == stripped[1]
 
 
 def _ends_section(lines: list[str], index: int, hunk: _DiffHunk) -> bool:

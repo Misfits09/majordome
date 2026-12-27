@@ -78,10 +78,11 @@ def test_a_block_copied_with_its_line_numbers_still_edits_the_file() -> None:
     )
 
 
-@pytest.mark.parametrize("start, expected", [(0, "characters 0-20,000"), (20_000, "end of page")])
+@pytest.mark.parametrize("start, expected", [(0, "characters 0-5,600"), (30_000, "end of page")])
 def test_web_pages_are_read_in_windows(start: int, expected: str) -> None:
     text = "w" * 35_000
 
     window = tier1._page(text, "https://docs.example", start, 50_000)
 
-    assert expected in window and len(window) < 21_000
+    # One part fits one tool result, however many characters were asked for.
+    assert expected in window and len(window) <= 6_000

@@ -675,6 +675,8 @@ class TurnEventHandlers:
             if isinstance(record.metadata, dict):
                 record.metadata["checklist"] = tasks
 
+        # The turn's own copy too: what follows the turn reads it, not the store again.
+        keep_checklist(self.ctx.session)
         await self.ctx.req.store.mutate_session(
             self.ctx.session_id, self.ctx.session.tenant_org_id, keep_checklist
         )

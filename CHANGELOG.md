@@ -73,6 +73,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spend limits: a team's limit no longer replaces the organization's. Limits are resolved for each
   owner apart, then every one of them counts; of two limits of one kind for a member from the same
   owner, the newest applies, as before.
+
+- A patch can change several files at once, all of them or none, and `file_edit` can replace every occurrence (`replace_all`). The `apply_diff_file` tool, which failed in cloned repositories, is gone: `apply_patch` does its work, with the same approval as any edit.
+- A patch whose changed lines look like a diff's file names no longer drops the changes after them.
+- A search that stops at its limit says there are more matches.
+- A hard revert asks for approval once, and not at all in a session that bypasses approvals.
+- A relative folder now means the same place to every tool: inside the active repository, or under `/workspace` when only that one exists (a tool that writes a file stays in the active repository). Background processes start in the active repository by default, and the organization's folder setup prepares the folder the command really runs in.
+- `web_fetch` returns source code and plain text as they are (indentation and `<T>` kept), reads PDFs, and says when a type cannot be read. A long page is returned in parts that fit one result, so following its "continue" line reads all of it.
+- A web search that DuckDuckGo blocks is reported as unavailable instead of "no results".
+- A saved tool output is now the whole output, even when the tool showed only its start and end, and the excerpt gives the real line count. Two calls with the same or a very long call id no longer overwrite each other's file or fail to save it.
+- Large JSON results keep every field, including nulls. Only forge and ticket results are still trimmed, and the result then says what was left out and where the full copy is.
+- Updating the task checklist no longer overwrites the agent's `.majordome/PLAN.md` and no longer starts a sandbox; editing a `PLAN.md` no longer replaces the checklist you see. The plan stays available to the agent after its sandbox has stopped.
 - **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
   preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
   again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:

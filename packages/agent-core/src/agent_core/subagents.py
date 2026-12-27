@@ -59,9 +59,10 @@ from agent_core.subagent_roles import (
 )
 from agent_core.subagent_scope import SubagentFrame, current_tool_call_id
 from agent_core.summarizer import model_summarizer
-from agent_core.tools.clamp import WINDOWED_TOOLS, clamp_tool_result
+from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts, clamp_tool_result
 from agent_core.tools.live_output import LiveOutput, current_live_output
-from agent_core.tools.offload import offload_tool_output
+from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD, offload_tool_output
+from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.truncation import (
     CUT_REASONS,
@@ -1318,12 +1319,13 @@ class _SubagentExecution:
         except json.JSONDecodeError as err:
             return f"Error: the arguments are not valid JSON ({err}).", "error"
         if name in EDIT_TOOLS:
-            target = str(args.get("path") or args.get("file_path") or args.get("target_file") or "")
-            if target and target not in self._edited:
-                self._edited.append(target)
+            for target in edited_paths(name, args):
+                if target not in self._edited:
+                    self._edited.append(target)
         dispatcher = self._runner.dispatcher
         try:
-            raw_out = await dispatcher.run_guarded(self._sandbox_id, name, args)
+            with capturing_cuts() as cuts:
+                raw_out = await dispatcher.run_guarded(self._sandbox_id, name, args)
         except TimeoutError:
             return f"Tool execution timed out after {dispatcher.tool_timeout_seconds}s", "error"
         except Exception as err:
@@ -1331,11 +1333,15 @@ class _SubagentExecution:
         output = self._redact(raw_out) if isinstance(raw_out, str) else str(raw_out)
         if name not in WINDOWED_TOOLS:
             ctx = current_execution_ctx.get()
+            full = cuts.restore(raw_out) if isinstance(raw_out, str) else None
             output = await offload_tool_output(
                 output,
                 self._sandbox_id,
                 call_id,
+                threshold=ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD,
                 driver=self._runner.registry._driver,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
+                tool_name=name,
+                full=None if full is None else self._redact(full),
             )
         return clamp_tool_result(name, output), "completed"

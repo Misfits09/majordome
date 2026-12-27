@@ -31,6 +31,7 @@ from api.services.settings import effective_settings
 from api.services.skills_lookup import list_visible_skills
 from api.services.workspace_release import RELEASED_AT, released_notice
 from api.turns.context import TurnContext
+from api.turns.working_memory import session_plan_note
 from specifications.interfaces.agent import CORE_TOOLS, GitPolicy, SystemPrompt, TurnPolicy
 from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import SandboxStatus
@@ -540,6 +541,7 @@ async def build_system_prompt(
     unavailable_note = _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused)
     env_note = _session_env_note(ctx.binding.policy)
     released_note = await _released_workspace_note(ctx)
+    plan_note = await session_plan_note(ctx.session, ctx.req.driver)
     built = SystemPrompt(
         stable=base
         + "\n"
@@ -548,6 +550,7 @@ async def build_system_prompt(
         dynamic=routing_notice
         + (f"\n{instructions}" if instructions else "")
         + (f"\n{released_note}" if released_note else "")
+        + (f"\n{plan_note}" if plan_note else "")
         + (f"\n{processes_note}" if processes_note else "")
         + (f"\n{github_note}" if github_note else "")
         + (f"\n{sign_in_note}" if sign_in_note else "")

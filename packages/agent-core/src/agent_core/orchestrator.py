@@ -100,6 +100,7 @@ from agent_core.tool_loading import (
     with_companions,
 )
 from agent_core.tool_slot import human_wait
+from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.switches import switched_off_tools
 from agent_core.transcript import RecordingList, repair_tool_pairs
@@ -310,7 +311,6 @@ class _TurnRun:
     verification_reminded: bool = False
     decision_reminded: bool = False
     draft_answer: str | None = None
-    active_checklist: list[dict[str, Any]] | None = None
     cumulative_cost_usd: float = 0.0
     step_costs: list[float] = field(default_factory=list)
     leak_retries: int = 0
@@ -368,9 +368,6 @@ _WORKING_MEMORY_NOTE_CHARS = 12_000
 
 def _mentions_working_memory(call: dict[str, Any]) -> bool:
     """Whether a tool call may have written ``.majordome/PLAN.md`` or ``PROGRESS.md``."""
-    name = str(call.get("name") or (call.get("function") or {}).get("name") or "")
-    if name in ("update_task_checklist", "update_checklist", "checklist_update"):
-        return True
     arguments = str(call.get("arguments") or (call.get("function") or {}).get("arguments") or "")
     return any(wm_file in arguments for wm_file in _WORKING_MEMORY_FILES)
 
@@ -2439,54 +2436,23 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             code = exit_code(name, output) or int(refused(name, output))
             return run.progress_tracker.record_command(cmd, code)
 
-        if name in ("file_edit", "file_write", "apply_patch", "apply_diff_file"):
-            path = str(
-                args.get("path")
-                or args.get("file_path")
-                or args.get("target_file")
-                or args.get("patch_path")
-                or ""
-            )
+        if name in ("file_edit", "file_write", "apply_patch"):
             content = str(
                 args.get("content")
                 or args.get("replacement_block")
                 or args.get("patch")
                 or args.get("diff")
                 or args.get("patch_content")
-                or args.get("diff_content")
                 or output
             )
-            if path:
-                if path.endswith("PLAN.md"):
-                    self._sync_plan_from_edit(run, content)
-                before_block = str(args["target_block"]) if args.get("target_block") else None
-                return run.progress_tracker.record_file_edit(
-                    path, content, before_content=before_block
-                )
-
-        if name in ("update_task_checklist", "update_checklist", "checklist_update"):
-            tasks = args.get("tasks")
-            if isinstance(tasks, list):
-                run.active_checklist = tasks
+            before = str(args["target_block"]) if args.get("target_block") else None
+            found = [
+                run.progress_tracker.record_file_edit(path, content, before_content=before)
+                for path in edited_paths(name, args)
+            ]
+            return next((result for result in found if result), None)
 
         return None
-
-    def _sync_plan_from_edit(self, run: _TurnRun, content: str) -> None:
-        """Sync task checklist when .majordome/PLAN.md is edited directly."""
-        from agent_core.checklist import parse_plan_markdown
-
-        tasks = parse_plan_markdown(content)
-        if tasks:
-            run.active_checklist = tasks
-            if run.exec_ctx:
-                run.exec_ctx.checklist = tasks
-            run.event_queue.put_nowait(
-                AgentEvent(
-                    event_type="plan_updated",
-                    session_id=run.session_id,
-                    payload={"session_id": run.session_id, "tasks": tasks},
-                )
-            )
 
     async def _handle_progress_decision(self, run: _TurnRun, res: LoopDetectionResult) -> None:
         """Present an interactive decision card when progress is stuck in a loop."""

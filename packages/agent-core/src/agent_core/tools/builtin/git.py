@@ -199,16 +199,6 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         session_id, folder = resolved
-        approve = registry._turn_callback("approval")
-        if mode == "hard" and approve:
-            decision = await approve(
-                "git_revert_hard",
-                f"Reset {folder} and its branch to {reference} (uncommitted work is saved as a "
-                "checkpoint first).",
-                "critical",
-            )
-            if not decision.startswith("Approved"):
-                return f"Hard revert not approved: {decision}"
         assert registry._driver is not None
         return await git_tools.git_revert(registry._driver, session_id, reference, mode, folder)
 

@@ -16,7 +16,9 @@ from sandbox_driver.workspace import (
     WORKSPACE,
     list_repositories,
     resolve_project_dir,
+    resolve_relative,
     resolve_repository_dir,
+    workspace_path,
 )
 
 from agent_core.context import ExecutionContext, current_execution_ctx
@@ -473,6 +475,13 @@ class ToolRegistry:
         )
         return active if probe.exit_code == 0 else WORKSPACE
 
+    async def resolve_path(self, session_id: str, path: str, *, test: str = "-d") -> str:
+        """The absolute folder (or, with ``test="-e"``, file) a tool's ``path`` names."""
+        active = self._active_repository()
+        if self._driver is None:
+            return workspace_path(path)
+        return await resolve_relative(self._driver, session_id, path, active, test=test)
+
     def workspace_file(self, path: str) -> str:
         """The absolute path a file tool acts on. A relative path is inside the active
         repository, so it means the same file as in ``bash_exec``, which runs there."""
@@ -645,10 +654,9 @@ class ToolRegistry:
         target = self._sandbox_target(name)
         if ctx is None or target is None or not ctx.active_repository:
             return ""
-        folder = (
-            self._command_folder(name, arguments, ctx.active_repository)
-            if name in FOLDER_COMMAND_TOOLS
-            else self._command_folder(name, {}, ctx.active_repository)
+        folder = await self._command_folder(
+            session_id=target[1],
+            arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
         )
         if folder in ctx.repository_slugs:
             return ctx.repository_slugs[folder]
@@ -862,7 +870,7 @@ class ToolRegistry:
         prepare = self._turn_callback("prepare_folder")
         if ctx is None or prepare is None or name not in FOLDER_COMMAND_TOOLS:
             return None
-        folder = self._command_folder(name, arguments, ctx.active_repository)
+        folder = await self._command_folder(ctx.session_id, arguments)
         if not folder or folder in ctx.prepared_folders:
             return None
         ctx.prepared_folders.add(folder)
@@ -871,18 +879,17 @@ class ToolRegistry:
             ctx.prepared_folders.discard(folder)  # fixed setups are tried again
         return cast("FolderSetupOutcome | None", outcome)
 
-    @staticmethod
-    def _command_folder(name: str, arguments: dict[str, Any], active_repository: str) -> str:
-        """Where a command tool will run: its ``cwd``/``path``, else the active repository."""
-        raw = str(arguments.get("cwd") or arguments.get("path") or "").strip()
-        base = active_repository.strip()
-        if base and not base.startswith("/"):
-            base = posixpath.join("/workspace", base)
+    async def _command_folder(self, session_id: str, arguments: dict[str, Any]) -> str:
+        """Where a command tool will run: the folder it names, else the active repository."""
+        named = (arguments.get(key) for key in ("cwd", "workdir", "path"))
+        raw = next((str(value).strip() for value in named if value), "")
+        active = self._active_repository()
         if not raw:
-            return posixpath.normpath(base) if base else ""
-        if not raw.startswith("/"):
-            raw = posixpath.join(base or "/workspace", raw)
-        return posixpath.normpath(raw)
+            return workspace_path(active) if active else ""
+        if active and not raw.startswith("/") and self._driver is not None:
+            # Which of the two folders it means is read from the workspace.
+            await self._ensure_sandbox(session_id)
+        return await self.resolve_path(session_id, raw)
 
     async def _run_hooks(
         self, event: str, name: str, arguments: dict[str, Any], result: str | None = None

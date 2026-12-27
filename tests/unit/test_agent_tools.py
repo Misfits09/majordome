@@ -191,7 +191,7 @@ def test_catalog_completion_tools_are_exposed() -> None:
 
     registry = ToolRegistry()
     names = {definition.name for definition in registry.get_tool_definitions()}
-    assert {"package_manager", "git_log", "apply_diff_file", "think"} <= names
+    assert {"package_manager", "git_log", "apply_patch", "think"} <= names
     assert "think" in registry.PLAN_READ_ONLY_TOOLS
     assert "git_log" in registry.PLAN_READ_ONLY_TOOLS
     # A mission in plan mode still finds its tools and hands in its result.
@@ -211,64 +211,6 @@ diff --git a/b.py b/b.py
 -old b
 +new b
 """
-
-
-@pytest.mark.asyncio
-async def test_apply_diff_file_denied_does_not_touch_workspace() -> None:
-    mock_driver = AsyncMock(spec=SandboxDriverProtocol)
-    registry = ToolRegistry(driver=mock_driver, session_id="s_diff")
-    calls: list[str] = []
-
-    async def _deny(
-        action_type: str, description: str, risk_level: str, details: object = None
-    ) -> str:
-        calls.append(action_type)
-        return "Denied by user"
-
-    registry.set_approval_callback(_deny)
-    out = await registry.call_tool(
-        "apply_diff_file", {"diff_content": _MULTI_FILE_DIFF, "path": "a.py"}
-    )
-    assert "not approved" in out.lower()
-    assert calls == ["apply_diff_file"]
-    mock_driver.write_file.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_apply_diff_file_approved_applies_and_emits_diff() -> None:
-    import asyncio
-
-    from agent_core.context import ExecutionContext, current_execution_ctx
-
-    from specifications.interfaces.agent import AgentEvent
-
-    event_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
-    ctx = ExecutionContext(session_id="s_diff", event_queue=event_queue, parent_model="m")
-    token = current_execution_ctx.set(ctx)
-    try:
-        mock_driver = AsyncMock(spec=SandboxDriverProtocol)
-        mock_driver.exec_command.side_effect = _serving(b"old a\n")
-        registry = ToolRegistry(driver=mock_driver, session_id="s_diff")
-
-        async def _approve(
-            action_type: str, description: str, risk_level: str, details: object = None
-        ) -> str:
-            return "Approved"
-
-        registry.set_approval_callback(_approve)
-        out = await registry.call_tool(
-            "apply_diff_file", {"diff_content": _MULTI_FILE_DIFF, "path": "a.py"}
-        )
-        assert "Applied patch to 'a.py'" in out
-        mock_driver.write_file.assert_awaited_once_with(
-            session_id="s_diff", path="a.py", content="new a\n"
-        )
-        event = event_queue.get_nowait()
-        assert event is not None
-        assert event.event_type == "file_diff"
-        assert event.payload["path"] == "a.py"
-    finally:
-        current_execution_ctx.reset(token)
 
 
 async def test_a_made_up_tool_is_refused_with_the_nearest_real_names() -> None:
