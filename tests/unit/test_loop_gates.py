@@ -31,7 +31,7 @@ async def _loop_question(answer_options: list[str], text: str | None) -> tuple[b
     queue: asyncio.Queue[Any] = asyncio.Queue()
     run = SimpleNamespace(session_id="s", exec_ctx=context, event_queue=queue, next_notes=[])
     stuck = LoopDetectionResult(level=2, reason="stuck", suggested_nudge="")
-    asking = asyncio.create_task(orchestrator._handle_progress_decision(run, stuck))  # type: ignore[arg-type]
+    asking = asyncio.create_task(orchestrator._progress.decide(run, stuck))  # type: ignore[arg-type]
     question = await queue.get()
     await orchestrator.submit_question_answer(
         "s", question.payload["question_id"], answer_options, text

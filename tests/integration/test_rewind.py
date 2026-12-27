@@ -166,8 +166,8 @@ async def platform(
         app.state.orchestrator = AsyncReActOrchestrator(
             gateway=model,
             registry=registry,
-            transcript_store=shipped.transcript_store,
-            compaction_store=shipped.compaction_store,
+            transcript_store=shipped.conversations.transcript_store,
+            compaction_store=shipped.conversations.compaction_store,
         )
         token = current_tenant_org_id.set(ORG)
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:

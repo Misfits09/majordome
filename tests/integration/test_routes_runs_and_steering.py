@@ -84,7 +84,7 @@ def test_those_who_work_in_a_session_stop_its_goal_and_waits_and_compact_it(
     session_id = tenant.session(client)
     # What compaction summarizes is the durable transcript a turn would have written.
     said = _said(*[f"Step {n} of the migration" for n in range(12)])
-    transcript = app.state.orchestrator.transcript_store
+    transcript = app.state.orchestrator.conversations.transcript_store
     tenant.run(client, lambda: transcript.append(session_id, tenant.org, said))
     goal = SessionGoal(
         id=f"goal_{session_id}",

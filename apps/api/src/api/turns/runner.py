@@ -787,7 +787,7 @@ class TurnRunner:
         # Before the prompt, which names the servers the member still has to sign in to.
         agent_team = ctx.binding.policy.attribution.team_id
         given, run_id = await credentials_of_run(req.db_mgr, session)
-        live = await link_of_turn(req.db_mgr, req.event_bus, session, req.orchestrator.parked)
+        live = await link_of_turn(req.db_mgr, req.event_bus, session, req.orchestrator.gates.parked)
         link, caller_tools = live if live is not None else (None, None)
         mcp = await _mcp_tools_for_turn(
             req.db_mgr,

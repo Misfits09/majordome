@@ -157,7 +157,7 @@ async def test_the_model_sees_the_image_on_its_next_step_and_it_is_never_stored(
     assert all(not m.attachments for m in first.messages)
     attached = [a for m in second.messages for a in (m.attachments or [])]
     assert [(a.name, a.is_image) for a in attached] == [("home.png", True)]
-    assert all(m.attachments is None for m in orchestrator._session_histories["sess_img"])
+    assert all(m.attachments is None for m in orchestrator.conversations.resident["sess_img"])
 
 
 # --- capabilities --------------------------------------------------------------------------

@@ -591,17 +591,18 @@ async def test_a_conversation_rewound_on_one_replica_is_read_again_on_another(
     rewinding, other = (_orchestrator(bus) for bus in pair)
     sid = _sid()
     log = InMemoryTranscriptStore()
-    rewinding.transcript_store = other.transcript_store = log
+    rewinding.conversations.transcript_store = log
+    other.conversations.transcript_store = log
     await log.append(sid, "org", [ChatMessage(role="user", content=t) for t in ("one", "two")])
-    assert len(await other._conversation_for(sid, "org")) == 2
+    assert len(await other.conversations.of(sid, "org")) == 2
 
     await log.truncate_to_turn(sid, "org", 1)
     await rewinding.forget_conversation(sid)
 
     async with asyncio.timeout(5):
-        while sid in other._session_histories:  # noqa: ASYNC110 - waiting for the cluster message
+        while sid in other.conversations.resident:  # noqa: ASYNC110 - waiting for the cluster message
             await asyncio.sleep(0.02)
-    assert [m.content for m in await other._conversation_for(sid, "org")] == ["one"]
+    assert [m.content for m in await other.conversations.of(sid, "org")] == ["one"]
 
 
 async def test_a_replica_does_not_buffer_sessions_it_does_not_serve(

@@ -82,7 +82,7 @@ async def test_a_reply_cut_while_reasoning_continues_the_turn_instead_of_ending_
     told = _notes(model.requests[2])
     assert "output token limit while you were still reasoning" in told
     assert "Before you answer" not in told, "an empty reply is not an attempt to finish"
-    history = orchestrator._session_histories["s_empty_cut"]
+    history = orchestrator.conversations.resident["s_empty_cut"]
     assert not any(m.role == "assistant" and not (m.content or m.tool_calls) for m in history)
     assert history[-1].content == "Rebased: 50 conflicts resolved."
 
@@ -94,5 +94,5 @@ async def test_an_empty_reply_is_retried_then_explained_never_returned_as_the_an
 
     assert len(model.requests) == 3, "two retries, then the turn ends"
     assert "Your last reply was empty" in _notes(model.requests[1])
-    answer = orchestrator._session_histories["s_empty_always"][-1].content or ""
+    answer = orchestrator.conversations.resident["s_empty_always"][-1].content or ""
     assert answer.startswith("I stopped here: the model returned empty replies")

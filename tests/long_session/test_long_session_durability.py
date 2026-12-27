@@ -137,10 +137,10 @@ async def test_crash_recovery_rehydrates_from_latest_checkpoint_without_recompac
         transcript_store=transcript_store,
         compaction_store=compaction_store,
     )
-    assert session_id not in orchestrator._session_histories
+    assert session_id not in orchestrator.conversations.resident
 
     # 4. Rehydrate session conversation
-    rehydrated = await orchestrator._conversation_for(session_id, org)
+    rehydrated = await orchestrator.conversations.of(session_id, org)
 
     # Rehydrated history consists of non-system compacted prefix (2 messages: initial user prompt + summary)
     # plus messages after boundary 40 (seq 41 to 59 = 19 messages) -> total 21 messages

@@ -126,7 +126,7 @@ async def test_core_assembly_publishes_the_shared_services(fake_runtime: None) -
     assert app.state.draining is False
     assert core.db_manager is None and not hasattr(app.state, "db_manager")
     assert core.cluster_dsn is None
-    assert core.orchestrator.human_wait_scope == core.concurrency_gate.suspended
+    assert core.orchestrator.gates.human_wait_scope == core.concurrency_gate.suspended
 
 
 async def test_background_services_start_and_stop_without_a_database(

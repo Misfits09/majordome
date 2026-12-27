@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from agent_core.orchestrator import _StreamCollector
+from agent_core.model_reply import ReplyCollector
 from agent_core.retry_policy import execute_stream_with_retry
 from llm_gateway.errors import is_retryable_provider_error
 
@@ -80,7 +80,10 @@ async def test_mid_stream_disconnect_discards_partial_and_retries_cleanly() -> N
     queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
     emitted_texts: list[str] = []
 
-    async def emit_answer(session_id: str, q: Any, text: str) -> None:
+    async def dummy_emit(*args: Any) -> None:
+        pass
+
+    async def emit_answer(text: str) -> None:
         if text:
             emitted_texts.append(text)
 
@@ -92,7 +95,7 @@ async def test_mid_stream_disconnect_discards_partial_and_retries_cleanly() -> N
     collector, final_model = await execute_stream_with_retry(
         gateway=gateway,
         request=req,
-        collector_factory=lambda: _StreamCollector("s1", queue, emit_answer),
+        collector_factory=lambda: ReplyCollector(dummy_emit, emit_answer),
         feed_chunk=lambda c, chunk: c.feed(chunk),
         session_id="s1",
         event_queue=queue,
@@ -138,7 +141,7 @@ async def test_exhausted_retries_switches_to_fallback_model() -> None:
     collector, final_model = await execute_stream_with_retry(
         gateway=gateway,
         request=req,
-        collector_factory=lambda: _StreamCollector("s1", queue, dummy_emit),
+        collector_factory=lambda: ReplyCollector(dummy_emit, dummy_emit),
         feed_chunk=lambda c, chunk: c.feed(chunk),
         session_id="s1",
         event_queue=queue,
@@ -196,7 +199,7 @@ async def test_fatal_error_fails_immediately_without_retrying() -> None:
         await execute_stream_with_retry(
             gateway=gateway,
             request=req,
-            collector_factory=lambda: _StreamCollector("s1", asyncio.Queue(), dummy_emit),
+            collector_factory=lambda: ReplyCollector(dummy_emit, dummy_emit),
             feed_chunk=lambda c, chunk: c.feed(chunk),
             session_id="s1",
             delays=(0.01, 0.01),

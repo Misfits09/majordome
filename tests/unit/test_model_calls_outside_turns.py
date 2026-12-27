@@ -93,7 +93,7 @@ def test_a_manual_compaction_obeys_the_data_rules(
             org = client.get(f"/v1/sessions/{session_id}").json()["tenant_org_id"]
 
             async def seed() -> None:
-                conversation = await app.state.orchestrator._conversation_for(session_id, org)
+                conversation = await app.state.orchestrator.conversations.of(session_id, org)
                 for message in history:
                     conversation.append(message)
 

@@ -48,7 +48,7 @@ async def test_d5d6109b52_replay_executes_reasoning_and_completes() -> None:
     assert "output token limit while you were still reasoning" in (
         gateway.requests[3].messages[-1].content or ""
     )
-    history = orchestrator._session_histories[session_id]
+    history = orchestrator.conversations.resident[session_id]
     final_message = history[-1]
     assert final_message.role == "assistant"
     assert "Rebase onto origin/beta complete" in (final_message.content or "")

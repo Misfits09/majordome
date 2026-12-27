@@ -74,7 +74,7 @@ async def _run(orchestrator: AsyncReActOrchestrator, session_id: str, limit: int
 
 
 def _last_assistant(orchestrator: AsyncReActOrchestrator, session_id: str) -> str:
-    history = orchestrator._session_histories[session_id]
+    history = orchestrator.conversations.resident[session_id]
     assistants = [m.content for m in history if m.role == "assistant" and m.content]
     return assistants[-1] if assistants else ""
 

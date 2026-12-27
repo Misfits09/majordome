@@ -186,7 +186,7 @@ async def test_a_question_answered_after_the_tool_timeout_reaches_the_turn() -> 
 
     await asyncio.gather(*background)
     assert "User response: b" in "".join(answers)
-    assert not orchestrator._pending_questions and not orchestrator._question_answers
+    assert not orchestrator.gates._pending_questions and not orchestrator.gates._question_answers
 
 
 @pytest.mark.parametrize("delay", [0.1, 1.5])
@@ -205,7 +205,7 @@ async def test_cancelling_a_parked_turn_forgets_its_question(delay: float) -> No
             background.append(asyncio.create_task(cancel_later()))
 
     await asyncio.gather(*background)
-    assert not orchestrator._pending_questions and not orchestrator._question_answers
+    assert not orchestrator.gates._pending_questions and not orchestrator.gates._question_answers
     assert orchestrator.get_session_state(session) in {"cancelled", "completed"}
 
 
@@ -223,7 +223,7 @@ async def test_a_parked_question_releases_the_hosts_turn_slot_while_it_waits() -
         finally:
             suspended.append(False)
 
-    orchestrator.human_wait_scope = turn_slot_released
+    orchestrator.gates.human_wait_scope = turn_slot_released
     async for event in orchestrator.process_user_turn("s_scope", "go"):
         if event.event_type == "interactive_question":
             await asyncio.sleep(0.05)

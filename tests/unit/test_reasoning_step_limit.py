@@ -58,7 +58,7 @@ async def test_a_fail_over_that_reasons_past_the_limit_is_asked_again_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "agent_core.orchestrator.execute_stream_with_retry",
+        "agent_core.model_reply.execute_stream_with_retry",
         partial(execute_stream_with_retry, delays=()),
     )
     org = "wire_reasoning_limit_failover"
