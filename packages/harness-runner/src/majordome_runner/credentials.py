@@ -26,5 +26,10 @@ def save(kind: str, token: str) -> None:
     os.chmod(_FILE, 0o600)
 
 
+def codex_login() -> Path:
+    """Where ``codex login`` keeps this member's sign-in."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+
+
 def token_for(kind: str) -> str | None:
     return load().get(kind) or None

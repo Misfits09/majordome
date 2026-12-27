@@ -23,7 +23,7 @@ Agents, Slack bots and channel profiles are *presets*: they offer values for a s
 
 ## Setup health
 
-The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), whether anyone with a Google or GitHub account can become a member, the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
+The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), where model prices and sizes come from (the table shipped with the release, unless the operator has it downloaded), whether anyone with a Google or GitHub account can become a member, the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
 
 ## General
 
@@ -82,7 +82,7 @@ Members with `bring_own_keys` add keys of their own. **Members' own keys** decid
 
 **Custom endpoints** (`api_base`). Only an organization administrator may point a key at an internal address (a private vLLM or Ollama). A member's or a team administrator's endpoint must be public: it is checked at every call, redirects are not followed, and its error messages are not shown (only the HTTP status, and whether the request was too large for the model). Changing or clearing an endpoint requires entering the key again (`api_key` in the same request). A team key saved before this rule with an internal address set by an organization administrator stops working until an administrator saves its `api_base` again (`PATCH /v1/teams/{team_id}/credentials/{id}`). Deployments that let members use internal addresses keep doing so with `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE=true`.
 
-**Model policy**: allowed and forbidden models (they apply to every choice, including fail-over and routing), the default model, fall-back models, *routing* (a fast model for titles, summaries and suggestions; an economy mode), and, under Advanced, provider preferences, the working context size, and the data rules: which providers may receive your data, zero retention and region pinning. A fail-over model is called with its own provider's key and under the same data rules; one that cannot satisfy them is skipped.
+**Model policy**: allowed and forbidden models (they apply to every choice, including fail-over and routing), the default model, fall-back models, *routing* (a fast model for titles, suggestions and memory; an economy mode; a compaction summary is always written by the session's model), and, under Advanced, provider preferences, how long Claude keeps a prompt cached (an hour suits sessions that often wait for CI or an answer), the working context size, and the data rules: which providers may receive your data, zero retention and region pinning. The data rules apply to every model call: subagents, titles, summaries, `/compact`, the Slack classifier, embeddings and external harness turns included (see [model data governance](/administer/security)). A fail-over model is called with its own provider's key and under the same rules; one that cannot satisfy them is skipped.
 
 Spend is what the provider billed when it reports it (OpenRouter does, for every call), otherwise the model's published price; through OpenRouter the figures therefore match its activity page.
 
@@ -92,11 +92,11 @@ Spend is what the provider billed when it reports it (OpenRouter does, for every
 
 * subjects: the organization; a team (the turns of its agents); each member (or one member); an agent; an agent for each member (or for one); a Slack workspace;
 * periods: per day, week or month (UTC), rolling 24 hours or 7 days, per session, per turn;
-* modes: **block** refuses the model call that would cross the limit, before anything is bought; **warn** tells the member in the session when the limit is nearly used (at its warning percentage).
+* modes: **block** refuses the next model call once the limit is reached, before anything is bought; **warn** tells the member in the session when the limit is nearly used (at its warning percentage).
 
-A limit for one member replaces the *each member* limit; when that default is a **ceiling**, a limit for one member can only be lower. Calls on a member's own key count against no limit; calls on a key bound to an agent count against that agent's limits. Before each call the platform sets the call's worst-case cost aside on every limit that applies and corrects it when the call ends, so parallel calls cannot overshoot a block limit together.
+A limit for one member replaces the *each member* limit; when that default is a **ceiling**, a limit for one member can only be lower. Calls on a member's own key count against no limit; calls on a key bound to an agent count against that agent's limits. A call is admitted while the limit is not reached, so a block limit can be passed by at most one call. Before each call the platform sets an estimate of its cost aside on every limit that applies (taken from the conversation's previous call, else the worst case) and corrects it when the call ends, so that parallel calls see each other and do not all pass at once. A limit you add, or whose period you change, starts from what was already spent in its current window.
 
-When a limit stops a turn, the conversation shows which limit, how much was spent, when it resets, and that an administrator can raise it. The session header shows the tightest limit left ("$3.10 left today").
+When a limit stops a turn, the conversation shows which limit, how much was spent (and how much calls still running hold), when it resets, and that an administrator can raise it. The session header shows the tightest limit left ("$3.10 left today").
 
 Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*), and **turn and task limits** bound one turn's cost and automatic continuations.
 
@@ -131,7 +131,7 @@ See [Sandboxes](/administer/sandboxes).
 
 ## Audit
 
-Approvals, tool calls, credential changes (organization and member keys: created, rotated, deleted, bound to an agent, unbound), settings changes, invitations, access changes and logins are recorded with the actor, the session and a redacted summary. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
+Approvals, tool calls, credential changes (organization and member keys: created, rotated, deleted, bound to an agent, unbound), settings changes (each changed key with its old and new value, secrets never), invitations, access changes and logins are recorded with the actor, the session and a redacted summary. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
 
 ## Starter content
 

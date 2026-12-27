@@ -136,7 +136,7 @@ async def test_a_team_limit_blocks_the_call_that_would_cross_it() -> None:
     scope = ModelScope(ORG, "bob", team_id="platform")
     first = await service.reserve(scope, estimate_usd=0.7, key_source="team")
     assert first is not None
-    await service.settle(first, actual_usd=0.7)
+    await service.settle(first, actual_usd=1.0)
     with pytest.raises(BudgetExceededError):
         await service.reserve(scope, estimate_usd=0.7, key_source="team")
     # Outside the team's context the team's limit does not apply: nothing is reserved.

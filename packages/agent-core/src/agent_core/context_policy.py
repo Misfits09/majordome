@@ -1,15 +1,14 @@
-"""Context policy and request message layout for prefix-cached turns.
+"""How a request is laid out so that a provider's prompt cache covers the conversation.
 
-Enforces deterministic message positioning:
-- Turn-fixed context (recalled memories, active repo, attachment manifest) is inserted
-  once immediately after the message that opened the turn (the person's, or the stored opener
-  of an automatic turn, see ``notes.automatic_turn_prompt``). Because it remains in the same
-  position across steps, requests 2..N share a byte-identical prefix for prompt caching.
-- Dynamic notes (sticky turn notices, next-only truncation/checklist notices) ride at the tail.
-- Images from `view_image` ride at the tail after the tool result that requested them,
-  preventing retro-attachment that would invalidate the cached prefix of earlier steps.
-- User attachments are described via lightweight manifest rather than dumped into the prompt,
-  allowing on-demand retrieval via `file_read`.
+A request is the stable system prompt, the tools and the conversation, which only grows: what is
+sent at one step starts with exactly what was sent at the step before (see ``turn_context`` and
+``notes`` for what the platform itself says, stored like the rest). Only pruning and compaction
+rewrite it, on purpose and rarely, and what they invalidate is dropped with them.
+
+- The person's attachments stay on the message they came with for the whole turn, and are listed
+  with their paths in the turn's note, so later turns can open them again.
+- An image opened with ``view_image`` joins the conversation after the result that announced it.
+- Two rolling breakpoints mark the end of the previous request and of this one.
 """
 
 from __future__ import annotations
@@ -17,21 +16,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
-from agent_core.notes import (
-    REMINDER_CLOSE,
-    REMINDER_OPEN,
-    is_automatic_turn_prompt,
-    is_engine_note,
-    render_notes,
-)
-from specifications.interfaces.llm import AttachmentRef, ChatMessage
+from specifications.interfaces.llm import AttachmentRef, ChatMessage, opens_turn
 
 __all__ = [
     "NOT_IN_WORKSPACE",
-    "assemble_request_messages",
     "find_turn_user_index",
     "format_attachment_manifest",
-    "with_cache_breakpoint",
+    "with_cache_breakpoints",
 ]
 
 
@@ -47,7 +38,9 @@ def format_attachment_manifest(attachments: Sequence[AttachmentRef]) -> str:
     for att in attachments:
         where = f"path: {att.workspace_path}" if att.workspace_path else NOT_IN_WORKSPACE
         lines.append(f"- {att.name} ({att.mime}, {att.size:,} bytes, {where})")
-    lines.append("To inspect full file contents, use file_read or appropriate inspection tools.")
+    lines.append(
+        "Read a file with file_read, and look at an image again with view_image, by its path."
+    )
     return "\n".join(lines)
 
 
@@ -55,74 +48,28 @@ def find_turn_user_index(messages: Sequence[ChatMessage]) -> int:
     """Index of the message that opened this turn: the person's, or the platform's own opener
     of an automatic turn. Other engine reminders are skipped."""
     for idx in range(len(messages) - 1, -1, -1):
-        msg = messages[idx]
-        if is_automatic_turn_prompt(msg):
+        if opens_turn(messages[idx]):
             return idx
-        if msg.role == "user" and not is_engine_note(msg):
-            content = msg.content or ""
-            if not content.startswith(REMINDER_OPEN):
-                return idx
     return len(messages) - 1 if messages else -1
 
 
-def with_cache_breakpoint(messages: list[ChatMessage]) -> list[ChatMessage]:
-    """Mark the last stable conversation message with a prompt-cache breakpoint."""
-    for index in range(len(messages) - 1, -1, -1):
+def _marked(messages: list[ChatMessage], end: int) -> list[ChatMessage]:
+    """``messages`` with a breakpoint on the last one before ``end`` that can carry it."""
+    for index in range(end - 1, -1, -1):
         message = messages[index]
-        if message.role != "system" and message.content and not message.attachments:
-            if not message.content.startswith(REMINDER_OPEN):
-                return [*messages[:index], replace(message, cacheable=True), *messages[index + 1 :]]
+        if message.role in ("user", "tool") and message.content:
+            return [*messages[:index], replace(message, cacheable=True), *messages[index + 1 :]]
     return messages
 
 
-def assemble_request_messages(
-    messages: list[ChatMessage],
-    *,
-    context_note: str = "",
-    sticky_notes: Sequence[str] = (),
-    next_notes: Sequence[str] = (),
-    turn_images: Sequence[AttachmentRef] = (),
-    pending_attachments: Sequence[AttachmentRef] = (),
-    is_synthetic: bool = False,
-) -> list[ChatMessage]:
-    """Assemble outgoing request messages with a stable cached prefix and tail notices."""
-    user_idx = find_turn_user_index(messages)
-    notes_list: list[str] = []
-    if context_note and context_note.strip():
-        notes_list.append(context_note.strip())
+def with_cache_breakpoints(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """``messages`` with prompt-cache breakpoints at the end, and where the previous request ended.
 
-    images_to_append: list[AttachmentRef] = list(turn_images)
-
-    turn_fixed_content = "\n\n".join(notes_list).strip()
-
-    res: list[ChatMessage] = list(messages)
-    if pending_attachments and user_idx >= 0 and not is_synthetic:
-        res[user_idx] = replace(res[user_idx], attachments=list(pending_attachments))
-
-    if turn_fixed_content:
-        fixed_msg = ChatMessage(
-            role="user",
-            content=f"{REMINDER_OPEN}\n{turn_fixed_content}\n{REMINDER_CLOSE}",
-        )
-        if user_idx < 0:
-            res.append(fixed_msg)
-        else:
-            res.insert(user_idx + 1, fixed_msg)
-
-    # Set moving cache breakpoint on the last stable message before tail additions
-    res = with_cache_breakpoint(res)
-
-    tail_notes = [n.strip() for n in (*sticky_notes, *next_notes) if n and n.strip()]
-    if tail_notes:
-        tail_msg = ChatMessage(role="user", content=render_notes(tail_notes))
-        res.append(tail_msg)
-
-    if images_to_append:
-        if res and res[-1].role == "user" and not res[-1].cacheable:
-            last = res[-1]
-            existing = list(last.attachments or [])
-            res[-1] = replace(last, attachments=[*existing, *images_to_append])
-        else:
-            res.append(ChatMessage(role="user", content=None, attachments=images_to_append))
-
-    return res
+    That is just before the latest reply: every reply answers a request that ended there, in this
+    turn or the one before. A provider looks back only some twenty blocks from a breakpoint for
+    what it has cached, so after a step of many parallel calls, or a turn's answer, the second
+    mark is what finds it. For providers that take explicit markers; the others ignore them.
+    """
+    replies = [index for index, message in enumerate(messages) if message.role == "assistant"]
+    marked = _marked(messages, len(messages))
+    return _marked(marked, replies[-1]) if replies else marked

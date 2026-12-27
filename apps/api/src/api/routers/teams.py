@@ -20,10 +20,12 @@ from api.services.audit import AuditService
 from api.services.default_agent import default_agent_errors
 from api.services.memberships import members
 from api.services.settings import (
+    audited_changes,
     load_org_config,
     load_team_config,
+    merged_config,
     resolve_settings,
-    save_team_config,
+    update_team_config,
 )
 from api.services.teams import (
     Team,
@@ -272,6 +274,13 @@ class TeamSettingsBody(BaseModel):
     config: dict[str, Any] = Field(
         default_factory=dict, description="The team's defaults; only organization defaults"
     )
+    base_config: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "The values the form showed. With it, only what differs from them is saved, so two "
+            "people saving at once keep both changes; without it the defaults are replaced"
+        ),
+    )
 
 
 class TeamSettingsView(BaseModel):
@@ -341,12 +350,28 @@ async def put_team_settings(
     ]
     if errors:
         raise HTTPException(status_code=422, detail="; ".join(errors))
-    await save_team_config(db_mgr, org_id, team_id, domain, checked.values)
+    base = None
+    if body.base_config is not None:
+        base = validate_setting(domain, body.base_config, writer="team").values
+    before, after = await update_team_config(
+        db_mgr,
+        org_id,
+        team_id,
+        domain,
+        lambda config: (
+            checked.values if base is None else merged_config(config, checked.values, base)
+        ),
+    )
     await _audit(
         request,
         org_id,
         viewer.user_id,
         "settings_change",
-        {"team_id": team_id, "domain": domain, "keys": sorted(checked.values)},
+        {
+            "team_id": team_id,
+            "domain": domain,
+            "keys": sorted(checked.values),
+            "changes": audited_changes(domain, before, after),
+        },
     )
     return await _team_settings_view(db_mgr, org_id, team_id, domain)

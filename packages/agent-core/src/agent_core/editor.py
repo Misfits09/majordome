@@ -102,13 +102,58 @@ def _block_lines(block: str) -> list[str]:
     return lines[:-1] if lines and not lines[-1] else lines
 
 
-def replace_block(source_text: str, target_block: str, replacement_block: str) -> str:
+def _replace_exact(source_text: str, target_block: str, replacement_block: str) -> str:
+    """Every exact occurrence replaced, each with the line ending in use where it stood."""
+    first, *rest = source_text.split(target_block)
+    pieces, position = [first], len(first)
+    for part in rest:
+        ending = _ending_at(source_text, position)
+        pieces.append(re.sub(r"\r?\n", ending, replacement_block) + part)
+        position += len(target_block) + len(part)
+    return "".join(pieces)
+
+
+def _replace_lines(
+    source_text: str, source_lines: list[str], start: int, size: int, replacement_block: str
+) -> list[str]:
+    ending = _ending(source_lines[start]) or _ending_at(source_text, 0)
+    replacement_lines = _block_lines(replacement_block)
+    body = ending.join(replacement_lines)
+    if replacement_lines:
+        body += _ending(source_lines[start + size - 1])
+    return [*source_lines[:start], body, *source_lines[start + size :]]
+
+
+def _matches(source_lines: list[str], target_lines: list[str]) -> list[int]:
+    """Where ``target_lines`` are, ignoring trailing spaces, without overlaps."""
+    size, wanted = len(target_lines), [line.rstrip() for line in target_lines]
+    found: list[int] = []
+    for i in range(len(source_lines) - size + 1):
+        if found and i < found[-1] + size:
+            continue
+        if [line.rstrip() for line in source_lines[i : i + size]] == wanted:
+            found.append(i)
+    return found
+
+
+def count_matches(source_text: str, target_block: str) -> int:
+    """How many places ``replace_block`` with ``replace_all`` changes."""
+    target = target_block
+    if _NUMBERED.match(target) and not _NUMBERED.search(source_text):
+        target = _strip_line_numbers(target)
+    exact = source_text.count(target)
+    return exact or len(_matches(split_lines(source_text), _block_lines(target)))
+
+
+def replace_block(
+    source_text: str, target_block: str, replacement_block: str, replace_all: bool = False
+) -> str:
     """
     Replace target_block with replacement_block inside source_text.
 
     Supports exact matching and whitespace-trimmed line matching.
-    Errors if 0 or more than 1 matches are detected. The replacement takes the line endings of
-    what it replaces, and nothing outside it changes.
+    Errors if 0 matches are detected, or more than 1 without ``replace_all``. The replacement
+    takes the line endings of what it replaces, and nothing outside it changes.
     """
     if source_text.startswith(_BOM):
         # The mark belongs to the file, not to its first line: set aside, then put back.
@@ -116,7 +161,10 @@ def replace_block(source_text: str, target_block: str, replacement_block: str) -
             source_text.removeprefix(_BOM),
             target_block.removeprefix(_BOM),
             replacement_block.removeprefix(_BOM),
+            replace_all,
         )
+    if replace_all and not target_block.strip():
+        raise ValueError("Target block cannot be empty.")
     # A block copied from ``file_read`` keeps its line-number gutter; it is not file content.
     if _NUMBERED.match(target_block) and not _NUMBERED.search(source_text):
         target_block = _strip_line_numbers(target_block)
@@ -124,26 +172,24 @@ def replace_block(source_text: str, target_block: str, replacement_block: str) -
 
     # 1. Exact string substitution if unambiguous
     occurrences = source_text.count(target_block)
-    if occurrences == 1:
-        at = source_text.index(target_block)
-        ending = _ending_at(source_text, at)
-        replacement = re.sub(r"\r?\n", ending, replacement_block)
-        return source_text[:at] + replacement + source_text[at + len(target_block) :]
+    if occurrences == 1 or (occurrences and replace_all):
+        return _replace_exact(source_text, target_block, replacement_block)
 
     if occurrences > 1:
         raise ValueError(
             f"Target block matches {occurrences} exact locations in source text. "
-            "Provide more surrounding context to disambiguate."
+            "Provide more surrounding context to disambiguate, or set replace_all."
         )
 
     # 2. Resilient line-by-line whitespace-trimmed matching
     source_lines = split_lines(source_text)
     target_lines = _block_lines(target_block)
-    start = _find_single_match_index(source_lines, target_lines)
-    end = start + len(target_lines)
-    ending = _ending(source_lines[start]) or _ending_at(source_text, 0)
-    replacement_lines = _block_lines(replacement_block)
-    body = ending.join(replacement_lines)
-    if replacement_lines:
-        body += _ending(source_lines[end - 1])
-    return "".join(source_lines[:start]) + body + "".join(source_lines[end:])
+    size = len(target_lines)
+    if replace_all and (found := _matches(source_lines, target_lines)):
+        starts = found
+    else:
+        starts = [_find_single_match_index(source_lines, target_lines)]
+    # Last first, so the earlier places keep their line numbers.
+    for start in reversed(starts):
+        source_lines = _replace_lines(source_text, source_lines, start, size, replacement_block)
+    return "".join(source_lines)

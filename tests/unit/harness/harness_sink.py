@@ -32,6 +32,10 @@ class RecordingSink:
         self.quotas: list[HarnessQuota] = []
         self.threads: list[str] = []
         self.changed: list[str] = []
+        self.ran: list[PlatformCall] = []
+        self.received: list[str] = []
+        self.turned_down: list[str] = []
+        self.hook_failure: str | None = None
         self._refuse = refuse or {}
 
     async def emit(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -58,6 +62,16 @@ class RecordingSink:
 
     async def file_changed(self, path: str) -> None:
         self.changed.append(path)
+
+    async def taken(self, key: str) -> None:
+        self.received.append(key)
+
+    async def refused(self, key: str) -> None:
+        self.turned_down.append(key)
+
+    async def after_tool(self, call: PlatformCall, result: str) -> str | None:
+        self.ran.append(call)
+        return self.hook_failure
 
     def of(self, event_type: str) -> list[dict[str, Any]]:
         return [payload for kind, payload in self.events if kind == event_type]

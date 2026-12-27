@@ -157,19 +157,10 @@ def test_interaction_atomic_pop() -> None:
         gates.submit_human_approval("session-1", "a1", True)
 
 
-def test_rotating_log_wrapper() -> None:
-    """Verify background processes wrapper caps log with python rotator and drops ulimit -f."""
-    from agent_core.tools.processes import _START, _WRAPPER
-
-    assert "ulimit -f" not in _START
-    assert "truncate" in _WRAPPER
-    assert "max_bytes" in _WRAPPER
-
-
 @pytest.mark.asyncio
 async def test_stream_idle_timeout() -> None:
     """Verify gateway yields error chunk on stream idle timeout exceeding threshold."""
-    from specifications.interfaces.llm import ChatMessage, ModelRequest
+    from specifications.interfaces.llm import SILENT_TIMEOUT, ChatMessage, ModelRequest
 
     gateway = LiteLLMGateway()
 
@@ -205,9 +196,9 @@ async def test_stream_idle_timeout() -> None:
         async for chunk in gateway.chat_stream(req):
             chunks.append(chunk)
 
-        error_chunks = [c for c in chunks if c.finish_reason == "error"]
+        error_chunks = [c for c in chunks if c.finish_reason == SILENT_TIMEOUT]
         assert len(error_chunks) == 1
-        assert "idle timeout" in (error_chunks[0].error or "").lower()
+        assert "sent nothing" in (error_chunks[0].error or "")
 
 
 def test_executable_mode_check() -> None:

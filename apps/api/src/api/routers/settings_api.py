@@ -11,6 +11,7 @@ from fastapi import (
     HTTPException,
     Request,
 )
+from llm_gateway.model_policy import model_refusal
 
 from api.auth.access import _get_request_identity, _require_admin
 from api.auth.roles import can_write
@@ -22,13 +23,17 @@ from api.services.audit import (
     AuditService,
 )
 from api.services.default_agent import default_agent_errors
+from api.services.model_rules import rules_from_settings
 from api.services.settings import (
+    audited_changes,
     delete_user_config,
     load_org_config,
     load_user_config,
+    merged_config,
+    merged_locks,
     resolve_settings,
-    save_org_config,
     save_user_config,
+    update_org_config,
 )
 from api.turns.shared import _settings_resolver
 
@@ -207,6 +212,9 @@ async def update_org_admin_settings(
     checked = validate_setting(domain, body.config, writer="org")
     db_mgr = getattr(request.app.state, "db_manager", None)
     stored, _ = await load_org_config(db_mgr, org_id, domain)
+    base = None
+    if body.base_config is not None:
+        base = validate_setting(domain, body.base_config, writer="org").values
     references = await default_agent_errors(
         db_mgr,
         org_id,
@@ -221,19 +229,48 @@ async def update_org_admin_settings(
     if errors:
         raise _settings_validation_error(errors)
 
-    await save_org_config(db_mgr, org_id, domain, checked.values, body.locked_keys)
-    # Settings-mutation audit: keep the admin change (keys only, not values)
-    # for the "who changed what policy, when" question.
+    def change(config: dict[str, Any], locked: list[str]) -> tuple[dict[str, Any], list[str]]:
+        if base is None:
+            return checked.values, body.locked_keys
+        return (
+            merged_config(config, checked.values, base),
+            merged_locks(locked, body.locked_keys, body.base_locked_keys or []),
+        )
+
+    if domain == "models":
+        shown, locked = await load_org_config(db_mgr, org_id, domain)
+        _refuse_excluded_models(shown, change(dict(shown), locked)[0])
+    before, after, locked_keys = await update_org_config(db_mgr, org_id, domain, change)
+    # "Who changed what policy, when", with the values.
     await AuditService(db_mgr).record(
         "settings_change",
         org_id=org_id,
         actor_user_id=admin_user,
         result_summary=f"updated org settings domain '{domain}'",
-        metadata={"domain": domain, "keys": sorted(checked.values.keys())},
+        metadata={
+            "domain": domain,
+            "keys": sorted(checked.values.keys()),
+            "changes": audited_changes(domain, before, after),
+        },
     )
-    return {
-        "status": "ok",
-        "domain": domain,
-        "config": checked.values,
-        "locked_keys": body.locked_keys,
-    }
+    return {"status": "ok", "domain": domain, "config": after, "locked_keys": locked_keys}
+
+
+def _refuse_excluded_models(stored: dict[str, Any], config: dict[str, Any]) -> None:
+    """A fast or fail-over model the organization's own rules exclude is refused at the save,
+    not at the first call that needs it."""
+    rules = rules_from_settings(config)
+    errors = [
+        FieldError(key, reason)
+        for key in ("default_model", "fast_model", "economy_model", "fallback_models")
+        if config.get(key) != stored.get(key)
+        for model in _as_names(config.get(key))
+        if (reason := model_refusal(model, rules))
+    ]
+    if errors:
+        raise _settings_validation_error(errors)
+
+
+def _as_names(value: Any) -> list[str]:
+    names = value.split(",") if isinstance(value, str) else value or []
+    return [str(name).strip() for name in names if str(name).strip()]

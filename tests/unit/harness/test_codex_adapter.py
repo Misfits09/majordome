@@ -1,4 +1,4 @@
-"""Codex app-server JSON-RPC, as OpenAI documents it (fields read tolerantly)."""
+"""Codex app-server JSON-RPC: the adapter alone (the contract tests run the pinned CLI)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from agent_core.harness.codex import CodexAdapter
 from harness_sink import RecordingSink, launch
 
-from specifications.interfaces.harness import HarnessCredential
+from specifications.interfaces.harness import HarnessCredential, HarnessSpec
 
 
 def _sent(sink: RecordingSink) -> list[dict[str, object]]:
@@ -129,10 +129,11 @@ async def test_a_lost_thread_starts_a_new_one_and_failures_carry_their_kind() ->
     resume = _sent(sink)[-1]
     assert resume["method"] == "thread/resume"
 
-    await adapter.on_line(
+    lost = await adapter.on_line(
         json.dumps({"jsonrpc": "2.0", "id": resume["id"], "error": {"message": "no such thread"}})
     )
-    assert _sent(sink)[-1]["method"] == "thread/start"
+    # The engine starts a new thread with the whole conversation.
+    assert lost is not None and lost.lost_thread and lost.error
 
     end = await adapter.on_line(
         json.dumps(
@@ -148,10 +149,14 @@ async def test_a_lost_thread_starts_a_new_one_and_failures_carry_their_kind() ->
 
 
 def test_the_config_keeps_credentials_out_of_files_and_commands() -> None:
-    adapter = CodexAdapter(launch(kind="codex", model="gpt-5.5-codex"), RecordingSink())
-    config = adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])[0].content
+    key = HarnessCredential(kind="api_key", provider="openai", secret="sk-invented-key")
+    fields = {"kind": "codex", "model": "gpt-5.5-codex", "credential": key}
+    adapter = CodexAdapter(launch(**fields), RecordingSink())
+    files = adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])
+    config = files[0].content
 
     assert 'cli_auth_credentials_store = "ephemeral"' in config
+    assert not any(key.secret in file.content for file in files)
     assert "ignore_default_excludes = false" in config
     assert "[mcp_servers.majordome]" in config
     assert adapter.secret_fd_env() is None
@@ -165,3 +170,65 @@ def test_codex_does_not_search_the_web_for_an_agent_that_may_not(denied: tuple[s
     config = tomllib.loads(adapter.config_files(["/x/majordome-harness", "mcp"])[0].content)
 
     assert (config.get("web_search") == "disabled") == bool(denied)
+
+
+async def test_the_agents_restrictions_and_effort_reach_codex() -> None:
+    sink = RecordingSink()
+    adapter = await _ready(
+        sink,
+        spec=HarnessSpec(kind="codex", reasoning_effort="high"),
+        disallowed_cli_tools=("Bash", "Read", "WebSearch"),
+    )
+
+    config = adapter.config_files(["majordome-harness", "mcp"])[0].content
+    for off in ('web_search = "disabled"', "shell_tool = false", "view_image = false"):
+        assert off in config
+    # A platform tool may wait a day for a person.
+    assert "tool_timeout_sec = 86400" in config
+
+    await adapter.start_turn("go")
+    start = _sent(sink)[-1]
+    assert start["method"] == "thread/start"
+    await adapter.on_line(json.dumps({"id": start["id"], "result": {"thread": {"id": "th-1"}}}))
+    turn = _sent(sink)[-1]
+    assert turn["method"] == "turn/start" and turn["params"]["effort"] == "high"
+
+
+async def test_a_turns_growing_diff_shows_each_file_once_until_it_changes() -> None:
+    sink = RecordingSink()
+    adapter = await _ready(sink)
+    await adapter.start_turn("go")
+
+    def update(*parts: str) -> str:
+        return json.dumps({"method": "turn/diff/updated", "params": {"diff": "".join(parts)}})
+
+    a = "diff --git a/a.py b/a.py\n+one\n"
+    b = "diff --git a/b.py b/b.py\n+two\n"
+    await adapter.on_line(update(a, b))
+    await adapter.on_line(update(a, b + "+three\n"))
+
+    assert sink.changed == ["a.py", "b.py", "b.py"]
+
+
+async def test_a_message_codex_refuses_is_not_reported_as_taken() -> None:
+    sink = RecordingSink()
+    adapter = await _ready(sink)
+    await adapter.start_turn("go")
+    start = _sent(sink)[-1]
+    await adapter.on_line(json.dumps({"id": start["id"], "result": {"thread": {"id": "th-1"}}}))
+    turn = _sent(sink)[-1]
+    await adapter.on_line(json.dumps({"id": turn["id"], "result": {"turn": {"id": "tu-1"}}}))
+
+    assert await adapter.steer("k1", "stop, use the main branch")
+    steer = _sent(sink)[-1]
+    assert steer["method"] == "turn/steer" and steer["params"]["expectedTurnId"] == "tu-1"
+    await adapter.on_line(json.dumps({"id": steer["id"], "error": {"message": "no active turn"}}))
+
+    assert sink.turned_down == ["k1"] and sink.received == []
+
+
+def test_a_runner_without_a_key_reads_the_members_codex_login() -> None:
+    adapter = CodexAdapter(launch(kind="codex", model="gpt-5.5-codex"), RecordingSink())
+    config = tomllib.loads(adapter.config_files(["/x/majordome-harness", "mcp"])[0].content)
+
+    assert config["cli_auth_credentials_store"] == "file"

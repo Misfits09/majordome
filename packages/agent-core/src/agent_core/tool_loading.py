@@ -1,21 +1,26 @@
 """Which tools a request carries, and which the agent loads when it needs them.
 
-Every tool definition is sent with every request, so each step of a long turn pays for every
-tool the agent may use, and models choose worse among many. Requests carry the core set
-(``CORE_TOOLS``) and what the agent keeps active; a deferred tool stays available: its name is
+Requests carry every platform tool the agent may use: they are the same at each step, so they are
+read from the provider's cache, while one definition added in the middle of a session changes what
+comes before the whole conversation and has all of it read again. MCP tools are too many for that
+(a server can bring a hundred): each is deferred unless the agent keeps it active. Its name is
 listed (grouped by server, in the cacheable part of the system prompt) and ``load_tools`` adds its
-definition for the rest of the session.
+definition for the rest of the session. On a small window the platform's tools would leave no room
+for the conversation: there, those outside the core set are deferred like MCP tools.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from fnmatch import fnmatchcase
+
+from llm_gateway.tokens import request_tokens
 
 from specifications.interfaces.agent import CORE_TOOLS, ToolLoading
 from specifications.interfaces.llm import ToolDefinition
 
-# Never deferred: how the agent finds and loads the rest.
+# How the agent finds and loads a deferred tool, and reads how to use its server.
 ALWAYS_LOADED = frozenset({"load_tools", "search_tools", "load_guidance"})
 # The tools a platform gate sends the agent to when it refuses a call: an unknown or deferred tool
 # (`search_tools`, `load_tools`), an MCP tool whose server has guidance (`load_guidance`), a
@@ -28,6 +33,8 @@ ALWAYS_LOADED = frozenset({"load_tools", "search_tools", "load_guidance"})
 # out of a narrow agent on purpose.
 ESSENTIAL_TOOLS = ALWAYS_LOADED | frozenset({"exit_plan_mode", "deliver"})
 MCP_PREFIX = "mcp__"
+# The share of the window the platform's definitions may take; past it only the core ones are sent.
+PLATFORM_TOOLS_SHARE = 0.25
 
 
 def with_companions(listed: Iterable[str]) -> frozenset[str]:
@@ -41,8 +48,25 @@ def with_companions(listed: Iterable[str]) -> frozenset[str]:
     return names | {"clone_repository"} if "bash_exec" in names else names
 
 
-def is_active(name: str, patterns: Iterable[str]) -> bool:
-    return name in ALWAYS_LOADED or any(fnmatchcase(name, p) for p in patterns)
+def loading_for_window(
+    loading: ToolLoading, allowed: Sequence[ToolDefinition], model: str, window_tokens: int
+) -> ToolLoading:
+    """``loading`` as a model with this window can afford it."""
+    if loading.send_all:
+        return loading
+    platform = [d for d in allowed if not d.name.startswith(MCP_PREFIX)]
+    size = request_tokens(model, (), platform)
+    return replace(loading, core_only=size > window_tokens * PLATFORM_TOOLS_SHARE)
+
+
+def is_sent(name: str, loading: ToolLoading) -> bool:
+    """Whether every request carries ``name`` when the agent may use it: a platform tool (a core
+    one when the window is small), or one the agent keeps active (names or patterns)."""
+    if any(fnmatchcase(name, pattern) for pattern in loading.active):
+        return True
+    if name.startswith(MCP_PREFIX):
+        return False
+    return not loading.core_only or name in CORE_TOOLS or name in ALWAYS_LOADED
 
 
 def deferred_names(
@@ -52,23 +76,15 @@ def deferred_names(
 ) -> frozenset[str]:
     """The tools of ``definitions`` the agent must load before their definition is sent.
 
-    Every allowed tool that is neither core, nor kept active by the agent, nor a loading tool,
-    nor switched on for this turn by its session or transport (``enabled_for_turn``).
+    The allowed MCP tools (and on a small window the platform's tools outside the core), except
+    those the agent keeps active and those switched on for this turn by its session or transport
+    (``enabled_for_turn``).
     """
     if loading.send_all:
         return frozenset()
     return frozenset(
-        d.name
-        for d in definitions
-        if d.name not in CORE_TOOLS
-        and not is_active(d.name, loading.active)
-        and not enabled_for_turn(d.name)
+        d.name for d in definitions if not is_sent(d.name, loading) and not enabled_for_turn(d.name)
     )
-
-
-def sent_count(definitions: Sequence[ToolDefinition], loading: ToolLoading) -> int:
-    """How many of ``definitions`` every request carries under ``loading``."""
-    return len(definitions) - len(deferred_names(definitions, loading))
 
 
 def server_of(name: str) -> str:

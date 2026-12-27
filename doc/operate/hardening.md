@@ -208,7 +208,8 @@ Ready-to-use artifacts live alongside this page in `doc/operate/`:
 ### Prompt Cache Telemetry (`majordome_prompt_cache_hit_ratio`)
 
 The `majordome_prompt_cache_hit_ratio` gauge tracks `cache_read_tokens ÷ prompt_tokens` across model dispatches. On multi-step agent turns, target hit ratio is $\ge 60\%$.
-- **Request Layout:** To maximize prefix caching, requests maintain a byte-stable prefix: system prompt first, tool definitions in stable order (built-ins, dynamic, then MCP tools by server and name), followed by conversation history and a rolling cache breakpoint. Volatile items (turn checklist, reminders, dynamic images) ride at the tail.
+- **Request layout:** each request starts with exactly what the previous one sent: the tools in a stable order, the system prompt, then the conversation, which only grows. Notes, reminders and images are added at its end. A compaction, or a change of model or of MCP tools, makes the provider read it once more.
+- **Waits:** Claude forgets a cached prompt after five minutes; `models.prompt_cache_duration: 1h` keeps it for an hour, at a higher price for what is written.
 - **Sticky Session Routing:** Outbound completions set the session ID on `user` and `prompt_cache_key`, enabling upstream providers and proxies (such as OpenRouter) to route subsequent turn steps to the same GPU worker.
 - **Cache-Aware Cost:** Cached prompt reads benefit from provider-native discounts (e.g., 90% discount on Anthropic Claude and DeepSeek), tracked per call and recorded in the tenant usage ledger.
 

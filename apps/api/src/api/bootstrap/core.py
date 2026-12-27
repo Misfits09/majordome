@@ -29,11 +29,12 @@ from api.services.attachments import AttachmentService
 from api.services.budgets import BudgetService
 from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.compaction import InMemoryCompactionStore, PostgresCompactionStore
+from api.services.embeddings import bind_embeddings
 from api.services.git_gateway import GitGateway
 from api.services.goals import InMemoryGoalStore, PostgresGoalStore
 from api.services.harness.runner_hub import RUNNER_HUB
 from api.services.live.wake import wake_of
-from api.services.memory import MemoryPolicy, bind_context_memory_callbacks
+from api.services.memory import bind_context_memory_callbacks
 from api.services.metrics import (
     GlobalConcurrencyGate,
     SessionWriteLocks,
@@ -43,6 +44,7 @@ from api.services.metrics import (
 from api.services.mission_delivery import register_deliver_tool
 from api.services.model_catalogue import default_catalogue
 from api.services.model_credentials import CredentialResolver, shared_credential_store
+from api.services.model_rules import ModelRulesResolver
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import load_org_config
 from api.services.shutdown import begin_serving
@@ -53,6 +55,7 @@ from api.services.waits import get_wait_store
 from api.turns.stop import stop_recorder
 from specifications.interfaces.compaction import CompactionStoreProtocol
 from specifications.interfaces.events import EventBusProtocol
+from specifications.interfaces.llm import BudgetGuardProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionStoreProtocol
 from specifications.interfaces.transcript import TranscriptStoreProtocol
@@ -113,7 +116,7 @@ async def assemble_core(app: FastAPI) -> CoreServices:
     db_manager = persistence.db_manager
     app.state.code_index_cache = register_code_search(tool_registry, sandbox_driver, db_manager)
     usage_ledger = _bind_spend_tracking(app, llm_gateway, db_manager)
-    _bind_harness(orchestrator, tool_registry, usage_ledger)
+    _bind_harness(orchestrator, tool_registry, usage_ledger, llm_gateway.budget_guard)
 
     shared_bus = await _start_shared_bus(orchestrator, db_manager, database_url)
     event_bus: EventBusProtocol = shared_bus or AsyncIOEventBus()
@@ -178,6 +181,9 @@ def _bind_spend_tracking(
     llm_gateway.budget_guard = budget_service
     if isinstance(llm_gateway, LiteLLMGateway):
         llm_gateway.model_catalogue = default_catalogue
+    if isinstance(llm_gateway, LiteLLMGateway):
+        llm_gateway.rules_resolver = ModelRulesResolver(db_manager)
+    bind_embeddings(llm_gateway)
     llm_gateway.credential_resolver = CredentialResolver(
         db_manager,
         model_credentials,
@@ -192,7 +198,10 @@ def _bind_spend_tracking(
 
 
 def _bind_harness(
-    orchestrator: AsyncReActOrchestrator, registry: ToolRegistry, usage_ledger: UsageLedger
+    orchestrator: AsyncReActOrchestrator,
+    registry: ToolRegistry,
+    usage_ledger: UsageLedger,
+    budget_guard: BudgetGuardProtocol | None,
 ) -> None:
     """Agents with an external harness (the Claude Code or Codex CLI) run their turns through it;
     their calls to platform tools go through the orchestrator's guarded dispatch."""
@@ -202,6 +211,7 @@ def _bind_harness(
         idle_seconds=harness_idle_seconds(),
     )
     engine.usage_sink = usage_ledger
+    engine.budget_guard = budget_guard
     orchestrator.harness = engine
 
 
@@ -271,26 +281,15 @@ def _bind_compaction_store(
     return store
 
 
-async def memory_policy_for(db_manager: DatabaseSessionManager | None, org_id: str) -> MemoryPolicy:
-    """The organization's ``memory`` settings as the policy the memory service enforces."""
-    conf, _ = await load_org_config(db_manager, org_id, "memory")
-    return MemoryPolicy.from_settings(conf)
-
-
 def _bind_long_term_memory(
     tool_registry: ToolRegistry, db_manager: DatabaseSessionManager | None
 ) -> None:
     """Bind memory once for every turn path (web, Slack, webhooks, subagents); the callbacks
     resolve org/user/session from the turn's execution context."""
 
-    async def _policy(org_id: str) -> MemoryPolicy:
-        return await memory_policy_for(db_manager, org_id)
-
     async def _redactor(org_id: str) -> object:
         conf, _ = await load_org_config(db_manager, org_id, "governance")
         # MemoryService expects a callable redactor, so hand it the bound method.
         return Redactor(RedactionPolicy.from_settings(conf)).redact_text
 
-    bind_context_memory_callbacks(
-        tool_registry, db_manager, policy_provider=_policy, redactor_provider=_redactor
-    )
+    bind_context_memory_callbacks(tool_registry, db_manager, redactor_provider=_redactor)

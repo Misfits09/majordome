@@ -22,11 +22,11 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `AGENT_MAX_TURNS` | int | `100` | Deployment default for the step limit of a turn (`0` = no limit). The organization's *Max steps per turn* setting and an agent's own limit take precedence. |
 | `MAJORDOME_FALLBACK_MODELS` | string | `""` | Comma-separated models tried, in order, when the chosen model fails for a passing reason (overload, rate limit, lost connection). A model that failed is tried last for the next five minutes. E.g. `openrouter/openai/gpt-4o,openrouter/google/gemini-2.5-pro`. |
 | `MAJORDOME_PROVIDER_WAIT_SECONDS` | int | `600` | How long a turn waits, pausing 30 to 60 seconds between tries (longer if the provider asks), when no model answers. The session says it is waiting and **Stop** ends it. A spent quota is not waited for. `0` fails the turn after the quick retries, as before. |
-| `MAJORDOME_MODEL_MAX_RETRIES` | int | `2` | Retry attempts for transient provider errors (rate limit, timeout, 5xx), delegated to LiteLLM (`num_retries`). |
+| `MAJORDOME_MODEL_MAX_RETRIES` | int | `2` | Retry attempts for transient provider errors (rate limit, timeout, 5xx) of calls outside the agent loop (titles, summaries, suggestions), delegated to LiteLLM (`num_retries`). The loop and subagents have their own retries. |
 | `MAJORDOME_CODE_INDEX_MAX_SESSIONS` | int | `16` | Maximum number of per-session semantic code indexes kept in process memory (LRU). The index is derived data, so eviction is always safe. |
 | `MAJORDOME_CODE_INDEX_MAX_BYTES` | int | `201326592` (192 MiB) | Total byte ceiling for all cached code indexes. A full session is ~9 MB (1500 chunks × 1536 float32 vectors); keep this well below `backend.resources.limits.memory`. |
-| `MAJORDOME_CODE_INDEX_TTL_SECONDS` | int | `900` | Age after which a cached code index is rebuilt on next use. |
-| `MAJORDOME_CODE_INDEX_MAX_FILES` | int | `300` | Maximum workspace files scanned when building a code index. |
+| `MAJORDOME_CODE_INDEX_TTL_SECONDS` | int | `900` | Age after which a cached code index is dropped. A change to the indexed files rebuilds it at the next search that needs it. |
+| `MAJORDOME_CODE_INDEX_MAX_FILES` | int | `300` | Maximum source files the semantic index embeds. It does not limit `code_search`'s definition lookup, which reads the whole repository. |
 | `MAJORDOME_CODE_INDEX_MAX_CHUNKS` | int | `1500` | Maximum chunks stored per code index build. |
 | `MAJORDOME_PROMPT_CACHE` | bool | `true` | Emit provider prompt-cache breakpoints on the stable system-prompt prefix and tool schemas (Anthropic-compatible models). |
 | `MAJORDOME_ATTACHMENTS_DIR` | path | `/tmp/majordome_attachments` | Folder for uploaded files when no bucket is configured. Put it on a persistent volume, or every restart loses the uploads; the Helm chart and both Compose files do. Read too, after a bucket is configured, for files saved before it. |
@@ -40,11 +40,10 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_ATTACHMENT_MAX_BYTES` | int | `26214400` (25 MiB) | Per-file upload cap enforced server-side for web and Slack attachments. |
 | `MAJORDOME_ATTACHMENT_INLINE_BYTES` | int | `65536` (64 KiB) | Byte budget for inlining a text attachment's content into the model prompt; longer files are truncated with a marker. |
 | `MAJORDOME_ATTACHMENT_SIGNING_KEY` | secret | *(derived)* | HMAC key for signed attachment retrieval. When unset, it is derived from `SESSION_SECRET`, so a link holds on every replica and after a restart. |
-| `MAJORDOME_MEMORY_SUMMARY_MODEL` | string | `""` | Optional pinned model for the per-session memory summary written on turn completion; defaults to the turn's effective model. |
-| `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. |
+| `MAJORDOME_TOOL_MAX_CONCURRENCY` | int | `8` | How many tool calls of **one session** run at once; extra calls of that session queue. Delegations to subagents are counted apart from the tools the subagents run, so they never block each other. |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | int | `64` | How many tool calls run at once in one API process, all sessions together. A call waiting for a person (a question or an approval) holds neither limit. |
 | `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE` | bool | `false` | Lets server-side requests reach private, loopback and link-local addresses: the agent's `web_fetch`, and the MCP, OAuth and model endpoints that members and team administrators register (checked on the address each connection is made to). Helm: `search.allowPrivate`. Off by default so a prompt-injected agent cannot read cloud metadata or internal services; enable only for trusted single-tenant installs that need internal docs. |
-| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | int | `600` | Per-tool working-time budget; an over-budget tool is recorded with `status="timeout"` rather than failing the whole batch. Time spent waiting for a person (a question or an approval) does not count: those wait as long as it takes. |
+| `MAJORDOME_TOOL_TIMEOUT_SECONDS` | int | `600` | Per-tool working-time budget; an over-budget tool is recorded with `status="timeout"` rather than failing the whole batch. Time spent waiting for a person (a question or an approval) does not count: those wait as long as it takes. A command tool (`bash_exec`, `run_tests`, `lint`, `typecheck`, `build`, `package_manager`, `repo_foreach`) whose command carries a longer `timeout_seconds` gets that long instead. A delegation to a subagent has no such budget: the subagent has its own step, cost and time limits. |
 | `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` | int | `16` | Process-wide maximum number of concurrent turns. |
 | `MAJORDOME_SESSION_LOCK_CAPACITY` | int | `256` | Maximum number of per-session single-writer locks retained (bounded registry). |
 | `MAJORDOME_DB_PING_TIMEOUT_SECONDS` | int | `2` | Deadline for the `/v1/ready` PostgreSQL ping. |
@@ -264,6 +263,12 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
 | `MAJORDOME_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `majordome-runner connect --token`. |
 | `MAJORDOME_RUNNER_HOME` | path | `~/.majordome-runner` | On a member's machine: where the runner keeps sessions and the member's own sign-in (readable by them alone). |
+| `CODEX_HOME` | path | `~/.codex` | On a member's machine: where `codex login` keeps the sign-in the runner gives Codex. |
+| `MAJORDOME_RUNNER_MEMORY` | string | `8g` | On a member's machine: the memory of a session's container (`0`: no limit). |
+| `MAJORDOME_RUNNER_CPUS` | number | *(empty)* | On a member's machine: the CPUs of a session's container (empty: no limit). |
+| `MAJORDOME_RUNNER_PIDS` | integer | `1024` | On a member's machine: the processes of a session's container (`0`: no limit). |
+| `MAJORDOME_RUNNER_IDLE_MINUTES` | number | `30` | On a member's machine: stop a session's container after this long without use (`0`: never). |
+| `MAJORDOME_RUNNER_NEW_PRIVILEGES` | flag | *(empty)* | On a member's machine: `1` lets commands in a session's container gain privileges (`sudo`). |
 
 ### Sandbox sizing, web access, tracing and tuning
 
@@ -280,6 +285,7 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `CORS_ALLOW_ORIGINS` | string | `http://localhost:3000` | Comma-separated origins the API accepts cross-origin browser requests from. |
 | `ADMIN_EMAILS` | string | *(unset)* | Comma-separated e-mail addresses that receive the administrator role when they sign in (`INITIAL_ADMIN_EMAIL` does the same for one address). |
 | `OPENROUTER_API_KEY` | secret | *(unset)* | The deployment's own OpenRouter key: the fallback when a member and the organization have no key of their own (see the *Members' own keys* model setting); an organization credential for the same provider replaces it for that organization. |
+| `LITELLM_LOCAL_MODEL_COST_MAP` | boolean | `True` | Model prices, context sizes and supported parameters come from the table shipped with the release. `False` downloads LiteLLM's current table from its public repository at each start: newer models and prices, but behaviour and spend can then change without a release (Helm: `global.downloadModelPrices`). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | string | *(unset)* | Turns on OpenTelemetry tracing and names the OTLP collector. Without it tracing is off. |
 | `OTEL_SERVICE_NAME` | string | `majordome-api` | Service name reported with traces. |
 | `MAJORDOME_TERMINAL_RECONNECT_SECONDS` | int | `30` | Seconds a terminal whose page was reloaded or disconnected is kept, so the same person in the same browser tab gets the shell back. Then it is closed. `0` closes it at once. With several API replicas the reload must reach the replica that holds the shell (see *Running more than one replica* in [Production hardening](/operate/hardening)). |

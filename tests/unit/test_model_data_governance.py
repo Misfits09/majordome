@@ -36,7 +36,7 @@ def test_zero_retention_openrouter_denies_data_collection() -> None:
         _request("openrouter/anthropic/x", zero_retention=True),
     )
     assert kwargs["metadata"] == {"zero_retention": True}
-    assert kwargs["extra_body"] == {"provider": {"data_collection": "deny"}}
+    assert kwargs["extra_body"] == {"provider": {"data_collection": "deny", "zdr": True}}
 
 
 def test_region_pins_vertex_location() -> None:

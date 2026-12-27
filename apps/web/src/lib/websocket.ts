@@ -27,7 +27,7 @@ import {
 import { isCoveredText, planSync, type SyncPlan } from "./sync-plan";
 import { sessionUpdateFrom } from "./session-update";
 import { isArtifactCall } from "./artifact-calls";
-import { noticeEntry, noticeText } from "./system-notices";
+import { noticeEntry, noticeText, subagentNames } from "./system-notices";
 import { UnackedTurns } from "./unacked-turns";
 
 /** The control frame that says the server did not act on a frame of this client. */
@@ -193,6 +193,17 @@ function subagentThought(log: FlightLogEntry[], subagentId: string): string {
     if (subagent && subagent.subagentId === subagentId) return subagent.thought ?? "";
   }
   return "";
+}
+
+/** The Stop notice for the subagents it left running. A Stop reaches the server over the socket
+ *  and over HTTP, so the same list arrives twice: it is said once. */
+function noticeLeftRunning(raw: { subagent_id?: unknown; role?: unknown }[], id: string, timestamp: string): void {
+  const subagents = raw.map((s) => ({ subagentId: String(s.subagent_id ?? ""), role: String(s.role ?? "specialist") }));
+  if (!subagents.length) return;
+  const store = useMissionStore.getState();
+  const last = [...store.flightLog].reverse().find((e) => e.role === "USER" || e.notice?.kind === "background_subagents");
+  if (last?.notice?.kind === "background_subagents" && subagentNames(last.notice.subagents) === subagentNames(subagents)) return;
+  store.appendFlightLog(noticeEntry(id, { kind: "background_subagents", subagents }, timestamp));
 }
 
 /** The server's outcome (`completed`, `partial`, `blocked`, `failed`, `cancelled`) as the cockpit shows it. */
@@ -508,6 +519,24 @@ export class MissionWebSocket {
       this.applyEvent("decision_required", frame.pending_decision, this.sessionId);
     }
     void this.loadPendingMessages();
+    if (frame.running_turn?.status !== "running") void this.loadLeftRunning();
+  }
+
+  /** The background subagents that outlived their turn: the Stop notice is not replayed, so a
+   *  reload asks the server, which keeps their list and "Cancel all" within reach. */
+  private async loadLeftRunning(): Promise<void> {
+    const sessionId = this.sessionId;
+    const headers: Record<string, string> = {};
+    if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    try {
+      const res = await fetch(`/v1/sessions/${sessionId}/background-subagents`, { headers });
+      if (!res.ok) return;
+      const runs: { subagent_id: string; role: string }[] = await res.json();
+      if (useMissionStore.getState().session?.session_id !== sessionId) return;
+      noticeLeftRunning(runs, `left-${sessionId}-${Date.now()}`, formatEventTime());
+    } catch {
+      // Asked again by the next sync.
+    }
   }
 
   /** The messages no turn has taken yet: kept by the server, so a reload still shows them. */
@@ -802,6 +831,10 @@ export class MissionWebSocket {
           store.setActiveDecision(null);
           store.setActiveApproval(null);
 
+          if (Array.isArray(payload.background_subagents)) {
+            noticeLeftRunning(payload.background_subagents, `left-${eventKey}`, eventTime);
+          }
+
           if (rawStatus === "error" || rawStatus === "failed" || payload.error) {
             const errText = payload.error || payload.message || "Unknown execution error";
             store.appendTurnFailure(
@@ -917,6 +950,15 @@ export class MissionWebSocket {
         this.pendingRefusal = {
           agent: { id: String(payload.agent_id ?? ""), name: String(payload.agent_name ?? "") },
         };
+        break;
+      }
+
+      case "instructions_cut": {
+        const kb = (value: unknown) => `${Math.round(Number(value ?? 0) / 1024)} KB`;
+        const text =
+          `${String(payload.path ?? "The instructions file")} is ${kb(payload.bytes)}: ` +
+          `the agent was given ${kb(payload.limit)} of it.`;
+        store.appendFlightLog(noticeEntry(`instructions-${eventKey}`, { kind: "info", text }, eventTime));
         break;
       }
 

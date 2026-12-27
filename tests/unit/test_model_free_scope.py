@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from api.services.embeddings import bind_embeddings
 from api.services.knowledge import compute_embedding
 from llm_gateway.gateway import LiteLLMGateway
 
@@ -47,11 +49,17 @@ async def test_an_embedding_is_refused_instead_of_falling_back_silently() -> Non
     provider.assert_not_awaited()
 
 
-async def test_any_other_scope_still_reaches_the_provider() -> None:
+async def test_any_other_scope_still_reaches_the_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-invented")
+    bind_embeddings(LiteLLMGateway())
+    answer = SimpleNamespace(data=[{"embedding": [1.0]}], usage=None)
     token = current_model_scope.set(ModelScope(org_id="org", user_id="alice", call_role="react"))
     try:
-        with patch("litellm.aembedding", new=AsyncMock(return_value=None)) as provider:
+        with patch("litellm.aembedding", new=AsyncMock(return_value=answer)) as provider:
             await compute_embedding("build command")
     finally:
         current_model_scope.reset(token)
+        bind_embeddings(None)
     provider.assert_awaited_once()

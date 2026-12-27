@@ -20,7 +20,7 @@ import hashlib
 import posixpath
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from sandbox_driver.blobs import read_bytes, write_bytes
@@ -44,6 +44,8 @@ _GIT_IDENTITY = (
 # on once its work was put on its branches.
 _KNOWN_COMMITS = "majordome-known-commits"
 _COLLECTED = "majordome-collected"
+# And the top folder of the tree a worktree stands for.
+_MAIN_TREE = "majordome-main-tree"
 SETUP_TIMEOUT_SECONDS = 60
 BUNDLE_TIMEOUT_SECONDS = 120
 DIFF_STAT_CHARS = 4_000
@@ -71,6 +73,9 @@ class Worktree:
     branch: str
     base_ref: str
     repository: str
+    root: str = ""  # the top folder of ``repository``, which the tree stands for
+    linked: tuple[str, ...] = ()  # dependency folders shared with it
+    unlinked: tuple[str, ...] = ()  # virtual environments it has to make for itself
 
 
 def branch_of(subagent_id: str) -> str:
@@ -81,7 +86,7 @@ def base_ref_of(subagent_id: str) -> str:
     return f"refs/majordome/subagent-base/{subagent_id}"
 
 
-def _worktree_of(repository: str, subagent_id: str) -> Worktree:
+def worktree_of(repository: str, subagent_id: str) -> Worktree:
     return Worktree(
         directory=posixpath.join(WORKTREES_DIR, subagent_id),
         branch=branch_of(subagent_id),
@@ -97,6 +102,54 @@ def _note_known_commits(tree: str) -> str:
     return (
         f"git -C {where} for-each-ref --format='^%(objectname)' "
         f'> "$(git -C {where} rev-parse --absolute-git-dir)/{_KNOWN_COMMITS}"'
+    )
+
+
+# A worktree holds no ignored file, so none of the installed dependencies. Each known folder of
+# them that git ignores is made again as a folder of links to the session's own entries: a
+# folder, so that ignore rules written for one (``node_modules/``) match it, and ignored by a file
+# of its own, so that no commit ever takes the links.
+_DEPENDENCY_FOLDERS = r"(^|/)(node_modules|\.venv|venv|vendor)/$"
+MAX_LINKED_FOLDERS = 40
+# Where a Python environment records what was installed from a local folder.
+_LOCAL_INSTALLS = " ".join(
+    f'"$from"/lib*/python*/site-packages/{name}'
+    for name in ("*.pth", "*.egg-link", "*.dist-info/direct_url.json")
+)
+# A Python environment that holds something installed from the repository, or that ``uv run``
+# would sync (it does before running), is not linked: what a child's tools write through the
+# links would point the main tree's environment at a tree that is about to be removed.
+_OWN_ENVIRONMENT = (
+    '[ -f "$from/pyvenv.cfg" ] && { [ -f "$(dirname "$from")/uv.lock" ] || '
+    f'grep -hF -- "$TOP" {_LOCAL_INSTALLS} 2>/dev/null | grep -qvF -- "$TOP/$dir/"; }}'
+)
+# Composer's autoloader finds the sources from its own real folder: linked, a child's tests
+# would load the main tree's classes. These parts are copied instead.
+_COMPOSER_COPIES = (
+    '{ [ ! -f "$from/composer/installed.json" ] || for part in autoload.php composer bin; do '
+    '[ ! -e "$to/$part" ] || { rm "$to/$part" && cp -R "$from/$part" "$to/$part"; }; done; }'
+)
+
+
+def _link_dependencies(repository: str, directory: str) -> str:
+    """Shell that prints the repository's top folder (and notes it in the tree's git folder),
+    then links its dependency folders."""
+    repo, tree = shlex.quote(repository), shlex.quote(directory)
+    return (
+        f'TOP="$(git -C {repo} rev-parse --show-toplevel)" && echo "top=$TOP" && '
+        f'echo "$TOP" > "$(git -C {tree} rev-parse --absolute-git-dir)/{_MAIN_TREE}" && '
+        f'{{ git -C "$TOP" ls-files --others --ignored --exclude-standard --directory 2>/dev/null '
+        f"| grep -E {shlex.quote(_DEPENDENCY_FOLDERS)} | head -n {MAX_LINKED_FOLDERS} "
+        "| while IFS= read -r dir; do "
+        f'dir="${{dir%/}}"; from="$TOP/$dir"; to={tree}"/$dir"; '
+        'if [ -d "$from" ] && [ ! -L "$from" ] && [ -d "$(dirname "$to")" ] && '
+        '[ ! -e "$to" ] && [ ! -L "$to" ]; then '
+        f'if {_OWN_ENVIRONMENT}; then echo "own=$dir"; else '
+        'mkdir "$to" && find "$from" -mindepth 1 -maxdepth 1 ! -name .gitignore '
+        """-exec sh -c 'ln -s "$@" "$0"' "$to/" {} + && """
+        f"{_COMPOSER_COPIES} && "
+        'printf \'*\\n\' > "$to/.gitignore" && echo "link=$dir"; '
+        "fi; fi; done; true; }"
     )
 
 
@@ -116,6 +169,7 @@ def _setup_command(repository: str, directory: str, branch: str, base_ref: str) 
             f"git {_GIT_IDENTITY} -C {tree} commit -q --allow-empty --no-verify -m 'subagent base'",
             f"git -C {tree} update-ref {shlex.quote(base_ref)} HEAD",
             _note_known_commits(directory),
+            _link_dependencies(repository, directory),
         ]
     )
 
@@ -123,22 +177,31 @@ def _setup_command(repository: str, directory: str, branch: str, base_ref: str) 
 async def setup_worktree(
     driver: SandboxDriverProtocol, session_id: str, repository: str, subagent_id: str
 ) -> Worktree:
-    """A worktree of ``repository`` with its uncommitted and untracked files, on its own branch."""
-    worktree = _worktree_of(repository, subagent_id)
+    """A worktree of ``repository`` with its uncommitted and untracked files and its installed
+    dependencies, on its own branch."""
+    worktree = worktree_of(repository, subagent_id)
     command = _setup_command(repository, worktree.directory, worktree.branch, worktree.base_ref)
     result = await driver.exec_command(session_id, command, timeout_seconds=SETUP_TIMEOUT_SECONDS)
     if result.exit_code != 0:
         detail = (result.stderr or result.stdout or "").strip()[-500:]
         raise IsolationError(f"could not create a worktree of {repository}: {detail}")
-    return worktree
+    said = [line.partition("=") for line in (result.stdout or "").splitlines()]
+    return replace(
+        worktree,
+        root=next((value for name, _, value in said if name == "top"), repository),
+        linked=tuple(value for name, _, value in said if name == "link"),
+        unlinked=tuple(value for name, _, value in said if name == "own"),
+    )
 
 
 # ``three_way <base> <ours> <theirs>`` merges trees in the temporary index ``$index`` and folder
 # ``$folder``; it fails on a conflict, which stays there to be shown. ``git-merge-one-file`` does
-# it with any git; ``merge-tree`` needs a recent one.
+# it with any git; ``merge-tree`` needs a recent one. For a file both sides added it reads the
+# empty blob, which it names without writing it: so it is written first.
 _THREE_WAY = r"""
 three_way() {
-  rm -rf "$folder" && mkdir "$folder" && git read-tree "$2" && git read-tree -i -m --aggressive "$1" "$2" "$3" &&
+  git hash-object -w --stdin </dev/null >/dev/null &&
+    rm -rf "$folder" && mkdir "$folder" && git read-tree "$2" && git read-tree -i -m --aggressive "$1" "$2" "$3" &&
     GIT_DIR=$(git rev-parse --absolute-git-dir) GIT_WORK_TREE="$folder" \
       git merge-index -o git-merge-one-file -a >"$index.said" 2>&1
 }
@@ -159,6 +222,16 @@ set -e
 cd "$tree"
 gitdir=$(git rev-parse --absolute-git-dir)
 at=$(git rev-parse -q --verify HEAD || true)
+# A command that names the main tree runs on this one (``own_tree``): where it wrote this tree's
+# path into a file, the main tree's goes back, or the merged file would name a removed folder.
+main_tree=$(cat "$gitdir/"""
+    + _MAIN_TREE
+    + r"""" 2>/dev/null || true)
+if [ -n "$main_tree" ]; then
+  git -c core.quotePath=false grep -lIF --untracked -e "$tree" | while IFS= read -r file; do
+    sed "s|$tree|$main_tree|g" "$file" > "$gitdir/rewritten" && cat "$gitdir/rewritten" > "$file"
+  done
+fi
 git add -A
 if ! git diff --cached --quiet; then
   git """
@@ -350,6 +423,54 @@ async def uncommitted_files(
         timeout_seconds=30,
     )
     return [line[3:].strip() for line in (result.stdout or "").splitlines() if len(line) > 3]
+
+
+async def drop_branch(
+    driver: SandboxDriverProtocol, session_id: str, repository: str, subagent_id: str
+) -> None:
+    """Delete a child's branch and the refs that go with it, once nothing is left to merge from
+    them. A branch someone checked out is left as it is, and its refs with it."""
+    branch = shlex.quote(branch_of(subagent_id))
+    refs = " && ".join(
+        f"git update-ref -d {shlex.quote(ref)}"
+        for ref in (base_ref_of(subagent_id), start_ref_of(subagent_id))
+    )
+    await driver.exec_command(
+        session_id,
+        f"cd {shlex.quote(repository)} && "
+        f"{{ ! git rev-parse -q --verify refs/heads/{branch} >/dev/null || "
+        f"git branch -q -D {branch}; }} && {refs}",
+        timeout_seconds=30,
+    )
+
+
+async def tree_state(driver: SandboxDriverProtocol, session_id: str, repository: str) -> str:
+    """The git tree of ``repository``'s files as they are now (``""`` when it cannot be read),
+    without touching its index."""
+    result = await driver.exec_command(
+        session_id,
+        f"cd {shlex.quote(repository)} && index=$(mktemp) && trap 'rm -f \"$index\"' EXIT && "
+        '{ cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"; } && '
+        'export GIT_INDEX_FILE="$index" && git add -A && git write-tree',
+        timeout_seconds=SETUP_TIMEOUT_SECONDS,
+    )
+    return (result.stdout or "").strip() if result.exit_code == 0 else ""
+
+
+async def changed_since(
+    driver: SandboxDriverProtocol, session_id: str, repository: str, before: str
+) -> list[str]:
+    """The files of ``repository`` that differ from ``tree_state`` as it was."""
+    now = await tree_state(driver, session_id, repository)
+    if not before or not now or now == before:
+        return []
+    result = await driver.exec_command(
+        session_id,
+        f"git -C {shlex.quote(repository)} -c core.quotePath=false "
+        f"diff --name-only {shlex.quote(before)} {shlex.quote(now)}",
+        timeout_seconds=30,
+    )
+    return [line for line in (result.stdout or "").splitlines() if line]
 
 
 async def remove_worktree(
@@ -610,7 +731,7 @@ async def collect_kept(
     """Bring back the work of a child whose tree was kept because that failed when it ended;
     ``False`` when no tree of it is left."""
     repo = shlex.quote(repository)
-    worktree = _worktree_of(repository, subagent_id)
+    worktree = worktree_of(repository, subagent_id)
     there = await driver.exec_command(
         session_id, f"test -d {shlex.quote(worktree.directory)}", timeout_seconds=30
     )

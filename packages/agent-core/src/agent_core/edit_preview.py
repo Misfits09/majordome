@@ -41,6 +41,9 @@ def edit_preview(name: str, arguments: Mapping[str, Any], limit: int) -> str:
             str(arguments.get("target_block") or ""),
             str(arguments.get("replacement_block") or ""),
         )
+        if arguments.get("replace_all"):
+            # The person approves every occurrence, not the one block shown.
+            text = f"Replaces every occurrence in the file.\n{text}"
     elif name == "file_write":
         text = _replacement_diff(path, "", str(arguments.get("content") or ""))
     elif name == "apply_patch":

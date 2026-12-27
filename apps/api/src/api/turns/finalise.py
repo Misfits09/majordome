@@ -5,10 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from agent_core.context import threshold
-
 from api.services.interrupted_work import drop_saved_work
-from api.services.memory import MemoryService, write_session_summary
 from api.services.metrics import record_turn
 from api.services.settings import effective_settings
 from api.services.title import apply_ai_title
@@ -16,7 +13,6 @@ from api.services.turn_trace import (
     INTERRUPTED_TURN_ERROR,
     TAKEN_OVER_TURN_ERROR,
     persist_turn_trace,
-    user_turn_index,
 )
 from api.turns.context import TurnContext, TurnRequest, TurnState
 from api.turns.followup import EARLIER_REQUESTS, suggest_followup
@@ -28,38 +24,17 @@ from specifications.interfaces.llm import ChatMessage, ModelExecutionError
 from specifications.interfaces.session import SessionRecord
 
 
-async def _extract_turn_context_stats(
-    ctx: TurnContext, history: list[ChatMessage]
-) -> dict[str, Any]:
+def _context_figures(ctx: TurnContext, history: list[ChatMessage]) -> dict[str, Any]:
     mgr = ctx.req.orchestrator.context_manager
     model_id = ctx.effective_model
-    models_cfg = await effective_settings(ctx.req.db_mgr, ctx.session.tenant_org_id, "models")
-    raw_overrides = models_cfg.get("context_windows")
-    overrides = tuple(raw_overrides.items()) if isinstance(raw_overrides, dict) else ()
-    limit_info = mgr.resolve_context_limit(model_id, overrides)
-    target_tokens = int(models_cfg.get("context_target_tokens") or 0)
-    effective_limit = (
-        min(limit_info.tokens, target_tokens) if target_tokens > 0 else limit_info.tokens
-    )
-    reserve_tokens = min(16_384, effective_limit // 4)
-
     # Measured by the provider on the turn's last step; counted locally when it reported none.
     tokens_count = ctx.trace.last_prompt_tokens() if ctx.trace else 0
     if not tokens_count and history:
         tokens_count = mgr.count_tokens(model_id, history)
 
     return {
+        **mgr.figures(model_id, ctx.binding.policy.generation),
         "context_tokens": tokens_count,
-        "context_limit": effective_limit,
-        "context_model_limit": limit_info.tokens,
-        "context_target_tokens": target_tokens,
-        "context_source": limit_info.source,
-        "context_tier2_tokens": threshold(
-            effective_limit, mgr.tier2_threshold_ratio, reserve_tokens
-        ),
-        "context_tier3_tokens": threshold(
-            effective_limit, mgr.tier3_threshold_ratio, reserve_tokens
-        ),
     }
 
 
@@ -121,7 +96,7 @@ async def record_answer(ctx: TurnContext, outcome: Outcome) -> str:
     state, req = ctx.state, ctx.req
     work = work_entries(state, ctx, always=outcome is not Outcome.CANCELLED)
     remark = _remark(state, outcome)
-    ctx_stats = await _extract_turn_context_stats(ctx, ctx.session.conversation_history)
+    ctx_stats = _context_figures(ctx, ctx.session.conversation_history)
 
     # Atomic: the title task writes the same record while the turn is finishing.
 
@@ -278,7 +253,7 @@ def record_metrics(state: TurnState) -> None:
 
 
 async def housekeeping(req: TurnRequest, state: TurnState) -> None:
-    """Memory distillation and AI titling, for a turn that reached an answer."""
+    """AI titling, for a turn that reached an answer."""
     if state.turn_error or getattr(state, "is_continuation", False):
         return
     session = await req.store.get_session(req.session_id)
@@ -288,18 +263,6 @@ async def housekeeping(req: TurnRequest, state: TurnState) -> None:
         state.router,
         state.effective_model or platform_default_model(req.orchestrator),
     )
-    if req.db_mgr is not None:
-        # Distillation is auxiliary work, so route it to the "summarize" model (a fast/cheap
-        # model under balanced/economy modes).
-        await write_session_summary(
-            memory_service=MemoryService(req.db_mgr),
-            gateway=req.orchestrator.gateway,
-            model=router.model_for("summarize") if router is not None else fallback,
-            session_id=req.session_id,
-            org_id=session.tenant_org_id,
-            conversation=session.conversation_history,
-            turn_index=user_turn_index(session.conversation_history),
-        )
     # AI titling: one cheap structured call on the first turn, only while
     # the title is still a placeholder / heuristic value, and never over a user rename.
     # Best-effort: it cannot fail the turn.

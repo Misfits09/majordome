@@ -72,7 +72,7 @@ async def test_get_session_endpoint_tail(monkeypatch: pytest.MonkeyPatch) -> Non
     store = SimpleNamespace(get_session=AsyncMock(return_value=rec))
     req = _fake_req(store)
     monkeypatch.setattr(
-        "api.routers.session_crud._get_request_identity",
+        "api.auth.access._get_request_identity",
         lambda _r: ("org_test", "user_test", {"member"}),
     )
 
@@ -96,7 +96,7 @@ async def test_get_session_messages_pagination(monkeypatch: pytest.MonkeyPatch) 
     store = SimpleNamespace(get_session=AsyncMock(return_value=rec))
     req = _fake_req(store)
     monkeypatch.setattr(
-        "api.routers.session_crud._get_request_identity",
+        "api.auth.access._get_request_identity",
         lambda _r: ("org_test", "user_test", {"member"}),
     )
 

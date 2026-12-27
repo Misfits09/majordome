@@ -442,8 +442,8 @@ async def test_a_guests_message_never_joins_a_members_turn(taken: str) -> None:
             trace_id="t", session_id=deployment.session_id, org_id=deployment.org, resume_attempt=0
         )
         await resume_claimed_turn(deployment.app, turn)
-    # The member's turn has ended; the guest's own follows and tries to publish.
-    await deployment.settled(2)
+    # The member's turn has ended (and the one that resumes it); the guest's own follows.
+    await deployment.settled(2 if taken == "while_running" else 3)
 
     if held:
         assert held[0].delivery == "queue" and held[0].reason

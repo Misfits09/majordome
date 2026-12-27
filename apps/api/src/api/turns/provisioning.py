@@ -19,8 +19,10 @@ from api.services.repo_setup import find_setup_plan, run_setup
 from api.services.sandbox_catalogue import SandboxCatalogue, SandboxEntry
 from api.services.sandbox_network import (
     APPLIED_NETWORK_KEY,
+    APPLIED_SPECIFICATION_KEY,
     network_fingerprint,
     session_allowlist,
+    specification_fingerprint,
 )
 from api.services.sandbox_quota import enforce_running_sandbox_quota
 from api.services.session_files import materialise_session_files, turn_session_file_store
@@ -113,6 +115,7 @@ async def provision_session_sandbox(
     binding: Any,
     egress: EgressPolicy,
     parent_session_id: str | None = None,
+    check_specification: bool = False,
 ) -> None:
     """Bring the session's sandbox up: workspace and credentials.
 
@@ -122,6 +125,11 @@ async def provision_session_sandbox(
 
     A subagent's own sandbox has no session record: it runs under the rules (network, image,
     owner) of its parent's, never under the ones a record without any choice would give.
+
+    A running sandbox is left alone, except when its network rules changed, or, with
+    ``check_specification``, when it is not what the session now asks for (image, limits, the
+    harness tools and their vendor's hosts). A turn checks that once, before its first use, so a
+    choice changed while it works never restarts the sandbox under its running commands.
     """
     s_rec = await store.get_session(session_id)
     ruled_by = s_rec
@@ -136,14 +144,35 @@ async def provision_session_sandbox(
     # The stored status can be stale (the idle reaper hibernates sandboxes), so
     # trust the driver, not the record. A sandbox provisioned under another network
     # policy (or before one was recorded) goes through the driver again, which replaces it.
-    if (
+    running = bool(
         s_rec
         and s_rec.sandbox_status == SandboxStatus.RUNNING
         and metadata.get(APPLIED_NETWORK_KEY) == network
         and await driver.get_status(session_id) == SandboxStatus.RUNNING
-    ):
+    )
+    if running and not check_specification:
         return
     t_user, t_org = ruled_by.tenant_user_id, ruled_by.tenant_org_id
+    image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, ruled_by, binding)
+    spec = _workspace_spec(
+        session_id,
+        t_org,
+        t_user,
+        image,
+        sandbox_type,
+        sandbox_cfg,
+        allowlist,
+        egress.block_internal_subnets,
+    )
+    # A harness runs in the session's sandbox, never in a subagent's.
+    if ruled_by is s_rec:
+        spec = with_harness(spec, binding)
+    specification = specification_fingerprint(spec)
+    # A sandbox that only has the harness tools on top of what is asked is kept: an unused
+    # read-only mount is no reason to end what runs in it.
+    also_kept = specification_fingerprint(replace(spec, harness_tools=HARNESS_TOOLS_IMAGE))
+    if running and metadata.get(APPLIED_SPECIFICATION_KEY) in (specification, also_kept):
+        return
     # Transports surface this as their "working" indicator (Slack status loader).
     await event_bus.publish(
         SessionEvent(
@@ -164,7 +193,6 @@ async def provision_session_sandbox(
         user_overrides=member_prefs,
         repo=_repo_slug(ruled_by.git_repo),
     )
-    image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, ruled_by, binding)
     await enforce_running_sandbox_quota(
         store,
         driver,
@@ -172,18 +200,7 @@ async def provision_session_sandbox(
         session_id=session_id,
         limit=int(sandbox_cfg.get("max_running_sandboxes") or 0),
     )
-    spec = _workspace_spec(
-        session_id,
-        t_org,
-        t_user,
-        image,
-        sandbox_type,
-        sandbox_cfg,
-        allowlist,
-        egress.block_internal_subnets,
-    )
-    # A harness runs in the session's sandbox, never in a subagent's.
-    await driver.ensure_workspace(with_harness(spec, binding) if ruled_by is s_rec else spec)
+    await driver.ensure_workspace(spec)
     await _start_sandbox_or_report(driver, event_bus, session_id)
     if await store.get_session(ruled_by.session_id, include_history=False) is None:
         await driver.destroy_workspace(session_id)
@@ -202,7 +219,11 @@ async def provision_session_sandbox(
 
         def mark_running(record: SessionRecord) -> None:
             record.sandbox_status = SandboxStatus.RUNNING
-            record.metadata = {**(record.metadata or {}), APPLIED_NETWORK_KEY: network}
+            record.metadata = {
+                **(record.metadata or {}),
+                APPLIED_NETWORK_KEY: network,
+                APPLIED_SPECIFICATION_KEY: specification,
+            }
 
         await store.mutate_session(session_id, s_rec.tenant_org_id, mark_running)
         await materialise_session_files(

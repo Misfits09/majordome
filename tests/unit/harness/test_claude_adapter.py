@@ -209,7 +209,8 @@ def test_the_command_line_names_every_file_and_never_the_secret() -> None:
 
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert argv[argv.index("--resume") + 1] == "t-1"
-    assert argv[argv.index("--disallowedTools") + 1] == "Bash"
+    disallowed = argv[argv.index("--disallowedTools") + 1].split(",")
+    assert {"Bash", "ScheduleWakeup", "CronCreate", "Monitor", "AskUserQuestion"} <= set(disallowed)
     assert argv[argv.index("--max-budget-usd") + 1] == "2.50"
     assert not any("secret" in part for part in argv)
     assert adapter.secret_fd_env() == "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"

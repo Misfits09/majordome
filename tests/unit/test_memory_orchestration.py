@@ -63,7 +63,7 @@ def _memory_message(request: ModelRequest) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_memory_goes_after_the_conversation_and_the_prefix_stays_byte_stable() -> None:
+async def test_memory_is_part_of_the_turns_note_and_the_prefix_stays_byte_stable() -> None:
     gateway = CapturingGateway()
     registry = ToolRegistry()
 
@@ -93,14 +93,16 @@ async def test_memory_goes_after_the_conversation_and_the_prefix_stays_byte_stab
     assert first.messages[0].cacheable is True
     assert last.messages[0].cacheable is True
 
-    # The memory rides the first turn's volatile context, after the conversation and outside any
-    # cache breakpoint, and is absent later; only the leading message is a system message.
+    # The memory is part of the first turn's note, after the request it was recalled for, and stays
+    # there; only the leading message is a system message.
     memory_message = _memory_message(first)
     assert memory_message is not None
-    assert memory_message.cacheable is False
     assert memory_message.role == "user" and first.messages.index(memory_message) > 0
     assert [m.role for m in first.messages].count("system") == 1
-    assert _memory_message(last) is None
+    assert [m.content for m in last.messages[: len(first.messages)]] == [
+        m.content for m in first.messages
+    ]
+    assert sum(MEMORY_BLOCK in (m.content or "") for m in last.messages) == 1
 
 
 @pytest.mark.asyncio
@@ -108,7 +110,7 @@ async def test_recall_tool_is_registered_and_delegates() -> None:
     registry = ToolRegistry()
     seen: dict[str, Any] = {}
 
-    async def remember_cb(content: str, kind: str, scope: str) -> str:
+    async def remember_cb(content: str, kind: str, scope: str, replaces: str | None = None) -> str:
         seen["remember"] = (content, kind, scope)
         return "stored"
 

@@ -14,60 +14,38 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from agent_core.outcomes import call_failed, exit_code, refused
+from agent_core.tools.patch_files import edited_paths
 from specifications.interfaces.llm import ChatMessage
 
 TOOL_NAME = "update_task_checklist"
 OPEN_STATUSES = frozenset({"pending", "in_progress"})
 STALE_AFTER_STEPS = 20
 
-_CHECKBOX_PATTERN = re.compile(r"^\s*-\s*\[([ xX~-])\]\s*(.+)$", re.MULTILINE)
-_STATUS_SUFFIX_PATTERN = re.compile(r"\s*[\(\[](in[- ]progress|failed)[\)\]]", flags=re.IGNORECASE)
+# The note a turn starts with is bounded whatever the list holds.
+_NOTE_TASKS = 40
+_NOTE_TITLE_CHARS = 160
+_NOTE_MARKS = {"completed": "[x]", "in_progress": "[ ] (in progress)", "failed": "[-] (failed)"}
 
 
-def tasks_to_plan_markdown(tasks: Sequence[Mapping[str, Any]]) -> str:
-    """Format checklist tasks into standard markdown checkboxes for .majordome/PLAN.md."""
-    lines = ["# Task Plan", ""]
-    for task in tasks:
-        title = task.get("title") or task.get("id") or "Untitled task"
-        status = str(task.get("status", "pending")).lower()
-        check = "x" if status == "completed" else " "
-        status_suffix = ""
-        if status == "in_progress":
-            status_suffix = " (in progress)"
-        elif status == "failed":
-            status_suffix = " (failed)"
-        lines.append(f"- [{check}] {title}{status_suffix}")
-    return "\n".join(lines) + "\n"
+def checklist_note(tasks: Sequence[Mapping[str, Any]]) -> str:
+    """The session's checklist as a turn's context, while it still has open work.
 
-
-def parse_plan_markdown(markdown_text: str) -> list[dict[str, Any]]:
-    """Parse markdown checkbox items from .majordome/PLAN.md into checklist tasks."""
-    tasks: list[dict[str, Any]] = []
-    idx = 1
-    for match in _CHECKBOX_PATTERN.finditer(markdown_text):
-        mark = match.group(1).strip()
-        raw_title = match.group(2).strip()
-
-        status = "pending"
-        if mark in ("x", "X"):
-            status = "completed"
-        elif (
-            mark in ("~", "-") or "(failed)" in raw_title.lower() or "[failed]" in raw_title.lower()
-        ):
-            status = "failed"
-        elif "(in progress)" in raw_title.lower() or "(in-progress)" in raw_title.lower():
-            status = "in_progress"
-
-        cleaned_title = _STATUS_SUFFIX_PATTERN.sub("", raw_title).strip()
-        tasks.append(
-            {
-                "id": str(idx),
-                "title": cleaned_title or raw_title,
-                "status": status,
-            }
-        )
-        idx += 1
-    return tasks
+    It comes from the session, not from a file: ``.majordome/PLAN.md`` is the agent's own.
+    """
+    known = [task for task in tasks if isinstance(task, Mapping)]
+    if not any(task.get("status") in OPEN_STATUSES for task in known):
+        return ""
+    # Open work is kept first when the list is longer than the note holds.
+    ranked = sorted(range(len(known)), key=lambda i: known[i].get("status") not in OPEN_STATUSES)
+    lines = ["Task checklist the person sees now (kept with the session):"]
+    for index in sorted(ranked[:_NOTE_TASKS]):
+        task = known[index]
+        title = " ".join(str(task.get("title") or task.get("id") or "Untitled task").split())
+        mark = _NOTE_MARKS.get(str(task.get("status")), "[ ]")
+        lines.append(f"- {mark} {title[:_NOTE_TITLE_CHARS]}")
+    if len(known) > _NOTE_TASKS:
+        lines.append(f"[{len(known) - _NOTE_TASKS} more tasks not shown]")
+    return "\n".join(lines)
 
 
 def latest_tasks(conversation: Sequence[ChatMessage]) -> list[dict[str, Any]]:
@@ -133,9 +111,7 @@ def stale_notice(conversation: Sequence[ChatMessage]) -> str | None:
     )
 
 
-EDIT_TOOLS = frozenset(
-    {"file_write", "file_edit", "file_replace", "apply_patch", "apply_diff_file", "replace_symbol"}
-)
+EDIT_TOOLS = frozenset({"file_write", "file_edit", "file_replace", "apply_patch", "replace_symbol"})
 VERIFY_TOOLS = frozenset({"run_tests", "lint", "typecheck", "build"})
 PUBLISH_FOR_CI_TOOLS = frozenset({"git_push", "git_open_pr"})
 # Shell commands that test, build or check a project: as good a verification as the tools.
@@ -184,8 +160,10 @@ _UNCHECKED_SUFFIXES = (".md", ".mdx", ".rst", ".txt")
 
 def _changes(name: str, arguments: dict[str, Any], result: str) -> bool:
     if name in EDIT_TOOLS:
-        path = str(arguments.get("path") or "")
-        prose = path.endswith(_UNCHECKED_SUFFIXES) or ".majordome/" in path
+        prose = all(
+            path.endswith(_UNCHECKED_SUFFIXES) or ".majordome/" in path
+            for path in edited_paths(name, arguments) or [""]
+        )
         return not prose and not call_failed(name, result)
     if name == "merge_subagent_branch":
         return not call_failed(name, result)

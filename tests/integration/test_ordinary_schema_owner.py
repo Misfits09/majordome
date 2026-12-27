@@ -478,3 +478,33 @@ async def test_linked_members_keep_the_chat_threads_they_wrote_in(
             assert await may_open(untouched) == set(), untouched
     finally:
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_stand_in_vectors_of_earlier_releases_are_dropped_and_a_models_are_kept(
+    make_database: MakeDatabase,
+) -> None:
+    db = await make_database(True)
+    await db.alembic("upgrade", "093_model_call_estimates")
+    await db.seed("organizations", id="o1", name="O", slug="o", settings={})
+    await db.seed("users", id="u1", org_id="o1", email="u@o.test", name="U")
+    word_hash = [1.0] + [0.0] * 1535
+    from_a_model = [0.6, -0.8] + [0.0] * 1534
+    for memory_id, vector in (("stand-in", word_hash), ("real", from_a_model)):
+        await db.seed(
+            "memories", id=memory_id, org_id="o1", user_id="u1", scope="user", kind="fact",
+            content=memory_id, embedding=str(vector),
+        )  # fmt: skip
+        await db.seed(
+            "code_embeddings", id=memory_id, org_id="o1", model="m", content_hash=memory_id,
+            embedding=str(vector),
+        )  # fmt: skip
+
+    await db.alembic("upgrade", "head")
+
+    async with db.admin.session() as session:
+        rows = await session.execute(text("SELECT id, embedding IS NULL AS none FROM memories"))
+        assert {row.id: row.none for row in rows} == {"stand-in": True, "real": False}
+        # The code cache has nothing to find by words: a stand-in is embedded again when needed.
+        cached = await session.execute(text("SELECT id FROM code_embeddings"))
+        assert cached.scalars().all() == ["real"]

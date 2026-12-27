@@ -9,7 +9,18 @@ import time
 from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field
+from sandbox_driver.exceptions import SandboxTimeoutError
 from sandbox_driver.workspace import WORKSPACE, list_repositories
+
+from agent_core.own_tree import command_in_own_tree, in_own_tree
+from agent_core.tool_slot import allow_command_time
+from agent_core.tools.clamp import remember_cut
+from agent_core.tools.manifest_dependencies import (
+    Manifests,
+    dependencies_between,
+    manifests_command,
+    parse_manifests,
+)
 
 if TYPE_CHECKING:
     from agent_core.tools.registry import ToolRegistry
@@ -18,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 MANIFEST_PATH = "/workspace/.majordome/workspace.json"
 MAX_LINES_PER_REPO = 20
+TIMED_OUT_EXIT = 124  # what ``timeout`` exits with
 
 
 def register(registry: ToolRegistry) -> None:
@@ -34,10 +46,6 @@ def _register_workspace_status(registry: ToolRegistry) -> None:
         )
     )
     async def workspace_status(
-        refresh: Annotated[
-            bool,
-            Field(description="Whether to force re-scanning every repository from disk."),
-        ] = False,
         scan_dependencies: Annotated[
             bool,
             Field(
@@ -58,16 +66,12 @@ def _register_workspace_status(registry: ToolRegistry) -> None:
             return "No git repositories found under /workspace."
 
         repo_info_list: list[dict[str, Any]] = []
-        repo_names = [posixpath.basename(r) for r in repos]
+        found = await _detect_dependencies(driver, session_id, repos) if scan_dependencies else {}
 
         for repo_dir in repos:
             name = posixpath.basename(repo_dir)
             info = await _inspect_single_repo(driver, session_id, repo_dir, name)
-            if scan_dependencies:
-                deps = await _detect_repo_dependencies(driver, session_id, repo_dir, repo_names)
-                info["dependencies"] = deps
-            else:
-                info["dependencies"] = []
+            info["dependencies"] = found.get(repo_dir, [])
             repo_info_list.append(info)
 
         dep_map = {r["name"]: r["dependencies"] for r in repo_info_list}
@@ -157,6 +161,9 @@ def _register_repo_foreach(registry: ToolRegistry) -> None:
             bool,
             Field(description="Stop executing if any repository command returns non-zero."),
         ] = False,
+        timeout_seconds: Annotated[
+            int, Field(description="Timeout per repository (default: 120).")
+        ] = 120,
     ) -> str:
         target = registry._sandbox_target("repo_foreach")
         if not target:
@@ -178,14 +185,23 @@ def _register_repo_foreach(registry: ToolRegistry) -> None:
         passed = 0
         failed = 0
 
+        allow_command_time(timeout_seconds, 120, commands=len(filtered))
         for repo_dir in filtered:
             name = posixpath.basename(repo_dir)
-            res = await driver.exec_command(
-                session_id, command, workdir=repo_dir, timeout_seconds=60
-            )
-            out = _clamp_output(res.stdout, res.stderr)
-            outputs.append(f"=== {name} (exit {res.exit_code}) ===\n{out}")
-            if res.exit_code == 0:
+            try:
+                res = await driver.exec_command(
+                    session_id,
+                    command_in_own_tree(command),
+                    workdir=in_own_tree(repo_dir),
+                    timeout_seconds=timeout_seconds,
+                )
+                out, code = _clamp_output(res.stdout, res.stderr), res.exit_code
+            except SandboxTimeoutError as err:
+                # One repository's deadline: the others' results are kept and they still run.
+                out, code = _clamp_output(err.stdout, err.stderr), TIMED_OUT_EXIT
+                out = f"Timed out after {timeout_seconds}s; output until then:\n{out}"
+            outputs.append(f"=== {name} (exit {code}) ===\n{out}")
+            if code == 0:
                 passed += 1
             else:
                 failed += 1
@@ -232,25 +248,17 @@ async def _inspect_single_repo(
     }
 
 
-async def _detect_repo_dependencies(
-    driver: Any, session_id: str, repo_dir: str, all_repo_names: list[str]
-) -> list[str]:
-    """Scan manifests in repo_dir to see if other repositories are referenced as dependencies."""
-    deps: set[str] = set()
-    other_names = [n for n in all_repo_names if n != posixpath.basename(repo_dir)]
-    if not other_names:
-        return []
-
-    probe_cmd = (
-        "cat package.json pyproject.toml go.mod Cargo.toml requirements.txt 2>/dev/null || true"
-    )
-    res = await driver.exec_command(session_id, probe_cmd, workdir=repo_dir, timeout_seconds=15)
-    content = res.stdout or ""
-    for name in other_names:
-        if name in content:
-            deps.add(name)
-
-    return sorted(deps)
+async def _detect_dependencies(
+    driver: Any, session_id: str, repos: list[str]
+) -> dict[str, list[str]]:
+    """Which repositories each one's manifests name as a dependency."""
+    manifests: dict[str, Manifests] = {}
+    for repo_dir in repos:
+        res = await driver.exec_command(
+            session_id, manifests_command(), workdir=repo_dir, timeout_seconds=15
+        )
+        manifests[repo_dir] = parse_manifests(res.stdout or "")
+    return dependencies_between(manifests)
 
 
 def _topological_sort(dep_map: dict[str, list[str]]) -> list[str]:
@@ -285,14 +293,12 @@ async def sync_workspace_manifest(
     repos = await list_repositories(driver, session_id)
     if not repos:
         return
-    repo_names = [posixpath.basename(r) for r in repos]
+    found = await _detect_dependencies(driver, session_id, repos)
     repo_info_list: list[dict[str, Any]] = []
     for repo_dir in repos:
         name = posixpath.basename(repo_dir)
         info = await _inspect_single_repo(driver, session_id, repo_dir, name)
-        info["dependencies"] = await _detect_repo_dependencies(
-            driver, session_id, repo_dir, repo_names
-        )
+        info["dependencies"] = found.get(repo_dir, [])
         if active_repo and (repo_dir == active_repo or name == posixpath.basename(active_repo)):
             info["is_active"] = True
         else:
@@ -351,10 +357,13 @@ def _filter_repos(all_repos: list[str], target_filter: str | None) -> list[str]:
 
 def _clamp_output(stdout: str | None, stderr: str | None) -> str:
     combined = (stdout or "") + ("\n" + stderr if stderr else "")
-    lines = combined.strip().splitlines()
+    combined = combined.strip()
+    lines = combined.splitlines()
     if len(lines) <= MAX_LINES_PER_REPO:
-        return combined.strip() or "(no output)"
+        return combined or "(no output)"
     head = lines[:14]
     tail = lines[-6:]
     omitted = len(lines) - 20
-    return "\n".join([*head, f"... [{omitted} lines omitted] ...", *tail])
+    shown = "\n".join([*head, f"... [{omitted} lines omitted] ...", *tail])
+    remember_cut(shown, combined)
+    return shown

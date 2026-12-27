@@ -127,7 +127,7 @@ persona carries the stored id, which can differ from the proposed one.
 | temperature | number | no | Sampling temperature override |
 | reasoning_effort | string | no | Reasoning effort override: none (off), minimal, low, medium, high, xhigh or max. An OpenRouter model that does not take the level gets the nearest one it does |
 | max_turns | integer | no | Maximum reasoning steps per turn for this agent (0: no limit); empty inherits the organization's limit, and a value above it is refused |
-| active_tools | list of string | no | Tools sent with every step besides the core set, by name or pattern (mcp__signoz*__*search*); every other allowed tool is listed by name and loaded when the agent needs it |
+| active_tools | list of string | no | MCP tools sent with every step, by name or pattern (mcp__signoz*__*search*); every other allowed MCP tool is listed by name and loaded when the agent needs it. The platform's own tools are always sent |
 | default_permission_mode | string | no | Default permission mode ('plan', 'ask', 'auto_edit', 'auto', 'bypass'); empty inherits |
 | credential_bindings | list of CredentialBindingModel | no | The agent's own provider credentials: a call on a bound provider uses the bound credential; administrators bind organization agents, owners their personal ones |
 | strict_binding | boolean | no | Refuse calls on any provider the agent has no binding for |
@@ -2918,6 +2918,8 @@ Replace the organization's defaults and locked keys for a domain (admin only).
 | :--- | :--- | :--- | :--- |
 | config | object | yes | Organization default settings |
 | locked_keys | list of string | no | Keys that users are prohibited from overriding |
+| base_config | object | no | The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the domain is replaced |
+| base_locked_keys | list of string | no | The locks the form showed |
 
 **Responses:** `200`
 
@@ -4110,6 +4112,32 @@ Delete Team Spend Limit
 
 ## Subagents
 
+### `GET /v1/sessions/{session_id}/background-subagents`
+
+The background subagents of the session that have not ended. Stopping a turn leaves them
+running.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| session_id | path | yes | string |
+
+**Responses:** `200`
+
+### `DELETE /v1/sessions/{session_id}/background-subagents`
+
+Stop every background subagent of the session ("Cancel all"), keeping what each had found
+in its transcript. The turn, if one runs, goes on.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| session_id | path | yes | string |
+
+**Responses:** `200`
+
 ### `GET /v1/sessions/{session_id}/subagents`
 
 List delegated subagent executions for a session
@@ -4283,6 +4311,7 @@ organization locked).
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | config | object | no | The team's defaults; only organization defaults |
+| base_config | object | no | The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the defaults are replaced |
 
 **Responses:** `200`
 
@@ -4384,7 +4413,7 @@ rule a turn applies).
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| active_tools | list of string | no | Tools kept active besides the core set, or patterns |
+| active_tools | list of string | no | MCP tools kept active (sent with every step), or patterns |
 | tool_names | list of string | no | The tools the agent may use |
 
 **Responses:** `200`

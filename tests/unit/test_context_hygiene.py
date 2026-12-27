@@ -94,7 +94,7 @@ def test_tier2_tool_payload_pruning() -> None:
     assert "Status: ok" in (pruned[8].content or "")
 
 
-async def test_tier3_anchor_compaction_preserves_goals_and_checklists() -> None:
+async def test_tier3_anchor_compaction_preserves_the_request_and_the_latest_turn() -> None:
     cm = ContextManager(recent_turns_to_preserve=1)
 
     messages = [
@@ -131,10 +131,7 @@ async def test_tier3_anchor_compaction_preserves_goals_and_checklists() -> None:
     assert compacted[1].role == "user"
     assert (compacted[1].content or "").startswith("What is the current status?")
 
-    # Invariant 3: Active checklist preserved in summary
-    assert any("Setup Stripe" in (m.content or "") for m in compacted)
-
-    # Invariant 4: Latest turn preserved
+    # Invariant 3: Latest turn preserved
     assert compacted[-1].role == "assistant"
     assert "Finishing step 2 now." in (compacted[-1].content or "")
 
@@ -298,8 +295,7 @@ async def test_compaction_preserves_both_turn_opener_and_mid_turn_steering_messa
     # Invariant: Mid-turn steering is anchored in the compaction bridge
     bridge_msg = next((m for m in compacted if "[Compacted " in (m.content or "")), None)
     assert bridge_msg is not None
-    assert "Active mid-turn steering from user:" in (bridge_msg.content or "")
-    assert "Also use asyncpg for database queries" in (bridge_msg.content or "")
+    assert (bridge_msg.content or "").count("> Also use asyncpg for database queries") == 1
 
 
 def test_partition_preserves_multiple_recent_steps_within_token_budget() -> None:

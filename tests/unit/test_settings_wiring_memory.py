@@ -7,8 +7,7 @@ import time
 from typing import Any
 
 import pytest
-from api.bootstrap.core import memory_policy_for
-from api.services.memory import MemoryService
+from api.services.memory import MemoryService, memory_policy_for
 from api.services.settings import save_org_config
 
 

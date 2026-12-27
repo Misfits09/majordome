@@ -115,7 +115,8 @@ async def session_for_caller(
     403 when they may not read it (or, with ``write``, work in it)."""
     org_id, user_id, roles = _get_request_identity(request)
     record = await request.app.state.session_store.get_session(session_id, tenant_org_id=org_id)
-    if record is None:
+    # The in-memory store does not hide other organizations' sessions as row-level security does.
+    if record is None or record.tenant_org_id != org_id:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=write, steers=steers)
     return record, user_id

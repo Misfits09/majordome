@@ -174,7 +174,7 @@ async def test_provider_preferences_pin_an_openrouter_model_and_keep_data_rules(
         current_model_scope.reset(token)
 
     provider = kwargs["extra_body"]["provider"]
-    assert provider == {"data_collection": "deny", **pinned}
+    assert provider == {"data_collection": "deny", "zdr": True, **pinned}
     assert kwargs["extra_body"]["session_id"] == scope.session_id
     assert "provider" not in other.get("extra_body", {}) or other["extra_body"]["provider"] == {
         "data_collection": "deny"

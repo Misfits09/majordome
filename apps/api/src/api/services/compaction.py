@@ -21,6 +21,7 @@ def _message_to_dict(msg: ChatMessage) -> dict[str, Any]:
         "tool_call_id": msg.tool_call_id,
         "reasoning": msg.reasoning,
         "reasoning_blocks": msg.reasoning_blocks,
+        "turn": msg.turn,
     }
 
 
@@ -32,6 +33,7 @@ def _dict_to_message(data: dict[str, Any]) -> ChatMessage:
         tool_call_id=data.get("tool_call_id"),
         reasoning=data.get("reasoning"),
         reasoning_blocks=data.get("reasoning_blocks"),
+        turn=data.get("turn"),
     )
 
 

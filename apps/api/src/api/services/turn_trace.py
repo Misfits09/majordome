@@ -79,6 +79,9 @@ _TRUNCATION_MARKER = "\n… [reasoning truncated]"
 
 # Tools whose call publishes commits to a remote: each one starts a CI run the agent may wait on.
 _PUBLISHING_TOOLS = frozenset({"git_push", "git_open_pr"})
+# Providers cache no prompt much smaller than this.
+MIN_CACHED_PROMPT = 4_096
+LOW_CACHE_SHARE = 0.2
 
 
 @dataclass
@@ -98,6 +101,10 @@ class TurnMetrics:
     reasoning_chars: int = 0
     max_step_reasoning_chars: int = 0
     reasoning_limit_stops: int = 0
+    # Steps whose signed reasoning the provider refused: it answered without any.
+    reasoning_refusals: int = 0
+    # Steps read almost entirely at full price although the provider had cached the turn before.
+    uncached_steps: int = 0
     overhead_tokens: int = 0
     overhead_system_tokens: int = 0
     overhead_tool_tokens: int = 0
@@ -111,9 +118,16 @@ class TurnMetrics:
     compactions: int = 0
     compactions_without_model_summary: int = 0
 
-    def add_model_call(self, payload: Mapping[str, Any]) -> None:
+    def add_model_call(self, payload: Mapping[str, Any], cached_before: bool = False) -> None:
+        """``cached_before``: the provider reported caching an earlier call of the turn, without
+        which its silence says nothing."""
         if str(payload.get("role") or "") != "react":
             return
+        prompt = int(payload.get("prompt_tokens") or 0)
+        read = int(payload.get("cache_read_tokens") or 0)
+        if cached_before and prompt > MIN_CACHED_PROMPT and read < prompt * LOW_CACHE_SHARE:
+            self.uncached_steps += 1
+        self.reasoning_refusals += bool(payload.get("reasoning_refused"))
         self.steps += 1
         self.model_ms += int(payload.get("duration_ms") or 0)
         reasoning = int(payload.get("reasoning_chars") or 0)
@@ -197,6 +211,7 @@ class TurnTraceAccumulator:
         # `_usage` is the per-turn token totals folded from `model_usage` events.
         self._routing: dict[str, Any] | None = None
         self._usage: dict[str, int] = {}
+        self.closed = False  # ``finish`` was called: later calls amend the stored trace
         # Summed in integer micro-dollars so thousands of sub-cent calls do not drift;
         # the trace reports dollars.
         self._cost_micro_usd = 0
@@ -307,12 +322,13 @@ class TurnTraceAccumulator:
                 "cache_creation_tokens": 0,
             },
         )
+        cached_before = bool(bucket["cache_read_tokens"] or bucket["cache_creation_tokens"])
+        self._metrics.add_model_call(payload, cached_before)
         bucket["prompt_tokens"] += prompt
         bucket["completion_tokens"] += completion
         bucket["cache_read_tokens"] += cache_read
         bucket["cache_creation_tokens"] += cache_creation
 
-        self._metrics.add_model_call(payload)
         self._model_calls.append(
             {
                 "model": model,
@@ -344,6 +360,26 @@ class TurnTraceAccumulator:
     def cost_usd(self) -> float:
         return self._cost_micro_usd / 1_000_000.0
 
+    def usage_tokens(self) -> dict[str, Any]:
+        """The usage part of the trace's ``tokens``: totals, by model and call by call."""
+        if not self._usage:
+            return {}
+        prompt = self._usage.get("prompt_tokens", 0)
+        return {
+            "usage": {
+                **self._usage,
+                "cost_usd": round(self.cost_usd, 6),
+                # Share of the prompt the provider served from its cache: what the request
+                # layout (stable prompt first, rolling breakpoint, volatile context last) is
+                # meant to raise.
+                "cache_hit_ratio": (
+                    round(self._usage.get("cache_read_tokens", 0) / prompt, 4) if prompt else 0.0
+                ),
+            },
+            "by_model": {model: dict(totals) for model, totals in self._usage_by_model.items()},
+            "calls": list(self._model_calls),
+        }
+
     def finish(
         self,
         *,
@@ -353,21 +389,11 @@ class TurnTraceAccumulator:
         outcome: str | None = None,
     ) -> TurnTraceRecord:
         """Freeze the accumulated trace. Call exactly once, in the turn's ``finally``."""
+        self.closed = True
         tokens: dict[str, Any] = {"outcome": outcome} if outcome else {}
         if self._routing is not None:
             tokens.update(self._routing)
-        if self._usage:
-            tokens["usage"] = {**self._usage, "cost_usd": round(self.cost_usd, 6)}
-            prompt = self._usage.get("prompt_tokens", 0)
-            # Share of the prompt the provider served from its cache: what the request layout
-            # (stable prompt first, rolling breakpoint, volatile context last) is meant to raise.
-            tokens["usage"]["cache_hit_ratio"] = (
-                round(self._usage.get("cache_read_tokens", 0) / prompt, 4) if prompt else 0.0
-            )
-            tokens["by_model"] = {
-                model: dict(totals) for model, totals in self._usage_by_model.items()
-            }
-            tokens["calls"] = list(self._model_calls)
+        tokens.update(self.usage_tokens())
         if self._metrics.steps or self._metrics.tool_calls:
             tokens["metrics"] = self._metrics.as_dict()
         if self._harness or self._list_cost_micro_usd:
@@ -479,6 +505,29 @@ async def _persisted(db_manager: DatabaseSessionManager, trace: TurnTraceRecord)
         return False
     _live_turns.pop(trace.id, None)
     return True
+
+
+# How long a call made after its turn ended waits for the turn's own record to be written.
+AMEND_RETRY_SECONDS = (0.2, 1.0, 5.0, 15.0)
+
+
+async def amend_turn_usage(
+    db_manager: DatabaseSessionManager | None, accumulator: TurnTraceAccumulator
+) -> None:
+    """Write the usage of a turn that has ended again: a subagent it left running spent more.
+    A failure to write never stops the subagent."""
+    if db_manager is None:
+        return
+    store = TurnTraceStore(db_manager)
+    try:
+        for seconds in AMEND_RETRY_SECONDS:
+            if await store.amend_usage(
+                accumulator.trace_id, accumulator.org_id, accumulator.usage_tokens
+            ):
+                return
+            await asyncio.sleep(seconds)
+    except Exception:
+        logger.exception("The usage of turn %s could not be amended", accumulator.trace_id)
 
 
 async def beat_turn_leases(db_manager: DatabaseSessionManager | None) -> None:

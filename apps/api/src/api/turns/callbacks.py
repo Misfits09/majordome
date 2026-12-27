@@ -33,7 +33,12 @@ from api.services.harness.launch import (
     thread_callback,
 )
 from api.services.knowledge import search_knowledge
-from api.services.memory import MemoryService, configured_embedding_model
+from api.services.memory import (
+    configured_embedding_model,
+    memory_line,
+    memory_service_for,
+    personal_memory_user,
+)
 from api.services.mission_checks import checks_refusal_of
 from api.services.opened_repositories import remember_opened
 from api.services.plan_approval import plan_decision_reader
@@ -50,7 +55,8 @@ from api.services.session_updates import publish_session_update
 from api.services.settings import effective_settings
 from api.services.skill_files import load_with_files
 from api.services.skills import test_skill_execution
-from api.services.skills_lookup import _find_visible_skill
+from api.services.skills_lookup import _find_visible_skill, list_visible_skills
+from api.services.slash_commands import fill_arguments
 from api.services.teams import turn_viewer
 from api.services.tool_loading import (
     remember_guidance_read,
@@ -251,6 +257,8 @@ def _sandbox_provisioner(
     # The sandboxes other than the session's that this turn brought up: no session record says
     # so, and neither their rules nor their credentials change until it ends.
     ready: set[str] = set()
+    # Sandboxes already compared with what the session asks for, in this turn.
+    checked: set[str] = set()
 
     async def ensure_sandbox(target_session_id: str) -> None:
         assert req.driver is not None
@@ -269,7 +277,9 @@ def _sandbox_provisioner(
             binding=ctx.binding,
             egress=ctx.governance.egress,
             parent_session_id=ctx.session_id,
+            check_specification=target_session_id not in checked,
         )
+        checked.add(target_session_id)
         publisher = publisher_of(ctx)
         if publisher != session.tenant_user_id:
             # Provisioning sets the owner's git access up; this turn publishes as its requester.
@@ -285,6 +295,13 @@ def _sandbox_provisioner(
             ready.add(target_session_id)
 
     return ensure_sandbox
+
+
+def _skill_arguments(args: dict[str, Any]) -> str:
+    """``execute_skill``'s arguments as the text an instruction skill's ``$ARGUMENTS`` takes."""
+    if len(args) == 1:
+        return str(next(iter(args.values())))
+    return "; ".join(f"{key}: {value}" for key, value in args.items())
 
 
 async def build_turn_callbacks(
@@ -309,17 +326,21 @@ async def build_turn_callbacks(
         if not db_mgr:
             return f"No knowledge base entries matched '{query}'."
         memory_settings = await effective_settings(db_mgr, session.tenant_org_id, "memory")
+        # The owner's personal and team collections are theirs: once anyone else takes part,
+        # only the organization's are searched.
+        turn = current_execution_ctx.get()
+        member = "" if turn is not None and turn.others_spoke else session.tenant_user_id
         viewer = await turn_viewer(
             db_mgr,
             session.tenant_org_id,
-            session.tenant_user_id,
+            member,
             binding.policy.attribution.team_id,
         )
         async with db_mgr.session(tenant_org_id=session.tenant_org_id) as db_session:
             return await search_knowledge(
                 db_session,
                 org_id=session.tenant_org_id,
-                user_id=session.tenant_user_id,
+                user_id=member,
                 query_text=query,
                 kb_ref=kb_id,
                 limit=limit,
@@ -327,6 +348,15 @@ async def build_turn_callbacks(
                 embedding_model=configured_embedding_model(memory_settings),
                 team_ids=tuple(sorted(viewer.teams)),
             )
+
+    async def list_skills() -> list[tuple[str, str]]:
+        return await list_visible_skills(
+            db_mgr,
+            session.tenant_org_id,
+            session.tenant_user_id,
+            binding.skill_ids,
+            binding.policy.attribution.team_id,
+        )
 
     async def execute_skill(skill_name: str, args: dict[str, Any]) -> str | SkillInstructions:
         skill = await _find_visible_skill(
@@ -341,7 +371,9 @@ async def build_turn_callbacks(
             # A skill of a repository the session cloned (``.majordome/skills``), read now.
             record = await store.get_session(ctx.session_id, include_history=False)
             if text := await repository_skills.read_skill(driver, record, skill_name):
-                return SkillInstructions(skill_name, text)
+                return SkillInstructions(
+                    skill_name, fill_arguments(text, _skill_arguments(args)), text
+                )
             return f"Skill '{skill_name}' not found."
         if skill.runtime == "python" and skill.code:
             # Only code needs the sandbox; an instructions skill is just read back.
@@ -363,7 +395,7 @@ async def build_turn_callbacks(
             session_id=ctx.session_id,
             prepare=ensure_sandbox,
         )
-        return SkillInstructions(skill_name, text)
+        return SkillInstructions(skill_name, fill_arguments(text, _skill_arguments(args)), text)
 
     github_watch, github_unwatch = watch_callbacks(
         GithubWatchStore(db_mgr),
@@ -406,6 +438,7 @@ async def build_turn_callbacks(
         rename=rename,
         kb_search=kb_search,
         execute_skill=execute_skill,
+        list_skills=list_skills,
         external_tools=external_tools,
         github_access=_github_read_access(ctx, git_bundle),
         github_write_access=_github_write_access(ctx, git_bundle),
@@ -478,7 +511,7 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
             if setup_res:
                 notes.append(setup_res)
         if proj_mem := await _recall_project_memory_for_repo(
-            req.db_mgr, org, session.tenant_user_id, folder
+            req.db_mgr, org, target_session_id, folder
         ):
             notes.append(proj_mem)
         general = await effective_settings(req.db_mgr, org, "general")
@@ -574,27 +607,28 @@ def _github_write_access(
 async def _recall_project_memory_for_repo(
     db_mgr: Any,
     org: str,
-    user_id: str,
+    session_id: str,
     folder: str,
 ) -> str | None:
-    """Recall learned project memories (build/test/lint commands) for the cloned repository (Item I1)."""
-    if db_mgr is None:
+    """Recall learned project memories (build/test/lint commands) for the cloned repository."""
+    turn = current_execution_ctx.get()
+    if db_mgr is None or turn is None:
         return None
     repo_name = folder.rstrip("/").split("/")[-1]
-    mem_service = MemoryService(db_mgr)
     try:
-        records = await mem_service.recall(
+        service = await memory_service_for(db_mgr, org)
+        records = await service.recall(
             org_id=org,
-            user_id=user_id,
+            user_id=personal_memory_user(turn),
             query=f"{repo_name} build test lint setup command",
             limit=5,
+            session_id=session_id,
+            automatic=True,
         )
         repo_memories = [r for r in records if repo_name.lower() in r.content.lower()]
         if not repo_memories:
             return None
-        lines = [f"Project memory for {repo_name}:"]
-        for r in repo_memories:
-            lines.append(f"- [{r.kind}] {r.content}")
-        return "\n".join(lines)
+        return f"Project memory for {repo_name}:\n" + "\n".join(map(memory_line, repo_memories))
     except Exception:
+        logger.warning("Could not recall the memory of %s", repo_name, exc_info=True)
         return None

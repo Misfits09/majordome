@@ -46,6 +46,29 @@ test.describe("External harnesses", () => {
     }
   });
 
+  test("the editor says what a runtime does not do with this agent's tools", async ({ page, request }) => {
+    const id = `limits-${Date.now()}`;
+    const created = await request.post(`${API}/v1/agents`, {
+      data: { id, name: id, role_title: "Engineer", system_prompt: "x", sandbox_enabled: true, whitelisted_tools: ["file_read", "env_set"] },
+    });
+    expect(created.ok()).toBeTruthy();
+    try {
+      await page.goto("/settings/agents");
+      await page.getByTestId(`agent-item-${(await created.json()).id}`).click();
+      await page.getByTestId("agent-section-runtime").click();
+      await expect(page.getByTestId("runtime-limits")).toHaveCount(0);
+      await page.getByTestId("runtime-claude_code").check();
+
+      await expect(page.getByTestId("runtime-missing-tools")).toContainText("env_set");
+      await expect(page.getByTestId("runtime-missing-tools")).not.toContainText("file_read");
+      const limits = page.getByTestId("runtime-limits");
+      await limits.getByText("What works differently with Claude Code").click();
+      await expect(limits.getByRole("listitem").filter({ hasText: "subagent roles are not used" })).toBeVisible();
+    } finally {
+      await request.delete(`${API}/v1/agents/${(await created.json()).id}`);
+    }
+  });
+
   test("choosing Claude Code says what is left to set up before it can run", async ({ page, request }) => {
     await harnessSettings(request, { allow_subscriptions: true });
     await page.goto("/settings/agents");
@@ -199,6 +222,28 @@ test.describe("External harnesses", () => {
     await page.reload();
     await expect(page.getByTestId("runner-created")).toHaveCount(0);
     await expect(page.getByTestId("runner-row")).toContainText("offline");
+  });
+
+  test("a runner without a Codex login says how to sign in before a Codex agent can run", async ({ page, request }) => {
+    await harnessSettings(request, { allow_subscriptions: true });
+    const { token } = await (await request.post(`${API}/v1/harness/runners`, { data: { name: "Codex box" } })).json();
+    const socket = new WebSocket(`${API.replace(/^http/, "ws")}/v1/runners/connect`);
+    await new Promise((resolve, reject) => {
+      socket.onopen = () => socket.send(JSON.stringify({ op: "hello", token, version: "0.18.0", isolation: "container", capabilities: { codex: true, codex_signed_in: false, confined_writes: true } }));
+      socket.onmessage = resolve;
+      socket.onclose = reject;
+    });
+    try {
+      await page.goto("/settings/agents");
+      await page.getByTestId("agent-new").click();
+      await page.getByTestId("agent-section-runtime").click();
+      await page.getByTestId("runtime-codex").check();
+      await page.getByTestId("runtime-host").selectOption("runner");
+      await page.getByTestId("runtime-auth").selectOption("subscription");
+      await expect(page.getByTestId("readiness-runner-login")).toContainText("codex login");
+    } finally {
+      socket.close();
+    }
   });
 
   test("the owner of a runner without the write fix is told to update it", async ({ page, request }) => {

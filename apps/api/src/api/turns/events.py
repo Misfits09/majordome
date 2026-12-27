@@ -29,6 +29,7 @@ from api.turns.attention import update_attention
 from api.turns.context import TurnContext, approver_of, sole_member
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
 from api.turns.held_stream import HeldStream
+from api.turns.model_usage import record_model_call
 from api.turns.subagent_callbacks import child_step
 from specifications.interfaces.agent import AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
@@ -221,6 +222,7 @@ class TurnEventHandlers:
             "tool_call": self._tool_call,
             "tool_completed": self._tool_completed,
             "file_diff": self._file_diff,
+            "instructions_cut": self._instructions_cut,
             "command_output": self._command_output,
             "interactive_question": self._interactive_question,
             GATE_SETTLED: self._gate_settled,
@@ -360,16 +362,7 @@ class TurnEventHandlers:
     async def _model_usage(self, event: AgentEvent) -> None:
         # Per-turn token telemetry for cost attribution. Internal only: it is
         # recorded on the trace, never republished to the event bus.
-        ctx = self.ctx
-        ctx.trace.record_model_usage(event.payload)
-        await ctx.audit.record_model_call(
-            org_id=ctx.session.tenant_org_id,
-            actor_user_id=ctx.session.tenant_user_id,
-            session_id=ctx.session_id,
-            model=str(event.payload.get("model") or ctx.effective_model or "unknown"),
-            prompt_tokens=int(event.payload.get("prompt_tokens") or 0),
-            completion_tokens=int(event.payload.get("completion_tokens") or 0),
-        )
+        await record_model_call(self.ctx, event.payload)
 
     async def _thought(self, event: AgentEvent) -> None:
         state = self.ctx.state
@@ -527,6 +520,9 @@ class TurnEventHandlers:
         self.ctx.trace.record_file_diff(payload)
         await self._publish(EventType.FILE_DIFF, payload)
 
+    async def _instructions_cut(self, event: AgentEvent) -> None:
+        await self._publish(EventType.INSTRUCTIONS_CUT, event.payload)
+
     async def _interactive_question(self, event: AgentEvent) -> None:
         ctx = self.ctx
         question = self._scrubbed(event.payload)
@@ -675,6 +671,8 @@ class TurnEventHandlers:
             if isinstance(record.metadata, dict):
                 record.metadata["checklist"] = tasks
 
+        # The turn's own copy too: what follows the turn reads it, not the store again.
+        keep_checklist(self.ctx.session)
         await self.ctx.req.store.mutate_session(
             self.ctx.session_id, self.ctx.session.tenant_org_id, keep_checklist
         )
@@ -750,7 +748,9 @@ class TurnEventHandlers:
             reasoning="".join(state.reasoning_parts[state.reasoning_attached :]).strip() or None,
             tool_calls=list(state.executed_tools) or None,
         )
-        message = ChatMessage(role="user", content=content, author_user_id=author)
+        message = ChatMessage(
+            role="user", content=content, author_user_id=author, name="user_steering"
+        )
 
         def split_turn(record: SessionRecord) -> None:
             if so_far.content or so_far.reasoning or so_far.tool_calls:

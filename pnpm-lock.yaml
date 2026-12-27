@@ -28,8 +28,8 @@ importers:
   .:
     devDependencies:
       mintlify:
-        specifier: ^4.3.192
-        version: 4.3.192
+        specifier: ^4.3.204
+        version: 4.3.206
 
   apps/web:
     dependencies:
@@ -37,8 +37,8 @@ importers:
         specifier: ^4.7.0
         version: 4.7.0(monaco-editor@0.58.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-virtual':
-        specifier: ^3.15.3
-        version: 3.15.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^3.15.4
+        version: 3.15.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -561,13 +561,13 @@ packages:
     resolution: {integrity: sha512-j37dj/h6p6pots1L7pLPPNuABEEu9WP4OYg9pW1g+nYG331j0+3canE9OagtYdytYvdSAMG+2fKU5cxep6LgjA==}
     engines: {node: '>=22.12.0'}
 
-  '@mintlify/cli@4.1.191':
-    resolution: {integrity: sha512-6W4UHL8sGt9fzG3BiT41C7hCQH4VR/O7gHeLhdCPF8zK9RnDzRmYUYeFFFg4czTTMB7qwXwSBbeuzN9YSy9smA==}
+  '@mintlify/cli@4.1.205':
+    resolution: {integrity: sha512-QzZqiEKN2iRTaxRqRq7DrmQl//Wzc6fr/mA7yld7oVUSO34vG7+2h7XxfsPfXBxmFGo0Bu7IuMtEsbQB6z55mA==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
-  '@mintlify/package-builder@0.0.275':
-    resolution: {integrity: sha512-b8mkaC3SsQoI8X+tfkDc0O5i5atqT2upQlsOSjIus7dfEmBIRU/FFZ1rJPXiam00BpGOAtd/tLxmv8t/B1vl/Q==}
+  '@mintlify/package-builder@0.0.279':
+    resolution: {integrity: sha512-CZr6VyxyDgh7USBriO0c8h52Afy6kMhXBSEVyEVadE08UaL5/ZVMwf1iTrLGM7bc/MswL6AUS54jad6rhMfovQ==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -824,14 +824,14 @@ packages:
   '@swc/helpers@0.5.24':
     resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
 
-  '@tanstack/react-virtual@3.15.3':
-    resolution: {integrity: sha512-wKsV7pkmzp0dtZ4NImBaTph4zxYNE8HGSIXod424L4crIFlLkcJU0fxIMeh0SFznTrMV3pXMD6BcNtrn9gCMjw==}
+  '@tanstack/react-virtual@3.15.4':
+    resolution: {integrity: sha512-8rUSxvSzWmIAHYgPx+7aQ1TKOSdHw3WfqU71Z385vBo+z8doMopmnTSqIvLw4oHIJ5Cb1R5U82f7Q1TqoikXjQ==}
     peerDependencies:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
       react-dom: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  '@tanstack/virtual-core@3.22.1':
-    resolution: {integrity: sha512-2J0eSn/KcSCY9uhKQ9FjCKX3itD2U3rHDbI1cJt6c+0VmQI8Al1urfRsUsRlSS7KuFB4iKNdxg870nazEGUW8A==}
+  '@tanstack/virtual-core@3.22.2':
+    resolution: {integrity: sha512-z/4l0ofpCPSTQPOlKp7BEzCr0ojvKwjJ1RYadtgILUqhTM15hsRPJ5nCKCWRiphZzqT9tBJjBD+Ol81FgK+PCg==}
 
   '@types/d3-array@3.2.2':
     resolution: {integrity: sha512-hOLWVbm7uRza0BYXpIIW5pxfrKe0W+D5lrFiAEYR+pb6w3N2SwSMaJbXdUfSEv+dT4MfHBLtn5js0LAWaO6otw==}
@@ -2467,13 +2467,13 @@ packages:
   minimist@1.2.8:
     resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
 
-  mint@4.3.191:
-    resolution: {integrity: sha512-1Vbtk+Of6SnKlcr0fgPSUcUWLtionnaC1Q4iq0eMFQOzsOAcdMlQlmyBBBtmyCAevb8AUyMRbTfccCQCKJbpag==}
+  mint@4.3.205:
+    resolution: {integrity: sha512-f4vXlYam4tFuqANZ8sT6mYT7pNTfEsQ6Y5Nog6XuVMvfqMMGRxHC3h74wbXEb39mxX/lsYxC8PpFEqepqXdupQ==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
-  mintlify@4.3.192:
-    resolution: {integrity: sha512-oWw+zW9Q+9PjzCk3r8CrUZQAiMeRj6b1MkQryaoKu0WCDkh67rmUqsh2icpP4rBlThENczfEWGDzCNwBa1snsQ==}
+  mintlify@4.3.206:
+    resolution: {integrity: sha512-f+U6Q5s9wCxqc0pYVuTddWrXacL/8nJqzooJHZDW0FN5EMQp2LW3083FumJkUzUCvaXX/htTzaYE7Bk2MrLlBw==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -3513,18 +3513,18 @@ snapshots:
     dependencies:
       '@chevrotain/types': 13.2.0
 
-  '@mintlify/cli@4.1.191':
+  '@mintlify/cli@4.1.205':
     dependencies:
       sharp: 0.35.6(@types/node@22.20.8)
     optionalDependencies:
-      '@mintlify/package-builder': 0.0.275
+      '@mintlify/package-builder': 0.0.279
       '@parcel/watcher': 2.5.1
       fsevents: 2.3.3
       keytar: 7.9.0
     transitivePeerDependencies:
       - '@types/node'
 
-  '@mintlify/package-builder@0.0.275':
+  '@mintlify/package-builder@0.0.279':
     dependencies:
       entities: 7.0.1
       esbuild: 0.25.12
@@ -3705,13 +3705,13 @@ snapshots:
 
   '@swc/helpers@0.5.24': {}
 
-  '@tanstack/react-virtual@3.15.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@tanstack/react-virtual@3.15.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@tanstack/virtual-core': 3.22.1
+      '@tanstack/virtual-core': 3.22.2
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@tanstack/virtual-core@3.22.1': {}
+  '@tanstack/virtual-core@3.22.2': {}
 
   '@types/d3-array@3.2.2': {}
 
@@ -5839,15 +5839,15 @@ snapshots:
 
   minimist@1.2.8: {}
 
-  mint@4.3.191:
+  mint@4.3.205:
     dependencies:
-      '@mintlify/cli': 4.1.191
+      '@mintlify/cli': 4.1.205
     transitivePeerDependencies:
       - '@types/node'
 
-  mintlify@4.3.192:
+  mintlify@4.3.206:
     dependencies:
-      mint: 4.3.191
+      mint: 4.3.205
     transitivePeerDependencies:
       - '@types/node'
 

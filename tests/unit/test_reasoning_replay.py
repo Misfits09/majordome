@@ -13,6 +13,7 @@ from typing import Any
 
 import litellm
 import pytest
+from agent_core.notes import automatic_turn_prompt, render_notes
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
@@ -122,9 +123,14 @@ def test_other_families_receive_no_reasoning(model: str) -> None:
 
 def test_temperature_stays_for_requests_without_extended_thinking() -> None:
     gateway = LiteLLMGateway()
-    plain = ModelRequest(model="anthropic/claude-sonnet-4-5", messages=_conversation())
+    plain = ModelRequest(
+        model="anthropic/claude-sonnet-4-5", messages=_conversation(), temperature=0.2
+    )
     openai = ModelRequest(
-        model="openai/o4-mini", messages=_conversation(), thinking_budget_tokens=1
+        model="openai/gpt-4o",
+        messages=_conversation(),
+        thinking_budget_tokens=1,
+        temperature=0.2,
     )
 
     assert "temperature" in gateway._completion_kwargs(plain.model, plain)
@@ -226,7 +232,9 @@ async def test_reasoning_the_provider_calls_stale_is_dropped_once_for_the_turn(
     assert not any(chunk.error for chunk in chunks)
     assert [any("thinking_blocks" in m for m in call) for call in sent] == [True, False]
     assert [m.get("content") for m in sent[0]] == [m.get("content") for m in sent[1]]
-    await _ask(messages)
+    assert chunks[-1].reasoning_refused, "the turn's metrics count it"
+    again = await _ask(messages)
+    assert not again[-1].reasoning_refused
     assert len(sent) == 3, "the next step does not send the refused reasoning again"
 
 
@@ -242,7 +250,35 @@ async def test_other_refusals_and_a_second_one_are_reported(
     assert len(sent) == 2
 
 
-def test_signed_reasoning_of_an_earlier_turn_is_not_replayed() -> None:
-    messages = [*_conversation(), ChatMessage(role="user", content="and now?")]
-    formatted = LiteLLMGateway()._format_request_messages(messages, "anthropic/claude-opus-5-6")
-    assert not any("thinking_blocks" in entry for entry in formatted)
+@pytest.mark.parametrize(
+    "model, opener, replayed",
+    [
+        # It reads the thinking of every earlier turn from its cache.
+        ("anthropic/claude-opus-5-6", "and now?", True),
+        ("bedrock/anthropic.claude-sonnet-4-6", "and now?", True),
+        ("anthropic/claude-sonnet-4-5-20250929", "and now?", False),
+        ("anthropic/claude-opus-4-20250514", "and now?", False),
+        # A turn the platform opened is another turn; its notes are not.
+        ("deepseek/deepseek-reasoner", automatic_turn_prompt("CI failed").content, False),
+        ("deepseek/deepseek-reasoner", render_notes(["Five steps remain."]), True),
+    ],
+)
+def test_reasoning_goes_back_as_far_as_the_model_keeps_it_and_is_counted_so(
+    model: str, opener: str, replayed: bool
+) -> None:
+    from dataclasses import replace
+
+    from llm_gateway.tokens import request_tokens
+
+    messages = [*_conversation(), ChatMessage(role="user", content=opener)]
+    formatted = LiteLLMGateway()._format_request_messages(messages, model)
+    assert any("thinking_blocks" in m or "reasoning_content" in m for m in formatted) == replayed
+
+    thought = " ".join(f"step {n} reads file {n * 7}." for n in range(1_000))
+    signed = [{"type": "thinking", "thinking": thought, "signature": "s"}]
+    longer = [
+        replace(m, reasoning=thought, reasoning_blocks=signed) if m.tool_calls else m
+        for m in messages
+    ]
+    more = request_tokens(model, longer) - request_tokens(model, messages)
+    assert (more > 3_000) == replayed

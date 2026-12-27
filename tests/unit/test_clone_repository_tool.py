@@ -308,6 +308,21 @@ async def test_the_agent_gets_the_instructions_as_standing_text_and_not_in_the_r
     assert len(ctx.standing_pending) == 1 and "make test" in ctx.standing_pending[0]
 
 
+async def test_a_second_clone_does_not_replace_the_active_repositorys_instructions() -> None:
+    driver = await _driver_with_instructions()
+    registry = ToolRegistry(driver=driver, session_id="s1")
+    ctx = _context()
+    ctx.active_repository = "/workspace/web"
+
+    token = current_execution_ctx.set(ctx)
+    try:
+        await registry.call_tool("clone_repository", {"repository": "acme/api"})
+    finally:
+        current_execution_ctx.reset(token)
+
+    assert ctx.standing_pending == [] and "make test" in ctx.folders_pending["/workspace/api"]
+
+
 async def test_a_subagent_reads_the_instructions_in_the_result() -> None:
     driver = await _driver_with_instructions()
     registry = ToolRegistry(driver=driver, session_id="s1")

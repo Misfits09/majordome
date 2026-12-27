@@ -149,6 +149,8 @@ def test_only_a_runner_from_before_the_write_fix_is_asked_to_update(client: Test
 def test_the_runner_socket_refuses_a_bad_token(client: TestClient) -> None:
     with client.websocket_connect("/v1/runners/connect") as socket:
         socket.send_json({"op": "hello", "token": "rcrun_bad.bad.bad"})
+        refused = socket.receive_json()
+        assert refused["op"] == "refused" and "removed" in refused["message"]
         with pytest.raises(WebSocketDisconnect) as closed:
             socket.receive_json()
     assert closed.value.code == 4401

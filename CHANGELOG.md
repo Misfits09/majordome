@@ -20,8 +20,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `settings`:
 - `git`:
 - `helm`:
+- Prompt cache duration (`models.prompt_cache_duration`): keep Claude's prompt cache for an hour
+  instead of five minutes, for sessions that often wait for CI or an answer.
+- `code_search` can list every use of a symbol; for a Python `Class.method` it separates that class's uses from the same method name on other classes and says which it cannot tell.
+- The agent's browser can pick from a list, hover, scroll, upload a workspace file, change the screen size and run a script in the page, and `browser_session` reports failed requests. Rebuild the browser sandbox image to get the new actions.
 
 ### Changed
+- Compaction summaries are written by the session's own model, from the conversation it has already
+  read, instead of the fast model from a shortened copy. Routing to the fast model still covers
+  titles, suggestions and memory; `routing_mode: economy` still covers everything.
+- Agents: every step now carries all of the platform's own tools, read from the provider's cache, and
+  only MCP tools are loaded on demand. Loading a tool in the middle of a session made the provider
+  read the whole conversation again. "Kept active" is now about MCP tools only. A model with a small
+  context (under about 50,000 tokens) still gets the core tools and loads the others.
+- Model prices, context sizes and supported parameters come from the table shipped with the release,
+  no longer from a copy downloaded at each start; Setup health says which. Set
+  `LITELLM_LOCAL_MODEL_COST_MAP=False` (Helm: `global.downloadModelPrices: true`) to download it as
+  before.
 - **Outbound webhooks: a stopped turn sends the new `turn.cancelled` event**, no longer
   `turn.completed`; choose it on the webhooks that should hear of it. Turn reports have an
   `outcome`, and a turn that reached its cost limit without an answer sends `turn.failed`.
@@ -41,6 +56,139 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
+- A turn in which the agent asked a question, and got its answer, is resumed like any other when its
+  server stops later. It stayed interrupted.
+- Long sessions cost less and answer faster: each step now sends exactly what the step before it
+  sent, plus what is new, so the provider reads the conversation from its cache. Checklist updates,
+  reminders, a skill or a repository's instructions no longer make it read everything again, and
+  Claude keeps its reasoning from one step to the next.
+- Compaction keeps what matters: your messages with their line breaks, your answers to the agent's
+  questions, the request of an automatic turn (a CI result, a schedule) and the files you attached.
+  A long message is shortened instead of pushing out the older ones, and the summary that replaces
+  the history has a fixed share of the model's context.
+- Compaction no longer repeats at every step on a small model, `/compact` is refused while a turn
+  runs instead of losing its steps, and a task finished after a compaction is no longer shown to the
+  agent as still open.
+- A message too large for the model (a pasted log) no longer fails every later turn: the agent gets
+  its start and end, and the whole text as a file of the session.
+- Attached images and files stay visible to the agent for the whole turn instead of its first step;
+  later turns are told where to open them again.
+- The agent is no longer told to change how it works when a provider's cache misses. The turn's
+  figures count those steps, and the reasoning a provider refused.
+- The reasoning budget of a model no longer changes from one step to the next.
+- Context gauge: it counts the whole request from the first step, and draws the pruning and
+  compaction thresholds your organization set instead of 70% and 85%.
+- Memory: an entry is at most 2,000 characters and what a turn recalls is bounded; unrelated memories
+  are no longer added to every turn (`memory.min_similarity`); `session` memories stay in their session;
+  the agent can correct or `forget` your own memories, and recalled lines carry their date.
+- Memory: once someone else writes into your turn or answers its question, including during a turn
+  run by an external harness, your personal memory is no longer read or written for that turn, and what it
+  recalled earlier is taken out of what the agent is sent.
+- Memory: when the embedding provider fails, nothing meaningless is stored: the entry is found by its
+  words.
+- Memory: URLs, file paths and sentences about passwords are no longer refused as secrets.
+- The built-in Security Auditor can clone and read the repository it audits; it and the Reviewer can
+  search knowledge bases and load skills.
+- Agents are no longer told about skills or git tools they may not call; `search_tools` finds tools
+  and skills (also past the thirtieth) by what one wants to do; `execute_skill` fills `$ARGUMENTS`.
+- Inline pull request reviews and artifact edits have a parameter description the model can read.
+- The platform prompt no longer contradicts itself about installing dependencies and verifying.
+- A repository's `AGENTS.md` is given whole up to 32 KB (`general.project_instructions_max_bytes`,
+  it was about 11 KB), the session says when one is cut, and a subfolder's file is read when the agent
+  first works there.
+- Memory settings (off, embedding model) also apply when a repository is cloned.
+- Knowledge search covers every collection the agent may read (it stopped at five), names them, and
+  with hybrid search also matches exact words such as an error code. Without a working embedding
+  model, nothing meaningless is stored and searches match words. The upgrade removes the stand-in
+  vectors earlier releases stored: those memories and passages are found by their words (import a
+  document again to search it by meaning). Code search computes its cached stand-ins again.
+- The model call that summarised every turn for nothing is gone, and its stored summaries are deleted.
+  `MAJORDOME_MEMORY_SUMMARY_MODEL` no longer exists.
+- Runners: a dropped connection no longer ends the running turn (the runner has two minutes to
+  come back); a wrong or removed token stops the runner with the reason instead of reconnecting for
+  ever; a runner that moved to another API replica is no longer shown offline; a runner connected to
+  another replica falls back to the sandbox, or is refused clearly, instead of failing as offline.
+- Codex with your own `codex login` now signs in on a runner, in containers too (the login file is
+  mounted into that session's container).
+- Runners remove the containers and folders of deleted sessions, stop idle containers, and make a
+  container again when the release's images change. Deleting a session also ends the coding CLI
+  kept running for it.
+- On a runner with Python 3.10, a command over its time limit is reported as such and a program that
+  does not stop when asked is killed.
+- A coding CLI started while another was still fetching the harness tools, or after that copy had
+  been cut short, no longer fails with a missing program, on the platform's Docker hosts and on
+  runners.
+- Choosing a coding CLI agent, another sandbox type or new limits while a session's sandbox was
+  running changed nothing until the sandbox went to sleep, and coding CLI turns failed meanwhile.
+  The next turn now replaces the sandbox: the workspace is kept, running processes are not.
+- On Kubernetes, the terminal, coding CLIs and MCP servers started in the sandbox now receive the
+  session's variables, including those of the sandbox type and the agent.
+- Models that do not take a temperature or a reasoning effort (current Claude and GPT models among
+  them) no longer refuse subagents, compaction summaries, titles and suggestions.
+- A provider outage costs one request per retry instead of several, and a model that sends nothing
+  is called once, with its cost recorded as estimated. Reasoning models may think longer before their
+  first word.
+- A request too large for the model (OpenRouter and others) compacts the conversation instead of
+  failing the turn.
+- Titles, suggestions and Slack routing work with OpenAI's strict structured output.
+- Claude's signed reasoning is kept between steps through OpenRouter.
+- Two administrators saving settings no longer erase each other's changes, and the audit log records
+  old and new values.
+- Reasoning effort: leaving the organization's default empty now leaves it to the provider, a value
+  that is not a level is refused, and the platform's own default is no longer sent to models known
+  not to reason, which made every turn fail on them.
+- The platform's own prices and context sizes for its default models were out of date, so Claude,
+  GPT, Gemini and DeepSeek calls could be estimated or compacted with the wrong figures.
+- Spend limits: a new limit starts from what was already spent in its current window, instead of
+  zero.
+- Usage: your own usage follows the messages you sent, so what you ask in a colleague's session
+  counts as yours and not theirs.
+- Spend limits: a blocking limit now stops the next call once it is reached, instead of refusing
+  calls far below it on the worst-case estimate; at most one call can go over. The message says what
+  was spent and what calls in progress hold.
+- Spend limits: stopping a turn at the wrong moment no longer leaves money held, and a call longer
+  than 15 minutes is still counted.
+- Spend limits: a team's limit no longer replaces the organization's. Limits are resolved for each
+  owner apart, then every one of them counts; of two limits of one kind for a member from the same
+  owner, the newest applies, as before.
+
+- A patch can change several files at once, all of them or none, and `file_edit` can replace every occurrence (`replace_all`). The `apply_diff_file` tool, which failed in cloned repositories, is gone: `apply_patch` does its work, with the same approval as any edit.
+- A patch whose changed lines look like a diff's file names no longer drops the changes after them.
+- A search that stops at its limit says there are more matches.
+- A hard revert asks for approval once, and not at all in a session that bypasses approvals.
+- A relative folder now means the same place to every tool: inside the active repository, or under `/workspace` when only that one exists (a tool that writes a file stays in the active repository). Background processes start in the active repository by default, and the organization's folder setup prepares the folder the command really runs in.
+- `web_fetch` returns source code and plain text as they are (indentation and `<T>` kept), reads PDFs, and says when a type cannot be read. A long page is returned in parts that fit one result, so following its "continue" line reads all of it.
+- A web search that DuckDuckGo blocks is reported as unavailable instead of "no results".
+- A saved tool output is now the whole output, even when the tool showed only its start and end, and the excerpt gives the real line count. Two calls with the same or a very long call id no longer overwrite each other's file or fail to save it.
+- Large JSON results keep every field, including nulls. Only forge and ticket results are still trimmed, and the result then says what was left out and where the full copy is.
+- Updating the task checklist no longer overwrites the agent's `.majordome/PLAN.md` and no longer starts a sandbox; editing a `PLAN.md` no longer replaces the checklist you see. The plan stays available to the agent after its sandbox has stopped.
+- **Claude Code and Codex turns** no longer get stuck or answer the wrong question:
+  - a session whose program lost its own record (a released workspace, another runner) starts a new
+    one from the conversation, instead of failing for good;
+  - a message sent as a Claude Code turn ends, and a turn the program starts by itself, no longer
+    hang or delay later answers;
+  - a message sent during a Codex turn reaches it, and is shown as received only once it has;
+  - **Stop** ends the tool calls the program was making;
+  - rewinding a session rewinds what the program remembers;
+  - a waiting turn no longer ends as an error, and a program that cannot start says why;
+  - a resumed Codex session takes the current model and permission mode.
+- Claude Code and Codex agents receive attached images and files, run Python skills, and get the
+  browser, session and checklist tools; Claude Code's plan approval asks you. Codex now follows the
+  agent's reasoning effort, tool list and turn cost limit, and waits for your answers.
+- The agent editor and the documentation say what each runtime does not do.
+- **A long delegation is no longer cut after 10 minutes**, and many delegations at once no longer
+  block each other until they all time out. A subagent that hits a limit or a model error reports
+  what it had found, recovers when its conversation outgrows the model's context, and reads its
+  history from the prompt cache on Claude models.
+- **A subagent working in its own worktree stays in it:** a file or command naming your
+  repository by its full path now changes the subagent's copy, and you are told if your tree
+  changed anyway. It finds the installed dependencies (`node_modules`, `.venv`, `venv`,
+  `vendor`), except a uv project's environment or one your repository is installed in, which it
+  makes for itself. A setup that fails or is stopped leaves no sandbox behind, a file added on both
+  sides is shown as a conflict, and merged or empty branches are deleted.
+- **Background subagents are bounded and can be stopped:** up to 8 run at once per session,
+  Stop names those still running and offers *Cancel all*, their cost counts in the turn that
+  started them, and another organization can no longer read or cancel one by its id.
 - **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
   preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
   again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:
@@ -163,8 +311,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `agent`: **a subagent's work is no longer lost when it cannot be brought back**, because the main agent changed the same files or the change was large. It arrives on its branch whatever its size; if that fails, its copy is kept, the result says so and the agent can merge it later. Merging works on files edited or created meanwhile, and a conflict leaves your files untouched instead of filling them with conflict markers. A subagent that switched to another branch brings back its own changes only, never the removal of your uncommitted ones. Work it left on several branches or commits all comes back, each on a branch of its own that the agent is told about. The sandbox of a subagent interrupted by a restart is deleted with its session.
 - `skills`: disconnecting a source keeps the scripts and other files of its skills; they were deleted. Skills already disconnected need their files again: import them, or attach the files.
 - `sandboxes`: a forked session no longer lists, restores or deletes the workspace snapshots of the session it came from, forks made by earlier versions included.
+- `run_tests` reports the runner's whole summary line, with failures first: a failing run is no longer announced as "10 passed".
+- A background process that prints more than 10 MB no longer dies with its exit code lost (it was then reported as lost in a sandbox restart), and runs in bash like `bash_exec`.
+- A long test run, lint, type check, build or install now gets the `timeout_seconds` it asks for, past the 600-second tool budget, and a command that times out keeps what it had printed; `repo_foreach` takes a timeout and keeps the other repositories' results.
+- `run_tests`, `lint`, `typecheck` and `build` find a project's own tools (through `uv run` or `poetry run` when the lockfile lists them, else `.venv`), accept a `typecheck` npm script, and run the Makefile target that exists.
+- `package_manager` installs yarn, bun and requirements.txt projects with their own tools (a yarn project was installed with npm), finds the lockfile up to the repository root from a workspace folder, and names the cause of npm 10+ failures.
+- The check after an edit runs the project's own `ruff` or `tsc` with its settings (no more "ruff: command not found", rules the project disabled, or JSX and path-alias errors), and reports only what the edit is answerable for.
+- `workspace_status` reads dependencies between repositories from their manifests' dependency fields: a repository named `api` or `web` is no longer reported as a dependency of anything that merely mentions the word. Its unused `refresh` parameter is gone.
+- `code_search` finds a symbol's definition wherever it is in the repository (it read only the first 300 files and answered with unrelated code), honours `path` and `file_glob`, and adds semantically close code only when nothing defines the query, above a relevance threshold and saying how much of the repository that covers.
 
 ### Security
+- In a shared session, another person's message no longer reads or writes the session owner's personal
+  memory, nor searches their personal and team knowledge bases.
+- The harness tools image checks the Codex release against a pinned SHA-256 before unpacking it.
+- A runner's session containers now run with no new privileges, at most 1024 processes and 8 GB of
+  memory. To change this, set `MAJORDOME_RUNNER_NEW_PRIVILEGES=1`, `MAJORDOME_RUNNER_PIDS` or
+  `MAJORDOME_RUNNER_MEMORY` (`0`: no limit) where the runner runs.
+- Data rules now cover every model call: the provider allowlist, the allowed and forbidden models,
+  zero retention and region are checked for subagents, fail-over and fast models, embeddings, the
+  Slack classifier, manual `/compact` and Claude Code or Codex turns, not only for a turn's main
+  model. A fail-over model, fast model or subagent role they exclude is refused when it is saved.
+- `/compact` uses the model, keys, spend limits and data rules of the session's next turn, instead
+  of the platform's default model and key.
+- Zero retention asks OpenRouter for zero-data-retention routing, a provider preference can no
+  longer weaken a data rule, and a required region refuses Gemini (Google AI Studio), which has no
+  region. Clear the region setting to use it.
+- Embeddings for knowledge bases, memories and code search use the organization's keys, spend
+  limits, data rules and usage ledger; a provider failure fails a document import instead of storing
+  placeholder vectors.
+- Organization hooks and always-gated tools apply to Claude Code's and Codex's own commands in
+  every permission mode, Bypass included, and `post_tool` hooks run after them.
+- Spend limits block and count Claude Code and Codex turns paid with an API key.
+- A Codex session switched to Plan or Ask after a turn with full access no longer keeps that access.
 - A command that wipes the workspace or the machine now waits for a person in more spellings (quotes, long options, `cd` then `*`, `find -delete`, `sh -c`) and also when sent to the test, build, lint and type-check tools. Cleaning build and dependency folders still runs without asking.
 - `sandbox`: with PostgreSQL, the optional idle clean-up (`SANDBOX_INACTIVITY_CLEANUP_SECONDS`) treated every session as deleted and could purge the workspace of a live one. It now purges only sessions that no longer exist.
 - `sandbox` (Docker): file tools act as the sandbox's user instead of root, so they can no longer change system files or read-only ones. `SANDBOX_FILE_TOOLS_AS_ROOT=true` restores the old behaviour.

@@ -36,6 +36,7 @@ jobs:
       sandbox: ${{ github.event_name != 'pull_request' || steps.filter.outputs.sandbox == 'true' }}
       mcp_runner: ${{ github.event_name != 'pull_request' || steps.filter.outputs.mcp_runner == 'true' }}
       quickstart: ${{ github.event_name != 'pull_request' || steps.filter.outputs.quickstart == 'true' }}
+      harness: ${{ github.event_name != 'pull_request' || steps.filter.outputs.harness == 'true' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -65,6 +66,14 @@ jobs:
               - 'apps/web/src/lib/backend-proxy.ts'
               - 'migrations/**'
               - '.github/workflows/ci.yml'
+            harness:
+              - 'deploy/docker/Dockerfile.harness-tools'
+              - 'packages/agent-core/src/agent_core/harness/**'
+              - 'packages/harness-runner/**'
+              - 'specifications/interfaces/harness.py'
+              - 'tests/contract/*harness*'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
             sandbox:
               - 'deploy/docker/Dockerfile.sandbox*'
               - 'scripts/smoke_sandbox_image.sh'
@@ -118,6 +127,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-backend
       - run: scripts/ci/provision_postgres.sh
+      # The harness runner runs on members' machines, from Python 3.10 on.
+      - run: uv python install 3.10
       # `-rs` prints skip reasons, so an unexpectedly skipped suite is visible in the log.
       - name: Unit, contract and concurrency tests
         run: uv run pytest tests/unit tests/contract tests/concurrency --shard=${{ matrix.shard }}/2 -rs -q --route-hits=route-hits/core-${{ matrix.shard }}.json
@@ -184,9 +195,41 @@ jobs:
           if-no-files-found: error
 
   # The name branch protection requires; the jobs above do the work in parallel.
+  # The harness adapters against the pinned Claude Code and Codex of the tools image, with a
+  # local stub model: no login and no provider key.
+  harness-contract:
+    name: Harness CLI contract tests
+    needs: changes
+    if: ${{ needs.changes.outputs.harness == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-backend
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the harness tools image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.harness-tools
+          load: true
+          tags: majordome-harness-tools:ci
+          cache-from: type=gha,scope=harness-tools
+          cache-to: type=gha,scope=harness-tools,mode=max
+      - name: Take the pinned CLIs out of the image
+        run: |
+          container=$(docker create majordome-harness-tools:ci)
+          sudo docker cp "$container:/opt/majordome-harness" /opt/
+          docker rm "$container"
+          sudo mkdir -p /workspace && sudo chown "$USER" /workspace
+      - name: Run the adapters against them
+        env:
+          MAJORDOME_HARNESS_CLI_REQUIRED: "1"
+        run: uv run pytest tests/contract/test_harness_cli_contract.py -q -rs
+
   backend:
     name: Backend Lint, Type-Check & Tests
-    needs: [backend-static, backend-core, backend-db]
+    needs: [backend-static, backend-core, backend-db, harness-contract]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

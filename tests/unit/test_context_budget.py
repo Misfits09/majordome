@@ -18,6 +18,7 @@ from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.retry_policy import execute_stream_with_retry
 from agent_core.tools.registry import ToolRegistry
 from api.services.settings import save_org_config
+from llm_gateway.tokens import request_tokens
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import (
@@ -280,6 +281,37 @@ async def test_status_event_carries_context_limits_and_thresholds() -> None:
     assert payload["context_target_tokens"] == 500_000
     assert payload["context_tier2_tokens"] == int(500_000 * 0.70)
     assert payload["context_tier3_tokens"] == int(500_000 * 0.85)
+
+
+async def test_the_gauge_counts_the_whole_request_against_the_organizations_thresholds() -> None:
+    org = "status_context_thresholds"
+    await save_org_config(
+        None,
+        org,
+        "models",
+        {
+            "context_windows": {"*": 200_000},
+            "context_target_tokens": 0,
+            "context_prune_percent": 50,
+            "context_compact_percent": 60,
+        },
+        [],
+    )
+    outcome = await run_turn(org, steps=[("say", "Done.")])
+
+    figures = [e.payload for e in outcome.events if "context_limit" in e.payload]
+    assert figures[-1].get("final"), "the closing event replaces the figures of the page"
+    assert {(p["context_tier2_tokens"], p["context_tier3_tokens"]) for p in figures} == {
+        (100_000, 120_000)
+    }
+    saved = outcome.session.metadata["active_context"]
+    assert (saved["tier2_tokens"], saved["tier3_tokens"]) == (100_000, 120_000)
+
+    request = outcome.model.requests[0]
+    sent = request_tokens(request.model, request.messages, request.tools)
+    assert figures[0]["context_tokens"] == pytest.approx(sent, rel=0.05), (
+        "before the first call the figure holds the prompt and the tools too"
+    )
 
 
 def test_the_summarized_transcript_keeps_call_arguments_and_the_start_of_the_work() -> None:

@@ -74,6 +74,31 @@ test.describe("Session usage", () => {
     await expect(chip).toHaveAttribute("aria-expanded", "false");
   });
 
+  test("the context gauge is drawn against the organization's thresholds", async ({ page }) => {
+    const sessionId = await newSession(page);
+    const active_context = {
+      tokens: 110_000,
+      limit: 200_000,
+      model_limit: 200_000,
+      target_tokens: 0,
+      source: "catalogue",
+      tier2_tokens: 100_000,
+      tier3_tokens: 120_000,
+    };
+    await page.route(`**/v1/sessions/${sessionId}/usage`, (route) =>
+      route.fulfill({ json: { ...usage(sessionId, 0.118), active_context } })
+    );
+    await page.goto(`/chat/${sessionId}`);
+    // Past the pruning threshold, which a fixed 70% would not show.
+    await expect(page.getByTestId("session-usage-ctx-fill")).toHaveClass(/text-amber-500/);
+    await page.getByTestId("session-usage-chip").click();
+
+    await expect(page.getByTestId("session-usage-thresholds")).toHaveText("Pruning at 50% · Compaction at 60%");
+    await page.getByRole("button", { name: /Details/ }).click();
+    await expect(page.getByTitle("Pruning threshold (50%)")).toHaveAttribute("style", /left: 50%/);
+    await expect(page.getByTestId("session-usage-popover")).toContainText("Tier 3 Compaction (60%)");
+  });
+
   test("the same model from two providers says which is which", async ({ page }) => {
     const sessionId = await newSession(page);
     const body = {

@@ -311,6 +311,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             env=("AGENT_MAX_TURNS", "MAX_TURNS"),
         ),
         _spec(
+            "project_instructions_max_bytes",
+            "int",
+            32768,
+            "org",
+            "apps/api/src/api/services/turn_service.py",
+            "How much of a repository's instructions file (AGENTS.md) the agent is given; a "
+            "longer one is cut in the middle, and the session says so.",
+            minimum=4096,
+            maximum=131072,
+        ),
+        _spec(
             "output_offload_threshold",
             "int",
             6000,
@@ -430,6 +441,20 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "Pinning a model to one provider keeps its prompt cache warm across requests.",
         ),
         _spec(
+            "prompt_cache_duration",
+            "enum",
+            "5m",
+            "org",
+            _TURN,
+            "How long Claude keeps a conversation in its prompt cache between two steps. 1h suits "
+            "sessions that often wait longer than five minutes (CI, an answer): what is written to "
+            "the cache costs 2 times the input price instead of 1.25, but a step after the wait "
+            "reads the conversation at a tenth of it instead of writing it again. Other models "
+            "manage their cache themselves.",
+            choices=("5m", "1h"),
+            label="Prompt cache duration",
+        ),
+        _spec(
             "fallback_models",
             "list",
             [],
@@ -497,9 +522,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "How much the model reasons before it acts when the agent does not choose: less is "
             "faster and cheaper, and keeps an agent from deliberating for minutes over a decision "
             "it could test. none turns reasoning off. An OpenRouter model that does not take the "
-            "level gets the nearest one it does. The default (medium) applies to the reasoning "
-            "models the platform knows; a value set here is also sent to other models. Empty "
-            "leaves it to the provider.",
+            "level gets the nearest one it does. The default (medium) is not sent to a model known "
+            "not to reason, or to a self-hosted one the platform does not know; a value set here "
+            "is sent to them too, where they take it. Empty leaves it to the provider.",
             choices=("", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
         ),
         _spec(
@@ -544,7 +569,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _TURN_ROUTING,
             "frontier = one model for all work, balanced = the fast model for auxiliary work "
-            "(titles, suggestions, summaries), economy = the economy model everywhere.",
+            "(titles, suggestions, memory), economy = the economy model everywhere.",
             choices=("frontier", "balanced", "economy"),
             label="Routing mode",
         ),
@@ -554,7 +579,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _MODEL_DEFAULTS,
-            "Model for auxiliary work (titles, suggestions, summaries) in balanced mode. Empty "
+            "Model for auxiliary work (titles, suggestions, memory) in balanced mode. Empty "
             "uses the fast model of the turn model's provider (claude-haiku-5-5 for Anthropic), "
             "or the turn model itself for a provider the platform has no tiers for.",
         ),
@@ -626,8 +651,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _TURN_RUNNER,
-            "Pin inference to a provider region. Enforced for Vertex AI and Bedrock models; a "
-            "call to any other provider is refused rather than sent.",
+            "Require inference in a provider region. A call to a provider that cannot be asked "
+            "for it is refused rather than sent; self-hosted models are always accepted.",
         ),
     ),
     "budgets": (
@@ -1338,6 +1363,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             maximum=50,
         ),
         _spec(
+            "min_similarity",
+            "float",
+            None,
+            "org",
+            "apps/api/src/api/services/memory.py",
+            "Cosine similarity a memory needs to be recalled without being asked for; empty "
+            "uses the embedding model's own floor, 0 recalls the nearest whatever they are about.",
+            minimum=0,
+            maximum=1,
+        ),
+        _spec(
             "dedupe_similarity",
             "float",
             0.95,
@@ -1362,10 +1398,10 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _MEMORY,
-            "Embedding model for semantic recall (1536 dimensions, called with the deployment's "
-            "key). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's "
-            "gemini-embedding-001. With neither key, recall falls back to keyword matching and "
-            "Setup health says so.",
+            "Embedding model for semantic recall (1536 dimensions, called like any model: with "
+            "the organization's keys, data rules and spend limits). Empty picks one by provider: "
+            "OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither "
+            "key, recall falls back to keyword matching and Setup health says so.",
         ),
     ),
     "access": (
@@ -1535,12 +1571,15 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
 
 # Presentation only: which settings a form folds under "Advanced", and what a number counts.
 _ADVANCED: dict[str, frozenset[str]] = {
-    "general": frozenset({"output_offload_threshold", "session_files_max_mb"}),
+    "general": frozenset(
+        {"output_offload_threshold", "project_instructions_max_bytes", "session_files_max_mb"}
+    ),
     "models": frozenset(
         {
             "context_windows",
             "context_target_tokens",
             "provider_preferences",
+            "prompt_cache_duration",
             "fallback_models",
             "automatic_fallbacks",
             "context_prune_percent",
@@ -1612,13 +1651,20 @@ _ADVANCED: dict[str, frozenset[str]] = {
         }
     ),
     "memory": frozenset(
-        {"dedupe_similarity", "decay_half_life_days", "kind_allowlist", "scope_allowlist"}
+        {
+            "dedupe_similarity",
+            "decay_half_life_days",
+            "kind_allowlist",
+            "min_similarity",
+            "scope_allowlist",
+        }
     ),
     "user_preferences": frozenset({"git_branch_prefix"}),
 }
 _UNITS: dict[str, str] = {
     "max_turns": "steps",
     "output_offload_threshold": "characters",
+    "project_instructions_max_bytes": "bytes",
     "context_target_tokens": "tokens",
     "max_tokens": "tokens",
     "context_prune_percent": "percent",
@@ -1747,6 +1793,8 @@ def _coerce_number(spec: SettingSpec, value: Any) -> float:
 def _coerce_str(spec: SettingSpec, value: Any) -> str:
     if not isinstance(value, str):
         raise ValueError("must be text")
+    if spec.choices and value.strip() not in spec.choices:
+        raise ValueError(f"must be one of: {', '.join(filter(None, spec.choices))}, or empty")
     return value.strip()
 
 

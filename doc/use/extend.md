@@ -9,7 +9,7 @@ Everything here lives under **Settings → Build**. Each item has an **owner**: 
 
 A skill is a named instruction you invoke with a slash: type `/review src/` and the composer offers your skills; the agent receives the skill's text with your arguments filled in (`$ARGUMENTS`). A skill can also be a short Python function the agent runs in its sandbox. You can upload a `SKILL.md`, or a skill's whole folder as a `.zip` or `.skill` archive (the format Claude and Codex share), or [connect a repository of skills](/use/skill-sources) and import from it: those skills then follow the repository, and a change to one becomes a pull request.
 
-The agent sees the name and summary of every skill it may use and loads one with `execute_skill` when a task matches, so write a clear `description` that says when the skill applies. An instruction skill, once loaded, stays in effect for the whole session: its instructions arrive in the conversation at the moment the agent loads it, and stay there on every later turn. They are never trimmed when a long session prunes older tool results or saved to a file like a long tool output, and a compaction of the history carries them over whole, so they are not lost; loading the skill again does not repeat it. A skill gives the agent at most its first 20,000 characters: split a longer one into skills that each fit. Edit a skill and the next turn tells the agent it changed, so it loads the new text before relying on it. A code skill still returns its output as a result. A persona that lists skills only sees those.
+The agent sees the name and summary of every skill it may use and loads one with `execute_skill` when a task matches, so write a clear `description` that says when the skill applies (past the thirtieth, it finds them with `search_tools`). What the agent says the skill is for fills `$ARGUMENTS`, as after a slash. An instruction skill, once loaded, stays in effect for the whole session: its instructions arrive in the conversation at the moment the agent loads it, and stay there on every later turn. They are never trimmed when a long session prunes older tool results or saved to a file like a long tool output, and a compaction of the history carries them over whole, so they are not lost; loading the skill again does not repeat it. A skill gives the agent at most its first 20,000 characters: split a longer one into skills that each fit. Edit a skill and the next turn tells the agent it changed, so it loads the new text before relying on it. A code skill still returns its output as a result. A persona that lists skills only sees those.
 
 
 **Skills a repository brings.** When the agent clones a repository that has skills in `.majordome/skills/<name>/SKILL.md` (or `.claude/skills/<name>/SKILL.md`, the same format), it is told their names and one-line descriptions (the `description` of the file's front matter, else its first line; 20 skills at most) and reads one with `execute_skill` when its task comes up, from the repository as it is at that moment. Your organization can turn this off (`general.repository_skills`).
@@ -58,23 +58,27 @@ Use guidance for how to use a server well; anything that must never happen belon
 * A runner serves one organization. With several, your operator gives each its own ([Security](/administer/security)).
 * If the installation has no runner (or it is not answering), command servers are disabled in the form and flagged on existing servers; remote servers keep working. See [Kubernetes](/install/kubernetes) and [Docker Compose](/install/docker-compose) for enabling it.
 
-The agent can list the tools it has with `search_tools` (optionally with a keyword). If it calls a name that does not exist, it is told which real tools are closest and to look the tool up, rather than retrying.
+The agent can look for a tool or a skill with `search_tools`, in its own words ("ci logs", "undo changes"), or list what it has. If it calls a name that does not exist, it is told which real tools are closest and to look the tool up, rather than retrying.
 
 ## Knowledge bases
 
 Upload documents (architecture notes, runbooks, API docs) and the agent searches them when relevant. This is also the best place to say where things are: "the billing service is `acme/billing-api`" lets the agent pick the right repository without asking.
 
-**Importing.** Besides pasting text, **Add** imports a web page (or a PDF link), a documentation site (the page and up to 25 pages under its address), a PDF file (its text; a scanned PDF needs OCR first), or the Markdown, reStructuredText and text files under a folder of a GitHub repository (200 at most, read with your organization's access). Documents are embedded with the organization's embedding model (`memory.embedding_model`); after changing that model, import the documents again.
+**Importing.** Besides pasting text, **Add** imports a web page (or a PDF link), a documentation site (the page and up to 25 pages under its address), a PDF file (its text; a scanned PDF needs OCR first), or the Markdown, reStructuredText and text files under a folder of a GitHub repository (200 at most, read with your organization's access). Documents are embedded with the organization's embedding model (`memory.embedding_model`), with the organization's keys, data rules and spend limits, and the calls count in usage; after changing that model, import the documents again. When the provider refuses or fails, the import fails and says why, and nothing of that document is indexed. Without any embedding key, or while the provider fails, searches and recall match words.
 
-**Code search.** The agent's `code_search` embeds the workspace's code with the same model; each chunk's embedding is kept by its content, so unchanged code is never embedded twice, in any session.
+**Searching.** One search covers every collection you and the agent may read, and names them. A collection with hybrid search on (the default) is searched by meaning and by exact words, so an error code or a service name is found even when no passage reads like the question.
+
+**Code search.** The agent's `code_search` answers "where is this defined" from the declarations of the whole repository, read as it is at that moment, at no model cost. Only a query with no definition also asks the semantic index, which embeds the source files with the same model (each chunk's embedding is kept by its content, so unchanged code is never embedded twice, in any session), says how many of the files it covers, and leaves out what is not close enough. Without an embedding model the search stays textual. It can also list every use of a name before a change: asked for `Class.method` in Python, it separates that class's uses from the same method name on other classes, and says which it cannot tell; other languages are matched by word.
 
 ## Agents (personas)
 
 An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with three built-in agents:
 
 * **Rocky (`persona-general`)**: the default agent, a versatile full-stack engineer with access to all runtime tools. Rocky is also the name of the robot in the logo.
-* **Backend Developer (`persona-backend`)**: optimized for complex, long-running backend engineering tasks (APIs, microservices, databases, durable waits, and subagent worktrees) keeping background processes and `git_diff` active beside the core tools, `medium` reasoning effort, and a 100-step turn budget.
+* **Backend Developer (`persona-backend`)**: optimized for complex, long-running backend engineering tasks (APIs, microservices, databases, durable waits, and subagent worktrees), with `medium` reasoning effort and a 100-step turn budget.
 * **Security & Penetration Auditor (`persona-security`)**: focused read-only code auditor checking for OWASP vulnerabilities, RLS leaks, and secret exposure.
+
+The built-in **Reviewer** and **Security Auditor** change nothing: they clone the repository they are asked about, read it and its history, search knowledge bases and load skills.
 
 Administrators can edit the built-in agents for the whole organization (prompt, model, tools, reasoning, temperature, step limit, sandbox type) and use **Reset to default** to restore the shipped version; members who want a variation save a copy. Define narrower ones for specific jobs (a reviewer limited to read-only tools, a database migration specialist). An agent does not set CPU or memory: it picks a sandbox type, which holds the image and the resources. Which agents you see depends on who your administrators gave them to.
 
@@ -97,16 +101,20 @@ Each agent can set **Max steps per turn**, from 1 up to the organization's ceili
 
 ### Which tools every step carries
 
-Every tool definition sent to the model is paid for at every step, and a model chooses worse among many tools. So every agent's steps carry a small **core** set, the tools almost every task uses:
+Every step carries all of the platform's own tools the agent may use. They never change during a session, so the model provider reads them from its cache at a fraction of the price. They take about 13,000 tokens. For a model with a small context (under about 50,000 tokens, or an organization's working context size set that low) that would leave too little room for the work: it gets the *core* tools below, and loads the platform's other tools when it needs them, like MCP tools. A tool the agent may not use (unchecked in its tools) is not sent.
 
-`bash_exec`, `file_read`, `file_edit`, `file_write`, `apply_patch`, `grep_search`, `glob_files`, `update_task_checklist`, `web_fetch`, `web_search`, `execute_skill`, `ask_question`, `clone_repository`, `git_commit`, `git_push`, `git_open_pr`, `github_pull_request`, `github_actions` and `wait_for`.
+MCP servers can bring hundreds of tools, and a model chooses worse among many. So each MCP tool the agent may use is either:
 
-Each other tool the agent may use is either:
+* **deferred (loaded on demand)**, the default: its name is listed, grouped by server, and the agent loads its definition with `load_tools` when it needs it (calling it by name loads it too). It then stays loaded for the rest of the session. Loading one makes the provider read the conversation again once at full price;
+* **active:** you keep it with every step, with the pin on the tool or a pattern under **Kept active** (`mcp__signoz*__*search*`). Worth it for the few MCP tools the agent uses on most tasks.
 
-* **active:** you keep it with every step, with the pin on the tool or a pattern under **Kept active** (`mcp__signoz*__*search*`);
-* **deferred (loaded on demand):** its name is listed, grouped by server, and the agent loads its definition with `load_tools` when it needs it (calling it by name loads it too). It then stays loaded for the rest of the session.
+The agent's page shows how many tools every step carries and how many wait, with a *Core*, *Active* or *Deferred* badge on each allowed tool, and warns once more than 30 MCP tools are kept active. The same rule applies to agents in the cockpit, in Slack and in scheduled missions.
 
-A core tool the agent may not use (unchecked in its tools) is not sent. Tools the session or the channel switches on for a turn are sent too: Slack's own tools on a Slack turn, and the browser of a session that runs in a browser sandbox. The agent's page shows how many tools every step carries and how many wait, with a *Core*, *Active* or *Deferred* badge on each allowed tool, and warns once more than 30 are sent with every step: keep active only what the agent uses on most tasks. The same rule applies to agents in the cockpit, in Slack and in scheduled missions.
+The **core** tools, which **Add core tools** selects, are the ones almost every task uses: `bash_exec`, `file_read`, `file_edit`, `file_write`, `apply_patch`, `grep_search`, `glob_files`, `update_task_checklist`, `web_fetch`, `web_search`, `execute_skill`, `ask_question`, `clone_repository`, `git_commit`, `git_push`, `git_open_pr`, `github_pull_request`, `github_actions` and `wait_for`.
+
+### Repository instructions
+
+The agent follows the `AGENTS.md` (or `CLAUDE.md`) of the repository it works in: the whole file up to 32 KB (*Settings → Organization*, `general.project_instructions_max_bytes`); a longer one is cut in the middle, the agent is told which lines to read, and the session shows a notice. A subfolder's own file (for example `services/payments/AGENTS.md`) is added the first time in a turn the agent reads or edits a file there, up to 8 KB a folder and 32 KB a turn. These instructions are sent with every step, so keep them to what the agent needs.
 
 ### Warnings about the prompt
 
@@ -121,7 +129,7 @@ Each agent can set a **Sandbox**: the sandbox type its sessions start in when yo
 The *Sandbox* section of an agent has three switches:
 
 * **Run with a sandbox** (on by default). Off, the agent has no shell, git, repository checkout or other sandbox tool, and nothing starts a sandbox for it: an assistant that answers from MCP servers, knowledge bases, Slack and the GitHub read tools pays for no pod and carries fewer tool definitions on every step. `file_read`, `file_write`, `file_edit` and `list_dir` still work, on files kept with the session (notes, plans, caches); they last as long as the session, within the [session file limits](/administer/sandboxes#files-kept-with-a-session). A tool that needs a sandbox is refused with that reason.
-* **Read its other sessions** (off by default). The agent gets `agent_sessions_list` and `agent_session_read` (deferred, loaded on demand): it lists the sessions of your organization it answered in and reads a window of one, for instance the original request behind a review comment, or how it answered a similar question last week. Direct messages and private Slack threads are never listed or read, whoever asks. A read returns the person's and the agent's messages only, without tool calls or their results, each message cut at 2,000 characters and a window at 16,000 (it says where to read on). Every read is written to the audit log (`agent_session.read`).
+* **Read its other sessions** (off by default). The agent gets `agent_sessions_list` and `agent_session_read`: it lists the sessions of your organization it answered in and reads a window of one, for instance the original request behind a review comment, or how it answered a similar question last week. Direct messages and private Slack threads are never listed or read, whoever asks. A read returns the person's and the agent's messages only, without tool calls or their results, each message cut at 2,000 characters and a window at 16,000 (it says where to read on). Every read is written to the audit log (`agent_session.read`).
 * **Propose changes** (off by default). The agent gets `propose_change` and `list_my_proposals`, described below.
 
 ### Proposals: an agent improves its instructions and skills
@@ -141,7 +149,14 @@ Creating, approving and rejecting a proposal are audited (`proposal.created`, `p
 
 ## Memory
 
-The agent can remember durable facts about you and your projects ("we use pnpm", "tests run with `make check`") and recall them later. See and delete them in the **Memory inspector**; administrators can turn memory off or restrict what it may store. Secrets are never stored.
+The agent can remember durable facts about you and your projects ("we use pnpm", "tests run with `make check`") and recall them later. See and delete them in the **Memory inspector**; administrators can turn memory off or restrict what it may store. Secrets are never stored: a key, a token or a password with its value is refused, while a URL, a file path or a sentence such as "read the password from Vault" is kept.
+
+* A memory is a sentence or two (2,000 characters at most); keep a document in a knowledge base or a session file.
+* Only memories related to your message are added to a turn by themselves. Administrators tune how close that has to be with `memory.min_similarity` (`0` adds the closest ones whatever they are about).
+* A `session` memory applies to the session it was written in.
+* Say "forget that" or "we moved to pnpm": the agent deletes or replaces your own memory. Organization memories are removed in the inspector.
+* Your personal memories are used only while the turn is yours: in a session you shared, once somebody else sends a message of the turn (or writes into a running one), only organization memories are read or proposed. The same holds for your personal and team knowledge bases.
+* When the embedding provider fails, a memory is kept and found by its words.
 
 A memory **for the whole organization** reaches every member's agent, so what an agent writes there is only proposed: nobody recalls it, the writer included, until an administrator approves it in the Memory inspector, which shows the session it came from and the text it would replace. An administrator or the person whose agent proposed it can reject it. Approving keeps the replaced text with the new memory. To stop agents proposing any, remove `org` from the memory scope allowlist.
 

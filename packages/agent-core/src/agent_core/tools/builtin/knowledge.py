@@ -19,8 +19,9 @@ logger = logging.getLogger(__name__)
 def register(registry: "ToolRegistry") -> None:
     @registry._tool(
         description=(
-            "Search PostgreSQL pgvector knowledge bases for semantic documentation, "
-            "architecture guides, and API specs."
+            "Search the knowledge bases (documents the organization uploaded: runbooks, "
+            "standards, product notes) by meaning and by exact words. Searches every base "
+            "you may read unless kb_id names one, by id or name; the answer names the bases."
         )
     )
     async def kb_search(
@@ -41,8 +42,9 @@ def register(registry: "ToolRegistry") -> None:
     @registry._tool(
         description=(
             "Persist a durable fact, preference, decision or convention for future "
-            "sessions. Use it deliberately for knowledge worth keeping across sessions;"
-            " never store secrets or credentials (they are refused)."
+            "sessions, in a sentence or two (2,000 characters at most). Use it deliberately "
+            "for knowledge worth keeping across sessions; when it corrects a memory, pass "
+            "that id as replaces. Never store secrets or credentials (they are refused)."
         )
     )
     async def remember(
@@ -57,9 +59,13 @@ def register(registry: "ToolRegistry") -> None:
             Literal["user", "org", "session"],
             Field(description="Who the memory applies to (default: user)."),
         ] = "user",
+        replaces: Annotated[
+            str | None,
+            Field(description="Id of the memory this one corrects, as recall lists it."),
+        ] = None,
     ) -> str:
         return await memory_tools.remember(
-            registry._on_memory_remember_callback, content, kind, scope
+            registry._on_memory_remember_callback, content, kind, scope, replaces
         )
 
     @registry._tool(
@@ -83,6 +89,18 @@ def register(registry: "ToolRegistry") -> None:
 
     @registry._tool(
         description=(
+            "Delete one of this person's memories, when they ask to forget it or it is wrong "
+            "with nothing to put in its place. Takes the id recall lists; organization "
+            "memories are removed by a person, not by this tool."
+        )
+    )
+    async def forget(
+        memory_id: Annotated[str, Field(description="The memory's id, such as mem_1a2b…")],
+    ) -> str:
+        return await memory_tools.forget(registry._on_memory_forget_callback, memory_id)
+
+    @registry._tool(
+        description=(
             "Load or run a skill from the organization's library (the available names are listed "
             "under [Skills] in your instructions). An instruction skill returns its full "
             "instructions for you to follow; a code skill runs with the given arguments. Call it "
@@ -95,7 +113,7 @@ def register(registry: "ToolRegistry") -> None:
         ],
         arguments: Annotated[
             dict[str, Any],
-            Field(description="Arguments for a code skill; pass {} for an instruction skill."),
+            Field(description="A code skill's inputs, or what an instruction skill is for; or {}."),
         ],
     ) -> str:
         run_skill = registry._turn_callback("execute_skill")
@@ -114,5 +132,5 @@ def register(registry: "ToolRegistry") -> None:
                 f"The instructions of skill '{result.name}' are already in this conversation, "
                 "unchanged; follow them."
             )
-        await registry.put_skill_in_effect(result.name, result.body)
+        await registry.put_skill_in_effect(result.name, result.body, result.source)
         return skill_result(result.name, result.body)

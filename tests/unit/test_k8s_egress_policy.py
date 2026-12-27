@@ -6,6 +6,7 @@ import json
 import shutil
 import socket
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -476,3 +477,30 @@ async def test_listed_hosts_are_pinned_under_names_the_api_server_accepts(
     assert [(alias.ip, alias.hostnames) for alias in pod.spec.host_aliases] == [
         ("93.184.216.34", ["github.com", "xn--bcher-kva.example"])
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_running_pod_made_to_another_specification_is_replaced() -> None:
+    spec = _spec()
+    driver, core_v1, _ = _driver(spec)
+    pod = MagicMock()
+    pod.status.phase, pod.status.reason = "Running", None
+    pod.metadata.deletion_timestamp = None
+    pod.metadata.annotations = {}
+    pod.spec.node_name = None
+    core_v1.read_namespaced_pod.side_effect = [ApiException(status=404), pod]
+    await driver.start_sandbox(spec.session_id)
+    pod.metadata.annotations = core_v1.create_namespaced_pod.call_args.kwargs[
+        "body"
+    ].metadata.annotations
+
+    core_v1.read_namespaced_pod.side_effect = [pod]
+    await driver.start_sandbox(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_not_awaited()
+
+    await driver.ensure_workspace(replace(spec, container_image="other:2"))
+    fresh = MagicMock()
+    fresh.status.phase = "Running"
+    core_v1.read_namespaced_pod.side_effect = [pod, fresh]
+    await driver.start_sandbox(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_awaited_once()

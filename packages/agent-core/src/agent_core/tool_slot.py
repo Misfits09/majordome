@@ -1,7 +1,7 @@
 """The concurrency permits and the time budget of one running tool call.
 
 A tool may wait for a person: ``ask_question``, an approval the permission mode requires, the
-approval inside ``apply_diff_file`` or a hard ``git_revert``. That wait can take hours, so it
+approval a tool asks for itself (a merge of a branch). That wait can take hours, so it
 must neither count against the tool's time budget nor hold a concurrency permit other calls need.
 Every human wait goes through :func:`human_wait`, which pauses the slot of the tool call it
 happens in: the permits are released and the clock stops until the person has answered.
@@ -48,6 +48,11 @@ class ToolSlot:
         for limit in reversed(self._limits):
             limit.release()
 
+    def allow(self, seconds: float) -> None:
+        """Give the call at least ``seconds`` more, for a command that carries its own deadline."""
+        running = time.monotonic() - self._since if self._since is not None else 0.0
+        self.budget_seconds = max(self.budget_seconds, self._spent + running + seconds)
+
     def remaining(self) -> float:
         running = time.monotonic() - self._since if self._since is not None else 0.0
         return self.budget_seconds - self._spent - running
@@ -77,6 +82,21 @@ class ToolSlot:
 current_tool_slot: contextvars.ContextVar[ToolSlot | None] = contextvars.ContextVar(
     "current_tool_slot", default=None
 )
+
+
+# Past a command's own deadline: the driver stopping it and what it printed coming back.
+_COMMAND_GRACE_SECONDS = 60
+
+
+def allow_command_time(timeout_seconds: int, default_seconds: int, commands: int = 1) -> None:
+    """Let the call's budget follow the deadline its command(s) run under, so that deadline is
+    the one that fires and the output is kept. A default longer than the budget an operator
+    set does not raise it: only a deadline that was asked for does."""
+    slot = current_tool_slot.get()
+    if slot is None:
+        return
+    if timeout_seconds != default_seconds or default_seconds <= slot.budget_seconds:
+        slot.allow((timeout_seconds + _COMMAND_GRACE_SECONDS) * commands)
 
 
 @asynccontextmanager

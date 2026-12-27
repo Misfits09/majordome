@@ -71,6 +71,7 @@ from sandbox_driver.process import K8sProcess, shell_command
 from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, configured_profiles
 from sandbox_driver.pty import SHELL_LAUNCHER, K8sPty
 from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixin
+from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
 from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
@@ -839,12 +840,15 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             tools_match = annotations.get(HARNESS_TOOLS_ANNOTATION, "") == spec.harness_tools
             # A pod keeps the network policy it was started with: a changed one needs a new pod.
             network_match = annotations.get(NETWORK_ANNOTATION, "") == network_id(spec)
-            current = tools_match and network_match
+            # One made without the identity annotation is taken as made to the specification.
+            identity = specification_identity(spec)
+            as_specified = annotations.get(SPECIFICATION_ANNOTATION, identity) == identity
+            current = tools_match and network_match and as_specified
             if phase == "Running" and not is_evicted and not is_terminating and current:
                 if existing_pod.spec and existing_pod.spec.node_name:
                     self._node_affinity_cache[session_id] = existing_pod.spec.node_name
                 return False
-            if phase == "Pending" and not is_terminating and network_match:
+            if phase == "Pending" and not is_terminating and current:
                 # An earlier start ran out of time while the pod waited for a node or its image:
                 # keep waiting on it, since recreating it would start scheduling over.
                 return True
@@ -943,6 +947,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             KARPENTER_DO_NOT_DISRUPT: "false",
             **(profile.annotations if profile else {}),
             SESSION_ID_ANNOTATION: spec.session_id,
+            SPECIFICATION_ANNOTATION: specification_identity(spec),
             **({HARNESS_TOOLS_ANNOTATION: spec.harness_tools} if spec.harness_tools else {}),
             **({NETWORK_ANNOTATION: network_id(spec)} if is_restricted(spec) else {}),
         }
@@ -1608,10 +1613,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         """
         deadline_command = wrap_with_deadline(command, timeout_seconds, nonce)
         enter = f"cd {shlex.quote(workdir)} || exit $?; "
-        merged = self.merged_env(session_id, env)
         # The cache defaults are in the pod spec already; anything else, or a changed value,
         # travels with the command.
-        dynamic_env = {k: v for k, v in merged.items() if DEFAULT_SANDBOX_CACHE_ENV.get(k) != v}
+        dynamic_env = self._dynamic_env(session_id, env)
         if not dynamic_env:
             return ["/bin/sh", "-c", f"{enter}{deadline_command}"], None
         payload = "".join(
@@ -1888,6 +1892,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         await self.write_file(session_id, target_path, patched_content, overwrite=True)
         return True
 
+    def _dynamic_env(self, session_id: str, env: dict[str, str] | None) -> dict[str, str]:
+        """The session's variables the pod spec does not already hold (the cache defaults)."""
+        merged = self.merged_env(session_id, env)
+        return {k: v for k, v in merged.items() if DEFAULT_SANDBOX_CACHE_ENV.get(k) != v}
+
     async def _terminal_environment(self, session_id: str) -> str:
         """Shell text that loads the session environment into a terminal, or ``""``.
 
@@ -1895,11 +1904,13 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         sent there as for a command. A plain exec (which gets it on stdin) writes it to a
         private file instead; the terminal's shell reads and deletes it before it starts.
         """
-        if not self._env_store().get(session_id):
+        if not self._dynamic_env(session_id, None):
             return ""
         path = f"/tmp/.majordome-env-{uuid.uuid4().hex}"
+        # Written by ``sh``, which also reads it: the command's own bash writes ``declare -x``,
+        # which dash does not know.
         written = await self.exec_command(
-            session_id, f"umask 077 && export -p > {path}", timeout_seconds=30
+            session_id, f"umask 077 && sh -c 'export -p' > {path}", timeout_seconds=30
         )
         if written.exit_code != 0:
             logger.warning("Could not prepare the terminal environment: %s", written.stderr)
@@ -2289,6 +2300,7 @@ def parse_storage_bytes(quantity: str) -> int | None:
 EXEC_HEARTBEAT_SECONDS = 30.0
 HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
 HARNESS_TOOLS_ANNOTATION = "majordome.fly/harness-tools"
+SPECIFICATION_ANNOTATION = "majordome.fly/specification"
 NETWORK_ANNOTATION = "majordome.fly/network"
 _HARNESS_TOOLS_VOLUME = "harness-tools"
 

@@ -268,10 +268,20 @@ from the volume or the S3 bucket, unless another conversation holds the same fil
 storage refuses to delete a file, its row stays and the next sweep tries again.
 
 ### E. Model data governance
-The org's `governance` settings may carry `provider_allowlist`, `zero_retention` and
-`region`. The allowlist is enforced server-side against the effective model before the turn
-dispatches; the zero-retention flag and region are surfaced in settings and passed toward
-the gateway.
+The organization's `models` settings carry `provider_allowlist`, `zero_retention` and `region`,
+with `allowed_models` and `forbidden_models`. One rule set covers every model call: a turn's model,
+subagents, fail-over and fast models, titles, summaries, manual `/compact`, the Slack classifier,
+embeddings and Claude Code or Codex turns. A call the rules exclude is refused before anything is
+sent.
+
+* **Provider allowlist**: only the listed providers receive data. A fast or fail-over model or a
+  subagent role outside it is also refused when saved.
+* **Zero retention**: OpenRouter calls ask for zero-data-retention routing; self-hosted providers
+  (`ollama`, `ollama_chat`, `hosted_vllm`, `vllm`, `lm_studio`) are accepted; every other provider is
+  refused. Provider preferences cannot weaken it.
+* **Region**: sent to a provider whose request can name it, and required of it; self-hosted models are
+  accepted and every other provider is refused.
+* The allowed and forbidden model patterns name chat models; embeddings obey the other rules.
 
 ### F. Rate limits beyond Slack
 The authenticated turn path is bounded per user and per org with token buckets

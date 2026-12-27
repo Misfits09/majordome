@@ -31,6 +31,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from llm_gateway.model_policy import model_refusal
 from sqlalchemy import delete, select
 
 from api.db.models import (
@@ -46,6 +47,7 @@ from api.db.session import DatabaseSessionManager
 from api.services.attachment_retention import delete_expired_bytes
 from api.services.blob_store import BlobStore, blob_store_from_env
 from api.services.relayed_decisions import delete_abandoned
+from specifications.interfaces.llm import ModelRules
 
 logger = logging.getLogger(__name__)
 
@@ -186,16 +188,8 @@ class ModelDataGovernance:
 
     def provider_allowed(self, model: str) -> bool:
         """Whether a model's provider satisfies the allowlist (empty means all)."""
-        candidate = (model or "").strip().lower()
-        if not candidate:
-            return False
-        if not self.provider_allowlist:
-            return True
-        provider = candidate.split("/", 1)[0]
-        return any(
-            provider == pattern.lower() or candidate.startswith(pattern.lower())
-            for pattern in self.provider_allowlist
-        )
+        rules = ModelRules(provider_allowlist=self.provider_allowlist)
+        return bool((model or "").strip()) and model_refusal(model, rules) is None
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any] | None) -> ModelDataGovernance:

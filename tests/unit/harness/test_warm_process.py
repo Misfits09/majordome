@@ -46,7 +46,7 @@ class _Adapter:
     def rebind(self, launch: Any, sink: Any) -> None:
         return None
 
-    async def start_turn(self, message: str) -> None:
+    async def start_turn(self, message: str, images: tuple[object, ...] = ()) -> None:
         await self.channel.send({"t": "stdin", "data": message})
         self.sent.append(message)
 
@@ -118,7 +118,11 @@ async def test_a_turn_that_finds_the_warm_cli_gone_starts_a_new_one(
         SimpleNamespace(session_id="s1"),  # type: ignore[arg-type]
     )
 
-    used = await run._begin(SimpleNamespace(digest="d1"), SimpleNamespace(name="sandbox"), "hi")  # type: ignore[arg-type]
+    used = await run._begin(
+        SimpleNamespace(digest="d1", thread_id=None, thread_turns=0),
+        SimpleNamespace(name="sandbox"),
+        "hi",
+    )  # type: ignore[arg-type]
 
     assert used is fresh and run.process is fresh
     assert fresh.adapter.sent == ["hi"]  # type: ignore[attr-defined]

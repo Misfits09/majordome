@@ -66,7 +66,7 @@ _READ_ONLY_TOOLS = [
 _REVIEW_TOOLS = [
     "git_diff", "git_log", "git_status", "clone_repository", "set_active_repository",
     "github_pull_request", "github_read_file", "github_search",
-    "forge_change_request", "forge_read_file",
+    "forge_change_request", "forge_read_file", "execute_skill", "kb_search",
 ]  # fmt: skip
 
 DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
@@ -102,7 +102,6 @@ DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
         max_turns=100,
         whitelisted_tools=["*"],
         # The core tools are always sent; these are the few more a backend task keeps using.
-        active_tools=["process_start", "process_output", "process_wait", "git_diff"],
         icon="server",
     ),
     AgentPersonaModel(
@@ -160,7 +159,7 @@ DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
         ),
         # Empty model: the member's or organization's choice, whichever provider it is.
         model="",
-        whitelisted_tools=[*_READ_ONLY_TOOLS, "git_diff", "git_log", "git_status"],
+        whitelisted_tools=[*_READ_ONLY_TOOLS, *_REVIEW_TOOLS],
         icon="shield",
     ),
 )

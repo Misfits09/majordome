@@ -3,31 +3,60 @@
 import asyncio
 import base64
 import dataclasses
+import functools
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections import OrderedDict
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from fnmatch import fnmatch
 from typing import Any
 
+import httpx
 import litellm
 from opentelemetry import trace
 
-from llm_gateway.errors import DataGovernanceError, retry_after_seconds
+from llm_gateway.cache_duration import HOUR_CACHE_SURCHARGE, cache_for_an_hour
+from llm_gateway.call_params import (
+    CONNECT_SECONDS,
+    IDLE_SECONDS,
+    drop_unsupported,
+    first_output_seconds,
+    refused_schema,
+    strict_schema,
+)
+from llm_gateway.errors import (
+    DataGovernanceError,
+    is_context_overflow,
+    never_sent,
+    retry_after_seconds,
+)
+from llm_gateway.model_facts import table_names
+from llm_gateway.model_policy import provider_of, require_allowed
 from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import (
     _BLOCKS,
-    _CONTENT,
     ReasoningStreamFilter,
+    blocks_for,
     forget_reasoning_blocks,
     is_stale_reasoning,
     reasoning_replay,
-    sanitize_replayed_reasoning,
+    replayed_from,
+    replayed_text,
 )
-from llm_gateway.tokens import estimated_usage, request_tokens
+from llm_gateway.tokens import estimated_usage, file_text, request_tokens
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
+    SILENT_TIMEOUT,
     AttachmentRef,
     BudgetGuardProtocol,
     BYOKCredentials,
@@ -37,6 +66,8 @@ from specifications.interfaces.llm import (
     LLMGatewayProtocol,
     ModelCatalogueProtocol,
     ModelRequest,
+    ModelRules,
+    ModelRulesResolverProtocol,
     ModelScope,
     Reservation,
     StreamChunk,
@@ -50,6 +81,9 @@ from specifications.interfaces.llm import (
 # Completion tokens a spend reservation assumes when the request sets no ``max_tokens``: the
 # reservation is a worst case that settle corrects, so it errs on the high side.
 DEFAULT_ESTIMATED_COMPLETION_TOKENS = 8192
+# How many conversations' last call the gateway remembers to estimate their next one.
+_REMEMBERED_CALLS = 2000
+EMBEDDING_TIMEOUT_SECONDS = 60.0
 
 # Substrings of the model ids the platform routes to that accept image input. Kept as an
 # explicit allowlist rather than a denylist: guessing wrong in the permissive direction
@@ -77,28 +111,13 @@ _VISION_MODEL_MARKERS = (
 logger = logging.getLogger(__name__)
 
 
-def _current_turn_start(messages: list[ChatMessage]) -> int:
-    """Index of the latest message the person wrote (the tool loop of the turn follows it)."""
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if message.role == "user" and not (message.content or "").startswith("<system-reminder>"):
-            return index
-    return 0
-
-
-def _attach_reasoning(
-    entry: dict[str, Any], message: ChatMessage, replay: str | None, *, in_current_turn: bool
-) -> None:
-    # An earlier turn's request carried notes that are never stored, so its reasoning cannot be
-    # replayed: signed blocks are only valid after the exact conversation that produced them.
-    if not in_current_turn:
-        return
-    if replay == _BLOCKS and message.reasoning_blocks:
-        entry["thinking_blocks"] = message.reasoning_blocks
-    elif replay == _CONTENT and message.reasoning and message.tool_calls:
-        replayed = sanitize_replayed_reasoning(message.reasoning)
-        if replayed:
+def _attach_reasoning(entry: dict[str, Any], message: ChatMessage, model: str) -> None:
+    if reasoning_replay(model) != _BLOCKS:
+        if replayed := replayed_text(message, model):
             entry["reasoning_content"] = replayed
+    elif blocks := blocks_for(message, model):
+        details = model.lower().startswith("openrouter/")
+        entry["reasoning_details" if details else "thinking_blocks"] = blocks
 
 
 def _provider_preferences(
@@ -139,7 +158,6 @@ def misplaced_system_messages(messages: list[ChatMessage]) -> int:
     return count
 
 
-# Self-hosted providers keep nothing and run where the organization put them.
 # The environment variable that carries each provider's deployment-wide key, the one used when
 # neither a member nor the organization stored a key of their own.
 PROVIDER_KEY_ENV_VARS: dict[str, str] = {
@@ -152,14 +170,6 @@ PROVIDER_KEY_ENV_VARS: dict[str, str] = {
     "mistral": "MISTRAL_API_KEY",
     "groq": "GROQ_API_KEY",
 }
-
-_SELF_HOSTED_PROVIDERS = frozenset({"ollama", "ollama_chat", "hosted_vllm", "vllm", "lm_studio"})
-_ZERO_RETENTION_PROVIDERS = frozenset({"openrouter"}) | _SELF_HOSTED_PROVIDERS
-_REGION_PROVIDERS = (
-    frozenset({"vertex_ai", "google", "gemini", "bedrock", "bedrock_converse", "aws"})
-    | _SELF_HOSTED_PROVIDERS
-)
-
 
 # Refuses, for the calls made inside it, any connection that would not reach a public address;
 # gives what holds the same refusal around each later read of the answer.
@@ -178,24 +188,8 @@ def _member_endpoint(model: str, credentials: BYOKCredentials | None) -> str | N
     return None
 
 
-# Said of a request too large, for the providers whose wording LiteLLM does not map.
-_TOO_LONG = re.compile(
-    r"context_length_exceeded|maximum context length|context window|prompt is too long"
-    r"|exceed context limit|exceeds the maximum number of tokens|input is too long",
-    re.IGNORECASE,
-)
-
-
-def _window_exceeded(error: Exception, request: ModelRequest) -> bool:
-    """Whether the model found the request too large. A member's endpoint's own words are not
-    shown (``_shown_error``), so they are read here."""
-    if isinstance(error, litellm.exceptions.ContextWindowExceededError):
-        return True
-    return (
-        isinstance(error, litellm.exceptions.BadRequestError)
-        and _member_endpoint(request.model, request.credentials) is not None
-        and _TOO_LONG.search(str(error)) is not None
-    )
+class NoEmbeddingProvider(RuntimeError):
+    """No key is configured for the embedding model's provider."""
 
 
 def _shown_error(error: Exception, request: ModelRequest) -> str:
@@ -245,6 +239,12 @@ class LiteLLMGateway(LLMGatewayProtocol):
         self.credential_resolver: CredentialResolverProtocol | None = None
         # The platform's model facts (the provider's live catalogue): which models read images.
         self.model_catalogue: ModelCatalogueProtocol | None = None
+        # The organization's rules on providers and models, read at each call.
+        self.rules_resolver: ModelRulesResolverProtocol | None = None
+        # (cached share of the prompt, output tokens) of each conversation's last call.
+        self._last_calls: OrderedDict[tuple[str, str | None, str], tuple[float, int]] = (
+            OrderedDict()
+        )
         self._usage_ledger: list[dict[str, Any]] = []
         env_retries = os.getenv("MAJORDOME_MODEL_MAX_RETRIES")
         self._max_retries: int = int(env_retries) if env_retries and env_retries.isdigit() else 2
@@ -269,12 +269,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 model,
             )
         formatted: list[dict[str, Any]] = []
-        replay = reasoning_replay(model)
-        turn_start = _current_turn_start(messages)
+        reasoned_from = replayed_from(messages, model)
         for position, msg in enumerate(messages):
             entry: dict[str, Any] = {"role": msg.role}
-            if msg.role == "assistant":
-                _attach_reasoning(entry, msg, replay, in_current_turn=position >= turn_start)
+            if msg.role == "assistant" and position >= reasoned_from:
+                _attach_reasoning(entry, msg, model)
             if msg.attachments:
                 entry["content"] = self._format_attachment_content(msg, model, explicit_cache)
             elif msg.content is not None:
@@ -330,18 +329,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             blocks.append(text_block)
 
         for att in attachments:
-            if att.is_image:
-                continue
-            if att.text:
-                blocks.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            f"[Attached file: {att.name} ({att.mime}, {att.size} bytes)]\n"
-                            f"{att.text}"
-                        ),
-                    }
-                )
+            if text := file_text(att):
+                blocks.append({"type": "text", "text": text})
 
         images = [att for att in attachments if att.is_image and att.data]
         if images and not self._supports_vision(model):
@@ -429,29 +418,16 @@ class LiteLLMGateway(LLMGatewayProtocol):
     def _data_governance_kwargs(model: str, request: ModelRequest) -> dict[str, Any]:
         """Translate an org's model-data policy into provider kwargs.
 
-        Zero-retention and region are org policy, not per-provider trivia, so the
-        translation is centralised here: attach them as LiteLLM metadata (always safe and
-        visible to callbacks), then add the provider-native knob where one exists
-        (OpenRouter data-collection denial; Vertex/Bedrock region pinning).
+        A rule the provider cannot be asked to follow is a refusal (``model_refusal``), not a
+        metadata tag nobody reads. Otherwise the provider-native knob is added: OpenRouter's
+        zero-data-retention routing, or the Vertex/Bedrock region.
         """
         if not request.zero_retention and not request.region:
             return {}
-
-        provider = model.split("/", 1)[0].lower() if "/" in model else model.lower()
-        # A rule the provider cannot be asked to follow is a refusal, not a metadata tag nobody
-        # reads: the call would otherwise go out, and the organization would believe it was bound.
-        if request.zero_retention and provider not in _ZERO_RETENTION_PROVIDERS:
-            raise DataGovernanceError(
-                f"Zero retention is required, but it cannot be requested from '{provider}'. "
-                "Use an OpenRouter or self-hosted model, or turn the setting off "
-                "(Settings > Governance)."
-            )
-        if request.region and provider not in _REGION_PROVIDERS:
-            raise DataGovernanceError(
-                f"A region ('{request.region}') is required, but it cannot be requested from "
-                f"'{provider}'. Use a Vertex AI, Bedrock or self-hosted model, or clear the "
-                "setting (Settings > Governance)."
-            )
+        require_allowed(
+            model, ModelRules(zero_retention=request.zero_retention, region=request.region or "")
+        )
+        provider = provider_of(model)
         meta: dict[str, Any] = {}
         if request.zero_retention:
             meta["zero_retention"] = True
@@ -460,9 +436,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
         kwargs: dict[str, Any] = {"metadata": meta}
 
         if request.zero_retention and provider == "openrouter":
-            kwargs["extra_body"] = {"provider": {"data_collection": "deny"}}
+            kwargs["extra_body"] = {"provider": {"data_collection": "deny", "zdr": True}}
         if request.region:
-            if provider in ("vertex_ai", "google", "gemini"):
+            if provider == "vertex_ai":
                 kwargs["vertex_location"] = request.region
             elif provider in ("bedrock", "bedrock_converse", "aws"):
                 kwargs["aws_region_name"] = request.region
@@ -528,10 +504,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             # Forces text over tool calls (e.g. "none" for the terminal synthesis step).
             kwargs["tool_choice"] = request.tool_choice
 
+        drop_unsupported(kwargs)
         self._apply_credentials(kwargs, request.credentials)
-        governance = self._data_governance_kwargs(model, request)
-        _merge_extra_body(kwargs, governance.pop("extra_body", {}))
-        kwargs.update(governance)
         scope = current_model_scope.get()
         if scope is not None and scope.session_id:
             kwargs["user"] = scope.session_id
@@ -540,9 +514,17 @@ class LiteLLMGateway(LLMGatewayProtocol):
             if "openrouter" in model_lower:
                 kwargs.setdefault("extra_body", {})["session_id"] = scope.session_id
                 kwargs.setdefault("extra_headers", {})["x-session-id"] = scope.session_id
+        if explicit_cache and scope is not None and scope.prompt_cache_duration == "1h":
+            cache_for_an_hour(model, kwargs)
         if scope is not None and "openrouter" in model_lower:
             if preferences := _provider_preferences(model, scope.provider_preferences):
                 _merge_extra_body(kwargs, {"provider": preferences})
+        # Last: a preference may never weaken a data rule.
+        governance = self._data_governance_kwargs(model, request)
+        _merge_extra_body(kwargs, governance.pop("extra_body", {}))
+        kwargs.update(governance)
+        limit = _silence_limit(request, first_output_seconds(model, request))
+        kwargs["timeout"] = httpx.Timeout(limit + 5.0, connect=CONNECT_SECONDS)
         return kwargs
 
     def _generation_options(self, request: ModelRequest) -> dict[str, Any]:
@@ -565,6 +547,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
             options["num_retries"] = request.max_retries
         elif self._max_retries is not None:
             options["num_retries"] = self._max_retries
+        # The provider SDK under LiteLLM retries on its own unless told the same number.
+        if "num_retries" in options:
+            options["max_retries"] = options["num_retries"]
 
         if request.response_schema is not None:
             # Constrained decoding: LiteLLM translates this into the provider-native
@@ -574,7 +559,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 "type": "json_schema",
                 "json_schema": {
                     "name": request.response_schema_name,
-                    "schema": request.response_schema,
+                    "schema": strict_schema(request.response_schema),
                     "strict": True,
                 },
             }
@@ -643,6 +628,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
             usage_dict["cache_read_tokens"] = int(cache_read)
         if cache_creation is not None:
             usage_dict["cache_creation_tokens"] = int(cache_creation)
+        by_duration = cls._get_val(details, "cache_creation_token_details")
+        if hour := cls._get_val(by_duration, "ephemeral_1h_input_tokens"):
+            usage_dict["cache_creation_1h_tokens"] = int(hour)
         return usage_dict
 
     @classmethod
@@ -676,7 +664,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
         )
         if provider_reasoning:
             yield StreamChunk(reasoning_delta=provider_reasoning)
-        blocks = getattr(delta, "thinking_blocks", None)
+        # OpenRouter signs reasoning in ``reasoning_details``, sent back unchanged.
+        blocks = getattr(delta, "thinking_blocks", None) or getattr(
+            delta, "reasoning_details", None
+        )
         if blocks:
             yield StreamChunk(reasoning_blocks=[dict(block) for block in blocks])
 
@@ -707,13 +698,18 @@ class LiteLLMGateway(LLMGatewayProtocol):
 
     async def _open_stream(self, model: str, request: ModelRequest) -> Any:
         """Start the completion, once more without signed reasoning when the provider says it no
-        longer matches the conversation (a transient note, or pruned tool results, before it)."""
+        longer matches the conversation (a transient note, or pruned tool results, before it),
+        or without the output schema when the provider refuses it."""
         try:
             return await self._complete(model, request)
         except litellm.exceptions.BadRequestError as err:
-            if not (is_stale_reasoning(err) and forget_reasoning_blocks(request.messages)):
+            if request.response_schema is not None and refused_schema(err):
+                logger.info("%s refused the output schema; asking for plain JSON", model)
+                request = dataclasses.replace(request, response_schema=None)
+            elif not (is_stale_reasoning(err) and forget_reasoning_blocks(request.messages)):
                 raise
-            logger.info("%s refused replayed reasoning; sending the request without it", model)
+            else:
+                logger.info("%s refused replayed reasoning; sending the request without it", model)
         return await self._complete(model, request)
 
     async def _complete(self, model: str, request: ModelRequest) -> Any:
@@ -734,8 +730,15 @@ class LiteLLMGateway(LLMGatewayProtocol):
         request: ModelRequest,
     ) -> AsyncIterator[StreamChunk]:
         reasoning_filter = ReasoningStreamFilter()
+        first_output = _silence_limit(request, first_output_seconds(model, request))
+        signed = any(message.reasoning_blocks for message in request.messages)
         try:
-            response = await self._open_stream(model, request)
+            response = await asyncio.wait_for(
+                self._open_stream(model, request), timeout=first_output
+            )
+        except TimeoutError:
+            yield _silent_chunk(first_output)
+            return
         except (
             litellm.exceptions.AuthenticationError,
             litellm.exceptions.NotFoundError,
@@ -750,22 +753,19 @@ class LiteLLMGateway(LLMGatewayProtocol):
         billed: float | None = None
         last_finish_reason: str | None = None
         ait = aiter(response)
-        idle_timeout = float(getattr(request, "timeout", None) or 90.0)
+        # The long silence is allowed until the answer starts, not between its words.
+        limit = first_output
+        started = False
         while True:
             try:
-                chunk = await asyncio.wait_for(anext(ait), timeout=idle_timeout)
+                chunk = await asyncio.wait_for(anext(ait), timeout=limit)
             except StopAsyncIteration:
                 break
             except TimeoutError:
                 for pending in self._filtered_chunks(reasoning_filter.flush()):
+                    started = True
                     yield pending
-                yield StreamChunk(
-                    is_finished=True,
-                    finish_reason="error",
-                    error=f"LLM stream idle timeout after {int(idle_timeout)}s with no chunks received",
-                    token_usage=latest_usage,
-                    cost_usd=billed,
-                )
+                yield _silent_chunk(limit, latest_usage, billed, started=started)
                 return
 
             # Providers put usage on the finishing chunk, on a trailing chunk without choices
@@ -781,7 +781,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
             choice = choices[0]
             delta = getattr(choice, "delta", None)
             if delta is not None:
+                if getattr(delta, "content", None) or getattr(delta, "tool_calls", None):
+                    limit = _silence_limit(request, IDLE_SECONDS)
                 for delta_chunk in self._delta_chunks(delta, reasoning_filter):
+                    started = True
                     yield delta_chunk
 
             fr = getattr(choice, "finish_reason", None)
@@ -796,6 +799,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             finish_reason=last_finish_reason or "incomplete",
             token_usage=latest_usage,
             cost_usd=billed,
+            # ``_open_stream`` drops the blocks for good when the provider refuses them.
+            reasoning_refused=signed and not any(m.reasoning_blocks for m in request.messages),
         )
 
     async def chat_stream(
@@ -818,13 +823,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
         # Before keys and spend reservations: a model-free scope buys nothing, not even a hold.
         refuse_model_call_in_model_free_scope()
         scope = current_model_scope.get()
-        if scope is not None and (scope.zero_retention or scope.region):
-            request = dataclasses.replace(
-                request,
-                zero_retention=request.zero_retention or scope.zero_retention,
-                region=request.region or scope.region,
-            )
         try:
+            request = await self._governed(scope, request)
             request, key_source, credential_id = await self._with_credentials(scope, request)
             reservation = await self._reserve(scope, request, key_source)
         except Exception as err:
@@ -840,12 +840,16 @@ class LiteLLMGateway(LLMGatewayProtocol):
         cost: float | None = None
         produced = ""
         failed = False
+        interrupted = False
         finish_reason = ""
         span = _model_call_span(request, scope)
+        # A failure is handed on after the call is booked: callers stop reading at it.
+        failure: StreamChunk | None = None
         try:
             async for chunk in self._stream_model(request.model, request):
                 if chunk.finish_reason:
                     finish_reason = chunk.finish_reason
+                    interrupted = interrupted or finish_reason == SILENT_TIMEOUT
                 if chunk.error:
                     failed = True  # a refused call costs nothing; it is not billed
                 if chunk.token_usage:
@@ -857,27 +861,130 @@ class LiteLLMGateway(LLMGatewayProtocol):
                     )
                     chunk = dataclasses.replace(chunk, cost_usd=cost)
                 produced += _produced_text(chunk)
-                yield chunk
+                if chunk.error:
+                    failure = chunk
+                else:
+                    yield chunk
         except Exception as err:
             failed = True
             # A failure is a failure, never model output: consumers raise on `error`. A request
             # too large for the window is named, so the caller can compact and retry.
-            reason = CONTEXT_WINDOW_EXCEEDED if _window_exceeded(err, request) else "error"
-            yield StreamChunk(
+            reason = CONTEXT_WINDOW_EXCEEDED if is_context_overflow(err) else "error"
+            interrupted = isinstance(err, litellm.exceptions.Timeout) and not never_sent(err)
+            failure = StreamChunk(
                 is_finished=True,
                 finish_reason=reason,
                 error=_shown_error(err, request),
                 retry_after=retry_after_seconds(err),
             )
         finally:
-            billed = 0.0
-            if not failed or produced or usage:
-                billed = await self._record_call(
-                    scope, request, usage, produced, key_source, cost, credential_id
-                )
+            # A call cut short was sent, and the provider bills it: estimated when it did not say.
+            book = None
+            if not failed or produced or usage or interrupted:
+                book = functools.partial(
+                    self._record_call,
+                    scope, request, usage, produced, key_source, cost, credential_id,
+                )  # fmt: skip
+            billed = await _finish_despite_cancel(self._book_call(book, reservation))
+            _end_model_call_span(span, usage, finish_reason, billed, failed, key_source)
+        if failure is not None:
+            yield failure
+
+    async def _book_call(
+        self, record: Callable[[], Awaitable[float]] | None, reservation: Reservation | None
+    ) -> float:
+        """Write the call in the ledger and give back what was set aside for it."""
+        billed = 0.0
+        try:
+            if record is not None:
+                billed = await record()
+        finally:
             if reservation is not None:
                 await self._settle(reservation, billed)
-            _end_model_call_span(span, usage, finish_reason, billed, failed, key_source)
+        return billed
+
+    async def check_allowed(
+        self, scope: ModelScope | None, model: str, *, chat: bool = True
+    ) -> ModelRules:
+        """The rules of this call, raising ``DataGovernanceError`` when they exclude ``model``.
+        For a call that reaches a provider without ``chat_stream``."""
+        rules = ModelRules()
+        if scope is not None:
+            if self.rules_resolver is not None:
+                rules = await self.rules_resolver.resolve(scope)
+            rules = dataclasses.replace(
+                rules,
+                zero_retention=rules.zero_retention or scope.zero_retention,
+                region=rules.region or scope.region,
+            )
+        require_allowed(model, rules, chat=chat)
+        return rules
+
+    async def _governed(self, scope: ModelScope | None, request: ModelRequest) -> ModelRequest:
+        rules = await self.check_allowed(scope, request.model)
+        return dataclasses.replace(
+            request,
+            zero_retention=request.zero_retention or rules.zero_retention,
+            region=request.region or rules.region,
+        )
+
+    async def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+        """Vectors for ``texts``, under the same rules, keys, limits and ledger as a chat call."""
+        refuse_model_call_in_model_free_scope()
+        scope = current_model_scope.get()
+        rules = await self.check_allowed(scope, model, chat=False)
+        request = ModelRequest(
+            model=model,
+            messages=[ChatMessage(role="user", content="\n".join(texts))],
+            zero_retention=rules.zero_retention,
+            region=rules.region,
+        )
+        governance = self._data_governance_kwargs(model, request)
+        request, key_source, credential_id = await self._with_credentials(scope, request)
+        variable = PROVIDER_KEY_ENV_VARS.get(provider_of(model))
+        if request.credentials is None and variable and not os.getenv(variable, "").strip():
+            raise NoEmbeddingProvider(f"No key is configured for the embedding model '{model}'.")
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "input": texts,
+            "timeout": EMBEDDING_TIMEOUT_SECONDS,
+            **governance,
+        }
+        self._apply_credentials(kwargs, request.credentials)
+        reservation = None
+        if scope is not None and self.budget_guard is not None:
+            tokens = request_tokens(model, request.messages, ())
+            reservation = await self.budget_guard.reserve(
+                scope, estimate_usd=self._cost_usd(model, tokens, 0), key_source=key_source
+            )
+        billed = 0.0
+        try:
+            response = await self._embedding(model, request, kwargs)
+            usage = self._usage_from_chunk(response) or None
+            billed = await self._record_call(
+                scope,
+                dataclasses.replace(request, model=model),
+                usage,
+                "",
+                key_source,
+                credential_id=credential_id,
+                output_tokens=0,
+            )
+            return [[float(x) for x in item["embedding"]] for item in response.data]
+        finally:
+            if reservation is not None:
+                await self._settle(reservation, billed)
+
+    async def _embedding(self, model: str, request: ModelRequest, kwargs: dict[str, Any]) -> Any:
+        endpoint = _member_endpoint(model, request.credentials)
+        if not endpoint:
+            return await litellm.aembedding(**kwargs)
+        if self.endpoint_guard is None:
+            raise DataGovernanceError(
+                "This call names its own endpoint, which cannot be checked here; it is not made."
+            )
+        async with self.endpoint_guard(endpoint):
+            return await litellm.aembedding(**kwargs)
 
     async def _with_credentials(
         self, scope: ModelScope | None, request: ModelRequest
@@ -901,8 +1008,13 @@ class LiteLLMGateway(LLMGatewayProtocol):
         if scope is None or self.budget_guard is None:
             return None
         prompt = request_tokens(request.model, request.messages, request.tools)
-        completion = request.max_tokens or DEFAULT_ESTIMATED_COMPLETION_TOKENS
-        estimate = self._cost_usd(request.model, prompt, completion)
+        # What the conversation's last call looked like, else the worst case. A call is admitted
+        # while the limit is not reached; this only keeps calls running at once from all passing.
+        cached, completion = self._last_calls.get(
+            self._call_key(scope, request.model),
+            (0.0, request.max_tokens or DEFAULT_ESTIMATED_COMPLETION_TOKENS),
+        )
+        estimate = self._cost_usd(request.model, prompt, completion, int(prompt * cached))
         return await self.budget_guard.reserve(scope, estimate_usd=estimate, key_source=key_source)
 
     async def _settle(self, reservation: Reservation, billed: float) -> None:
@@ -915,14 +1027,30 @@ class LiteLLMGateway(LLMGatewayProtocol):
             # The sweeper releases an unsettled reservation; the turn must not fail for it.
             logger.exception("Could not settle spend reservation %s", reservation.id)
 
+    @staticmethod
+    def _call_key(scope: ModelScope, model: str) -> tuple[str, str | None, str]:
+        return (f"{scope.org_id}:{scope.session_id}", scope.subagent_id, model)
+
+    def _remember_call(self, scope: ModelScope, model: str, usage: dict[str, int]) -> None:
+        prompt = usage.get("prompt_tokens") or 0
+        cached = (usage.get("cache_read_tokens") or 0) / prompt if prompt else 0.0
+        key = self._call_key(scope, model)
+        self._last_calls[key] = (min(cached, 1.0), usage.get("completion_tokens") or 0)
+        self._last_calls.move_to_end(key)
+        while len(self._last_calls) > _REMEMBERED_CALLS:
+            self._last_calls.popitem(last=False)
+
     def _usage_cost(self, model: str, usage: dict[str, int]) -> float:
-        return self._cost_usd(
+        cost = self._cost_usd(
             model,
             int(usage.get("prompt_tokens", 0)),
             int(usage.get("completion_tokens", 0)),
             int(usage.get("cache_read_tokens", 0)),
             int(usage.get("cache_creation_tokens", 0)),
         )
+        if hour := int(usage.get("cache_creation_1h_tokens", 0)):
+            cost = round(cost + HOUR_CACHE_SURCHARGE * self._cost_usd(model, hour, 0), 6)
+        return cost
 
     async def _record_call(
         self,
@@ -933,8 +1061,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
         key_source: str,
         billed: float | None = None,
         credential_id: str | None = None,
+        output_tokens: int | None = None,
     ) -> float:
         """Write the call to the ledger; returns what it cost."""
+        if scope is not None and usage:
+            self._remember_call(scope, request.model, usage)
         if scope is None or self.usage_sink is None:
             return float(billed or 0.0)
         if usage:
@@ -946,13 +1077,16 @@ class LiteLLMGateway(LLMGatewayProtocol):
             prompt, completion = estimated_usage(
                 request.model, request.messages, request.tools, produced
             )
+            completion = completion if output_tokens is None else output_tokens
             cache_read = 0
             cache_creation = 0
-        cost = (
-            billed
-            if billed is not None
-            else self._cost_usd(request.model, prompt, completion, cache_read, cache_creation)
-        )
+        cost = billed
+        if cost is None:
+            cost = (
+                self._usage_cost(request.model, usage)
+                if usage
+                else self._cost_usd(request.model, prompt, completion)
+            )
         try:
             await self.usage_sink.record(
                 UsageEvent(
@@ -972,6 +1106,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
                     subagent_id=scope.subagent_id,
                     call_role=scope.call_role,
                     requester_user_id=scope.requester_user_id,
+                    estimated=not usage,
                 )
             )
         except Exception:
@@ -993,10 +1128,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
         from LiteLLM's table while the model itself (``deepseek/deepseek-v4-pro``) is listed:
         without that second lookup every such call was priced at a family's old rate card.
         """
-        names = [model]
-        if (model or "").lower().startswith("openrouter/"):
-            names.append(model.split("/", 1)[1])
-        for name in names:
+        for name in table_names(model):
             try:
                 prompt_cost, completion_cost = litellm.cost_per_token(
                     model=name,
@@ -1091,6 +1223,42 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 "cost_usd": cost,
             }
         )
+
+
+# Bookkeeping outlives a cancelled call; the event loop alone holds tasks only weakly.
+_bookkeeping: set[asyncio.Task[float]] = set()
+
+
+async def _finish_despite_cancel(work: Coroutine[Any, Any, float]) -> float:
+    """Run ``work`` to its end even when the caller is cancelled while waiting for it."""
+    task = asyncio.ensure_future(work)
+    _bookkeeping.add(task)
+    task.add_done_callback(_bookkeeping.discard)
+    return await asyncio.shield(task)
+
+
+def _silence_limit(request: ModelRequest, default: float) -> float:
+    return float(getattr(request, "timeout", None) or default)
+
+
+def _silent_chunk(
+    seconds: float,
+    usage: dict[str, int] | None = None,
+    billed: float | None = None,
+    *,
+    started: bool = False,
+) -> StreamChunk:
+    # "Idle timeout" makes a stream cut mid-answer passing trouble, to be retried
+    # (``is_retryable_provider_error``); a model silent from the start is not asked again.
+    what = "nothing more" if started else "nothing"
+    cause = " (idle timeout)" if started else ""
+    return StreamChunk(
+        is_finished=True,
+        finish_reason=SILENT_TIMEOUT,
+        error=f"The model sent {what} for {seconds:.0f}s{cause}; the call was stopped.",
+        token_usage=usage,
+        cost_usd=billed,
+    )
 
 
 # Routes whose stream LiteLLM strips of its usage unless asked, although it does not list the

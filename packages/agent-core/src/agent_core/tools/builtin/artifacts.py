@@ -69,6 +69,7 @@ async def _file_content(
     resolved = registry.workspace_file(path)
     try:
         await registry._ensure_sandbox(session_id)
+        resolved = await registry.resolve_path(session_id, path, test="-e")
         text = await driver.read_file(session_id=session_id, path=resolved)
     except FileNotFoundError:
         return None, registry.explain_missing(path, f"Error: File not found at path '{resolved}'")

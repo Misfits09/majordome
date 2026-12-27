@@ -9,7 +9,7 @@ import os
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
@@ -30,14 +30,21 @@ from agent_core.checklist import (
     verification_gate_notice,
 )
 from agent_core.context import (
+    OBSERVED_WINDOW_RATIO,
+    CompactionResult,
     ContextManager,
     ExecutionContext,
     Summarizer,
-    _current_request,
     current_execution_ctx,
-    threshold,
+    latest_person_request,
 )
-from agent_core.context_policy import assemble_request_messages, format_attachment_manifest
+from agent_core.context_parts import (
+    attachment_parts,
+    present_state,
+    prompt_parts,
+    take_pending,
+)
+from agent_core.context_policy import with_cache_breakpoints
 from agent_core.conversation_log import (
     ConversationUnavailableError,
     LogState,
@@ -49,7 +56,6 @@ from agent_core.dispatcher import ToolDispatcher
 from agent_core.guidance import (
     in_effect_at_turn_start,
     render_index,
-    render_note,
     servers_of_tools,
 )
 from agent_core.harness.engine import HarnessEngine
@@ -62,7 +68,9 @@ from agent_core.leaked_calls import (
     contains_leaked_calls,
     strip_leaked_calls,
 )
-from agent_core.notes import automatic_turn_prompt, without_engine_notes
+from agent_core.long_messages import as_read
+from agent_core.model_scope import turn_model_scope
+from agent_core.notes import automatic_turn_prompt, reminder, without_engine_notes
 from agent_core.outcomes import exit_code, refused
 from agent_core.pace import pace_notice
 from agent_core.progress import (
@@ -78,17 +86,11 @@ from agent_core.reasoning_guard import (
     reasoning_tokens_estimate,
 )
 from agent_core.retry_policy import execute_stream_with_retry
-from agent_core.standing import (
-    changed_skills,
-    changed_skills_note,
-    render_skills,
-    skills_at_turn_start,
-    skills_missing_from,
-)
+from agent_core.standing import skills_at_turn_start
 from agent_core.step_status import describe_step
 from agent_core.subagent_report import render_for_parent
 from agent_core.subagent_roles import with_role_enum
-from agent_core.subagent_scope import gate_identity
+from agent_core.subagent_scope import DELEGATION_TOOLS, gate_identity
 from agent_core.subagents import SubagentRunner
 from agent_core.summarizer import model_summarizer
 from agent_core.tool_loading import (
@@ -96,9 +98,11 @@ from agent_core.tool_loading import (
     ESSENTIAL_TOOLS,
     catalogue,
     deferred_names,
+    loading_for_window,
     with_companions,
 )
 from agent_core.tool_slot import human_wait
+from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.switches import switched_off_tools
 from agent_core.transcript import RecordingList, repair_tool_pairs
@@ -118,6 +122,19 @@ from agent_core.truncation import (
     join_parts,
     split_truncated,
     truncation_notice,
+)
+from agent_core.turn_context import (
+    OWN_MEMORIES,
+    SHARED_MEMORIES,
+    added_note,
+    after_compaction,
+    context_note,
+    end_attachments,
+    image_note,
+    keep_reasoning_valid,
+    lasting,
+    load_reasoning,
+    withdraw_own_memories,
 )
 from agent_core.turn_end import (
     ANSWER_KEPT,
@@ -160,17 +177,16 @@ from specifications.interfaces.llm import (
     ModelExecutionError,
     ModelRequest,
     ModelRouterProtocol,
-    ModelScope,
     StreamChunk,
     ToolDefinition,
     current_model_scope,
 )
+from specifications.interfaces.session import SessionFilesProtocol
 from specifications.interfaces.transcript import TranscriptStoreProtocol
 
 logger = logging.getLogger(__name__)
 
 # Their ``role`` parameter lists the turn's roles, so the model cannot name one that does not exist.
-_DELEGATION_TOOLS = frozenset({"delegate_subagent", "delegate_subagents_parallel"})
 
 
 class OrchestratorState(str, Enum):
@@ -194,6 +210,9 @@ class _ModelReply:
     reasoning_blocks: list[dict[str, Any]] = field(default_factory=list)
     finish_reason: str | None = None
     cost_usd: float = 0.0
+    # The note a step that reasoned past its limit was asked again with: part of the conversation
+    # the reply follows.
+    asked_with: ChatMessage | None = None
 
 
 LOADING_TOOLS = ALWAYS_LOADED - {"load_guidance"}
@@ -222,6 +241,7 @@ class _StreamCollector:
         self.reported_usage: dict[str, int] | None = None
         self.reported_cost: float | None = None
         self.finish_reason: str | None = None
+        self.reasoning_refused = False
 
     async def feed(self, chunk: StreamChunk) -> None:
         if chunk.error:
@@ -233,6 +253,7 @@ class _StreamCollector:
             self.reported_cost = chunk.cost_usd
         if chunk.finish_reason:
             self.finish_reason = chunk.finish_reason
+        self.reasoning_refused |= chunk.reasoning_refused
         if chunk.reasoning_blocks:
             merge_reasoning_blocks(self.reasoning_blocks, chunk.reasoning_blocks)
         if chunk.reasoning_delta:
@@ -300,17 +321,15 @@ class _TurnRun:
     conversation: list[ChatMessage]
     seed_messages: list[ChatMessage]
     react_model: str
-    summary_model: str
     turn_limit: int
     event_queue: asyncio.Queue[AgentEvent | None]
     whitelisted_tools: list[str] | None
     exec_ctx: ExecutionContext | None
-    pending_attachments: list[AttachmentRef]
+    attachments: list[AttachmentRef]
     checklist_reminded: bool = False
     verification_reminded: bool = False
     decision_reminded: bool = False
     draft_answer: str | None = None
-    active_checklist: list[dict[str, Any]] | None = None
     cumulative_cost_usd: float = 0.0
     step_costs: list[float] = field(default_factory=list)
     leak_retries: int = 0
@@ -321,35 +340,22 @@ class _TurnRun:
     answer_parts: list[str] = field(default_factory=list)
     step: int = 0
     last_compaction_step: int = -999
-    # The provider refused a request as larger than its window once; the next refusal is final.
-    compacted_for_overflow: bool = False
-    # Engine instructions for the model (see notes.py): rendered at the end of requests, never
-    # stored. Sticky ones last for the rest of the turn, the others for the next request only.
-    sticky_notes: list[str] = field(default_factory=list)
+    # The window as a refusal showed it to be (0: none did): the rest of the turn keeps below it,
+    # so that it does not compact for a refusal at every step.
+    observed_window: int = 0
+    # Engine instructions (see notes.py) to say with the next request, and those that hold for the
+    # rest of the turn, which a compaction says again.
     next_notes: list[str] = field(default_factory=list)
+    sticky_notes: list[str] = field(default_factory=list)
     progress_tracker: ProgressTracker = field(default_factory=ProgressTracker)
-    # The volatile context of this turn (routing, background processes, GitHub activity,
-    # recalled memories): after the conversation, so it never breaks the cached prefix.
-    context_note: str = ""
-    base_context_note: str | None = None
-    synthetic_prompt: bool = False
-    # ``.majordome/PLAN.md`` and ``PROGRESS.md`` as last read; ``None`` until read, or once a step
-    # may have changed them.
-    working_memory: tuple[str | None, str | None] | None = None
+    # The state the turn started with, by part (see turn_context.py).
+    context_parts: dict[str, str] = field(default_factory=dict)
     writing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    @property
-    def effective_context_note(self) -> str:
-        has_bridge = any("[Compacted " in (m.content or "") for m in self.conversation)
-        base = self.context_note if self.base_context_note is None else self.base_context_note
-        if has_bridge:
-            return base
-        wm = _working_memory_note(*(self.working_memory or (None, None)))
-        if not wm:
-            return base
-        if not base:
-            return wm
-        return f"{base}\n\n{wm}"
+    def stand(self, note: str) -> None:
+        """Say ``note``, for the rest of the turn."""
+        self.sticky_notes.append(note)
+        self.next_notes.append(note)
 
     @property
     def is_stopped(self) -> bool:
@@ -362,34 +368,6 @@ class _TurnRun:
 
 # How long a Stop waits for the database before it stops the turn all the same.
 STOP_RECORD_SECONDS = 5.0
-_WORKING_MEMORY_FILES = ("PLAN.md", "PROGRESS.md")
-_WORKING_MEMORY_NOTE_CHARS = 12_000
-
-
-def _mentions_working_memory(call: dict[str, Any]) -> bool:
-    """Whether a tool call may have written ``.majordome/PLAN.md`` or ``PROGRESS.md``."""
-    name = str(call.get("name") or (call.get("function") or {}).get("name") or "")
-    if name in ("update_task_checklist", "update_checklist", "checklist_update"):
-        return True
-    arguments = str(call.get("arguments") or (call.get("function") or {}).get("arguments") or "")
-    return any(wm_file in arguments for wm_file in _WORKING_MEMORY_FILES)
-
-
-def _working_memory_note(plan_md: str | None, progress_md: str | None) -> str:
-    """The working-memory files as they were when the turn started, for the turn's context.
-
-    Given once with the turn's fixed context (a cached position) rather than at the end of every
-    request: within the turn the agent sees its own edits to them.
-    """
-    sections = [
-        f"{title}:\n{text.strip()[:_WORKING_MEMORY_NOTE_CHARS]}"
-        for title, text in (
-            ("Working Plan (.majordome/PLAN.md)", plan_md),
-            ("Progress (.majordome/PROGRESS.md)", progress_md),
-        )
-        if text and text.strip()
-    ]
-    return "\n\n".join(sections)
 
 
 def _steering_payload(message: SteeringMessage) -> dict[str, Any]:
@@ -398,58 +376,6 @@ def _steering_payload(message: SteeringMessage) -> dict[str, Any]:
         "message_id": message.message_id,
         "author_user_id": message.author_user_id,
     }
-
-
-_ROUTINE_READ_TOOLS = frozenset(
-    {
-        "file_read",
-        "read_file",
-        "grep_search",
-        "glob_files",
-        "list_dir",
-        "code_search",
-        "github_read_file",
-    }
-)
-
-
-def _has_recent_tool_error(conversation: Sequence[ChatMessage]) -> bool:
-    recent_tools = [m for m in conversation if m.role == "tool"][-2:]
-    if len(recent_tools) < 2:
-        return True
-    return any(
-        (m.content or "").startswith("Error:") or "exit code" in (m.content or "").lower()
-        for m in recent_tools
-    )
-
-
-def _is_routine_read_sequence(conversation: Sequence[ChatMessage]) -> bool:
-    assistant_msgs = [m for m in conversation if m.role == "assistant" and m.tool_calls][-2:]
-    if len(assistant_msgs) < 2:
-        return False
-    for am in assistant_msgs:
-        calls = am.tool_calls or []
-        if len(calls) != 1:
-            return False
-        c_name = calls[0].get("name") or (calls[0].get("function") or {}).get("name")
-        if c_name not in _ROUTINE_READ_TOOLS:
-            return False
-    return True
-
-
-def step_thinking_budget(run: _TurnRun, configured_budget: int | None) -> int | None:
-    """Modulate thinking budget: full on kickoff/steer/errors/nudges, trimmed on routine reads."""
-    if not configured_budget or configured_budget <= 4096:
-        return configured_budget
-    if run.step == 0 or run.next_notes or run.sticky_notes:
-        return configured_budget
-    if run.conversation and run.conversation[-1].role == "user":
-        return configured_budget
-    if _has_recent_tool_error(run.conversation):
-        return configured_budget
-    if _is_routine_read_sequence(run.conversation):
-        return min(configured_budget, 4096)
-    return configured_budget
 
 
 def _failure_kind(err: Exception) -> dict[str, Any]:
@@ -462,12 +388,6 @@ def _failure_kind(err: Exception) -> dict[str, Any]:
 
 def _turn_number(exec_ctx: ExecutionContext | None) -> int | None:
     return exec_ctx.turn.index if exec_ctx is not None and exec_ctx.turn is not None else None
-
-
-def _opener(text: str, automatic: bool, exec_ctx: ExecutionContext | None) -> ChatMessage:
-    """The message a turn adds to the model's log before anything else."""
-    message = automatic_turn_prompt(text) if automatic else ChatMessage(role="user", content=text)
-    return replace(message, turn=_turn_number(exec_ctx))
 
 
 def _remember_reply(collector: _StreamCollector) -> _StreamCollector:
@@ -601,6 +521,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # Older versions stored control notices as mid-history system messages; they must not
         # reach a provider again (see notes.py).
         repaired = repair_tool_pairs(without_engine_notes(loaded))
+        load_reasoning(repaired)
         conversation = RecordingList(repaired)
         if store is not None:
             # Written with the turn's own messages, once it is sure to be this process's: the call
@@ -635,14 +556,23 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         session_id: str,
         org_id: str,
         model: str | None = None,
-    ) -> Any:
-        """Compact a session's history on request. Only between its turns (the caller holds the
-        session's lock): a running turn's log has calls without their results yet."""
+        generation: GenerationParams | None = None,
+    ) -> CompactionResult | None:
+        """Compact a session's history on request, for the window ``generation`` gives the model;
+        ``None`` when there is nothing to summarise yet. Only between its turns (the caller holds
+        the session's lock): a running turn's log has calls without their results yet."""
         conversation = await self._conversation_for(session_id, org_id)
         await self._flush_transcript(session_id, org_id, conversation)
+        if isinstance(conversation, RecordingList) and conversation.pending:
+            raise ConversationUnavailableError
+        if self.transcript_store is not None:
+            # From the log, where secrets are redacted: the checkpoint is stored too.
+            self._session_histories.pop(session_id, None)
+            conversation = await self._conversation_for(session_id, org_id)
         if len(conversation) < 3:
             return None
         effective_model = model or self.default_model
+        generation = generation or GenerationParams()
         # A manual compaction has no turn, so no tool set to share a cache with.
         summarize = self._make_summarizer(effective_model)
         cleaned = await self.context_manager.enforce_hygiene_async(
@@ -650,37 +580,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             list(conversation),
             summarize=summarize,
             force_compaction=True,
+            overrides=generation.context_windows,
+            target_tokens=generation.context_target_tokens,
+            reserve_tokens=generation.max_tokens or 0,
         )
-        if cleaned != conversation:
-            del conversation[:]
-            conversation.extend(cleaned)
-            boundary_seq = 0
-            if self.transcript_store is not None:
-                latest_seq = await self.transcript_store.latest_seq(session_id, org_id)
-                tail_count = getattr(cleaned, "tail_count", None)
-                if tail_count is None:
-                    tail_count = len(cleaned) - len(getattr(cleaned, "compacted_prefix", []))
-                boundary_seq = max(0, (latest_seq or 0) - max(0, tail_count))
-
-            if self.compaction_store is not None:
-                try:
-                    checkpoint = CompactionCheckpoint(
-                        id=f"cmp_{uuid.uuid4().hex[:24]}",
-                        session_id=session_id,
-                        org_id=org_id,
-                        boundary_seq=boundary_seq,
-                        summary=getattr(cleaned, "summary", None),
-                        summary_status=getattr(cleaned, "summary_status", "") or "legacy",
-                        compacted_messages=getattr(cleaned, "compacted_prefix", []),
-                        tokens_before=getattr(cleaned, "tokens_before", 0),
-                        tokens_after=getattr(cleaned, "tokens_after", 0),
-                        created_at=int(time.time()),
-                    )
-                    await self.compaction_store.record_compaction(checkpoint)
-                except Exception:
-                    logger.exception("Failed to record compaction checkpoint for %s", session_id)
-            return cleaned
-        return None
+        if not cleaned.compacted:
+            # Too few steps to summarise any, however large: what hygiene cut of them is for one
+            # request, and a checkpoint would have nothing to keep.
+            return None
+        del conversation[:]
+        conversation.extend(cleaned)
+        await self._record_checkpoint(session_id, org_id, cleaned, conversation)
+        # The next turn says again what the compaction removed of the notes.
+        conversation.append(after_compaction({}, conversation))
+        await self._flush_transcript(session_id, org_id, conversation)
+        return cleaned
 
     async def _flush_transcript(
         self, session_id: str, org_id: str, conversation: list[ChatMessage]
@@ -834,6 +748,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 answered = True
             finally:
                 answer = self.gates.forget_question(question_id)
+                self._close_to_others(question_id, current_execution_ctx.get())
                 event_queue.put_nowait(gate_settled(session_id, question_id, answered))
 
             if external is not None and external.stop is not None and external.stop.stopped:
@@ -983,6 +898,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             parent_model=effective_model,
             tenant_org_id=tenant_org_id,
             tenant_user_id=tenant_user_id,
+            others_spoke=policy is not None and policy.others_spoke,
+            root_session_id=session_id,
             allowed_tools=(
                 frozenset(whitelisted_tools)
                 if whitelisted_tools is not None and "*" not in whitelisted_tools
@@ -1010,21 +927,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # Every model call this turn makes (ReAct steps, subagents, and the title/summary/
         # follow-up calls the caller makes afterwards) is attributed to, and budget-checked
         # for, this tenant, member and session.
-        attribution = exec_ctx.policy.attribution
         current_model_scope.set(
-            ModelScope(
-                org_id=tenant_org_id,
-                user_id=tenant_user_id,
-                session_id=session_id,
+            turn_model_scope(
+                tenant_org_id,
+                tenant_user_id,
+                session_id,
+                exec_ctx.policy,
                 zero_retention=zero_retention,
                 region=region,
-                provider_preferences=exec_ctx.policy.generation.provider_preferences,
-                requester_user_id=attribution.requester_user_id,
-                agent_id=attribution.agent_id,
-                credential_bindings=attribution.credential_bindings,
-                strict_binding=attribution.strict_binding,
-                team_id=attribution.team_id,
-                turn_id=attribution.turn_id,
                 call_role="react",
             )
         )
@@ -1034,12 +944,18 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         if harness_spec is not None and self.harness is not None:
             harness_task = asyncio.create_task(
                 self._run_harness_turn(
-                    session_id, user_message, event_queue, exec_ctx, synthetic_prompt
+                    session_id,
+                    user_message,
+                    event_queue,
+                    exec_ctx,
+                    synthetic_prompt,
+                    attachments or [],
                 )
             )
             return self._drain(session_id, event_queue, harness_task, exec_ctx)
+        react_model = model_router.model_for("react") if model_router else effective_model
         system_prompt, system_prompt_parts = self._defer_tools(
-            exec_ctx, whitelisted_tools, system_prompt, system_prompt_parts
+            exec_ctx, whitelisted_tools, system_prompt, system_prompt_parts, react_model
         )
 
         task = asyncio.create_task(
@@ -1103,6 +1019,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         event_queue: asyncio.Queue[AgentEvent | None],
         exec_ctx: ExecutionContext,
         synthetic_prompt: bool,
+        attachments: list[AttachmentRef],
     ) -> None:
         """Run the turn through the agent's external harness instead of the ReAct loop."""
         # The CLI has no context note the platform rebuilds each step: guidance and a cloned
@@ -1115,12 +1032,17 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         stop = exec_ctx.callbacks.stop
         conversation = await self._conversation_for(session_id, org_id)
         # Before the run: each message sent meanwhile moves the context on to the next number.
-        conversation.append(_opener(user_message, synthetic_prompt, exec_ctx))
+        model = self.default_model
+        conversation.append(await self._request(user_message, model, synthetic_prompt, exec_ctx))
         try:
             if not await self._opened(session_id, org_id, conversation, exec_ctx):
                 return
             end = await self.harness.run_turn(
-                spec=spec, prompt=user_message, exec_ctx=exec_ctx, synthetic=synthetic_prompt
+                spec=spec,
+                prompt=user_message,
+                exec_ctx=exec_ctx,
+                synthetic=synthetic_prompt,
+                attachments=attachments,
             )
             # The exchange joins the model transcript, so a native turn later in the session
             # (the agent switched back) reads it like any earlier turn.
@@ -1141,6 +1063,46 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             await self._settle_conversation(session_id, org_id, conversation)
             self._evict_idle_sessions()
 
+    async def _as_read(
+        self,
+        text: str,
+        session_id: str,
+        model: str,
+        exec_ctx: ExecutionContext | None,
+        session_files: SessionFilesProtocol | None = None,
+    ) -> str:
+        """What the person wrote, as the conversation keeps it (see long_messages.py)."""
+        generation = exec_ctx.policy.generation if exec_ctx is not None else GenerationParams()
+        if exec_ctx is not None:
+            session_files = exec_ctx.callbacks.session_files
+        return await as_read(
+            text,
+            session_id,
+            self.context_manager.figures(model, generation)["context_limit"],
+            getattr(self._registry, "driver", None),
+            session_files,
+        )
+
+    async def _request(
+        self,
+        text: str,
+        model: str,
+        automatic: bool,
+        exec_ctx: ExecutionContext | None,
+        attachments: list[AttachmentRef] | None = None,
+        session_id: str = "",
+    ) -> ChatMessage:
+        """The message a turn adds to the model's log before anything else. The person's files
+        stay on it for the whole turn: a mockup is still there when the last step is written."""
+        session_id = exec_ctx.session_id if exec_ctx is not None else session_id
+        content = await self._as_read(text, session_id, model, exec_ctx)
+        message = (
+            automatic_turn_prompt(content)
+            if automatic
+            else ChatMessage(role="user", content=content)
+        )
+        return replace(message, turn=_turn_number(exec_ctx), attachments=attachments or None)
+
     async def _opened(
         self,
         session_id: str,
@@ -1159,12 +1121,20 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         return False
 
     async def record_unstarted_turn(
-        self, session_id: str, org_id: str, user_message: str, turn: TurnMark | None
+        self,
+        session_id: str,
+        org_id: str,
+        user_message: str,
+        turn: TurnMark | None,
+        session_files: SessionFilesProtocol | None = None,
     ) -> None:
         """Keep a message whose turn was stopped before it began: the next turn must know that it
         was sent, and that nothing was done about it."""
         conversation = await self._conversation_for(session_id, org_id)
-        request = ChatMessage(role="user", content=user_message, turn=turn.index if turn else None)
+        content = await self._as_read(
+            user_message, session_id, self.default_model, None, session_files
+        )
+        request = ChatMessage(role="user", content=content, turn=turn.index if turn else None)
         close_unstarted(conversation, request)
         await self._settle_conversation(session_id, org_id, conversation)
 
@@ -1191,17 +1161,13 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         whitelisted_tools: list[str] | None = None,
         role: str = "react",
         tool_choice: str | None = None,
-        thinking_budget_tokens: int | None = None,
     ) -> _ModelReply:
         tools_for_request = self._tools_for_request(whitelisted_tools)
 
         exec_ctx = current_execution_ctx.get()
         generation = exec_ctx.policy.generation if exec_ctx else GenerationParams()
-        effective_budget = (
-            thinking_budget_tokens
-            if thinking_budget_tokens is not None
-            else generation.thinking_budget_tokens
-        )
+        # The same on every step: a provider reads its cache of the messages only then.
+        effective_budget = generation.thinking_budget_tokens
         request = ModelRequest(
             model=model or self.default_model,
             messages=messages,
@@ -1220,6 +1186,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             region=exec_ctx.region if exec_ctx else "",
         )
 
+        asked_with: ChatMessage | None = None
         limit = generation.reasoning_step_limit_tokens if role == "react" else 0
         if limit > 0 and effective_budget and limit <= effective_budget:
             limit = effective_budget + 2048
@@ -1240,23 +1207,20 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 finish_reason="reasoning_limit",
             )
             await self._announce_decision_retry(session_id, event_queue, limit)
-            stream, eff_model = await self._execute_stream(
-                decisive_request(
-                    request,
-                    openrouter=request.model.startswith("openrouter/"),
-                    partial_reasoning=aborted.reasoning,
-                ),
-                session_id,
-                event_queue,
-                0,
+            decisive = decisive_request(
+                request,
+                openrouter=request.model.startswith("openrouter/"),
+                partial_reasoning=aborted.reasoning,
             )
+            asked_with = decisive.messages[-1]
+            stream, eff_model = await self._execute_stream(decisive, session_id, event_queue, 0)
         await self._emit_answer_text(session_id, event_queue, stream.leak_filter.finish())
         step_cost = await self._report_step_usage(
             stream, eff_model, messages, tools_for_request, role, exec_ctx, session_id, event_queue
         )
         if exec_ctx is not None:
             exec_ctx.partial_reply = None
-        return stream.reply(cost_usd=step_cost)
+        return replace(stream.reply(cost_usd=step_cost), asked_with=asked_with)
 
     async def _execute_stream(
         self,
@@ -1357,7 +1321,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             if stream.reported_cost is not None
             else estimate_cost_usd(eff_model, p_toks, c_toks, cache_read, cache_creation)
         )
-        await self._check_cache_collapse(exec_ctx, p_toks, cache_read, session_id, event_queue)
         await event_queue.put(
             AgentEvent(
                 event_type="model_usage",
@@ -1373,6 +1336,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                     "finish_reason": finish_reason or stream.finish_reason or "stop",
                     "duration_ms": int((time.monotonic() - stream.started_at) * 1000),
                     "reasoning_chars": len(stream.reasoning),
+                    "reasoning_refused": stream.reasoning_refused,
                     **self._overhead_figures(eff_model, messages, tools_for_request),
                     **self._window_figures(eff_model, exec_ctx),
                 },
@@ -1410,38 +1374,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         limit = self.context_manager.resolve_context_limit(model, overrides)
         return {"context_window": limit.tokens, "context_window_source": limit.source}
 
-    @staticmethod
-    async def _check_cache_collapse(
-        exec_ctx: ExecutionContext | None,
-        p_toks: int,
-        cache_read: int,
-        session_id: str,
-        event_queue: asyncio.Queue[AgentEvent | None],
-    ) -> None:
-        """Alert when cache hit rate collapses below 20% across 3 consecutive calls (G4)."""
-        if exec_ctx is None or p_toks < 2000:
-            return
-        cache_ratio = cache_read / p_toks
-        if cache_ratio < 0.20:
-            exec_ctx.consecutive_low_cache_calls += 1
-            if exec_ctx.consecutive_low_cache_calls == 3:
-                await event_queue.put(
-                    AgentEvent(
-                        event_type="thought",
-                        session_id=session_id,
-                        payload={
-                            "delta": (
-                                "\n\n[Alert: Cache Collapse Detected — 3 consecutive calls "
-                                f"had < 20% prompt cache hit rate ({cache_ratio:.1%}). "
-                                "Prefix stability degraded.]\n\n"
-                            ),
-                            "is_reasoning": True,
-                        },
-                    )
-                )
-        else:
-            exec_ctx.consecutive_low_cache_calls = 0
-
     async def _execute_tool_calls(
         self,
         session_id: str,
@@ -1457,9 +1389,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     ) -> list[ChatMessage]:
         """The one leading system message of every request: the session-stable prompt.
 
-        The volatile part goes after the conversation instead (``_TurnRun.context_note``): a
-        request is cached up to the first byte that differs, so anything that changes from turn
-        to turn placed before the history would make the whole history uncacheable.
+        What changes from turn to turn is a note of the conversation instead (turn_context.py): a
+        request is cached up to the first byte that differs, so placed before the history it
+        would make the whole history uncacheable.
         """
         prompt = parts or SystemPrompt.from_text(fallback_text)
         if not prompt.stable:
@@ -1508,7 +1440,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     async def _prepare_dispatch_messages_async(
         self,
         model: str,
-        summary_model: str,
         seed_messages: list[ChatMessage],
         conversation: list[ChatMessage],
         whitelisted_tools: list[str] | None = None,
@@ -1516,40 +1447,30 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         run: _TurnRun | None = None,
     ) -> list[ChatMessage]:
         """Compose the request payload with model-summarized compaction when needed."""
-        messages = [*seed_messages, *conversation]
         exec_ctx = current_execution_ctx.get()
+        if run is not None and exec_ctx is not None and exec_ctx.others_spoke:
+            run.context_parts.pop(OWN_MEMORIES, None)
+            withdraw_own_memories(conversation)
+        messages = [*seed_messages, *conversation]
         tools = self._tools_for_request(whitelisted_tools)
-        # The live request only helps on the turn's own model: another model has no cache of it.
-        summarize = self._make_summarizer(summary_model, tools if summary_model == model else None)
-        step = run.step if run else None
-        last_step = run.last_compaction_step if run else None
-        active_repo = exec_ctx.active_repository if exec_ctx else ""
-        plan_md, progress_md = None, None
-        if run is not None:
-            # Read once, then again only after a step that wrote them: compaction needs the
-            # files, but reading them from the sandbox before every model call cost several
-            # sandbox round trips per step.
-            if run.working_memory is None:
-                run.working_memory = await self._read_working_memory(run.session_id, active_repo)
-            plan_md, progress_md = run.working_memory
-
+        generation = exec_ctx.policy.generation if exec_ctx else GenerationParams()
+        targets = [generation.context_target_tokens, run.observed_window if run else 0]
         if run and isinstance(conversation, RecordingList) and conversation.pending:
             await self._flush_transcript(run.session_id, run.org_id, conversation)
 
         cleaned = await self.context_manager.enforce_hygiene_async(
             model,
             messages,
-            summarize=summarize,
+            # The turn's own model: any other would read the whole conversation uncached.
+            summarize=self._make_summarizer(model, tools),
             tools=tools,
             measured_tokens=exec_ctx.measured_prompt_tokens if exec_ctx else 0,
-            overrides=exec_ctx.policy.generation.context_windows if exec_ctx else (),
-            step=step,
-            last_compaction_step=last_step,
+            overrides=generation.context_windows,
+            step=run.step if run else None,
+            last_compaction_step=run.last_compaction_step if run else None,
             force_compaction=force_compaction,
-            working_plan=plan_md,
-            progress_md=progress_md,
-            target_tokens=exec_ctx.policy.generation.context_target_tokens if exec_ctx else 0,
-            reserve_tokens=(exec_ctx.policy.generation.max_tokens or 0) if exec_ctx else 0,
+            target_tokens=min((t for t in targets if t > 0), default=0),
+            reserve_tokens=generation.max_tokens or 0,
         )
         if cleaned != messages:
             if exec_ctx is not None:
@@ -1557,12 +1478,25 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             del conversation[:]
             conversation.extend(cleaned[len(seed_messages) :])
 
-            if getattr(cleaned, "compacted", False) and run is not None:
+            if cleaned.compacted and run is not None:
                 run.last_compaction_step = run.step
                 await self._record_and_emit_compaction(run, cleaned)
+                await self._say_again(run)
+        keep_reasoning_valid(conversation, model, seed_messages, tools)
+        return [*seed_messages, *conversation]
 
-            return [*seed_messages, *conversation]
-        return messages
+    async def _say_again(self, run: _TurnRun) -> None:
+        """Say at the end of a compacted conversation what the compaction removed of the turn's
+        notes, as things are now."""
+        ctx = run.exec_ctx
+        files = await self._read_working_memory(
+            run.session_id, ctx.active_repository if ctx is not None else ""
+        )
+        parts = present_state(run.context_parts, ctx, files, run.conversation)
+        run.conversation.append(
+            after_compaction(parts, run.conversation, _turn_number(ctx), run.sticky_notes)
+        )
+        await self._flush_transcript(run.session_id, run.org_id, run.conversation)
 
     @staticmethod
     def _redactions() -> tuple[Redact | None, Redact | None]:
@@ -1573,52 +1507,57 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             return None, None
         return callbacks.redact_tool_output, callbacks.redact_prose
 
-    async def _record_and_emit_compaction(self, run: _TurnRun, result: Any) -> None:
-        boundary_seq = 0
-        if self.transcript_store is not None:
-            latest_seq = await self.transcript_store.latest_seq(run.session_id, run.org_id)
-            tail_count = getattr(result, "tail_count", None)
-            if tail_count is None:
-                tail_count = len(result) - len(getattr(result, "compacted_prefix", []))
-            boundary_seq = max(0, (latest_seq or 0) - max(0, tail_count))
-
-        if self.compaction_store is not None:
-            try:
-                redact, redact_prose = self._redactions()
-                summary = getattr(result, "summary", None)
-                if summary and redact_prose is not None:
-                    summary = redact_prose(summary)
-                checkpoint = CompactionCheckpoint(
+    async def _record_checkpoint(
+        self,
+        session_id: str,
+        org_id: str,
+        result: CompactionResult,
+        conversation: list[ChatMessage],
+    ) -> None:
+        """Keep the compacted conversation as it is sent from now on: whoever reads the log next
+        (another replica, a restart) continues the same request."""
+        if self.transcript_store is None or self.compaction_store is None:
+            return
+        if isinstance(conversation, RecordingList) and conversation.pending:
+            return  # the log lacks the latest messages: a checkpoint past its end would hide them
+        redact, redact_prose = self._redactions()
+        summary = redacted_for_checkpoint(
+            ChatMessage(role="user", content=result.summary), None, redact_prose
+        ).content
+        try:
+            latest_seq = await self.transcript_store.latest_seq(session_id, org_id)
+            await self.compaction_store.record_compaction(
+                CompactionCheckpoint(
                     id=f"cmp_{uuid.uuid4().hex[:24]}",
-                    session_id=run.session_id,
-                    org_id=run.org_id,
-                    boundary_seq=boundary_seq,
+                    session_id=session_id,
+                    org_id=org_id,
+                    boundary_seq=latest_seq or 0,
                     summary=summary,
-                    summary_status=getattr(result, "summary_status", "") or "legacy",
+                    summary_status=result.summary_status or "legacy",
                     compacted_messages=[
                         redacted_for_checkpoint(message, redact, redact_prose)
-                        for message in getattr(result, "compacted_prefix", [])
+                        for message in result.kept
                     ],
-                    tokens_before=getattr(result, "tokens_before", 0),
-                    tokens_after=getattr(result, "tokens_after", 0),
+                    tokens_before=result.tokens_before,
+                    tokens_after=result.tokens_after,
                     created_at=int(time.time()),
                 )
-                await self.compaction_store.record_compaction(checkpoint)
-            except Exception:
-                logger.exception("Failed to record compaction checkpoint for %s", run.session_id)
-
-        await run.event_queue.put(
-            AgentEvent(
-                event_type="context_compacted",
-                session_id=run.session_id,
-                payload={
-                    "tokens_before": getattr(result, "tokens_before", 0),
-                    "tokens_after": getattr(result, "tokens_after", 0),
-                    "compacted_messages_count": getattr(result, "compacted_count", 0),
-                    "summary": getattr(result, "summary", None),
-                    "summary_status": getattr(result, "summary_status", "") or "legacy",
-                },
             )
+        except Exception:
+            logger.exception("Failed to record compaction checkpoint for %s", session_id)
+
+    async def _record_and_emit_compaction(self, run: _TurnRun, result: CompactionResult) -> None:
+        await self._record_checkpoint(run.session_id, run.org_id, result, run.conversation)
+        await self._emit(
+            run,
+            "context_compacted",
+            {
+                "tokens_before": result.tokens_before,
+                "tokens_after": result.tokens_after,
+                "compacted_messages_count": result.compacted_count,
+                "summary": result.summary,
+                "summary_status": result.summary_status or "legacy",
+            },
         )
 
     def sandbox_tools(self) -> frozenset[str]:
@@ -1640,7 +1579,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         ctx = current_execution_ctx.get()
         denied = ctx.denied_tools if ctx is not None else frozenset()
         all_tools = [
-            with_role_enum(t, self.subagent_runner.roles()) if t.name in _DELEGATION_TOOLS else t
+            with_role_enum(t, self.subagent_runner.roles()) if t.name in DELEGATION_TOOLS else t
             for t in self._registry.get_tool_definitions()
             if t.name not in denied
         ]
@@ -1671,8 +1610,9 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
     def _tools_for_request(self, whitelisted_tools: list[str] | None) -> list[ToolDefinition]:
         """The definitions a request carries: allowed tools, without deferred unloaded ones.
 
-        Tools are ordered so request k extends request k-1 with appended entries only,
-        preserving the provider's prompt cache across tool loads.
+        A loaded tool goes at the end, so the definitions before it stay cached; the system
+        prompt and the conversation, which come after the tools, are read again. That is why
+        only MCP tools are deferred, unless the window is small (tool_loading.py).
         """
         allowed = self._allowed_tools(whitelisted_tools)
         ctx = current_execution_ctx.get()
@@ -1695,13 +1635,20 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         whitelisted_tools: list[str] | None,
         system_prompt: str | None,
         system_prompt_parts: SystemPrompt | None,
+        model: str,
     ) -> tuple[str | None, SystemPrompt | None]:
         """Decide which allowed tools wait for ``load_tools`` and list them in the prompt.
 
-        The list names every deferred tool, loaded or not, so it does not change as the agent
-        loads tools and the cached prompt prefix stays valid for the session.
+        The list names every deferred tool, loaded or not, so the prompt does not change as the
+        agent loads tools.
         """
-        loading = exec_ctx.policy.tool_loading
+        loading = loading_for_window(
+            exec_ctx.policy.tool_loading,
+            self._allowed_tools(whitelisted_tools),
+            model,
+            self.context_manager.figures(model, exec_ctx.policy.generation)["context_limit"],
+        )
+        exec_ctx.policy = replace(exec_ctx.policy, tool_loading=loading)
         allowed = self._allowed_tools(whitelisted_tools)
         deferred = deferred_names(allowed, loading, self._registry.enabled_for_this_turn)
         exec_ctx.deferred_tools = deferred
@@ -1773,22 +1720,13 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         """
 
         async def _attempt() -> str:
+            self._say_notes(run)
             messages = await self._prepare_dispatch_messages_async(
-                run.react_model, run.react_model, run.seed_messages, run.conversation, run=run
-            )
-            next_notes = list(run.next_notes)
-            run.next_notes = []
-            req_messages = assemble_request_messages(
-                messages,
-                context_note=run.effective_context_note,
-                sticky_notes=run.sticky_notes,
-                next_notes=next_notes,
-                turn_images=run.exec_ctx.turn_images if run.exec_ctx else (),
-                is_synthetic=run.synthetic_prompt,
+                run.react_model, run.seed_messages, run.conversation, run.whitelisted_tools, run=run
             )
             reply = await self._stream_model_step(
                 run.session_id,
-                req_messages,
+                with_cache_breakpoints(messages),
                 run.event_queue,
                 model=run.react_model,
                 # The turn's own tools: an agent's list still holds, and the prefix stays cached.
@@ -1871,6 +1809,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             await self._fail_turn(run, err)
         finally:
             await self._return_untaken_steering(run)
+            end_attachments(run.conversation)
             await self._settle_conversation(run.session_id, run.org_id, run.conversation)
             self._evict_idle_sessions()
 
@@ -1897,9 +1836,6 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         react_model = (
             model_router.model_for("react") if model_router is not None else effective_model
         )
-        summary_model = (
-            model_router.model_for("summarize") if model_router is not None else react_model
-        )
         # Session history holds *conversation only*. The system prompt is composed
         # fresh on every dispatch so its cacheable prefix stays byte-stable while
         # the volatile suffix (thread context, telemetry) may change per turn.
@@ -1908,96 +1844,78 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # A previous turn may have been cut off between a tool call and its result.
         conversation[:] = repair_tool_pairs(conversation)
         seed_messages = self._build_seed_messages(system_prompt_parts, system_prompt)
-        # Recall happens once at turn start. Memories are written over time, so they belong
-        # with the volatile context at the end of the request, never in the cached prefix.
-        recall_prompt = user_message
-        if synthetic_prompt:
-            last_real = _current_request(conversation)
-            if last_real is not None:
-                content = conversation[last_real].content
-                if content:
-                    recall_prompt = content
-        memory_context = await self._registry.build_memory_context(recall_prompt)
-        workspace_context = await self._registry.build_workspace_context()
-        dynamic = system_prompt_parts.dynamic if system_prompt_parts is not None else ""
-        working_memory = await self._read_working_memory(
-            session_id, exec_ctx.active_repository if exec_ctx is not None else ""
+        # Recall happens once at turn start. Memories are written over time, so they belong with
+        # the turn's note, never in the cached prefix.
+        recall_prompt = (
+            latest_person_request(conversation) or user_message
+            if synthetic_prompt
+            else user_message
         )
-        base_parts = [
-            part.strip()
-            for part in (
-                dynamic,
-                self._guidance_note(exec_ctx, conversation),
-                memory_context if isinstance(memory_context, str) else "",
-                workspace_context if isinstance(workspace_context, str) else "",
-            )
-            if part and part.strip()
-        ]
-        context = [*base_parts, _working_memory_note(*working_memory)]
-        context = [part.strip() for part in context if part and part.strip()]
-        att_list = list(attachments or [])
-        non_img_atts = [a for a in att_list if not (a.mime and a.mime.startswith("image/"))]
-        if non_img_atts:
-            manifest = format_attachment_manifest(non_img_atts)
-            if manifest:
-                base_parts.append(manifest)
-                context.append(manifest)
+        memories = await self._registry.build_memory_context(recall_prompt)
+        shared = exec_ctx is not None and exec_ctx.others_spoke
+        workspace = await self._registry.build_workspace_context()
+        files = [] if synthetic_prompt else list(attachments or [])
+        context_parts = {
+            **prompt_parts(system_prompt_parts),
+            SHARED_MEMORIES if shared else OWN_MEMORIES: (
+                memories if isinstance(memories, str) else ""
+            ),
+            "workspace_context": workspace if isinstance(workspace, str) else "",
+            **attachment_parts(files),
+        }
         return _TurnRun(
             session_id=session_id,
             org_id=org_id,
             conversation=conversation,
             seed_messages=seed_messages,
             react_model=react_model,
-            summary_model=summary_model,
             turn_limit=max_turns if max_turns is not None else self.max_turns,
             event_queue=event_queue,
             whitelisted_tools=whitelisted_tools,
             exec_ctx=exec_ctx,
-            pending_attachments=att_list,
-            context_note="\n\n".join(context),
-            base_context_note="\n\n".join(base_parts),
-            synthetic_prompt=synthetic_prompt,
-            working_memory=working_memory,
+            attachments=files,
+            context_parts=context_parts,
         )
 
-    @staticmethod
-    def _guidance_note(exec_ctx: ExecutionContext | None, conversation: list[ChatMessage]) -> str:
-        """The standing instructions the turn starts with, rendered from the session's state:
-        the guidance of MCP servers and the skills the agent put in effect."""
-        if exec_ctx is None:
-            return ""
-        parts: list[str] = []
-        if exec_ctx.guidance_in_effect:
-            parts.append(
-                render_note(
-                    exec_ctx.guidance_by_server[server]
-                    for server in exec_ctx.guidance_in_effect
-                    if server in exec_ctx.guidance_by_server
-                )
-            )
-        # Skills live in the conversation (the execute_skill result, re-attached by compaction);
-        # the note only carries those it lacks, and says which were edited since they were read.
-        missing = skills_missing_from(exec_ctx.skill_texts, [m.content or "" for m in conversation])
-        if missing:
-            parts.append(render_skills(missing))
-        parts.append(changed_skills_note(changed_skills(exec_ctx.policy.skills)))
-        return "\n\n".join(part for part in parts if part)
-
-    @staticmethod
-    def _add_pending_guidance(run: _TurnRun) -> None:
-        """Move what the agent put in effect this step (MCP guidance, skills, a cloned
-        repository's instructions) into the turn's context note, where the next request carries
-        it and later turns rebuild it from the session's state."""
+    async def _open_turn(self, run: _TurnRun, user_message: str, automatic: bool) -> bool:
+        """Write what opens the turn: the request, then the note of the session's present state.
+        ``False`` when the turn must not run."""
         ctx = run.exec_ctx
-        if ctx is None or not (ctx.guidance_pending or ctx.standing_pending):
-            return
-        added = [render_note(ctx.guidance_pending, added=True), *ctx.standing_pending]
-        ctx.guidance_pending, ctx.standing_pending = [], []
-        extra = "\n\n".join(part for part in added if part)
-        run.context_note = f"{run.context_note}\n\n{extra}".strip()
-        run.base_context_note = (
-            f"{run.base_context_note}\n\n{extra}".strip() if run.base_context_note else extra
+        request = await self._request(
+            user_message, run.react_model, automatic, ctx, run.attachments, run.session_id
         )
+        run.conversation.append(request)
+        if not await self._opened(run.session_id, run.org_id, run.conversation, ctx):
+            return False
+        files = await self._read_working_memory(
+            run.session_id, ctx.active_repository if ctx is not None else ""
+        )
+        parts = present_state(run.context_parts, ctx, files, run.conversation)
+        if note := context_note(parts, run.conversation, _turn_number(ctx)):
+            run.conversation.append(note)
+        return True
+
+    @staticmethod
+    def _say_notes(run: _TurnRun) -> None:
+        """Add what the platform has to say before the next request to the conversation."""
+        notes, run.next_notes = run.next_notes, []
+        if notes:
+            run.conversation.append(reminder(notes, _turn_number(run.exec_ctx)))
+
+    @staticmethod
+    def _show_step_results(run: _TurnRun) -> None:
+        """Add what the step's tools put before the model beside their results: the instructions
+        they brought into effect (MCP guidance, a cloned repository's), the images they opened."""
+        ctx = run.exec_ctx
+        if ctx is None:
+            return
+        parts = take_pending(ctx)
+        run.context_parts.update(lasting(parts))
+        if note := added_note(parts, run.conversation, _turn_number(ctx)):
+            run.conversation.append(note)
+        if ctx.turn_images:
+            run.conversation.append(image_note(ctx.turn_images, _turn_number(ctx)))
+            ctx.turn_images.clear()
 
     async def _emit(self, run: _TurnRun, event_type: str, payload: dict[str, Any]) -> None:
         await run.event_queue.put(
@@ -2006,30 +1924,18 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
     def _context_status_payload(self, run: _TurnRun) -> dict[str, Any]:
         exec_ctx = run.exec_ctx
-        overrides = exec_ctx.policy.generation.context_windows if exec_ctx else ()
-        limit_info = self.context_manager.resolve_context_limit(run.react_model, overrides)
-        target_tokens = exec_ctx.policy.generation.context_target_tokens if exec_ctx else 0
-        effective_limit = (
-            min(limit_info.tokens, target_tokens) if target_tokens > 0 else limit_info.tokens
-        )
-        reserve = (exec_ctx.policy.generation.max_tokens or 0) if exec_ctx else 0
-        reserve_tokens = min(max(0, reserve), 16_384, effective_limit // 4)
+        generation = exec_ctx.policy.generation if exec_ctx else GenerationParams()
         measured = exec_ctx.measured_prompt_tokens if exec_ctx else 0
         return {
-            "context_limit": effective_limit,
-            "context_model_limit": limit_info.tokens,
-            "context_target_tokens": target_tokens,
-            "context_source": limit_info.source,
-            "context_tier2_tokens": threshold(
-                effective_limit, self.context_manager.ratios()[0], reserve_tokens
-            ),
-            "context_tier3_tokens": threshold(
-                effective_limit, self.context_manager.ratios()[1], reserve_tokens
-            ),
-            "context_tokens": (
-                measured if measured > 0 else request_tokens(run.react_model, run.conversation)
-            ),
+            **self.context_manager.figures(run.react_model, generation),
+            "context_tokens": measured or self._estimated_tokens(run),
         }
+
+    def _estimated_tokens(self, run: _TurnRun) -> int:
+        """The next request as the thresholds count it, before a provider has measured one."""
+        tools = self._tools_for_request(run.whitelisted_tools)
+        overhead = self._overhead_figures(run.react_model, run.seed_messages, tools)
+        return overhead["overhead_tokens"] + request_tokens(run.react_model, run.conversation)
 
     async def _emit_status(
         self,
@@ -2056,8 +1962,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         self, run: _TurnRun, user_message: str, synthetic_prompt: bool = False
     ) -> None:
         """Run ReAct steps until the model answers, the user cancels or the budget ends."""
-        run.conversation.append(_opener(user_message, synthetic_prompt, run.exec_ctx))
-        if not await self._opened(run.session_id, run.org_id, run.conversation, run.exec_ctx):
+        if not await self._open_turn(run, user_message, synthetic_prompt):
             return
         await self._emit_status(run, OrchestratorState.RUNNING, "running", "Thinking...")
 
@@ -2107,10 +2012,15 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         for message in taken:
             if run.exec_ctx is not None:
                 run.exec_ctx.message_taken()
+                if message.author_user_id not in (None, run.exec_ctx.tenant_user_id):
+                    run.exec_ctx.others_spoke = True
+            content = await self._as_read(
+                message.content, run.session_id, run.react_model, run.exec_ctx
+            )
             run.conversation.append(
                 ChatMessage(
                     role="user",
-                    content=message.content,
+                    content=content,
                     author_user_id=message.author_user_id,
                     name="user_steering",
                     turn=_turn_number(run.exec_ctx),
@@ -2135,7 +2045,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         run.step = step
         await self._take_steering(run)
         if step == soft_warn_at:
-            run.sticky_notes.append(
+            run.stand(
                 f"Budget notice: {run.turn_limit - step} of {run.turn_limit} reasoning "
                 "steps remain. Begin converging now - stop opening new lines of "
                 "investigation and be ready to deliver a complete final answer."
@@ -2149,17 +2059,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         )
         if pace := pace_notice(run.conversation, may_edit=may_edit):
             run.next_notes.append(pace)
-        try:
-            reply = await self._model_step(run)
-        except ContextWindowExceededError:
-            if run.compacted_for_overflow:
-                raise
-            # The estimate was short of the provider's count: compact now and try once more.
-            run.compacted_for_overflow = True
-            logger.warning("Context window exceeded in %s; compacting", run.session_id)
-            reply = await self._model_step(run, force_compaction=True)
-        # A later step may overflow again (the conversation keeps growing): one retry per step.
-        run.compacted_for_overflow = False
+        reply = await self._model_step_within_window(run)
         run.step_costs.append(reply.cost_usd)
         run.cumulative_cost_usd += reply.cost_usd
         if run.exec_ctx is not None:
@@ -2361,9 +2261,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         """Record a step's tool results; True when a ``wait_for`` ended the turn."""
         run.progress_tracker.record_monologue_step(has_tool_calls=True)
         await self._process_tool_results_progress(run, tool_calls)
-        self._add_pending_guidance(run)
-        if any(_mentions_working_memory(call) for call in tool_calls.values()):
-            run.working_memory = None
+        self._show_step_results(run)
         await self._flush_transcript(run.session_id, run.org_id, run.conversation)
         if self._wait_registered(run, tool_calls):
             self._session_states[run.session_id] = OrchestratorState.WAITING.value
@@ -2446,54 +2344,23 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             code = exit_code(name, output) or int(refused(name, output))
             return run.progress_tracker.record_command(cmd, code)
 
-        if name in ("file_edit", "file_write", "apply_patch", "apply_diff_file"):
-            path = str(
-                args.get("path")
-                or args.get("file_path")
-                or args.get("target_file")
-                or args.get("patch_path")
-                or ""
-            )
+        if name in ("file_edit", "file_write", "apply_patch"):
             content = str(
                 args.get("content")
                 or args.get("replacement_block")
                 or args.get("patch")
                 or args.get("diff")
                 or args.get("patch_content")
-                or args.get("diff_content")
                 or output
             )
-            if path:
-                if path.endswith("PLAN.md"):
-                    self._sync_plan_from_edit(run, content)
-                before_block = str(args["target_block"]) if args.get("target_block") else None
-                return run.progress_tracker.record_file_edit(
-                    path, content, before_content=before_block
-                )
-
-        if name in ("update_task_checklist", "update_checklist", "checklist_update"):
-            tasks = args.get("tasks")
-            if isinstance(tasks, list):
-                run.active_checklist = tasks
+            before = str(args["target_block"]) if args.get("target_block") else None
+            found = [
+                run.progress_tracker.record_file_edit(path, content, before_content=before)
+                for path in edited_paths(name, args)
+            ]
+            return next((result for result in found if result), None)
 
         return None
-
-    def _sync_plan_from_edit(self, run: _TurnRun, content: str) -> None:
-        """Sync task checklist when .majordome/PLAN.md is edited directly."""
-        from agent_core.checklist import parse_plan_markdown
-
-        tasks = parse_plan_markdown(content)
-        if tasks:
-            run.active_checklist = tasks
-            if run.exec_ctx:
-                run.exec_ctx.checklist = tasks
-            run.event_queue.put_nowait(
-                AgentEvent(
-                    event_type="plan_updated",
-                    session_id=run.session_id,
-                    payload={"session_id": run.session_id, "tasks": tasks},
-                )
-            )
 
     async def _handle_progress_decision(self, run: _TurnRun, res: LoopDetectionResult) -> None:
         """Present an interactive decision card when progress is stuck in a loop."""
@@ -2537,6 +2404,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             answered = True
         finally:
             answer = self.gates.forget_question(question_id)
+            self._close_to_others(question_id, run.exec_ctx)
             run.event_queue.put_nowait(gate_settled(run.session_id, question_id, answered))
 
         self._session_states[run.session_id] = OrchestratorState.RUNNING.value
@@ -2556,45 +2424,49 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 f"[User Direction: {chosen}. Stop repeating the previous action and change strategy.]"
             )
 
+    async def _model_step_within_window(self, run: _TurnRun) -> _ModelReply:
+        try:
+            return await self._model_step(run)
+        except ContextWindowExceededError:
+            # The estimate was short of the provider's count: compact now and try once more.
+            refused_at = self._estimated_tokens(run)
+            run.observed_window = int(refused_at * OBSERVED_WINDOW_RATIO)
+            logger.warning(
+                "Context window exceeded in %s at about %d tokens; compacting",
+                run.session_id,
+                refused_at,
+            )
+        try:
+            return await self._model_step(run, force_compaction=True)
+        except ContextWindowExceededError as err:
+            raise ContextWindowExceededError(
+                f"The conversation does not fit the context window of {run.react_model}: refused "
+                f"at about {refused_at:,} tokens, and still at {self._estimated_tokens(run):,} "
+                "once compacted. Choose a model with a larger window and send your message "
+                f"again. ({err})"
+            ) from err
+
     async def _model_step(self, run: _TurnRun, force_compaction: bool = False) -> _ModelReply:
-        """Build one ReAct request (hygiene, attachments, notes) and stream the model's reply."""
+        """Build one ReAct request (notes, hygiene) and stream the model's reply."""
+        self._say_notes(run)
         messages = await self._prepare_dispatch_messages_async(
             run.react_model,
-            run.summary_model,
             run.seed_messages,
             run.conversation,
             whitelisted_tools=run.whitelisted_tools,
             force_compaction=force_compaction,
             run=run,
         )
-        req_messages = assemble_request_messages(
-            messages,
-            context_note=run.effective_context_note,
-            sticky_notes=run.sticky_notes,
-            next_notes=run.next_notes,
-            turn_images=run.exec_ctx.turn_images if run.exec_ctx else (),
-            pending_attachments=run.pending_attachments,
-            is_synthetic=run.synthetic_prompt,
-        )
-        effective_budget = step_thinking_budget(
-            run,
-            (
-                run.exec_ctx.policy.generation.thinking_budget_tokens
-                if run.exec_ctx and run.exec_ctx.policy
-                else None
-            ),
-        )
         reply = await self._stream_model_step(
             run.session_id,
-            req_messages,
+            with_cache_breakpoints(messages),
             run.event_queue,
             model=run.react_model,
             whitelisted_tools=run.whitelisted_tools,
             role="react",
-            thinking_budget_tokens=effective_budget,
         )
-        # Consumed only once a request went through, so a retry carries them again.
-        run.pending_attachments, run.next_notes = [], []
+        if reply.asked_with is not None:
+            run.conversation.append(replace(reply.asked_with, turn=_turn_number(run.exec_ctx)))
         return reply
 
     async def _handle_leaked_calls(self, run: _TurnRun, assistant_text: str) -> bool:
@@ -2706,7 +2578,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             "running",
             f"Turn limit reached ({limit} turns). Synthesizing final answer...",
         )
-        run.sticky_notes.append(
+        run.stand(
             f"The maximum allowed turn limit ({limit} turns) has been reached. "
             "Do NOT attempt to call any more tools in this turn. Based on all gathered "
             "investigation results, code readings, commands, and observations in the "
@@ -2754,7 +2626,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                     "error": str(err),
                 },
             )
-            run.sticky_notes.append(
+            run.stand(
                 f"An error occurred during turn execution: {err}. "
                 "Do NOT call any tools in this turn. Synthesize the findings and progress "
                 "gathered so far."
@@ -2770,17 +2642,23 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         question_id: str,
         selected_options: list[str],
         custom_text: str | None = None,
+        by_other: bool = False,
     ) -> None:
         try:
             self.gates.submit_question_answer(
-                session_id, question_id, selected_options, custom_text
+                session_id, question_id, selected_options, custom_text, by_other
             )
         except KeyError:
             relay = self.cluster_relay
             if relay is None or not await relay.forward_question(
-                session_id, question_id, selected_options, custom_text
+                session_id, question_id, selected_options, custom_text, by_other
             ):
                 raise
+
+    def _close_to_others(self, question_id: str, ctx: ExecutionContext | None) -> None:
+        """Someone else's answer steers the turn: the owner's personal memory is off for it."""
+        if self.gates.take_answered_by_other(question_id) and ctx is not None:
+            ctx.others_spoke = True
 
     async def submit_human_approval(
         self,

@@ -166,6 +166,9 @@ def slack_team_of(member_id: str) -> str | None:
 def _base_key(limit: SpendLimit, scope: ModelScope) -> str | None:
     """The counter a limit counts this call in, or ``None`` when it does not apply."""
     member = scope.member_id
+    # Work nobody in particular asked for (indexing, say) is no member's spending.
+    if not member and limit.subject_kind in ("member", "agent_member"):
+        return None
     if limit.subject_kind == "org":
         return "org"
     if limit.subject_kind == "team":
@@ -206,26 +209,48 @@ def applicable(limits: list[SpendLimit], scope: ModelScope, key_source: str) -> 
 
 
 def _resolve_defaults(applied: list[AppliedLimit]) -> list[AppliedLimit]:
-    """An explicit member row replaces the default-for-each of the same subject, period and
-    mode; a default marked as a ceiling still caps it."""
+    """An explicit member row replaces the default-for-each of the same owner, subject, period
+    and mode; a default marked as a ceiling still caps it.
 
-    def group(item: AppliedLimit) -> tuple[str, str, str]:
-        return item.limit.subject_kind, item.limit.period, item.limit.mode
+    Only within one owner: a team's row never replaces or lifts the organization's. Nothing
+    stops an owner from adding a second member row of one kind: the newest applies (``applied``
+    is listed oldest first). Every other row counts.
+    """
+
+    def group(item: AppliedLimit) -> tuple[str | None, str, str, str]:
+        return item.limit.team_id, item.limit.subject_kind, item.limit.period, item.limit.mode
 
     per_member = ("member", "agent_member")
+    newest = {
+        (group(a), a.limit.is_default_for_each): a
+        for a in applied
+        if a.limit.subject_kind in per_member
+    }
+    applied = [
+        a
+        for a in applied
+        if a.limit.subject_kind not in per_member
+        or newest[group(a), a.limit.is_default_for_each] is a
+    ]
     explicit = {
-        group(a): a
+        group(a)
         for a in applied
         if a.limit.subject_kind in per_member and not a.limit.is_default_for_each
     }
-    defaults = {group(a): a for a in applied if a.limit.is_default_for_each}
-    kept = [a for a in applied if a.limit.subject_kind not in per_member]
-    kept.extend(default for key, default in defaults.items() if key not in explicit)
-    for key, chosen in explicit.items():
-        default = defaults.get(key)
-        if default is not None and default.limit.is_ceiling:
-            chosen = replace(chosen, amount_usd=min(chosen.amount_usd, default.amount_usd))
-        kept.append(chosen)
+    ceilings: dict[tuple[str | None, str, str, str], float] = {}
+    for item in applied:
+        if item.limit.is_default_for_each and item.limit.is_ceiling:
+            key = group(item)
+            ceilings[key] = min(ceilings.get(key, item.amount_usd), item.amount_usd)
+    kept: list[AppliedLimit] = []
+    for item in applied:
+        if item.limit.is_default_for_each:
+            if group(item) not in explicit:
+                kept.append(item)
+        elif item.limit.subject_kind in per_member and group(item) in ceilings:
+            kept.append(replace(item, amount_usd=min(item.amount_usd, ceilings[group(item)])))
+        else:
+            kept.append(item)
     return kept
 
 

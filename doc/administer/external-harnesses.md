@@ -41,7 +41,11 @@ A credential reaches the program on a file descriptor (Claude Code) or over its 
 
 ## Models
 
-Harness models obey the organization's **Model policy** (`models.allowed_models` and `forbidden_models`, under `anthropic/…` and `openai/…`). A turn pins its alias to a model id, tells the program which models it may use, and checks the model the program reports on every step: one the organization does not allow stops the turn.
+Harness models obey the organization's **Model policy** (`models.allowed_models` and `forbidden_models`, under `anthropic/…` and `openai/…`) and its data rules: the program talks to its vendor itself, so a turn starts only when `provider_allowlist` admits that vendor and neither `zero_retention` nor `region` is required. A turn pins its alias to a model id, tells the program which models it may use, and checks the model the program reports on every step: one the organization does not allow stops the turn.
+
+## Hooks and approvals
+
+The organization's **hooks** and always-gated tools apply to the program's own tools too. When there are any, Claude Code is told to ask before every command, edit, read and search, in every permission mode; Codex asks before everything but its own read-only commands, and runs those, its web searches and every command in Plan mode (inside a read-only sandbox) without asking.
 
 ## Sandboxes and network
 
@@ -51,4 +55,6 @@ A harness sandbox starts before the turn's first answer: keeping a few warm sand
 
 ## Usage
 
-Harness calls appear in the usage pages under their model, with the call role `harness`. Calls paid by a subscription cost nothing and count against no spend limit; their value at API prices is kept on each turn's trace. API-key calls count like any other model call.
+Harness calls appear in the usage pages under their model, with the call role `harness`. Calls paid by a subscription cost nothing and count against no spend limit; their value at API prices is kept on each turn's trace.
+
+API-key calls count against [spend limits](/administer/organization#spend) like any other model call: a turn is refused when a blocking limit has no room for its first step, and stopped at the step that reaches one. The program calls the provider itself, so the platform reserves each next step from the cost of the last one: a limit can be passed by about one step.

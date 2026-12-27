@@ -219,7 +219,8 @@ async def test_the_active_repository_is_the_default_and_bash_runs_where_it_is_to
     )
 
     assert status.startswith("[/workspace/gadgets]")
-    assert here.strip() == "gadgets" and elsewhere.strip() == "widgets"
+    assert here.strip() == "gadgets"
+    assert elsewhere.split() == "widgets [ran in /workspace/widgets]".split()
 
 
 async def test_bash_without_a_folder_runs_in_the_active_repository_and_a_leading_cd_becomes_it(

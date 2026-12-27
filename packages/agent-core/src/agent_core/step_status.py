@@ -26,7 +26,6 @@ _VERBS: dict[str, str] = {
     "file_edit": "Editing files",
     "file_write": "Writing files",
     "apply_patch": "Applying a patch",
-    "apply_diff_file": "Applying a patch",
     "web_search": "Searching the web",
     "web_fetch": "Reading a web page",
     "git_status": "Checking git status",

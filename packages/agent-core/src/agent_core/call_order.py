@@ -32,6 +32,7 @@ ORDERED_READS: frozenset[str] = frozenset(
         "load_tools",
         "process_wait",
         "propose_change",
+        "forget",
         "remember",
         "request_approval",
         "session_rename",

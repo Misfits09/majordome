@@ -12,6 +12,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from agent_core.tools.patch_files import edited_paths
 from llm_gateway.structured import StructuredOutputError, generate_structured
 
 from api.turns.shared import FollowUpSuggestion
@@ -89,9 +90,8 @@ def _touched(executed_tools: Sequence[dict[str, Any]]) -> str:
         if name and name not in names:
             names.append(name)
         arguments = tool.get("arguments")
-        path = arguments.get("path") if isinstance(arguments, dict) else None
-        if name in _EDIT_TOOLS and isinstance(path, str) and path not in files:
-            files.append(path)
+        if name in _EDIT_TOOLS and isinstance(arguments, dict):
+            files += [path for path in edited_paths(name, arguments) if path not in files]
     parts = []
     if names:
         parts.append("Tools used: " + ", ".join(names[:TOUCHED_ITEMS]))

@@ -22,12 +22,16 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from llm_gateway.model_policy import model_refusal
 from sqlalchemy import select
 
 from api.db.models import SessionModel
 from api.services.agent_sessions import PRIVATE_MARKERS
+from api.services.harness.catalogue import governed_id, resolve_alias
+from api.services.harness.runner_host import runner_host_for
 from api.services.harness.runners import online_runner
 from api.services.mission_records import MISSION_ID_KEY
+from api.services.model_rules import model_rules
 from api.services.settings import effective_settings
 from specifications.interfaces.harness import (
     HARNESS_TITLES,
@@ -144,14 +148,16 @@ async def choose_host(db_mgr: Any, org_id: str, requester: str, spec: HarnessSpe
     """The host this turn runs on: the member's runner when it is online and wanted."""
     if spec.host == "sandbox":
         return spec
-    runner = await online_runner(db_mgr, org_id, requester)
-    if runner is not None:
+    if await runner_host_for(db_mgr, org_id, requester) is not None:
         return replace(spec, host="runner")
     if spec.host == "runner_then_sandbox":
         return replace(spec, host="sandbox")
+    state = "offline: start it on your machine"
+    if await online_runner(db_mgr, org_id, requester) is not None:
+        state = "connected to another server of this deployment: restart it to try again"
     raise HarnessUnavailableError(
         "harness_unavailable",
-        "Your runner is offline: start it on your machine (Settings > Subscriptions & runners). "
+        f"Your runner is {state} (Settings > Subscriptions & runners). "
         "Your messages run on your own runner only, never on another member's.",
     )
 
@@ -164,6 +170,11 @@ async def check(
     problem = await harness_setup_problem(db_mgr, org_id, spec.kind, spec.host)
     if problem is not None:
         raise HarnessUnavailableError("harness_unavailable", problem)
+    # The CLI talks to its vendor itself: the organization's model rules are applied here.
+    model = governed_id(spec.kind, resolve_alias(spec.kind, spec.model))
+    if reason := model_refusal(model, await model_rules(db_mgr, org_id)):
+        title = HARNESS_TITLES.get(spec.kind, spec.kind)
+        raise HarnessUnavailableError("model_not_allowed", f"{title} cannot run: {reason}")
     spec = await choose_host(db_mgr, org_id, requester, for_mission(spec, session))
     settings = await effective_settings(db_mgr, org_id, "harness", requester)
     if spec.host == "sandbox" and spec.auth != "api_key":

@@ -91,7 +91,7 @@ async def test_a_large_file_is_edited_and_patched_without_losing_a_line(
     [
         ("file_edit", {"target_block": "old", "replacement_block": "new"}),
         ("apply_patch", {"patch_content": "@@ -1 +1 @@\n-old\n+new\n"}),
-        ("apply_diff_file", {"diff_content": "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-old\n+new\n"}),
+        ("apply_patch", {"patch_content": "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-old\n+new\n"}),
         ("file_write", {"content": "new\n"}),
     ],
 )
@@ -429,20 +429,38 @@ _OTHER = "--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-A = 1\n+A = 2\n"
 _GIT = "diff --git a/{0} b/{0}\nindex 1234567..89abcde 100644\n"
 
 
+_BOTH = [
+    pytest.param(_GIT.format("a.py") + _ONE + _GIT.format("b.py") + _OTHER, id="git"),
+    pytest.param(_ONE + _OTHER, id="markers"),
+    pytest.param(_ONE + "\n" + _OTHER, id="a blank line between"),
+    pytest.param(_OTHER + _ONE, id="the other file first"),
+    pytest.param(f"```diff\n{_ONE}```\n```diff\n{_OTHER}```\n", id="fences"),
+    pytest.param((_ONE + _OTHER).replace("\n", "\r\n"), id="crlf"),
+]
+
+
+@pytest.mark.parametrize("patch", _BOTH)
+async def test_a_path_takes_only_its_own_section_of_a_patch_of_two_files(
+    registry: ToolRegistry, workspace: pathlib.Path, patch: str
+) -> None:
+    for name in ("a.py", "b.py"):
+        (workspace / name).write_text("A = 1\nx\n")
+
+    answer = await registry.call_tool("apply_patch", {"path": "a.py", "patch_content": patch})
+
+    assert "successfully applied to 'a.py'" in answer, answer
+    assert (workspace / "a.py").read_text() == "A = 1\ny\n"
+    assert (workspace / "b.py").read_text() == "A = 1\nx\n"
+
+
 @pytest.mark.parametrize(
     "patch",
     [
-        pytest.param(_GIT.format("a.py") + _ONE + _GIT.format("b.py") + _OTHER, id="git"),
-        pytest.param(_ONE + _OTHER, id="markers"),
-        pytest.param(_ONE + "\n" + _OTHER, id="a blank line between"),
-        pytest.param(_OTHER + _ONE, id="the other file first"),
-        pytest.param(f"```diff\n{_ONE}```\n```diff\n{_OTHER}```\n", id="fences"),
         pytest.param(_ONE + "-- \n2.39.5\n\n" + _GIT.format("b.py") + _OTHER, id="mails"),
         pytest.param(
             "*** Update File: a.py\n@@\n-x\n+y\n*** Update File: b.py\n@@\n-A = 1\n+A = 2\n",
             id="envelope",
         ),
-        pytest.param((_ONE + _OTHER).replace("\n", "\r\n"), id="crlf"),
     ],
 )
 async def test_a_patch_of_two_files_never_lands_in_one(
@@ -543,13 +561,14 @@ async def test_lines_that_read_like_file_names_are_changed_like_any_other(
     registry: ToolRegistry, workspace: pathlib.Path
 ) -> None:
     hunks = "@@ -1 +1 @@\n--- i;\n+++ i;\n@@ -3 +3 @@\n-b\n+c\n"
-    for tool, argument in (("apply_patch", "patch_content"), ("apply_diff_file", "diff_content")):
-        (workspace / "f").write_text("-- i;\na\nb\n")
+    (workspace / "f").write_text("-- i;\na\nb\n")
 
-        answer = await registry.call_tool(tool, {"path": "f", argument: f"{_NAMES}{hunks}"})
+    answer = await registry.call_tool(
+        "apply_patch", {"path": "f", "patch_content": f"{_NAMES}{hunks}"}
+    )
 
-        assert "rror" not in answer, answer
-        assert (workspace / "f").read_text() == "++ i;\na\nc\n"
+    assert "Failed" not in answer, answer
+    assert (workspace / "f").read_text() == "++ i;\na\nc\n"
 
 
 @pytest.mark.parametrize("counts", ["@@ -2,2 +2,2 @@", "@@ -2,4 +2,4 @@", "@@ -2,9 +2 @@"])
@@ -563,9 +582,9 @@ async def test_a_file_is_taken_out_of_a_diff_whose_header_counts_too_many_lines(
 
     for path, result in (("a.py", "A = 1\ny\n"), (other, "A = 2\nx\n")):
         (workspace / path).write_text("A = 1\nx\n")
-        answer = await registry.call_tool("apply_diff_file", {"path": path, "diff_content": diff})
+        answer = await registry.call_tool("apply_patch", {"path": path, "patch_content": diff})
 
-        assert "Applied patch" in answer, answer
+        assert "successfully applied" in answer, answer
         assert (workspace / path).read_text() == result
 
 
@@ -587,9 +606,9 @@ async def test_a_section_that_would_lose_a_change_is_refused(
     if not created:
         (workspace / "f").write_text("old\nx\n")
 
-    answer = await registry.call_tool("apply_diff_file", {"path": "f", "diff_content": diff})
+    answer = await registry.call_tool("apply_patch", {"path": "f", "patch_content": diff})
 
-    assert answer.startswith("Error"), answer
+    assert answer.startswith("Failed"), answer
     assert (workspace / "f").exists() != created
     assert created or (workspace / "f").read_text() == "old\nx\n"
 
@@ -602,10 +621,8 @@ async def test_a_diff_converted_to_crlf_does_not_convert_the_files(
     diff = (_ONE + created.format("new.py", "")).replace("\n", "\r\n")
 
     for path, content in (("a.py", diff), ("new.py", diff), ("w.cs", created.format("w.cs", "\r"))):
-        answer = await registry.call_tool(
-            "apply_diff_file", {"path": path, "diff_content": content}
-        )
-        assert "Error" not in answer, answer
+        answer = await registry.call_tool("apply_patch", {"path": path, "patch_content": content})
+        assert "Failed" not in answer, answer
 
     assert (workspace / "a.py").read_bytes() == b"A = 1\ny\n"
     assert (workspace / "new.py").read_bytes() == b"one\ntwo\n"
@@ -791,7 +808,8 @@ async def test_searches_look_deeper_when_the_folder_itself_has_no_match(
     grep = await tier2.grep_search(driver, "s", "function needle", **where)  # type: ignore[arg-type]
     symbols = await search_code(driver, "s", "function needle", **where)  # type: ignore[arg-type]
 
-    for out in (grep, symbols):
+    assert symbols.splitlines()[0] == "Definitions:"
+    for out in (grep, symbols.partition("\n")[2]):
         found, note = out.splitlines()
         assert found.startswith("/workspace/proj/src/r.ts:1:") and "any depth" in note
 

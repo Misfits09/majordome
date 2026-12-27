@@ -25,7 +25,7 @@ export const StarterSkillsPanel: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) 
 
   const toggle = async (name: string, on: boolean) => {
     setError(null);
-    // The organization's other `general` settings are kept: the route replaces the domain.
+    // The organization's other `general` settings are kept: only the list is saved.
     const current = await fetch("/v1/admin/settings/general");
     if (!current.ok) {
       setError("Could not read the organization's settings.");
@@ -36,7 +36,12 @@ export const StarterSkillsPanel: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) 
     const res = await fetch("/v1/admin/settings/general", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ config: { ...body.config, starter_skills: enabled }, locked_keys: body.locked_keys ?? [] }),
+      body: JSON.stringify({
+        config: { ...body.config, starter_skills: enabled },
+        locked_keys: body.locked_keys ?? [],
+        base_config: body.config,
+        base_locked_keys: body.locked_keys ?? [],
+      }),
     });
     if (!res.ok) setError("Could not save the change.");
     await load();

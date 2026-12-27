@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -20,7 +21,7 @@ from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.db.store import PostgresSessionStore, TurnTraceStore
 from api.events import AsyncIOEventBus
 from api.services import shutdown
-from api.services.turn_resume import resume_interrupted_turns
+from api.services.turn_resume import awaiting_resume, resume_interrupted_turns
 from api.services.turn_trace import (
     TURN_STATUS_COMPLETED,
     TurnTraceAccumulator,
@@ -156,6 +157,53 @@ async def test_a_turn_that_was_waiting_on_a_person_is_not_resumed_blindly(
     assert [t for t in claimed if t.session_id == tenant.session_id] == []
     stored = await TurnTraceStore(app_db).latest_pending_decision(tenant.session_id, tenant.org_id)
     assert stored == QUESTION, "recovery marks the turn interrupted but keeps the question"
+
+
+async def _resumed(
+    admin_db: DatabaseSessionManager, app_db: DatabaseSessionManager, tenant: _Tenant
+) -> bool:
+    claimed: list[str] = []
+
+    async def collect(turn: Any) -> None:
+        claimed.append(turn.session_id)
+
+    await resume_interrupted_turns(admin_db, app_db, collect)
+    return tenant.session_id in claimed
+
+
+@pytest.mark.parametrize("how", ["answered", "answered-before-recovery", "message-instead"])
+async def test_a_turn_its_person_carries_on_is_not_resumed_as_well(
+    tenant: _Tenant, app_db: DatabaseSessionManager, admin_db: DatabaseSessionManager, how: str
+) -> None:
+    """The recovery sweep may run once the question is cleared and before the next turn exists."""
+    await tenant.waiting_turn()
+    store = TurnTraceStore(app_db)
+    if how != "answered-before-recovery":
+        await recover_interrupted_turns(admin_db)
+
+    if how == "message-instead":
+        await store.clear_pending_decisions(tenant.session_id, tenant.org_id)
+    else:
+        silent = int(time.time()) + 60
+        assert QUESTION == await store.take_pending_decision(
+            tenant.session_id, tenant.org_id, QUESTION["question_id"], alive_since=silent
+        )
+        await recover_interrupted_turns(admin_db)
+
+    assert not await _resumed(admin_db, app_db, tenant), "the work would be done twice"
+    # Nor is anything sent now held for a resumed turn that will never come.
+    assert not await awaiting_resume(app_db, tenant.org_id, tenant.session_id)
+
+
+async def test_a_turn_whose_question_was_answered_is_resumed_when_its_server_dies_later(
+    tenant: _Tenant, app_db: DatabaseSessionManager, admin_db: DatabaseSessionManager
+) -> None:
+    await tenant.waiting_turn()
+    await TurnTraceStore(app_db).clear_pending_decisions(tenant.session_id, tenant.org_id)
+
+    await recover_interrupted_turns(admin_db)
+
+    assert await _resumed(admin_db, app_db, tenant)
 
 
 class _AsksThenWaits(LLMGatewayProtocol):

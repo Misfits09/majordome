@@ -54,7 +54,7 @@ def test_the_seed_is_only_the_stable_prompt_marked_cacheable() -> None:
     seed = AsyncReActOrchestrator._build_seed_messages(
         SystemPrompt(stable="STABLE", dynamic="VOLATILE"), None
     )
-    # The volatile part goes after the conversation (``_TurnRun.context_note``).
+    # The per-turn part is a note of the conversation (``turn_context``).
     assert [(m.role, m.content, m.cacheable) for m in seed] == [("system", "STABLE", True)]
 
 
@@ -73,7 +73,7 @@ async def test_prepare_dispatch_messages_keeps_seed_out_of_conversation() -> Non
     conversation = [ChatMessage(role="user", content="hello")]
 
     messages = await orchestrator._prepare_dispatch_messages_async(
-        "gpt-4o", "gpt-4o", seed_messages, conversation
+        "gpt-4o", seed_messages, conversation
     )
 
     assert [m.role for m in messages] == ["system", "user"]
@@ -218,24 +218,6 @@ async def test_git_open_pr_from_the_base_branch_is_refused_before_anything_is_pu
 # --------------------------------------------------------------------------- #
 
 
-def test_language_for_path_mapping() -> None:
-    assert code_search.language_for_path("src/app/main.py") == "python"
-    assert code_search.language_for_path("web/index.tsx") == "tsx"
-    assert code_search.language_for_path("README.md") is None
-
-
-def test_build_symbol_query_matches_definitions() -> None:
-    pattern = code_search.build_symbol_query("Orchestrator", kind_any=False)
-    assert "Orchestrator" in pattern
-    assert pattern.startswith("^")
-
-
-def test_tree_sitter_is_optional_not_required() -> None:
-    # The tool must work without the optional grammar pack installed.
-    assert isinstance(code_search.tree_sitter_available(), bool)
-    assert code_search.extract_symbols("def foo(): pass", "python") == [] or True
-
-
 @pytest.mark.asyncio
 async def test_search_code_builds_ripgrep_command_with_fallback() -> None:
     driver = FakeDriver([ExecResult(0, "src/a.py:12:def parse_config(", "", 1)])
@@ -249,7 +231,7 @@ async def test_search_code_builds_ripgrep_command_with_fallback() -> None:
 async def test_search_code_reports_no_symbols() -> None:
     driver = FakeDriver([ExecResult(1, "", "", 1)])
     out = await code_search.search_code(driver, "s1", "nope")
-    assert "No symbols found" in out
+    assert "No definition of 'nope' found" in out
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +335,7 @@ def test_format_results_renders_path_and_score() -> None:
     ]
     rendered = code_index.format_results(results)
     assert "a.py:12" in rendered
-    assert "0.870" in rendered
+    assert "0.87" in rendered
     assert code_index.format_results([]) == ""
 
 

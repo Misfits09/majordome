@@ -15,6 +15,9 @@ export function compactionHeadline(notice: NoticeOf<"compaction">): string {
   );
 }
 
+export const subagentNames = (subagents: NoticeOf<"background_subagents">["subagents"]) =>
+  subagents.map((s) => `${s.role} (${s.subagentId})`).join(", ");
+
 /** Plain text for a notice: what search, copy and the transcript fallback read. No emoji, no jargon. */
 export function noticeText(notice: SystemNotice): string {
   switch (notice.kind) {
@@ -34,6 +37,8 @@ export function noticeText(notice: SystemNotice): string {
       return `Your message could not be sent: ${notice.message}`;
     case "turn_stopped":
       return "You stopped the turn.";
+    case "background_subagents":
+      return `Still running in the background: ${subagentNames(notice.subagents)}.`;
     case "spend_warning":
       return `${notice.label}: ${money(notice.spent)} of ${money(notice.amount)} used.`;
     case "cost":

@@ -6,13 +6,21 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
+from api.services.settings import save_org_config
 from llm_gateway.gateway import LiteLLMGateway
 
-from specifications.interfaces.llm import BYOKCredentials, ChatMessage, ModelRequest
+from specifications.interfaces.llm import (
+    BYOKCredentials,
+    ChatMessage,
+    ModelRequest,
+    current_model_scope,
+)
+from tests.turn_harness import run_turn
 
 USAGE = {
     "input_tokens": 1200,
@@ -90,3 +98,49 @@ async def test_an_anthropic_stream_reports_cache_reads_and_writes(
     sent = received[0]
     assert "stream_options" not in sent, "the option must stay inside LiteLLM"
     assert sent["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def _hour_long(call: Any) -> list[bool]:
+    """For each cache breakpoint of a call the provider received, whether it asks for the hour."""
+    if isinstance(call, list):
+        return [mark for item in call for mark in _hour_long(item)]
+    if not isinstance(call, dict):
+        return []
+    own = [call["cache_control"].get("ttl") == "1h"] if "cache_control" in call else []
+    return own + [mark for value in call.values() for mark in _hour_long(value)]
+
+
+@pytest.mark.setting("models.prompt_cache_duration")
+async def test_an_hour_long_cache_is_asked_for_and_billed_when_the_organization_chose_it(
+    anthropic_api: tuple[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, received = anthropic_api
+    org = "prompt_cache_duration"
+    bill: list[float] = []
+    for duration in ("5m", "1h"):
+        await save_org_config(None, org, "models", {"prompt_cache_duration": duration}, [])
+        turn = await run_turn(org, model_choice="anthropic/claude-sonnet-5-5")
+        written = {f"ephemeral_{duration}_input_tokens": USAGE["cache_creation_input_tokens"]}
+        monkeypatch.setitem(
+            EVENTS[0]["message"], "usage", {**USAGE, "output_tokens": 1, "cache_creation": written}
+        )
+        request = replace(
+            turn.model.requests[0],
+            credentials=BYOKCredentials(provider="anthropic", api_key="sk-ant-test", api_base=base),
+        )
+        gateway = LiteLLMGateway()
+        token = current_model_scope.set(turn.model.scopes[0])
+        try:
+            final = [c async for c in gateway.chat_stream(request) if c.is_finished][-1]
+            elsewhere = gateway._completion_kwargs("bedrock/anthropic.claude-sonnet-5-5", request)
+        finally:
+            current_model_scope.reset(token)
+        assert final.token_usage is not None
+        bill.append(gateway._usage_cost(request.model, final.token_usage))
+        assert not any(_hour_long(elsewhere)), "a provider that may refuse it is not asked"
+
+    short, long = (_hour_long(call) for call in received)
+    assert len(short) >= 3 and not any(short), "tools, instructions and the conversation"
+    assert len(long) == len(short) and all(long), "a longer mark may not follow a shorter one"
+    input_price = LiteLLMGateway()._cost_usd("anthropic/claude-sonnet-5-5", 1_000_000, 0)
+    assert bill[1] - bill[0] == pytest.approx(0.75 * 2000 * input_price / 1e6, abs=1e-5)

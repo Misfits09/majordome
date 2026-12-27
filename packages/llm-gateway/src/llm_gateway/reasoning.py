@@ -1,9 +1,10 @@
 """Parser and filter for extracting reasoning tokens from streaming LLM responses."""
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
-from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.llm import ChatMessage, opens_turn
 
 _BLOCKS, _CONTENT = "thinking_blocks", "reasoning_content"
 DEFAULT_MAX_REPLAY_REASONING_CHARS = 12_000
@@ -56,6 +57,56 @@ def reasoning_replay(model: str) -> str | None:
     if "deepseek" in name:
         return _CONTENT
     return None
+
+
+# The Claude models that drop the thinking of earlier turns themselves; every later one keeps it,
+# reads it from the cache, and ties it to the conversation before it.
+_CURRENT_TURN_ONLY = re.compile(
+    r"claude-(?:[123](?![0-9])|instant|haiku-4|4-(?:opus|sonnet)|sonnet-4(?![.-][6-9](?!\d))"
+    r"|opus-4(?![.-][5-9](?!\d)))"
+)
+
+
+def binds_reasoning(model: str) -> bool:
+    """Whether ``model`` takes a signed block back only after exactly the conversation, tools and
+    system prompt that led to it."""
+    return reasoning_replay(model) == _BLOCKS and not _CURRENT_TURN_ONLY.search(model.lower())
+
+
+def replayed_from(messages: Sequence[ChatMessage], model: str) -> int:
+    """Index of the first message whose reasoning a request to ``model`` carries.
+
+    A conversation only grows, so a model that keeps the thinking of earlier turns gets all of it
+    back: leaving an earlier turn's out would change the request from there on, and lose its cache.
+    The others get the current turn's, whoever opened it.
+    """
+    if binds_reasoning(model):
+        return 0
+    return next((i for i in range(len(messages) - 1, -1, -1) if opens_turn(messages[i])), 0)
+
+
+def blocks_for(message: ChatMessage, model: str) -> list[dict[str, Any]]:
+    """The signed blocks of ``message`` in the form ``model``'s route gave them (OpenRouter's, or
+    the provider's own): each takes back only its own, and a fail-over must not mix them."""
+    details = model.lower().startswith("openrouter/")
+    return [
+        block
+        for block in message.reasoning_blocks or []
+        if str(block.get("type", "")).startswith("reasoning.") == details
+    ]
+
+
+def replayed_text(message: ChatMessage, model: str) -> str:
+    """The reasoning text ``message`` adds to a request to ``model`` that carries it."""
+    replay = reasoning_replay(model)
+    if replay == _BLOCKS:
+        return "".join(
+            str(block.get("thinking") or block.get("text") or block.get("summary") or "")
+            for block in blocks_for(message, model)
+        )
+    if replay == _CONTENT and message.reasoning and message.tool_calls:
+        return sanitize_replayed_reasoning(message.reasoning)
+    return ""
 
 
 def is_stale_reasoning(error: Exception) -> bool:
@@ -167,6 +218,9 @@ def merge_reasoning_blocks(blocks: list[dict[str, Any]], pieces: list[dict[str, 
     for piece in pieces:
         kind = piece.get("type", "thinking")
         last = blocks[-1] if blocks else None
+        if str(kind).startswith("reasoning."):
+            _merge_reasoning_detail(blocks, piece, last)
+            continue
         open_thinking = (
             last is not None and last.get("type") == "thinking" and not last.get("signature")
         )
@@ -176,3 +230,22 @@ def merge_reasoning_blocks(blocks: list[dict[str, Any]], pieces: list[dict[str, 
                 last["signature"] = piece["signature"]
         else:
             blocks.append(dict(piece))
+
+
+def _merge_reasoning_detail(
+    blocks: list[dict[str, Any]], piece: dict[str, Any], last: dict[str, Any] | None
+) -> None:
+    """OpenRouter's ``reasoning_details``: the text of one entry streams in pieces, then its
+    signature; an encrypted entry arrives whole."""
+    field = {"reasoning.text": "text", "reasoning.summary": "summary"}.get(str(piece.get("type")))
+    if (
+        field is None
+        or last is None
+        or last.get("type") != piece.get("type")
+        or last.get("index") != piece.get("index")
+        or last.get("signature")
+    ):
+        blocks.append(dict(piece))
+        return
+    last[field] = str(last.get(field) or "") + str(piece.get(field) or "")
+    last.update({k: v for k, v in piece.items() if k != field and v is not None})

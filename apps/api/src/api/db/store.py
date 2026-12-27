@@ -132,6 +132,11 @@ class ResumableTurn:
     resume_attempt: int
 
 
+# ``resumed_by`` of an interrupted turn that a person's answer or next message carries on, instead
+# of a replica.
+CARRIED_ON_BY_PERSON = "person"
+
+
 def may_be_continued(trace: TurnTraceModel) -> bool:
     """Whether another turn may still carry this one on: it was cut off, nobody stopped it, and
     nothing has taken it over."""
@@ -246,6 +251,21 @@ class TurnTraceStore:
                 # A finished turn is waiting on nobody. An interrupted one keeps its question:
                 # the person can still answer it after the restart.
                 row.pending_decision = None
+            return True
+
+    async def amend_usage(
+        self, trace_id: str, tenant_org_id: str, usage: Callable[[], Mapping[str, Any]]
+    ) -> bool:
+        """Put ``usage()`` in the tokens of an ended turn; ``False`` while the turn's own end is
+        still to be written. Read under the row's lock, so a later total is never replaced by an
+        earlier one. A turn carried on elsewhere keeps that account."""
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            row = await session.get(TurnTraceModel, trace_id, with_for_update=True)
+            if row is None or row.continued_by is not None:
+                return True
+            if row.ended_at is None:
+                return False
+            row.tokens = {**(row.tokens or {}), **usage()}
             return True
 
     async def hold(self, trace_id: str, tenant_org_id: str, owner_instance: str) -> TurnStanding:
@@ -443,6 +463,7 @@ class TurnTraceStore:
             and latest.resume_attempt < max_attempts
             and (latest.ended_at or 0) >= interrupted_after
             and latest.pending_decision is None
+            and latest.resumed_by != CARRIED_ON_BY_PERSON
             and may_be_continued(latest)
         )
 
@@ -485,7 +506,9 @@ class TurnTraceStore:
             )
 
     async def clear_pending_decisions(self, session_id: str, tenant_org_id: str) -> None:
-        """The person answered: nothing of this session is pending any more."""
+        """The person answered or moved on: nothing of this session is pending any more. A turn
+        already cut off is theirs to carry on; one still running may yet be resumed."""
+        cut_off = TurnTraceModel.status == TURN_STATUS_INTERRUPTED
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             await session.execute(
                 update(TurnTraceModel)
@@ -493,7 +516,12 @@ class TurnTraceStore:
                     TurnTraceModel.session_id == session_id,
                     TurnTraceModel.pending_decision.is_not(None),
                 )
-                .values(pending_decision=None)
+                .values(
+                    pending_decision=None,
+                    resumed_by=case(
+                        (cut_off, CARRIED_ON_BY_PERSON), else_=TurnTraceModel.resumed_by
+                    ),
+                )
             )
 
     async def latest_pending_decision(
@@ -545,6 +573,9 @@ class TurnTraceStore:
                     "your answer. The question stays open: send it again in a moment."
                 )
             model.pending_decision = None
+            # With the question, or the recovery sweep would resume the turn beside the one the
+            # answer starts: until now the open question was what kept it away.
+            model.resumed_by = CARRIED_ON_BY_PERSON
             await session.commit()
             return decision
 
@@ -690,7 +721,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             data["author_user_id"] = msg.author_user_id
         if msg.created_at is not None:
             data["created_at"] = msg.created_at
-        for key in ("agent_id", "agent_name", "model", "files"):
+        for key in ("name", "agent_id", "agent_name", "model", "files"):
             if getattr(msg, key) is not None:
                 data[key] = getattr(msg, key)
         return data
@@ -707,6 +738,7 @@ class PostgresSessionStore(SessionStoreProtocol):
         return ChatMessage(
             role=data.get("role", "user"),
             content=data.get("content", ""),
+            name=data.get("name"),
             tool_calls=data.get("tool_calls"),
             tool_call_id=data.get("tool_call_id"),
             reasoning=data.get("reasoning"),

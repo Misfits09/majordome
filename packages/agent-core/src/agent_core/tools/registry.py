@@ -16,11 +16,14 @@ from sandbox_driver.workspace import (
     WORKSPACE,
     list_repositories,
     resolve_project_dir,
+    resolve_relative,
     resolve_repository_dir,
+    workspace_path,
 )
 
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import awaiting_read, put_in_effect
+from agent_core.own_tree import in_own_tree
 from agent_core.permissions import (
     ACTION_CLASSIFIED_TOOLS,
     READ_TOOLS,
@@ -57,6 +60,9 @@ from specifications.interfaces.llm import ToolDefinition
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
 logger = logging.getLogger(__name__)
+
+# (query, folder indexed, folder searched, file filter) -> what a semantic index adds.
+CodeSearchCallback = Callable[[str, str, str, str | None], Awaitable[str]]
 
 # Tools that run commands in a folder: the organization's setup for that folder runs first.
 FOLDER_COMMAND_TOOLS = frozenset(
@@ -131,8 +137,10 @@ class ToolRegistry:
         )
         self._on_ensure_sandbox_callback: Callable[[str], Awaitable[None]] | None = None
         self._on_approval_callback: Callable[[str, str, str], Awaitable[str]] | None = None
-        self._on_code_search_callback: Callable[[str, int], Awaitable[str]] | None = None
-        self._on_memory_remember_callback: Callable[[str, str, str], Awaitable[str]] | None = None
+        self._on_code_search_callback: CodeSearchCallback | None = None
+        self._on_memory_remember_callback: memory_tools.RememberCallback | None = None
+        self._on_memory_forget_callback: Callable[[str], Awaitable[str]] | None = None
+        self._on_memory_context_callback: memory_tools.RecallCallback | None = None
         self._on_memory_recall_callback: Callable[[str, str | None, int], Awaitable[str]] | None = (
             None
         )
@@ -160,6 +168,7 @@ class ToolRegistry:
             "github_unwatch",
             "github_watch",
             "propose_change",
+            "forget",
             "remember",
             "request_approval",
             "subagent_cancel",
@@ -183,8 +192,9 @@ class ToolRegistry:
         """Register an async callback invoked to request human approval."""
         self._on_approval_callback = cb
 
-    def set_code_search_callback(self, cb: Callable[[str, int], Awaitable[str]]) -> None:
-        """Register an async callback for semantic (indexed) code search."""
+    def set_code_search_callback(self, cb: CodeSearchCallback) -> None:
+        """Register what a semantic index adds to ``code_search``: called with the query, the
+        folder indexed, the folder searched and its file filter."""
         self._on_code_search_callback = cb
 
     def bind_git_engine(self, engine: Any) -> None:
@@ -204,12 +214,17 @@ class ToolRegistry:
     def set_memory_callbacks(
         self,
         *,
-        remember: Callable[[str, str, str], Awaitable[str]],
-        recall: Callable[[str, str | None, int], Awaitable[str]],
+        remember: memory_tools.RememberCallback,
+        recall: memory_tools.RecallCallback,
+        forget: Callable[[str], Awaitable[str]] | None = None,
+        context: memory_tools.RecallCallback | None = None,
     ) -> None:
-        """Bind the tenant-scoped long-term-memory callbacks."""
+        """Bind the memory tools; ``context`` is the automatic recall of a turn's start, which
+        ``recall`` serves when none is given."""
         self._on_memory_remember_callback = remember
         self._on_memory_recall_callback = recall
+        self._on_memory_forget_callback = forget
+        self._on_memory_context_callback = context
 
     async def build_memory_context(self, query: str) -> str:
         """Return recalled memories for the dynamic prompt suffix, or ``""``.
@@ -218,12 +233,11 @@ class ToolRegistry:
         outage) degrades to "no memories" and is logged, keeping the stable cached prefix
         and the turn itself intact.
         """
-        if self._on_memory_recall_callback is None:
+        recall = self._on_memory_context_callback or self._on_memory_recall_callback
+        if recall is None:
             return ""
         try:
-            return await self._on_memory_recall_callback(
-                query, None, memory_tools.DEFAULT_RECALL_LIMIT
-            )
+            return await recall(query, None, memory_tools.DEFAULT_RECALL_LIMIT)
         except Exception:
             logger.exception("Recalled-memory injection failed")
             return ""
@@ -451,14 +465,16 @@ class ToolRegistry:
     async def repository_dir(self, session_id: str, path: str | None) -> str:
         """The repository a git tool acts on; raises ``RepositoryNotFoundError`` with the reason."""
         assert self._driver is not None
-        return await resolve_repository_dir(
-            self._driver, session_id, path, self._active_repository()
+        return in_own_tree(
+            await resolve_repository_dir(self._driver, session_id, path, self._active_repository())
         )
 
     async def project_dir(self, session_id: str, path: str | None) -> str:
         """The folder a test, lint, build or install command runs in."""
         assert self._driver is not None
-        return await resolve_project_dir(self._driver, session_id, path, self._active_repository())
+        return in_own_tree(
+            await resolve_project_dir(self._driver, session_id, path, self._active_repository())
+        )
 
     async def shell_dir(self, session_id: str) -> str:
         """Where a shell command runs when the agent names no folder: the active repository.
@@ -473,13 +489,23 @@ class ToolRegistry:
         )
         return active if probe.exit_code == 0 else WORKSPACE
 
+    async def resolve_path(self, session_id: str, path: str, *, test: str = "-d") -> str:
+        """The absolute folder (or, with ``test="-e"``, file) a tool's ``path`` names."""
+        active = self._active_repository()
+        if self._driver is None:
+            return in_own_tree(workspace_path(path))
+        return in_own_tree(
+            await resolve_relative(self._driver, session_id, path, active, test=test)
+        )
+
     def workspace_file(self, path: str) -> str:
         """The absolute path a file tool acts on. A relative path is inside the active
         repository, so it means the same file as in ``bash_exec``, which runs there."""
         cleaned = path.strip() or "."
         if cleaned.startswith("/"):
-            return posixpath.normpath(cleaned)
-        return posixpath.normpath(posixpath.join(self._active_repository() or WORKSPACE, cleaned))
+            return in_own_tree(posixpath.normpath(cleaned))
+        base = self._active_repository() or WORKSPACE
+        return in_own_tree(posixpath.normpath(posixpath.join(base, cleaned)))
 
     def explain_missing(self, path: str, result: str) -> str:
         """``result``, with a hint when a relative path missed because of the active repository."""
@@ -645,10 +671,9 @@ class ToolRegistry:
         target = self._sandbox_target(name)
         if ctx is None or target is None or not ctx.active_repository:
             return ""
-        folder = (
-            self._command_folder(name, arguments, ctx.active_repository)
-            if name in FOLDER_COMMAND_TOOLS
-            else self._command_folder(name, {}, ctx.active_repository)
+        folder = await self._command_folder(
+            session_id=target[1],
+            arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
         )
         if folder in ctx.repository_slugs:
             return ctx.repository_slugs[folder]
@@ -750,6 +775,11 @@ class ToolRegistry:
         if blocked is not None:
             return f"Blocked by an organization hook: {blocked}"
         return None
+
+    async def after_call(self, name: str, arguments: dict[str, Any], result: str) -> str | None:
+        """Run the ``post_tool`` hooks of an action made outside the registry (an external
+        harness's own tool); the first failure's report."""
+        return await self._run_hooks("post_tool", name, arguments, result=result)
 
     def _is_known_tool(self, name: str) -> bool:
         provider = self._external_provider()
@@ -862,7 +892,7 @@ class ToolRegistry:
         prepare = self._turn_callback("prepare_folder")
         if ctx is None or prepare is None or name not in FOLDER_COMMAND_TOOLS:
             return None
-        folder = self._command_folder(name, arguments, ctx.active_repository)
+        folder = await self._command_folder(ctx.session_id, arguments)
         if not folder or folder in ctx.prepared_folders:
             return None
         ctx.prepared_folders.add(folder)
@@ -871,18 +901,17 @@ class ToolRegistry:
             ctx.prepared_folders.discard(folder)  # fixed setups are tried again
         return cast("FolderSetupOutcome | None", outcome)
 
-    @staticmethod
-    def _command_folder(name: str, arguments: dict[str, Any], active_repository: str) -> str:
-        """Where a command tool will run: its ``cwd``/``path``, else the active repository."""
-        raw = str(arguments.get("cwd") or arguments.get("path") or "").strip()
-        base = active_repository.strip()
-        if base and not base.startswith("/"):
-            base = posixpath.join("/workspace", base)
+    async def _command_folder(self, session_id: str, arguments: dict[str, Any]) -> str:
+        """Where a command tool will run: the folder it names, else the active repository."""
+        named = (arguments.get(key) for key in ("cwd", "workdir", "path"))
+        raw = next((str(value).strip() for value in named if value), "")
+        active = self._active_repository()
         if not raw:
-            return posixpath.normpath(base) if base else ""
-        if not raw.startswith("/"):
-            raw = posixpath.join(base or "/workspace", raw)
-        return posixpath.normpath(raw)
+            return workspace_path(active) if active else ""
+        if active and not raw.startswith("/") and self._driver is not None:
+            # Which of the two folders it means is read from the workspace.
+            await self._ensure_sandbox(session_id)
+        return await self.resolve_path(session_id, raw)
 
     async def _run_hooks(
         self, event: str, name: str, arguments: dict[str, Any], result: str | None = None
@@ -977,7 +1006,7 @@ class ToolRegistry:
                 await remember(ctx.session_id, dict(ctx.guidance_in_effect))
         return fresh
 
-    async def put_skill_in_effect(self, name: str, body: str) -> bool:
+    async def put_skill_in_effect(self, name: str, body: str, source: str = "") -> bool:
         """Record an instruction skill as in effect for the session; whether it was not already.
 
         The text itself is the tool's result, which pruning leaves whole and compaction
@@ -987,20 +1016,23 @@ class ToolRegistry:
         ctx = current_execution_ctx.get()
         if ctx is None or ctx.guidance_in_result:
             return False
-        if not put_skill_in_effect(ctx, name, body):
+        if not put_skill_in_effect(ctx, name, body, source):
             return False
         if remember := self._turn_callback("skills_read"):
             await remember(ctx.session_id, dict(ctx.skills_in_effect))
         return True
 
     @staticmethod
-    def add_standing_note(text: str) -> bool:
-        """Add text to the turn's context note from the next step on (it is rebuilt from the
-        session's state on later turns); ``False`` when there is no such note to add it to."""
+    def add_standing_note(text: str, folder: str = "") -> bool:
+        """Say in a context note, from the next step on, a repository's instructions, or those of
+        its subfolder ``folder``; ``False`` when there is no such note to add them to."""
         ctx = current_execution_ctx.get()
         if ctx is None or ctx.guidance_in_result or not text.strip():
             return False
-        ctx.standing_pending.append(text.strip())
+        if folder:
+            ctx.folders_pending[folder] = text.strip()
+        else:
+            ctx.standing_pending.append(text.strip())
         return True
 
     async def load(self, names: list[str]) -> list[str]:

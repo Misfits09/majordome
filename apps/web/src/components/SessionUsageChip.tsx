@@ -91,6 +91,13 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
     contextTokens != null && contextLimit != null && contextLimit > 0
       ? Math.min(100, Math.round((contextTokens / contextLimit) * 100))
       : null;
+  // The organization sets both thresholds, so they are drawn where the turn applies them.
+  const pruneAt = contextTier2Tokens || Math.round((contextLimit ?? 0) * 0.7);
+  const compactAt = contextTier3Tokens || Math.round((contextLimit ?? 0) * 0.85);
+  const share = (tokens: number) => `${contextLimit ? Math.round((tokens / contextLimit) * 100) : 0}%`;
+  const thresholds = `Pruning at ${share(pruneAt)} · Compaction at ${share(compactAt)}`;
+  const contextLevel =
+    (contextTokens ?? 0) >= compactAt ? "compact" : (contextTokens ?? 0) >= pruneAt ? "prune" : "free";
   const isCappedByTarget =
     contextTargetTokens != null &&
     contextTargetTokens > 0 &&
@@ -117,9 +124,9 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
           <span
             data-testid="session-usage-ctx-fill"
             className={`hidden font-mono xl:inline ${
-              contextFillPct >= 85
+              contextLevel === "compact"
                 ? "text-rose-500 font-semibold"
-                : contextFillPct >= 70
+                : contextLevel === "prune"
                   ? "text-amber-500 font-medium"
                   : "text-neutral-500"
             }`}
@@ -202,9 +209,9 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
                 <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
                   <div
                     className={`h-full transition-all duration-300 ${
-                      (contextFillPct ?? 0) >= 85
+                      contextLevel === "compact"
                         ? "bg-rose-500"
-                        : (contextFillPct ?? 0) >= 70
+                        : contextLevel === "prune"
                           ? "bg-amber-500"
                           : "bg-emerald-500"
                     }`}
@@ -212,16 +219,16 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-neutral-400/40 dark:bg-neutral-500/40"
-                    style={{ left: "70%" }}
+                    style={{ left: share(pruneAt) }}
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-neutral-400/60 dark:bg-neutral-500/60"
-                    style={{ left: "85%" }}
+                    style={{ left: share(compactAt) }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-neutral-500">
-                    Pruning at 70% · Compaction at 85%
+                  <span data-testid="session-usage-thresholds" className="text-neutral-500">
+                    {thresholds}
                   </span>
                   <button
                     type="button"
@@ -284,9 +291,9 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
                 <div className="relative h-2 w-full overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
                   <div
                     className={`h-full transition-all duration-300 ${
-                      (contextFillPct ?? 0) >= 85
+                      contextLevel === "compact"
                         ? "bg-rose-500"
-                        : (contextFillPct ?? 0) >= 70
+                        : contextLevel === "prune"
                           ? "bg-amber-500"
                           : "bg-emerald-500"
                     }`}
@@ -294,30 +301,30 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-neutral-400/40 dark:bg-neutral-500/40"
-                    style={{ left: "70%" }}
-                    title="Pruning threshold (70%)"
+                    style={{ left: share(pruneAt) }}
+                    title={`Pruning threshold (${share(pruneAt)})`}
                   />
                   <div
                     className="absolute top-0 bottom-0 w-0.5 bg-neutral-400/60 dark:bg-neutral-500/60"
-                    style={{ left: "85%" }}
-                    title="Compaction threshold (85%)"
+                    style={{ left: share(compactAt) }}
+                    title={`Compaction threshold (${share(compactAt)})`}
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded border border-surface-border/60 bg-surface-elevated/40 p-2">
-                    <div className="text-neutral-500">Tier 2 Pruning (70%)</div>
+                    <div className="text-neutral-500">Tier 2 Pruning ({share(pruneAt)})</div>
                     <div className="font-mono font-medium text-foreground">
-                      ~{formatCount(contextTier2Tokens ?? Math.round(contextLimit * 0.7))} tok
+                      ~{formatCount(pruneAt)} tok
                     </div>
                     <div className="text-[10px] text-neutral-400 mt-0.5">
                       Verbose tool outputs pruned to receipts
                     </div>
                   </div>
                   <div className="rounded border border-surface-border/60 bg-surface-elevated/40 p-2">
-                    <div className="text-neutral-500">Tier 3 Compaction (85%)</div>
+                    <div className="text-neutral-500">Tier 3 Compaction ({share(compactAt)})</div>
                     <div className="font-mono font-medium text-foreground">
-                      ~{formatCount(contextTier3Tokens ?? Math.round(contextLimit * 0.85))} tok
+                      ~{formatCount(compactAt)} tok
                     </div>
                     <div className="text-[10px] text-neutral-400 mt-0.5">
                       History summarized & memory anchored
@@ -346,7 +353,7 @@ export const SessionUsageChip: React.FC<{ sessionId: string | undefined; running
                 </div>
 
                 <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-[11px] text-neutral-500">Pruning at 70% · Compaction at 85%</span>
+                  <span className="text-[11px] text-neutral-500">{thresholds}</span>
                   {!running && sessionId && (
                     <button
                       type="button"

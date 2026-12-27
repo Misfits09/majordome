@@ -92,7 +92,12 @@ def _register_clone(registry: ToolRegistry) -> None:
             # In effect from the next step and rebuilt every turn, not left in this result where
             # the output clamp would cut it and pruning would take it away. A subagent has no
             # context note of its own, so it reads them here.
-            if registry.add_standing_note(outcome.instructions):
+            # Another repository's join those of the active one, which stay in effect.
+            ctx = current_execution_ctx.get()
+            active = ctx is None or ctx.active_repository == outcome.folder
+            if registry.add_standing_note(
+                outcome.instructions, "" if active else outcome.folder or ""
+            ):
                 message += (
                     "\nThe repository's own instructions (AGENTS.md) are now in effect: they are "
                     "in your instructions from your next step. Follow them."
@@ -119,16 +124,32 @@ def _register_clone(registry: ToolRegistry) -> None:
         target = registry._sandbox_target("set_active_repository")
         if not target:
             return "Error: Sandbox not initialized for set_active_repository"
-        _, session_id = target
+        driver, session_id = target
         await registry._ensure_sandbox(session_id)
         try:
             folder = await registry.repository_dir(session_id, path)
         except RepositoryNotFoundError as err:
             return f"Error: {err}"
+        instructions = await _instructions_on_switch(registry, driver, session_id, folder)
         registry.choose_active_repository(folder)
         if chosen := registry._turn_callback("active_repository_chosen"):
             await chosen(session_id, folder)
-        return f"{folder} is now the active repository."
+        return f"{folder} is now the active repository.{instructions}"
+
+
+async def _instructions_on_switch(
+    registry: ToolRegistry, driver: SandboxDriverProtocol, session_id: str, folder: str
+) -> str:
+    """Bring in the root instructions of the repository the turn switches to; the text to add to
+    the result where no context note can hold them (a subagent)."""
+    ctx = current_execution_ctx.get()
+    if ctx is None:
+        return ""
+    ctx.instruction_folders.add(ctx.active_repository)  # the turn was given those already
+    if folder in ctx.instruction_folders:
+        return ""
+    text = await repository_tools.root_instructions(driver, session_id, folder)
+    return f"\n{text}" if text and not registry.add_standing_note(text, folder) else ""
 
 
 def _register_watch(registry: ToolRegistry) -> None:

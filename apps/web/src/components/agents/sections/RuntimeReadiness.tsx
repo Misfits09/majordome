@@ -46,6 +46,9 @@ function runnerChecks(spec: HarnessSpec, runners: Runner[]): Check[] {
   if (spec.kind === "claude_code" && spec.auth !== "api_key" && online.capabilities.claude_signed_in === false) {
     checks.push({ id: "runner-login", state: "todo", text: <>Sign Claude in on your runner: <code>majordome-runner login claude</code> with the token from <code>claude setup-token</code>.</> });
   }
+  if (spec.kind === "codex" && spec.auth !== "api_key" && online.capabilities.codex_signed_in === false) {
+    checks.push({ id: "runner-login", state: "todo", text: <>Sign Codex in on your runner: <code>codex login</code>.</> });
+  }
   return checks;
 }
 

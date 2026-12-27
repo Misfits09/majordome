@@ -7,7 +7,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.access import _check_session_access, _get_request_identity, session_for_caller
+from api.services.background_subagents import cancel_running_subagents, running_subagents
 from api.services.subagent_transcripts import get_subagent_transcript_store
 from specifications.interfaces.agent import SubagentTranscriptRecord
 from specifications.interfaces.session import SessionStoreProtocol
@@ -62,6 +63,59 @@ def _to_detail(r: SubagentTranscriptRecord) -> SubagentTranscriptDetail:
     return SubagentTranscriptDetail.model_validate(
         {name: getattr(r, name) for name in SubagentTranscriptDetail.model_fields}
     )
+
+
+class RunningSubagentModel(BaseModel):
+    subagent_id: str = Field(..., description="Subagent delegation identifier")
+    role: str = Field(..., description="Role key of the subagent")
+    task: str = Field(..., description="The start of the task it was given")
+    status: str = Field(..., description="running, or queued until one of the others ends")
+
+
+class CancelledSubagentsResponse(BaseModel):
+    cancelled: list[str] = Field(..., description="The subagents asked to stop")
+
+
+TASK_PREVIEW_CHARS = 200
+
+
+@router.get(
+    "/sessions/{session_id}/background-subagents",
+    response_model=list[RunningSubagentModel],
+    summary="List the background subagents still running for a session",
+)
+async def list_background_subagents(
+    session_id: str, request: Request
+) -> list[RunningSubagentModel]:
+    """The background subagents of the session that have not ended. Stopping a turn leaves them
+    running."""
+    record, _ = await session_for_caller(request, session_id)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    runs = await running_subagents(db_mgr, record.tenant_org_id, session_id)
+    return [
+        RunningSubagentModel(
+            subagent_id=run.subagent_id,
+            role=run.role,
+            task=run.task[:TASK_PREVIEW_CHARS],
+            status=run.status,
+        )
+        for run in runs
+    ]
+
+
+@router.delete(
+    "/sessions/{session_id}/background-subagents",
+    response_model=CancelledSubagentsResponse,
+    summary="Cancel every background subagent of a session",
+)
+async def cancel_background_subagents(
+    session_id: str, request: Request
+) -> CancelledSubagentsResponse:
+    """Stop every background subagent of the session ("Cancel all"), keeping what each had found
+    in its transcript. The turn, if one runs, goes on."""
+    record, _ = await session_for_caller(request, session_id, write=True, steers=False)
+    cancelled = await cancel_running_subagents(request.app.state, record.tenant_org_id, session_id)
+    return CancelledSubagentsResponse(cancelled=cancelled)
 
 
 @router.get(

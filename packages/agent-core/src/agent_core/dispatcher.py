@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from opentelemetry import trace
@@ -23,11 +24,12 @@ from agent_core.call_order import run_in_order
 from agent_core.context import current_execution_ctx
 from agent_core.repeats import repeat_note
 from agent_core.skill_blocks import is_skill_text
-from agent_core.subagent_scope import current_tool_call_id
+from agent_core.subagent_scope import CHILD_RUNNING_TOOLS, current_tool_call_id
 from agent_core.tool_slot import ToolSlot, current_tool_slot
-from agent_core.tools.clamp import WINDOWED_TOOLS
+from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts
 from agent_core.tools.live_output import LiveOutput, current_live_output
 from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD, offload_tool_output
+from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.transcript import INTERRUPTED_TOOL_RESULT
 from specifications.interfaces.agent import AgentEvent
@@ -72,7 +74,7 @@ def _parse_arguments(raw_args: Any) -> tuple[dict[str, Any], str | None]:
 # Edits of one file are serialised: concurrent read-modify-write would lose one of them.
 # How long a stopped call gets to end what it started (see ``sandbox_driver.command_kill``).
 _STOPPING_SECONDS = 20.0
-_PATH_LOCKED_TOOLS = frozenset({"file_write", "file_edit", "apply_patch", "apply_diff_file"})
+_PATH_LOCKED_TOOLS = frozenset({"file_write", "file_edit", "apply_patch"})
 
 
 class ToolDispatcher:
@@ -104,8 +106,9 @@ class ToolDispatcher:
             "MAJORDOME_TOOL_TIMEOUT_SECONDS", _DEFAULT_TOOL_TIMEOUT_SECONDS
         )
         self._process_limit = asyncio.Semaphore(self.process_concurrency)
-        # session_id -> [semaphore, users]; dropped when no call of the session holds or awaits it.
-        self._session_limits: dict[str, list[Any]] = {}
+        # (session_id, delegating) -> [semaphore, users]; dropped when no call of the session
+        # holds or awaits it. Delegations are counted apart from the tools their children run.
+        self._session_limits: dict[tuple[str, bool], list[Any]] = {}
 
     @asynccontextmanager
     async def file_lock(self, session_id: str, file_path: str) -> AsyncIterator[None]:
@@ -124,14 +127,18 @@ class ToolDispatcher:
                 self._file_locks.pop(key, None)
 
     @asynccontextmanager
-    async def _slot(self, session_id: str) -> AsyncIterator[ToolSlot]:
-        """A slot under the session's and the process's limits, released on exit."""
-        entry = self._session_limits.get(session_id)
+    async def _slot(self, session_id: str, name: str) -> AsyncIterator[ToolSlot]:
+        """A slot under the limits of ``name``, released on exit: the session's and the process's
+        with the tool budget, or for a delegation the session's limit of delegations alone."""
+        delegating = name in CHILD_RUNNING_TOOLS
+        key = (session_id, delegating)
+        entry = self._session_limits.get(key)
         if entry is None:
             entry = [asyncio.Semaphore(self.max_concurrency), 0]
-            self._session_limits[session_id] = entry
+            self._session_limits[key] = entry
         entry[1] += 1
-        slot = ToolSlot([entry[0], self._process_limit], self.tool_timeout_seconds)
+        limits = [entry[0]] if delegating else [entry[0], self._process_limit]
+        slot = ToolSlot(limits, math.inf if delegating else self.tool_timeout_seconds)
         try:
             await slot.acquire()
             yield slot
@@ -139,7 +146,7 @@ class ToolDispatcher:
             slot.release()
             entry[1] -= 1
             if entry[1] == 0:
-                self._session_limits.pop(session_id, None)
+                self._session_limits.pop(key, None)
 
     async def _within_budget(self, slot: ToolSlot, name: str, args: dict[str, Any]) -> str:
         """Run the tool, failing it once its working time (waits for a person excluded) is spent."""
@@ -154,7 +161,7 @@ class ToolDispatcher:
                 if remaining <= 0 and not slot.waiting:
                     task.cancel()
                     await asyncio.wait({task})
-                    raise TimeoutError
+                    raise TimeoutError(round(slot.budget_seconds))
                 timeout = _WATCH_INTERVAL_SECONDS if slot.waiting else remaining
                 done, _ = await asyncio.wait({task}, timeout=min(timeout, _WATCH_INTERVAL_SECONDS))
                 if done:
@@ -166,18 +173,20 @@ class ToolDispatcher:
             raise
 
     async def _run_tool(self, session_id: str, name: str, args: dict[str, Any]) -> str:
-        async with self._slot(session_id) as slot:
+        async with self._slot(session_id, name) as slot:
             return await self._within_budget(slot, name, args)
 
     async def run_guarded(self, session_id: str, name: str, args: dict[str, Any]) -> str:
         """Run one tool under the session's limits, its time budget and, for an edit, the
         file's lock. Raises ``TimeoutError`` when the budget is spent."""
-        file_path = args.get("path")
-        if name in _PATH_LOCKED_TOOLS and file_path:
-            # The file, not its spelling: ``a.py`` and ``/workspace/a.py`` are one file.
-            async with self.file_lock(session_id, self.registry.workspace_file(str(file_path))):
-                return await self._run_tool(session_id, name, args)
-        return await self._run_tool(session_id, name, args)
+        named = edited_paths(name, args) if name in _PATH_LOCKED_TOOLS else []
+        # The files, not their spelling (``a.py`` and ``/workspace/a.py`` are one file), taken in
+        # one order so two patches of the same files cannot wait on each other.
+        files = sorted({self.registry.workspace_file(path) for path in named})
+        async with AsyncExitStack() as locks:
+            for file_path in files:
+                await locks.enter_async_context(self.file_lock(session_id, file_path))
+            return await self._run_tool(session_id, name, args)
 
     @staticmethod
     def _live_output(
@@ -213,6 +222,22 @@ class ToolDispatcher:
             return result[0] if isinstance(result, tuple) else str(result)
 
         return LiveOutput(emit, redact)
+
+    def _redacted(self, output: str, full: str | None) -> tuple[str, str | None, int]:
+        """The result and its uncut text as the organization lets them be shown and kept."""
+        ctx = current_execution_ctx.get()
+        redactor = self.redactor or (
+            ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
+        )
+        if redactor is None or not isinstance(output, str):
+            return output, full, 0
+
+        def scrub(text: str) -> tuple[str, int]:
+            result = redactor(text)
+            return result if isinstance(result, tuple) else (str(result), 0)
+
+        shown, count = scrub(output)
+        return shown, None if full is None else scrub(full)[0], count
 
     async def execute_single_tool(
         self,
@@ -259,9 +284,12 @@ class ToolDispatcher:
                         f"{argument_error}. Send the call again as one complete JSON object with "
                         f"nothing else, and only this tool's own arguments. {hint}".strip()
                     )
-                output = await self.run_guarded(session_id, tool_name, args)
+                with capturing_cuts() as cuts:
+                    output = await self.run_guarded(session_id, tool_name, args)
                 status = "completed"
-            except TimeoutError:
+            except TimeoutError as err:
+                if err.args and isinstance(err.args[0], int):
+                    timeout_seconds = err.args[0]  # a command's deadline had raised the budget
                 # Distinguish an over-budget tool from a failed one: the trace records both the
                 # status and the limit so a hung tool is attributable rather than a generic error.
                 output = f"Tool execution timed out after {timeout_seconds}s"
@@ -279,18 +307,9 @@ class ToolDispatcher:
             live.close()
 
         duration_ms = max(1, int((time.monotonic() - start_time) * 1000))
+        full = cuts.restore(output) if status == "completed" and isinstance(output, str) else None
 
-        redacted_count = 0
-        ctx = current_execution_ctx.get()
-        redactor = self.redactor or (
-            ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
-        )
-        if redactor is not None and isinstance(output, str):
-            res = redactor(output)
-            if isinstance(res, tuple):
-                output, redacted_count = res
-            else:
-                output = str(res)
+        output, full, redacted_count = self._redacted(output, full)
 
         # A skill's instructions are never offloaded: the agent must follow all of them, and
         # they are already bounded (``standing.MAX_SKILL_CHARS``) and exempt from pruning. A
@@ -307,15 +326,15 @@ class ToolDispatcher:
                 if ctx and hasattr(ctx.policy, "output_offload_threshold")
                 else DEFAULT_OFFLOAD_THRESHOLD
             )
-            turn_idx = getattr(ctx, "turn_index", 1) if ctx else 1
             output = await offload_tool_output(
                 output,
                 session_id=session_id,
                 call_id=call_id,
                 threshold=threshold,
                 driver=driver,
-                turn_index=turn_idx,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
+                tool_name=tool_name,
+                full=full,
             )
 
         payload: dict[str, Any] = {

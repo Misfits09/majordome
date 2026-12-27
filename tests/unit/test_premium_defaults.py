@@ -54,7 +54,7 @@ def test_every_default_model_has_a_price_and_a_window() -> None:
 def test_claude_tiers_are_priced_apart() -> None:
     opus = estimate_cost_usd("anthropic/claude-opus-5-5", 1_000_000, 0)
     haiku = estimate_cost_usd("openrouter/anthropic/claude-haiku-5.5", 1_000_000, 0)
-    assert opus == 5.0 and haiku == 1.0
+    assert opus == 4.0 and haiku == 0.1
     assert prices_for("some/unknown-model") == (1.0, 3.0, 0.5, 1.0), "never accounted as free"
 
 
@@ -178,9 +178,9 @@ async def test_the_context_thresholds_follow_the_organization() -> None:
 
 
 def test_compaction_is_kept_above_pruning() -> None:
-    from api.services.turn_service import _context_ratios
+    from api.services.turn_service import context_ratios
 
-    ratios = _context_ratios({"context_prune_percent": 80, "context_compact_percent": 60})
+    ratios = context_ratios({"context_prune_percent": 80, "context_compact_percent": 60})
     assert ratios["context_compact_ratio"] > ratios["context_prune_ratio"]
 
 

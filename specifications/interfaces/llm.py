@@ -52,6 +52,8 @@ class ModelScope:
     # ``provider`` object: order, allow_fallbacks, ...). Pinning a model to one provider keeps
     # its prompt cache: a request served by another provider starts with nothing cached.
     provider_preferences: tuple[tuple[str, dict[str, object]], ...] = ()
+    # How long a provider that lets the caller choose keeps the prompt cached (5m or 1h).
+    prompt_cache_duration: str = "5m"
     # The person whose message started the turn. ``user_id`` stays the session's owner (the
     # tenant of record); member keys, member spend limits and agent access use the requester.
     requester_user_id: str | None = None
@@ -76,6 +78,27 @@ class ModelScope:
 
 
 current_model_scope: ContextVar[ModelScope | None] = ContextVar("current_model_scope", default=None)
+
+
+@dataclass(frozen=True)
+class ModelRules:
+    """The organization's rules on which models may be called, and how."""
+
+    # Providers that may receive organization data; empty allows all.
+    provider_allowlist: tuple[str, ...] = ()
+    # ``fnmatch`` patterns over model ids; forbidden wins, an empty allowlist allows all.
+    allowed_models: tuple[str, ...] = ()
+    forbidden_models: tuple[str, ...] = ()
+    zero_retention: bool = False
+    region: str = ""
+
+
+@runtime_checkable
+class ModelRulesResolverProtocol(Protocol):
+    async def resolve(self, scope: ModelScope) -> ModelRules:
+        """The rules of the organization (and team) a call is made for, as they are now."""
+        ...
+
 
 # The ``call_role`` of work that must never reach a model: the sandbox MCP serves tools to an
 # agent that runs elsewhere, so it buys no tokens of its own. Every place that calls a provider
@@ -120,6 +143,8 @@ class UsageEvent:
     subagent_id: str | None = None
     call_role: str = ""
     requester_user_id: str | None = None
+    # The tokens were counted here, not reported by the provider.
+    estimated: bool = False
 
 
 class BudgetExceededError(RuntimeError):
@@ -348,13 +373,39 @@ class ChatMessage:
     created_at: int = field(default_factory=lambda: int(time.time()))
 
 
+# The platform's own words in a conversation: a user-role message in this tag, which is never taken
+# for something the person wrote.
+REMINDER_OPEN = "<system-reminder>"
+REMINDER_CLOSE = "</system-reminder>"
+AUTOMATIC_TURN_LABEL = "[Automatic turn: no new message from the person]"
+AUTOMATIC_TURN_OPEN = f"{REMINDER_OPEN}\n{AUTOMATIC_TURN_LABEL}"
+# How an automatic turn begins that carries the person's answer to a question the agent asked
+# before a restart: the platform starts the turn, but the answer is theirs.
+STORED_ANSWER_OPEN = "My answer to your question "
+
+
+def is_reminder(message: ChatMessage) -> bool:
+    """Whether the platform wrote ``message`` (a note, a compaction, an automatic turn's opener)."""
+    return message.role == "user" and (message.content or "").startswith(REMINDER_OPEN)
+
+
+def is_automatic_opener(message: ChatMessage) -> bool:
+    """Whether ``message`` opens a turn the platform started (a wake, a resume)."""
+    return message.role == "user" and (message.content or "").startswith(AUTOMATIC_TURN_OPEN)
+
+
+def opens_turn(message: ChatMessage) -> bool:
+    """Whether ``message`` is a request to answer: the person's, or an automatic turn's opener."""
+    return message.role == "user" and (not is_reminder(message) or is_automatic_opener(message))
+
+
 @dataclass
 class ModelRequest:
     model: str  # e.g. "openrouter/anthropic/claude-3.7-sonnet"
     messages: list[ChatMessage]
     tools: list[ToolDefinition] | None = None
-    # None: the provider's own (what a reasoning model gets unless someone chose a value).
-    temperature: float | None = 0.2
+    # None: the provider's own. A value the model does not take is left out by the gateway.
+    temperature: float | None = None
     max_tokens: int | None = None
     thinking_budget_tokens: int | None = None  # e.g., 4096 for Claude 3.7
     reasoning_effort: str | None = None  # none, minimal, low, medium, high, xhigh or max
@@ -419,6 +470,9 @@ class StreamChunk:
     cost_usd: float | None = None
     # Pieces of the provider's reasoning blocks (thinking text, then its signature).
     reasoning_blocks: list[dict[str, Any]] | None = None
+    # Set when the stream ends: the provider refused the signed reasoning sent back to it, and
+    # answered without it.
+    reasoning_refused: bool = False
     # Set (with `finish_reason="error"`) when the provider call failed; consumers must treat
     # it as a failure rather than as model output.
     error: str | None = None
@@ -445,6 +499,8 @@ class ModelExecutionError(RuntimeError):
 
 # `StreamChunk.finish_reason` of a call refused because the request exceeds the model's window.
 CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded"
+# `StreamChunk.finish_reason` of a call stopped because the model sent nothing for too long.
+SILENT_TIMEOUT = "silent_timeout"
 
 
 class ContextWindowExceededError(ModelExecutionError):

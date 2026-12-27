@@ -43,6 +43,13 @@ class TurnMetricsModel(BaseModel):
     reasoning_limit_stops: int = Field(
         default=0, description="Steps stopped by the reasoning limit and asked to decide"
     )
+    reasoning_refusals: int = Field(
+        default=0, description="Steps whose signed reasoning the provider refused"
+    )
+    uncached_steps: int = Field(
+        default=0,
+        description="Steps read at full price although the provider had cached the turn before",
+    )
     overhead_tokens: int = Field(
         default=0, description="System prompt and tool definitions every request carries"
     )

@@ -18,6 +18,8 @@ export interface HarnessKindInfo {
   enabled: boolean;
   problem: string | null;
   models: HarnessModel[];
+  /** What an agent gives up when it runs through this CLI. */
+  limits: string[];
 }
 
 export interface HarnessOverview {
@@ -28,6 +30,8 @@ export interface HarnessOverview {
   org_keys: boolean;
   terms_version: string;
   terms_text: string;
+  /** Platform tools no harness offers and its CLI has no equivalent of. */
+  missing_tools: string[];
 }
 
 export interface QuotaWindow {

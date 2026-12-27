@@ -277,13 +277,22 @@ export function SchemaSettingsForm({
       setSaving(false);
       return false;
     }
+    // What the page showed for those keys: only what differs from it is saved, so that
+    // another administrator's changes survive.
+    const shownAs = (keys: string[]) =>
+      Object.fromEntries(
+        fields
+          .concat(schema.filter((s) => !fields.includes(s)))
+          .filter((f) => keys.includes(f.key) && f.key in initial)
+          .map((f) => [f.key, fromEditable(f, initial[f.key]).value]),
+      );
     try {
       let res: Response;
       if (mode === "team") {
         res = await fetch(teamBase, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ config: payload }),
+          body: JSON.stringify({ config: payload, base_config: shownAs(Object.keys(payload)) }),
         });
       } else if (mode === "org") {
         // Keep keys this form does not render exactly as stored.
@@ -297,7 +306,12 @@ export function SchemaSettingsForm({
         res = await fetch(`/v1/admin/settings/${domain}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ config: { ...keep, ...payload }, locked_keys: lockedKeys }),
+          body: JSON.stringify({
+            config: { ...keep, ...payload },
+            locked_keys: lockedKeys,
+            base_config: shownAs(Object.keys({ ...keep, ...payload })),
+            base_locked_keys: initialLocked,
+          }),
         });
       } else {
         res = await fetch(`/v1/settings/${domain}`, {
@@ -343,7 +357,10 @@ export function SchemaSettingsForm({
         ? await fetch(teamBase, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ config: Object.fromEntries(Object.entries(teamConfig).filter(([k]) => k !== key)) }),
+            body: JSON.stringify({
+              config: Object.fromEntries(Object.entries(teamConfig).filter(([k]) => k !== key)),
+              base_config: teamConfig,
+            }),
           })
         : await fetch(`/v1/settings/${domain}/${encodeURIComponent(key)}`, { method: "DELETE" });
     if (res.ok) {

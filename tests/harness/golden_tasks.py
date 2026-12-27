@@ -169,7 +169,7 @@ def _components(
     return session_id, driver, gateway, registry
 
 
-async def _remember(content: str, kind: str, scope: str) -> str:
+async def _remember(content: str, kind: str, scope: str, replaces: str | None = None) -> str:
     return "stored"
 
 

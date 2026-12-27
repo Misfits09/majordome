@@ -101,14 +101,14 @@ async def test_the_conversation_keeps_what_the_person_typed(skills: None) -> Non
     from api.services.settings import save_org_config
     from api.store import InMemorySessionStore
 
+    from specifications.interfaces.llm import opens_turn
     from specifications.interfaces.session import SessionRecord
 
     seen: list[str] = []
 
     class Gateway(LLMGatewayProtocol):
         async def chat_stream(self, request: Any) -> AsyncIterator[StreamChunk]:
-            asked = [m for m in request.messages if m.role == "user" and m.cacheable]
-            seen.append(str((asked or request.messages)[-1].content))
+            seen.append(str([m for m in request.messages if opens_turn(m)][-1].content))
             yield StreamChunk(text_delta="ok")
 
         async def check_budget(self, *a: Any) -> bool:

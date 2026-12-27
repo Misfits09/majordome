@@ -17,6 +17,8 @@ class DecisionGateManager:
         self._question_answers: dict[str, tuple[list[str], str | None]] = {}
         self._pending_approvals: dict[str, tuple[str, asyncio.Event, ApprovalRequest]] = {}
         self._approval_decisions: dict[str, bool] = {}
+        # Questions answered by someone other than the session's owner.
+        self._others_answered: set[str] = set()
 
     def register_question(
         self,
@@ -33,6 +35,7 @@ class DecisionGateManager:
         question_id: str,
         selected_options: list[str],
         custom_text: str | None = None,
+        by_other: bool = False,
     ) -> None:
         item = self._pending_questions.get(question_id)
         if not item or item[0] != session_id:
@@ -41,7 +44,15 @@ class DecisionGateManager:
 
         _, wait_event, _ = item
         self._question_answers[question_id] = (selected_options, custom_text)
+        if by_other:
+            self._others_answered.add(question_id)
         wait_event.set()
+
+    def take_answered_by_other(self, question_id: str) -> bool:
+        """Whether someone other than the session's owner answered; asked once."""
+        by_other = question_id in self._others_answered
+        self._others_answered.discard(question_id)
+        return by_other
 
     def get_question_answer(self, question_id: str) -> tuple[list[str], str | None]:
         return self._question_answers.get(question_id, ([], None))

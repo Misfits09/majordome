@@ -21,6 +21,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from agent_core.tools.patch_files import edited_paths
+
 logger = logging.getLogger(__name__)
 
 # Slack's limit on a task chunk.
@@ -39,7 +41,7 @@ _PLAN_STATUS = {
     "failed": "error",
 }
 _READ_TOOLS = frozenset({"file_read", "list_dir", "glob_files", "code_search", "grep_search"})
-_EDIT_TOOLS = frozenset({"file_edit", "file_write", "apply_patch", "apply_diff_file"})
+_EDIT_TOOLS = frozenset({"file_edit", "file_write", "apply_patch"})
 
 
 def _plural(count: int, noun: str) -> str:
@@ -216,7 +218,7 @@ class TurnStream:
 
     def _count(self, name: str, arguments: dict[str, Any]) -> None:
         if name in _EDIT_TOOLS:
-            self._edited.add(str(arguments.get("path") or name))
+            self._edited.update(edited_paths(name, arguments) or [name])
         elif name == "bash_exec":
             self._commands += 1
         elif name in _READ_TOOLS:

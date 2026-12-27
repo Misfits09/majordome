@@ -91,10 +91,10 @@ async def test_an_offloaded_output_goes_to_the_session_store_and_starts_no_sandb
         output, "s_store", "call_1", threshold=500, driver=driver, session_files=files
     )
 
-    kept = await files.get("/workspace/.majordome/outputs/1_call_1.txt")
+    saved_at = excerpt.split("Full output saved to ", 1)[1].split(".txt", 1)[0] + ".txt"
+    kept = await files.get(saved_at)
     assert kept is not None and kept.content == output
-    assert "Full output saved to /workspace/.majordome/outputs/1_call_1.txt" in excerpt
-    assert get_cached_offload("s_store", ".majordome/outputs/1_call_1.txt") is None
+    assert get_cached_offload("s_store", saved_at) is None
     assert await driver.get_status("s_store") == SandboxStatus.NON_EXISTENT
 
 

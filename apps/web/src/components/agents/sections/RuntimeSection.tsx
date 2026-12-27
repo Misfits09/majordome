@@ -6,6 +6,7 @@ import { Field, Select } from "../../ui/Field";
 import { fetchHarnessOverview, HARNESS_AUTHS, HARNESS_HOSTS, type HarnessOverview } from "../../../lib/harness";
 import type { HarnessAuth, HarnessHost, HarnessKind, HarnessSpec } from "../../../types/mission";
 import type { SectionProps } from "./types";
+import { RuntimeLimits } from "./RuntimeLimits";
 import { RuntimeReadiness } from "./RuntimeReadiness";
 
 
@@ -75,6 +76,9 @@ export const RuntimeSection: React.FC<SectionProps> = ({ draft, patch, canEdit }
       {spec && (
         <>
           {overview && <RuntimeReadiness spec={spec} overview={overview} />}
+          {current && (
+            <RuntimeLimits kind={current} chosen={(overview?.missing_tools ?? []).filter((tool) => draft.whitelisted_tools.includes(tool))} />
+          )}
           <Field label="Model" hint="An alias follows the vendor's latest of that family; the turn pins it to an id the organization allows.">
             {(control) => (
               <Select {...control} data-testid="runtime-model" disabled={!canEdit} value={spec.model} onChange={(e) => update({ model: e.target.value })} className="max-w-sm">

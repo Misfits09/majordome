@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from api.db.session import current_tenant_org_id
 from api.services.accepted_turns import AcceptedTurnStore
+from api.services.background_subagents import running_subagents
 from api.services.queued_messages import QueuedMessageStore
 from api.services.waits import WaitStoreProtocol, get_wait_store, settle_waits
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import SessionStoreProtocol
+
+logger = logging.getLogger(__name__)
 
 
 async def withdraw_what_follows(
@@ -69,10 +73,19 @@ async def stop_turn(state: Any, org_id: str, session_id: str) -> None:
     waits = getattr(state, "wait_store", None) or get_wait_store(db_mgr)
     await settle_waits(waits, session_id, org_id, status="cancelled")
     await state.orchestrator.cancel_turn(session_id)
+    payload: dict[str, Any] = {"status": "cancelled", "message": "Turn interrupted by user."}
+    if left := await _left_running(db_mgr, org_id, session_id):
+        payload["background_subagents"] = left
     await state.event_bus.publish(
-        SessionEvent(
-            session_id=session_id,
-            event_type=EventType.STATUS_CHANGED,
-            payload={"status": "cancelled", "message": "Turn interrupted by user."},
-        )
+        SessionEvent(session_id=session_id, event_type=EventType.STATUS_CHANGED, payload=payload)
     )
+
+
+async def _left_running(db_mgr: Any, org_id: str, session_id: str) -> list[dict[str, str]]:
+    """The background subagents a Stop leaves running, for its notice to name."""
+    try:
+        runs = await running_subagents(db_mgr, org_id, session_id)
+    except Exception:
+        logger.warning("Could not list the subagents of %s", session_id, exc_info=True)
+        return []
+    return [{"subagent_id": run.subagent_id, "role": run.role} for run in runs]

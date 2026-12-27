@@ -53,6 +53,14 @@ class DuckDuckGoHtmlProvider:
             )
             response.raise_for_status()
         soup = BeautifulSoup(response.text, "html.parser")
+        # A challenge to a suspected robot is a successful page with no results on it: telling
+        # the agent "nothing found" would have it conclude the thing does not exist.
+        answered = soup.find(id="links") or soup.select_one(".no-results, .result--no-result")
+        if response.status_code != 200 or not (answered or soup.select_one("a.result__a")):
+            raise SearchProviderError(
+                "DuckDuckGo returned no results page (it blocks automated searches). Try "
+                "later, fetch a known address, or ask for another search provider to be set."
+            )
         results: list[SearchResult] = []
         for block in soup.find_all("div", class_="result", limit=max_results):
             title_tag = block.find("a", class_="result__a")

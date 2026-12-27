@@ -5,7 +5,8 @@ description = "Universal LLM routing and BYOK gateway for Majordome"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "litellm>=1.114.1",
+    "config-engine",
+    "litellm>=1.114.2",
     "opentelemetry-api>=1.45.0",
     "pydantic>=2.7.0",
 ]
@@ -16,3 +17,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_gateway"]
+
+[tool.uv.sources]
+config-engine = { workspace = true }

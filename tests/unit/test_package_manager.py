@@ -40,7 +40,7 @@ def _probe(files: tuple[str, ...] = (), package_json: str = "", pyproject: str =
 
 def test_candidates_cover_spec_managers_in_priority_order() -> None:
     labels = [pm.label for pm in package_manager.candidates()]
-    assert labels == ["pnpm", "npm", "poetry", "uv"]
+    assert labels == ["pnpm", "npm", "yarn", "bun", "poetry", "uv", "pip"]
 
 
 def test_detect_manager_prefers_declared_lockfiles() -> None:

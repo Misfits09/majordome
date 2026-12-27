@@ -9,6 +9,8 @@ its identity and are refused when the role may not ask the person.
 from __future__ import annotations
 
 import contextvars
+import posixpath
+import re
 from dataclasses import dataclass, field
 
 
@@ -39,6 +41,50 @@ class TurnSpend:
         return taken
 
 
+# What no mapping reaches into: the repository's own metadata, and the platform's folder (the
+# children's trees live there).
+_NOT_MAPPED = (".git", ".majordome")
+# A heredoc that writes its body into a file: the body is that file's content, not a path the
+# command acts on, so it is left as written.
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+_WRITES_ITS_BODY = re.compile(r"\b(cat|tee)\b")
+
+
+@dataclass(frozen=True)
+class OwnTree:
+    """A child's tree standing for the session's repository (see ``own_tree``)."""
+
+    repository: str  # the parent's, absolute and normalised
+    tree: str  # the child's
+
+    def path(self, absolute: str) -> str:
+        normal = posixpath.normpath(absolute)
+        if normal == self.repository:
+            return self.tree
+        if not normal.startswith(f"{self.repository}/"):
+            return absolute
+        rest = normal[len(self.repository) + 1 :]
+        return absolute if rest.split("/")[0] in _NOT_MAPPED else f"{self.tree}/{rest}"
+
+    def command(self, command: str) -> str:
+        kept = "|".join(re.escape(name) for name in _NOT_MAPPED)
+        pattern = re.compile(
+            rf"(?<![\w./~-]){re.escape(self.repository)}(?![\w.-])(?!/(?:{kept})(?![\w.-]))"
+        )
+        lines: list[str] = []
+        until = ""  # the word that ends the file content being written
+        for line in command.split("\n"):
+            if until:
+                lines.append(line)
+                until = "" if line.strip() == until else until
+                continue
+            lines.append(pattern.sub(lambda _: self.tree, line))
+            opened = _HEREDOC.search(line)
+            if opened and _WRITES_ITS_BODY.search(line):
+                until = opened.group(2)
+        return "\n".join(lines)
+
+
 @dataclass(frozen=True)
 class SubagentFrame:
     """The child a context belongs to."""
@@ -47,6 +93,16 @@ class SubagentFrame:
     role: str
     can_ask_user: bool
     parent_tool_call_id: str | None = None
+    own_tree: OwnTree | None = None  # set when the child works in a worktree
+
+
+# The tools that run a child inside their own call. A child has its own steps, dollars and wall
+# clock and its calls take their own permits, so the delegation is held to neither a tool's time
+# budget nor its permit: the first would cut a long task and lose its report, and the second
+# leaves no permit for the children once enough delegations wait for them.
+DELEGATION_TOOLS = frozenset({"delegate_subagent", "delegate_subagents_parallel"})
+# Those, and the plan approval, which runs the reviewer first when the organization asks for it.
+CHILD_RUNNING_TOOLS = DELEGATION_TOOLS | {"exit_plan_mode"}
 
 
 # The id of the tool call being executed, set by the dispatcher around each call: a delegation

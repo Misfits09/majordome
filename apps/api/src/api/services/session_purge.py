@@ -74,6 +74,9 @@ async def purge_session(state: Any, record: SessionRecord) -> bool:
     driver: SandboxDriverProtocol | None = getattr(state, "sandbox_driver", None)
     session_id = record.session_id
     await _stop_its_work(state, record)
+    # A coding CLI kept warm between turns, on any replica: nothing else would stop it soon.
+    if (orchestrator := getattr(state, "orchestrator", None)) is not None:
+        await orchestrator.forget_conversation(session_id)
     if driver:
         try:
             await destroy_workspaces(driver, record)

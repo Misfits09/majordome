@@ -44,6 +44,7 @@ from api.services.harness.launch import note_thread_seen
 from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
+from api.services.memory import others_answered, others_take_part
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore, turn_running
 from api.services.redaction import RedactionPolicy, Redactor
@@ -75,7 +76,7 @@ from api.services.turn_trace import (
 )
 from api.telemetry import traced_turn
 from api.turns.attention import update_attention
-from api.turns.callbacks import build_turn_callbacks
+from api.turns.callbacks import build_turn_callbacks, turn_session_files
 from api.turns.context import (
     TurnContext,
     TurnRequest,
@@ -110,6 +111,7 @@ from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
 from api.turns.shared import _turn_service, platform_default_model
+from api.turns.working_memory import sandbox_running
 from specifications.interfaces.agent import (
     DEFAULT_MAX_TURNS,
     AgentBinding,
@@ -299,7 +301,11 @@ class TurnRunner:
         if not (req.synthetic_prompt or req.resume_attempt):
             mark = TurnMark(trace.turn_index, len(rewinds_of(session.metadata))) if trace else None
             await req.orchestrator.record_unstarted_turn(
-                session.session_id, session.tenant_org_id, req.prompt, mark
+                session.session_id,
+                session.tenant_org_id,
+                req.prompt,
+                mark,
+                await turn_session_files(req.db_mgr, session.session_id, session.tenant_org_id),
             )
         await record_stop(req, self.state, session.tenant_org_id, ctx)
         await self._report_outcome(Outcome.CANCELLED, {"answer": ""})
@@ -419,6 +425,9 @@ class TurnRunner:
         if driver is None or not hasattr(driver, "read_file"):
             return
         session_id = self.req.session_id
+        # A stopped sandbox cannot be read, which says nothing about its files: keep the copy.
+        if not await sandbox_running(driver, session_id):
+            return
         active_repo = active_repository_of(ctx.session)
         repo_slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
         plan_paths = (
@@ -985,6 +994,12 @@ class TurnRunner:
         )
         return replace(
             ctx.binding.policy,
+            others_spoke=others_answered(ctx.session)
+            or others_take_part(
+                ctx.session.conversation_history,
+                ctx.req.author_user_id,
+                ctx.session.tenant_user_id,
+            ),
             turn=TurnMark(ctx.trace.turn_index, len(rewinds_of(ctx.session.metadata))),
             gated_tools=overlay.gated_tools if overlay is not None else frozenset(),
             git=effective_signing_policy(completed, git_bundle.signing),

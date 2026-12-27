@@ -48,6 +48,7 @@ class ClusterRelay:
         bus.on_control("gate", self._on_gate_request)
         bus.on_control("gate_ack", self._on_gate_ack)
         bus.on_control("cancel", self._on_cancel)
+        bus.on_control("cancel_subagents", self._on_cancel_subagents)
         bus.on_control("forget", self._on_forget)
         bus.on_control("running_turn", self._on_running_turn_request)
         bus.on_control("running_turn_reply", self._on_running_turn_reply)
@@ -65,9 +66,11 @@ class ClusterRelay:
         question_id: str,
         selected_options: list[str],
         custom_text: str | None,
+        by_other: bool = False,
     ) -> bool:
         return await self._hand_over(
             {
+                "by_other": by_other,
                 "gate": "question",
                 "session_id": session_id,
                 "id": question_id,
@@ -78,6 +81,9 @@ class ClusterRelay:
 
     async def broadcast_cancel(self, session_id: str) -> None:
         await self._bus.publish_control("cancel", {"session_id": session_id})
+
+    async def broadcast_cancel_subagents(self, session_id: str) -> None:
+        await self._bus.publish_control("cancel_subagents", {"session_id": session_id})
 
     async def broadcast_forget(self, session_id: str) -> None:
         await self._bus.publish_control("forget", {"session_id": session_id})
@@ -149,6 +155,7 @@ class ClusterRelay:
                 decision["id"],
                 list(decision.get("selected_options") or []),
                 decision.get("custom_text"),
+                bool(decision.get("by_other")),
             )
 
     async def _on_gate_ack(self, body: dict[str, Any]) -> None:
@@ -158,6 +165,9 @@ class ClusterRelay:
 
     async def _on_cancel(self, body: dict[str, Any]) -> None:
         await self._orchestrator.cancel_turn(body["session_id"], propagate=False)
+
+    async def _on_cancel_subagents(self, body: dict[str, Any]) -> None:
+        await self._orchestrator.subagent_runner.cancel_session(body["session_id"])
 
     async def _on_forget(self, body: dict[str, Any]) -> None:
         await self._orchestrator.forget_conversation(body["session_id"], propagate=False)

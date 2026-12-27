@@ -9,16 +9,15 @@ from typing import Protocol, TypedDict
 from sandbox_driver.exceptions import SandboxTimeoutError
 from sandbox_driver.file_io import NotAFileError
 from sandbox_driver.patcher import (
-    PatchError,
-    patch_text,
     split_into_hunks,
     split_marker_sections,
 )
 
-from agent_core.editor import create_file_diff, replace_block
+from agent_core.editor import count_matches, create_file_diff, replace_block
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.globbing import (
     any_depth,
+    capped_matches,
     matching,
     rg_in,
     search_command,
@@ -27,6 +26,7 @@ from agent_core.tools.globbing import (
 )
 from agent_core.tools.globbing import sh_quote as _sh_quote
 from agent_core.tools.live_output import live_chunk
+from agent_core.tools.project_tool import FIND_PYTHON_TOOL
 from agent_core.tools.text_files import (
     FILE_WINDOW_LINES,
     NotUtf8Error,
@@ -60,12 +60,7 @@ async def bash_exec(
             on_stdout_chunk=live_chunk(),
         )
     except SandboxTimeoutError as err:
-        sections = [
-            f"Command timed out after {timeout_seconds}s and was stopped. For a server, a "
-            "watcher or a long build use process_start instead (it returns at once)."
-        ]
-        sections += _streams(err.stdout, err.stderr, "Output before it was stopped")
-        return "\n\n".join(sections)
+        return timed_out_report(err, timeout_seconds)
 
     if result.exit_code == 0:
         stdout = result.stdout or ""
@@ -82,6 +77,17 @@ async def bash_exec(
             *_streams(result.stdout, result.stderr, None),
         ]
     )
+
+
+def timed_out_report(err: SandboxTimeoutError, timeout_seconds: int) -> str:
+    """A command its own deadline stopped: what it printed until then, and what to do instead."""
+    sections = [
+        f"Command timed out after {timeout_seconds}s and was stopped. Give it a larger "
+        "timeout_seconds, or run a server, a watcher or a long build with process_start "
+        "(it returns at once)."
+    ]
+    sections += _streams(err.stdout, err.stderr, "Output before it was stopped")
+    return "\n\n".join(sections)
 
 
 def _streams(stdout: str, stderr: str, title: str | None) -> list[str]:
@@ -193,37 +199,6 @@ async def file_write(
     return message, create_file_diff(path, before or "", content, is_new_file=before is None)
 
 
-async def _patch_file(
-    driver: FileAccess, session_id: str, path: str, patch_content: str
-) -> tuple[str, str]:
-    """Patch one file from its exact content; the content before and after.
-
-    The patch is applied here, not by the driver, whose own read may cut or re-encode the file.
-    """
-    original = await read_exact(driver, session_id, path)
-    modified = patch_text(original, patch_content)
-    if refusal := redaction_refusal(original, modified):
-        raise PatchError(refusal.removeprefix("Error: "))
-    await driver.write_file(session_id=session_id, path=path, content=modified)
-    return original, modified
-
-
-async def apply_patch(
-    driver: SandboxDriverProtocol,
-    session_id: str,
-    path: str,
-    patch_content: str,
-) -> tuple[str, FileDiff | None]:
-    """Apply a unified diff patch to a file in the workspace; the change as a diff."""
-    try:
-        before, after = await _patch_file(driver, session_id, path, patch_content)
-    except FileNotFoundError:
-        return file_not_found(path), None
-    except Exception as err:
-        return f"Failed to apply patch to '{path}', which is unchanged: {err}", None
-    return f"Patch successfully applied to '{path}'", create_file_diff(path, before, after)
-
-
 @dataclass(frozen=True)
 class FilePatch:
     """One file's section of a possibly multi-file unified diff."""
@@ -234,7 +209,8 @@ class FilePatch:
 
 
 def _normalize_diff_path(value: str) -> str:
-    cleaned = value.strip().strip('"')
+    # ``diff -u`` puts the file's date behind a tab.
+    cleaned = value.split("\t", 1)[0].strip().strip('"')
     if cleaned == "/dev/null":
         return ""
     for prefix in ("a/", "b/"):
@@ -259,7 +235,7 @@ def _path_from_git_header(line: str) -> str:
 def _is_new_file_block(lines: list[str]) -> bool:
     return any(
         line.startswith("new file mode")
-        or (line.startswith("--- ") and line[4:].strip().strip('"') == "/dev/null")
+        or (line.startswith("--- ") and not _normalize_diff_path(line[4:]))
         for line in lines
     )
 
@@ -314,21 +290,9 @@ def split_file_patches(diff_content: str) -> list[FilePatch]:
     return _split_marker_patches(diff_content)
 
 
-def extract_file_patch(diff_content: str, path: str) -> FilePatch | None:
-    """Return the single file section of ``path`` from a multi-file diff, if present."""
-    target = _normalize_diff_path(path)
-    if not target:
-        return None
-    found = [patch for patch in split_file_patches(diff_content) if patch.path == target]
-    if len(found) > 1:
-        raise PatchError(
-            f"the diff holds {len(found)} sections for this file; send one with all its hunks."
-        )
-    return found[0] if found else None
-
-
-def _added_lines(section: str) -> str:
-    """Reconstruct new-file content from a creation diff's added lines."""
+def added_file_content(section: str) -> str:
+    """The content of a new file, from its creation diff's added lines."""
+    split_into_hunks(section)  # refuses lines that would be left out of the new file
     added: list[str] = []
     in_hunk = ended = False
     for line in _diff_lines(section):
@@ -341,56 +305,25 @@ def _added_lines(section: str) -> str:
     return "\n".join(added) + ("\n" if added and ended else "")
 
 
-async def _create_from_patch(
-    driver: FileAccess, session_id: str, path: str, section: str
-) -> tuple[str, str]:
-    split_into_hunks(section)  # refuses lines that would be left out of the new file
-    content = _added_lines(section)
-    if refusal := redaction_refusal("", content):
-        raise PatchError(refusal.removeprefix("Error: "))
-    await driver.write_file(session_id=session_id, path=path, content=content, overwrite=False)
-    return "", content
-
-
-async def apply_diff_file(
-    driver: SandboxDriverProtocol,
-    session_id: str,
-    diff_content: str,
-    path: str,
-) -> tuple[str, FileDiff | None]:
-    """Apply only one file's hunks from a multi-file diff to the workspace."""
-    try:
-        patch = extract_file_patch(diff_content, path)
-        if patch is None:
-            return f"Error: no diff section found for '{path}' in the provided patch", None
-        apply = _create_from_patch if patch.is_new_file else _patch_file
-        original, modified = await apply(driver, session_id, path, patch.content)
-    except FileNotFoundError:
-        return f"Error: cannot read '{path}' before applying the patch: not found", None
-    except Exception as err:
-        return f"Error applying patch for '{path}', which is unchanged: {err}", None
-
-    diff = create_file_diff(path, original, modified, is_new_file=patch.is_new_file)
-    action = "Created" if patch.is_new_file else "Applied patch to"
-    return f"{action} '{path}' (+{diff.additions}/-{diff.deletions})", diff
-
-
 async def file_edit(
     driver: FileAccess,
     session_id: str,
     path: str,
     target_block: str,
     replacement_block: str,
+    replace_all: bool = False,
 ) -> tuple[str, FileDiff | None]:
     """Perform resilient block replacement on a file in the workspace."""
     try:
         original = await read_exact(driver, session_id, path)
-        modified = replace_block(original, target_block, replacement_block)
+        modified = replace_block(original, target_block, replacement_block, replace_all)
         if refusal := redaction_refusal(original, modified):
             return refusal, None
         await driver.write_file(session_id=session_id, path=path, content=modified)
         diff = create_file_diff(path, original, modified)
-        return f"Successfully edited '{path}' (+{diff.additions}/-{diff.deletions})", diff
+        places = f"{count_matches(original, target_block)} places, " if replace_all else ""
+        counts = f"{places}+{diff.additions}/-{diff.deletions}"
+        return f"Successfully edited '{path}' ({counts})", diff
     except FileNotFoundError:
         return file_not_found(path), None
     except ValueError as err:
@@ -456,11 +389,11 @@ async def grep_search(
 
     async def search(glob: str | None) -> str:
         found = search_command(rg_flags, grep_flags, quoted_pattern, path, glob)
-        command = f"{{ {found}; }} 2>&1 | head -n {limit}"
+        command = f"{{ {found}; }} 2>&1 | head -n {limit + 1}"
         result = await driver.exec_command(
             session_id=session_id, command=command, timeout_seconds=60
         )
-        return clamp_output((result.stdout or "").strip())
+        return clamp_output(capped_matches((result.stdout or "").strip(), limit, 1000))
 
     if output := await search_from(search, path, file_glob):
         return output
@@ -732,13 +665,16 @@ async def run_tests(
     else:
         test_cmd, framework = _detect_test_command()
 
-    result = await driver.exec_command(
-        session_id=session_id,
-        command=test_cmd,
-        workdir=workdir,
-        timeout_seconds=timeout_seconds,
-        on_stdout_chunk=live_chunk(),
-    )
+    try:
+        result = await driver.exec_command(
+            session_id=session_id,
+            command=test_cmd,
+            workdir=workdir,
+            timeout_seconds=timeout_seconds,
+            on_stdout_chunk=live_chunk(),
+        )
+    except SandboxTimeoutError as err:
+        return timed_out_report(err, timeout_seconds)
     raw = "\n".join(
         part for part in ((result.stdout or "").strip(), (result.stderr or "").strip()) if part
     )
@@ -755,46 +691,48 @@ async def run_tests(
 def _detect_test_command() -> tuple[str, str]:
     """Detect the test runner for the workspace, returning (command, framework_label)."""
     return (
+        f"{FIND_PYTHON_TOOL}"
         "if [ -f package.json ] && command -v npm >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:npm'; npm test --silent; "
         "elif [ -f Cargo.toml ] && command -v cargo >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:cargo'; cargo test; "
         "elif [ -f go.mod ] && command -v go >/dev/null 2>&1; then "
         "echo '__MAJORDOME_FRAMEWORK__:go'; go test ./...; "
+        "elif [ ! -f pyproject.toml ] && [ ! -f pytest.ini ] && [ ! -f tox.ini ] "
+        "&& grep -qsE '^test:' Makefile && command -v make >/dev/null 2>&1; then "
+        "echo '__MAJORDOME_FRAMEWORK__:make'; make test; "
         "elif [ -f pyproject.toml ] || [ -f pytest.ini ] || [ -f tox.ini ] || [ -d tests ]; then "
         "echo '__MAJORDOME_FRAMEWORK__:pytest'; "
-        "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m pytest -q; fi; "
+        'if __mj_find pytest; then $MJ_RUN "$MJ_BIN" -q; else python3 -m pytest -q; fi; '
         "else echo '__MAJORDOME_FRAMEWORK__:none'; "
-        "echo 'No supported test framework detected (npm, cargo, go, pytest).'; exit 2; fi",
+        "echo 'No supported test framework detected (npm, cargo, go, pytest, make).'; exit 2; fi",
         "auto",
     )
 
 
 def _extract_framework(output: str) -> str:
     """Read the framework marker emitted by the auto-detection script, if present."""
-    import re
-
     match = re.search(r"__MAJORDOME_FRAMEWORK__:(\w+)", output)
     return match.group(1) if match else ""
 
 
-def _summarize_test_output(output: str) -> str:
-    """Extract a concise pass/fail summary line from common test-runner output."""
-    import re
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# The line each runner closes with: pytest, jest and vitest (whose suites can fail while every
+# test passes), cargo, go, mocha.
+_SUMMARY_LINE = re.compile(
+    r"^[= ]*(?:\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*"
+    r"|no tests ran.*|(?:Tests:?|Test (?:Suites:|Files))\s+\d.*|test result: .*|(?:ok|FAIL)\s+\S+.*|--- FAIL: .*"
+    r"|\d+ (?:passing|failing)\b.*)$"
+)
+_FAILURE_LINE = re.compile(r"\b[1-9]\d* (?:failed|failing|errors?)\b|^(?:FAIL\b|--- FAIL)|FAILED")
+MAX_SUMMARY_CHARS = 200
 
-    if not output:
+
+def _summarize_test_output(output: str) -> str:
+    """The whole summary line of a test run; one that reports a failure comes first."""
+    lines = (_ANSI.sub("", line).strip() for line in output.splitlines())
+    summaries = [line for line in lines if _SUMMARY_LINE.match(line)]
+    failures = [line for line in summaries if _FAILURE_LINE.search(line)]
+    if not summaries:
         return ""
-    patterns = [
-        r"\d+ passed[^\n]*",
-        r"\d+ failed[^\n]*",
-        r"test result: [^\n]*",
-        r"Tests:\s+[^\n]*",
-        r"\d+ passing[^\n]*",
-        r"\bok\s+\S+",
-        r"FAILED[^\n]*",
-    ]
-    for pattern in patterns:
-        found = re.search(pattern, output)
-        if found:
-            return found.group(0).strip()
-    return ""
+    return (failures or summaries)[-1].strip("= ")[:MAX_SUMMARY_CHARS]

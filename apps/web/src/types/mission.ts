@@ -422,6 +422,12 @@ export interface FlightLogEntry {
   historyIndex?: number;
 }
 
+/** A background subagent a Stop left running. */
+export interface RunningSubagent {
+  subagentId: string;
+  role: string;
+}
+
 /**
  * What the platform tells the person in the conversation. `content` on the same entry stays a
  * plain-text rendering of it (for search and copy); the card is drawn from these fields.
@@ -443,6 +449,7 @@ export type SystemNotice =
   | { kind: "sandbox_failed"; message: string }
   | { kind: "send_failed"; message: string }
   | { kind: "turn_stopped" }
+  | { kind: "background_subagents"; subagents: RunningSubagent[] }
   | { kind: "spend_warning"; label: string; spent: number; amount: number }
   | { kind: "cost"; costUsd: number; totalTokens: number; turns: number; calls: number }
   | { kind: "info"; text: string };
@@ -580,7 +587,7 @@ export interface SubagentConfig {
   max_turns: number;
   whitelisted_tools: string[];
   disallowed_tools?: string[];
-  temperature: number;
+  temperature?: number | null;
   enabled: boolean;
   /** Model tier when `model` is empty. */
   tier?: SubagentTier;

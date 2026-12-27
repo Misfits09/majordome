@@ -143,6 +143,7 @@ async def test_session_turn_and_controls(mock_app_state: None) -> None:
             question_id="q_123",
             selected_options=["Option A"],
             custom_text="Approved",
+            by_other=False,
         )
 
         # Submit approval

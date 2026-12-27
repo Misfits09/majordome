@@ -4,7 +4,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from agent_core.context import ContextManager, threshold
+from agent_core.context import ContextManager
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -21,7 +21,9 @@ from api.services.session_usage import (
     summarize_session_usage,
 )
 from api.services.settings import load_org_config
+from api.services.turn_service import context_ratios
 from api.services.usage import UsageLedger, month_start
+from specifications.interfaces.agent import GenerationParams
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
@@ -115,24 +117,24 @@ async def _resolve_session_active_context(
     models_cfg: dict[str, Any] = {}
     if db_mgr is not None:
         models_cfg = (await load_org_config(db_mgr, org_id, "models"))[0]
-    raw_overrides = models_cfg.get("context_windows")
-    overrides = tuple(raw_overrides.items()) if isinstance(raw_overrides, dict) else ()
-    limit_info = ctx_mgr.resolve_context_limit(model_id, overrides)
-    target_tokens = int(models_cfg.get("context_target_tokens") or 0)
-    effective_limit = (
-        min(limit_info.tokens, target_tokens) if target_tokens > 0 else limit_info.tokens
-    )
-    reserve_tokens = min(16_384, effective_limit // 4)
-    prune = int(models_cfg.get("context_prune_percent") or 0) / 100 or ctx_mgr.tier2_threshold_ratio
-    compact = (
-        int(models_cfg.get("context_compact_percent") or 0) / 100 or ctx_mgr.tier3_threshold_ratio
+    windows = models_cfg.get("context_windows")
+    ratios = context_ratios(models_cfg)
+    figures = ctx_mgr.figures(
+        model_id,
+        GenerationParams(
+            max_tokens=int(models_cfg.get("max_tokens") or 0),
+            context_windows=tuple(windows.items()) if isinstance(windows, dict) else (),
+            context_target_tokens=int(models_cfg.get("context_target_tokens") or 0),
+            context_prune_ratio=ratios["context_prune_ratio"],
+            context_compact_ratio=ratios["context_compact_ratio"],
+        ),
     )
 
     if isinstance(saved_raw, dict):
         try:
             saved = ActiveContextModel.model_validate(saved_raw)
             # A snapshot from before the model was recorded is bounded by the limit saved with it.
-            bound = effective_limit if saved_model else saved.limit
+            bound = figures["context_limit"] if saved_model else saved.limit
             if saved.tokens <= bound or not (traces or events):
                 return saved
         except Exception:
@@ -140,12 +142,12 @@ async def _resolve_session_active_context(
 
     return ActiveContextModel(
         tokens=counted,
-        limit=effective_limit,
-        model_limit=limit_info.tokens,
-        target_tokens=target_tokens,
-        source=limit_info.source,
-        tier2_tokens=threshold(effective_limit, prune, reserve_tokens),
-        tier3_tokens=threshold(effective_limit, compact, reserve_tokens),
+        limit=figures["context_limit"],
+        model_limit=figures["context_model_limit"],
+        target_tokens=figures["context_target_tokens"],
+        source=figures["context_source"],
+        tier2_tokens=figures["context_tier2_tokens"],
+        tier3_tokens=figures["context_tier3_tokens"],
     )
 
 

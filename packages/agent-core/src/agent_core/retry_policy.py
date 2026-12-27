@@ -14,7 +14,7 @@ import logging
 import os
 import random
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from typing import Any
 
 from llm_gateway.errors import is_quota_exhausted, is_retryable_provider_error
@@ -23,6 +23,7 @@ from agent_core.tool_slot import current_tool_slot
 from specifications.interfaces.agent import AgentEvent
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
+    SILENT_TIMEOUT,
     LLMGatewayProtocol,
     ModelExecutionError,
     ModelRequest,
@@ -281,12 +282,17 @@ class _Call[T]:
     async def attempt(self, model: str, delays: Sequence[float]) -> tuple[T, str] | None:
         """Call ``model``, retrying after each of ``delays``; ``None`` when it did not answer."""
         # One model per call: the gateway picks that provider's key and applies the data rules.
-        request = dataclasses.replace(self.request, model=model)
+        # Retries are decided here alone: LiteLLM's own would multiply them.
+        request = dataclasses.replace(self.request, model=model, max_retries=0)
         for attempt in range(1, len(delays) + 2):
             collector = self.collector_factory()
             taken = False
+            silent = False
+            stream = self.gateway.chat_stream(request)
             try:
-                async for chunk in self.gateway.chat_stream(request):
+                async for chunk in stream:
+                    # Once output came, a stall is a stream cut mid-answer: retried as any other.
+                    silent = silent or (chunk.finish_reason == SILENT_TIMEOUT and not taken)
                     taken = taken or _judged_the_request(chunk)
                     res = self.feed_chunk(collector, chunk)
                     if asyncio.iscoroutine(res):
@@ -294,6 +300,12 @@ class _Call[T]:
                 self.health.answered(model)
                 return collector, model
             except Exception as err:
+                # A model that sent nothing was already given a long while, and each try is
+                # billed: it is not asked again, the next model is.
+                if silent:
+                    self.health.failed(model)
+                    self.errors[model] = err
+                    return None
                 retryable = is_retryable_provider_error(err)
                 # A fail-over that cannot be used (no key, a data rule it cannot follow) is
                 # skipped: what the person has to know is why the chosen model failed. Once it
@@ -312,6 +324,10 @@ class _Call[T]:
                     continue
                 self.health.failed(model)
                 return None
+            finally:
+                # Closed at once: the gateway books the call and frees its reserved money.
+                if isinstance(stream, AsyncGenerator):
+                    await stream.aclose()
         return None
 
     async def wait_out(

@@ -14,7 +14,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
@@ -660,6 +662,13 @@ class KnowledgeChunkModel(Base):
     """Vectorized text chunk for semantic similarity search."""
 
     __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        Index(
+            "ix_knowledge_chunks_words",
+            text("to_tsvector('simple', content)"),
+            postgresql_using="gin",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     doc_id: Mapped[str] = mapped_column(
@@ -676,7 +685,8 @@ class KnowledgeChunkModel(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=False)
+    # NULL: no embedding model read it; searches find it by its words.
+    embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=True)
     token_count: Mapped[int] = mapped_column(Integer, default=0)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=dict
@@ -939,7 +949,8 @@ class SubagentConfigEntityModel(Base):
     whitelisted_tools: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=lambda: ["*"]
     )
-    temperature: Mapped[float] = mapped_column(Float, default=0.2)
+    # NULL: the provider's own.
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     tier: Mapped[str] = mapped_column(String(16), default="default", nullable=False)
     disallowed_tools: Mapped[list[str] | None] = mapped_column(
@@ -1054,9 +1065,10 @@ class TurnTraceModel(Base):
     continued_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resumed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The question this turn is paused on while it waits for a person. It lives on the row, not
-    # only in a replica's memory, so a restart cannot make the question disappear.
+    # only in a replica's memory, so a restart cannot make the question disappear. Cleared to SQL
+    # NULL: a JSON ``null`` reads as a question still open, and the turn is never resumed.
     pending_decision: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=True
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
     )
 
 
@@ -1098,8 +1110,8 @@ class SessionMessageModel(Base):
 class SessionCompactionModel(Base):
     """Compaction checkpoints for crash-resilient session rehydration.
 
-    Preserves the compacted prefix (system prompt, anchor user request, summary bridge)
-    up to ``boundary_seq`` so that sessions with hundreds of steps can rehydrate instantly
+    Preserves the compacted conversation (the current request, the summary bridge, the latest
+    steps; older versions: without those steps) as of ``boundary_seq`` so that sessions with hundreds of steps can rehydrate instantly
     without losing history or recompacting from scratch. Full raw messages remain in
     ``session_messages``.
     """
@@ -1478,7 +1490,8 @@ class MemoryModel(Base):
     scope: Mapped[str] = mapped_column(String(20), default="user", nullable=False, index=True)
     kind: Mapped[str] = mapped_column(String(20), default="fact", nullable=False, index=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=False)
+    # NULL: no embedding model could read it; recall matches its words.
+    embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=True)
     source_session_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -1493,31 +1506,6 @@ class MemoryModel(Base):
     )
     replaces_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     replaced_content: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-
-class SessionSummaryModel(Base):
-    """A distilled summary of a completed turn range.
-
-    Written on turn completion by a cheap model; the embedding lets a new session find
-    related past work. ``turn_start``/``turn_end`` record which turns the summary covers
-    so a summary is never mistaken for the full history.
-    """
-
-    __tablename__ = "session_summaries"
-
-    session_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True
-    )
-    org_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    summary: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=False)
-    turn_start: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    turn_end: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    updated_at: Mapped[int] = mapped_column(
-        BigInteger, default=lambda: int(time.time()), nullable=False
-    )
 
 
 class SlackWorkspaceModel(Base):
@@ -2175,6 +2163,7 @@ class UsageEventModel(Base):
     subagent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     call_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     requester_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
 
 
 class SpendLimitModel(Base):

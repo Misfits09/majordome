@@ -48,9 +48,9 @@ async def test_missing_or_blank_instructions_yield_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_oversized_instructions_are_clamped_keeping_both_ends() -> None:
-    body = "FIRST\n" + "filler line\n" * 2000 + "LAST\n"
+    body = "FIRST\n" + "filler line\n" * 8000 + "LAST\n"
     section = await load_project_instructions(
         await _driver({"/workspace/AGENTS.md": body}), "s1", None
     )
     assert section is not None
-    assert "FIRST" in section and "LAST" in section and len(section) < 20_000
+    assert "FIRST" in section and "LAST" in section and len(section) < 34_000

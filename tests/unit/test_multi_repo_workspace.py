@@ -6,11 +6,9 @@ import asyncio
 import json
 from typing import Any
 
-import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.tools.builtin.workspace import (
     _clamp_output,
-    _detect_repo_dependencies,
     _filter_repos,
     _topological_sort,
 )
@@ -158,27 +156,6 @@ def test_clamp_output() -> None:
     assert "... [30 lines omitted] ..." in clamped
     assert "line 0" in clamped
     assert "line 49" in clamped
-
-
-async def test_detect_repo_dependencies() -> None:
-    driver = FakeSandboxDriver()
-    session_id = "s1"
-    driver.exec_command = lambda *args, **kwargs: pytest.fail("unexpected")  # type: ignore
-
-    async def mock_exec(s: str, cmd: str, **kwargs: Any) -> ExecResult:
-        manifest_data = """{
-            "dependencies": {
-                "shared-lib": "^1.0.0",
-                "auth-lib": "^2.0.0"
-            }
-        }"""
-        return ExecResult(0, manifest_data, "", 1)
-
-    driver.exec_command = mock_exec  # type: ignore
-    deps = await _detect_repo_dependencies(
-        driver, session_id, "/workspace/web-app", ["web-app", "shared-lib", "auth-lib", "other-lib"]
-    )
-    assert deps == ["auth-lib", "shared-lib"]
 
 
 async def test_workspace_status_15_repos() -> None:

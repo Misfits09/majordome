@@ -1,21 +1,26 @@
-"""On-demand language probes and diagnostics for file modifications.
+"""Post-edit diagnostics: the project's own checker, on the file just edited.
 
-Runs fast post-edit diagnostics (syntax/type checks) when and only when the
-corresponding tool exists in the sandbox. If the binary is missing or checks pass,
-it is a zero-latency silent bypass.
+Runs the checker the project installed (else the one on the ``PATH``), from the repository's
+root and with its configuration, and reports only what the edit is answerable for: problems on
+the changed lines, plus syntax errors and names left undefined anywhere in the file. A missing
+checker or a clean result says nothing. This is not a language server.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import posixpath
+import re
 import shlex
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from agent_core.context import current_execution_ctx
 
 if TYPE_CHECKING:
+    from specifications.interfaces.agent import FileDiff
     from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -31,8 +36,20 @@ _SETUP_FAILURES = (
     "go: updates to go.mod needed",
     "ModuleNotFoundError",
 )
-DIAGNOSTICS_LABEL = "[LSP Diagnostics - Syntax/Type Issue]"
+DIAGNOSTICS_LABEL = "[Diagnostics on your edit]"
 SETUP_LABEL = "[Diagnostics unavailable: the project is not set up]"
+MAX_REPORTED = 10
+MAX_REPORTED_CHARS = 240
+# ``path:line:col: message`` (ruff, go) or ``path(line,col): message`` (tsc).
+# The path may hold ``(``: Next.js route groups are folders named ``(auth)``.
+_PROBLEM = re.compile(r"^(?P<path>\S.*?)(?::(?P<line>\d+):\d+:|\((?P<at>\d+),\d+\):) ")
+# What a file checked without its project's settings can still be trusted on.
+_SYNTAX_ERROR = re.compile(r"\bTS(?:1\d{3}|17008)\b")
+# Broken wherever it is: an edit that removes an import or a bracket shows up elsewhere.
+_ALWAYS_REPORTED = re.compile(
+    r"\b(?:F821|F822|E999|SyntaxError|invalid-syntax|TS2304|TS2552|TS1\d{3})\b"
+)
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
 
 
 def setup_failure(output: str) -> str | None:
@@ -47,7 +64,8 @@ def _report(output: str) -> str | None:
     """What the agent is told about a failed check: the errors, or (once per turn) the setup."""
     missing = setup_failure(output)
     if missing is None:
-        return f"\n\n{DIAGNOSTICS_LABEL}\n" + "\n".join(output.splitlines()[:10])
+        lines = [line[:MAX_REPORTED_CHARS] for line in output.splitlines()[:MAX_REPORTED]]
+        return f"\n\n{DIAGNOSTICS_LABEL}\n" + "\n".join(lines)
     ctx = current_execution_ctx.get()
     if ctx is not None:
         if ctx.setup_noted:
@@ -60,9 +78,48 @@ def _report(output: str) -> str | None:
     )
 
 
-# Cache binary lookup per session with a TTL to avoid stale results while avoiding
-# re-running 'which' on every single edit.
-_BINARY_CACHE: dict[tuple[str, str], tuple[bool, float]] = {}
+def changed_lines(diff_content: str) -> set[int]:
+    """The line numbers of the new file that a unified diff touched."""
+    changed: set[int] = set()
+    line = 0
+    for text in diff_content.splitlines():
+        if hunk := _HUNK.match(text):
+            line = int(hunk[1])
+        elif line and text.startswith("-"):
+            changed.add(line)
+        elif line:
+            if text.startswith("+"):
+                changed.add(line)
+            line += 1
+    return changed
+
+
+def _problems_of_the_edit(output: str, file_path: str, root: str, changed: set[int]) -> list[str]:
+    found = []
+    for line in output.splitlines():
+        problem = _PROBLEM.match(line)
+        if problem is None:
+            continue
+        if posixpath.normpath(posixpath.join(root, problem["path"])) != file_path:
+            continue
+        number = int(problem["line"] or problem["at"])
+        if number in changed or _ALWAYS_REPORTED.search(line):
+            found.append(line)
+    return found
+
+
+@dataclass(frozen=True)
+class _Checker:
+    binary: str
+    path: str  # where it was found
+    root: str  # the repository it is run from
+    tsconfig: str
+    solution: bool = False  # the tsconfig only references others: it checks no file itself
+
+
+# Cache lookups per session with a TTL to avoid stale results while avoiding
+# re-running them on every single edit.
+_BINARY_CACHE: dict[tuple[str, str, str], tuple[_Checker | None, float]] = {}
 CACHE_TTL_SECONDS = 60.0
 
 
@@ -70,97 +127,109 @@ async def _resolve_binary(
     driver: SandboxDriverProtocol,
     session_id: str,
     binary: str,
-    workdir: str,
-) -> str | None:
-    """Check if a tool binary exists in the sandbox, looking in local project paths first."""
+    directory: str,
+) -> _Checker | None:
+    """The checker the project installed (searched up to its root), else one on the ``PATH``."""
     now = time.time()
-    key = (session_id, binary)
+    key = (session_id, binary, directory)
     if key in _BINARY_CACHE:
-        available, cached_at = _BINARY_CACHE[key]
+        cached, cached_at = _BINARY_CACHE[key]
         if (now - cached_at) < CACHE_TTL_SECONDS:
-            return binary if available else None
+            return cached
 
-    # Check project-local virtualenv and node_modules before global PATH
-    candidates = [
-        f"{workdir}/.venv/bin/{binary}",
-        f"{workdir}/node_modules/.bin/{binary}",
-        f"/workspace/.venv/bin/{binary}",
-        f"/workspace/node_modules/.bin/{binary}",
-    ]
-    check_script = " || ".join(
-        [f"[ -x {shlex.quote(c)} ]" for c in candidates]
-        + [f"command -v {shlex.quote(binary)} >/dev/null 2>&1"]
+    script = (
+        f"d={shlex.quote(directory)}; found=; config=; while :; do "
+        f'for c in "$d/.venv/bin/{binary}" "$d/node_modules/.bin/{binary}"; do '
+        '[ -z "$found" ] && [ -x "$c" ] && found=$c; done; '
+        '[ -z "$config" ] && [ -f "$d/tsconfig.json" ] && config="$d/tsconfig.json"; '
+        'if [ -e "$d/.git" ] || [ "$d" = /workspace ] || [ "$d" = / ]; then break; fi; '
+        'd=$(dirname "$d"); done; '
+        f'[ -n "$found" ] || found=$(command -v {binary}) || exit 1; '
+        'solution=; grep -qsE \'"files"[[:space:]]*:[[:space:]]*\\[[[:space:]]*\\]\' "$config" '
+        "&& config= && solution=1; "
+        'printf "%s\\n%s\\n%s\\n%s\\n" "$found" "$d" "$config" "$solution"'
     )
-
+    checker = None
     try:
-        res = await driver.exec_command(
-            session_id=session_id,
-            command=f"sh -c {shlex.quote(check_script)}",
-            timeout_seconds=3,
-        )
-        available = res.exit_code == 0
+        res = await driver.exec_command(session_id=session_id, command=script, timeout_seconds=3)
+        lines = res.stdout.split("\n")
+        if res.exit_code == 0 and len(lines) >= 4:
+            checker = _Checker(binary, lines[0], lines[1] or directory, lines[2], bool(lines[3]))
     except Exception:
-        available = False
+        logger.debug("Could not look for %s", binary)
 
-    _BINARY_CACHE[key] = (available, now)
-    return binary if available else None
+    _BINARY_CACHE[key] = (checker, now)
+    return checker
 
 
-def _build_diagnostic_command(ext: str, file_path: str, directory: str) -> tuple[str, str] | None:
-    """Return (binary_name, safe_command_string) for a file extension."""
-    q_file = shlex.quote(file_path)
-    q_dir = shlex.quote(directory)
+_BINARIES = {".py": "ruff", ".go": "go", ".rs": "cargo", ".ts": "tsc", ".tsx": "tsc"}
 
-    if ext == ".py":
-        return ("ruff", f"ruff check --select E,F,W --no-fix {q_file}")
-    if ext == ".go":
-        # Run package-aware vet in the file's directory
-        return ("go", f"go vet {q_dir}")
-    if ext == ".rs":
-        return ("cargo", "cargo check --quiet")
-    if ext in (".ts", ".tsx"):
-        # Check if tsconfig exists near the file
-        return ("tsc", f"npx tsc --noEmit {q_file}")
-    return None
+
+def _diagnostic_command(checker: _Checker, file_path: str) -> tuple[str, str, int]:
+    """``(command, folder, seconds)`` for the checker that was found."""
+    run, directory = shlex.quote(checker.path), posixpath.dirname(file_path)
+    if checker.binary == "go":
+        # Package-aware vet of the file's directory, from inside its module.
+        return f"{run} vet {shlex.quote(directory)}", directory, 8
+    if checker.binary == "cargo":
+        return f"{run} check --quiet", directory, 8
+    if checker.binary == "ruff":
+        # The project's own rules: no ``--select``.
+        options = "check --no-fix --force-exclude --output-format=concise"
+        return f"{run} {options} {shlex.quote(file_path)}", checker.root, 8
+    if not checker.tsconfig:
+        # Modern defaults, so that valid syntax is not refused for want of the settings.
+        modern = " --jsx preserve --target esnext --module esnext" if checker.solution else ""
+        command = f"{run} --noEmit --pretty false{modern} {shlex.quote(file_path)}"
+        return command, checker.root, 30
+    # The project's settings (JSX, path aliases); the build cache stays out of the project.
+    cache = hashlib.sha256(checker.tsconfig.encode()).hexdigest()[:16]
+    options = f"--incremental --tsBuildInfoFile /tmp/majordome/tsc/{cache}.tsbuildinfo"
+    command = f"{run} --noEmit --pretty false {options} -p {shlex.quote(checker.tsconfig)}"
+    return command, posixpath.dirname(checker.tsconfig), 30
 
 
 async def run_diagnostics_on_file(
     driver: SandboxDriverProtocol | None,
     session_id: str | None,
     file_path: str,
+    diff: FileDiff | None,
 ) -> str | None:
-    """Run fast syntax/lint diagnostics if the language tool is installed in sandbox.
+    """Check the file an edit changed, if the project's checker is in the sandbox.
 
-    Returns diagnostic message string if errors were found, or None if clean/skipped.
+    Returns the message to add to the edit's result, or None when there is nothing to say.
     """
-    if driver is None or not session_id or not file_path:
+    if driver is None or not session_id or not file_path or diff is None:
         return None
 
-    _, ext = posixpath.splitext(file_path)
-    ext = ext.lower()
+    binary = _BINARIES.get(posixpath.splitext(file_path)[1].lower())
+    if not binary:
+        return None
     directory = posixpath.dirname(file_path) or "/workspace"
-
-    config = _build_diagnostic_command(ext, file_path, directory)
-    if not config:
+    checker = await _resolve_binary(driver, session_id, binary, directory)
+    if checker is None:
         return None
 
-    binary, command = config
-    resolved = await _resolve_binary(driver, session_id, binary, directory)
-    if not resolved:
-        return None
-
+    command, folder, seconds = _diagnostic_command(checker, file_path)
     try:
         res = await driver.exec_command(
-            session_id=session_id,
-            command=command,
-            workdir=directory,
-            timeout_seconds=8,
+            session_id=session_id, command=command, workdir=folder, timeout_seconds=seconds
         )
-        if res.exit_code != 0:
-            output = (res.stdout + "\n" + res.stderr).strip()
-            if output:
-                return _report(output)
     except Exception:
         logger.debug("Diagnostics check failed or timed out for %s", file_path)
-
-    return None
+        return None
+    output = (res.stdout + "\n" + res.stderr).strip()
+    if res.exit_code == 0 or not output:
+        return None
+    # A compiler's errors are all real, whatever their line; a linter's or ``tsc``'s on the
+    # lines the edit did not touch were there before it.
+    if binary in ("ruff", "tsc"):
+        problems = _problems_of_the_edit(
+            output, file_path, folder, changed_lines(diff.diff_content)
+        )
+        if checker.solution:
+            problems = [line for line in problems if _SYNTAX_ERROR.search(line)]
+        if not problems:
+            return _report(output) if setup_failure(output) else None
+        output = "\n".join(problems)
+    return _report(output)

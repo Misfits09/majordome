@@ -13,14 +13,19 @@ import json
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from agent_core.context import current_execution_ctx
 from agent_core.orchestrator import AsyncReActOrchestrator
+from api.events import AsyncIOEventBus
 from api.models import AgentPersonaModel, HarnessSpecModel
+from api.services.memory import personal_memory_user
 from api.services.personas import save_persona
 from api.services.settings import save_org_config
+from api.store import InMemorySessionStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import TurnOutcome, run_turn
 
@@ -276,6 +281,47 @@ async def test_a_message_sent_during_the_turn_reaches_the_cli(harness: Harness) 
     assert {"steer": "Also update the README."} in harness.log()
     assert outcome.events_of("user_message")[-1].payload["content"] == "Also update the README."
     assert outcome.session.conversation_history[-1].content == "Adjusted."
+
+
+async def test_a_colleagues_message_closes_the_owners_memory_to_the_cli(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = "harness_memory"
+    agent = await harness.agent(org)
+    harness.script(
+        [{"wait_for_steer": True}, {"mcp": "recall", "input": {"query": "vault"}}, {"answer": "ok"}]
+    )
+    asked_as: list[str | None] = []
+
+    def bind(registry: Any, _store: Any) -> None:
+        async def recall(query: str, scope: str | None = None, limit: int = 5) -> str:
+            turn = current_execution_ctx.get()
+            assert turn is not None
+            asked_as.append(personal_memory_user(turn))
+            return "nothing"
+
+        registry.set_memory_callbacks(
+            remember=AsyncMock(), recall=recall, context=AsyncMock(return_value="")
+        )
+
+    async def steer_when_running(orchestrator: AsyncReActOrchestrator) -> None:
+        session_id = f"session_{org}"
+        theirs = SteeringMessage(content="Recall the vault.", message_id="m-2", author_user_id="u2")
+        for _ in range(200):
+            if orchestrator.is_running(session_id) and orchestrator.steer(session_id, theirs):
+                return
+            await asyncio.sleep(0.05)
+
+    tasks: list[asyncio.Task[None]] = []
+    await harness.turn(
+        org,
+        agent,
+        tools=bind,
+        on_orchestrator=lambda o: tasks.append(asyncio.create_task(steer_when_running(o))),
+    )
+    await asyncio.gather(*tasks)
+
+    assert asked_as == [None], "asked by nobody, not as the owner"
 
 
 async def test_a_quota_report_is_published_and_kept_on_the_trace(harness: Harness) -> None:
@@ -775,3 +821,24 @@ async def test_a_members_runner_takes_answers_and_approvals_from_them_alone(
     assert outcome.session.conversation_history[-1].content == "Done."
     heard = json.dumps(harness.log())
     assert "the-files-sent" in heard and "bob-" not in heard
+
+
+async def test_deleting_a_session_ends_the_cli_kept_warm_for_it(harness: Harness) -> None:
+    from api.services.session_purge import purge_session
+
+    org = "harness_deleted"
+    store = InMemorySessionStore()
+    harness.script([{"answer": "Done."}])
+    await harness.turn(org, await harness.agent(org), store=store)
+    orchestrator = harness.orchestrators[-1]
+    assert orchestrator.harness is not None
+    process = orchestrator.harness._processes[f"session_{org}"]
+
+    record = await store.get_session(f"session_{org}")
+    assert record is not None
+    state = SimpleNamespace(
+        session_store=store, orchestrator=orchestrator, event_bus=AsyncIOEventBus()
+    )
+    await purge_session(state, record)
+
+    assert process.channel.closed and not orchestrator.harness._processes

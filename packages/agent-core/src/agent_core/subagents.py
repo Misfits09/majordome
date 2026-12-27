@@ -11,23 +11,31 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import dataclasses
 import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Coroutine, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from llm_gateway.pricing import estimate_cost_usd
-from llm_gateway.reasoning import merge_reasoning_blocks
-from llm_gateway.tokens import estimated_usage
+from llm_gateway.reasoning import binds_reasoning, forget_reasoning_blocks, merge_reasoning_blocks
+from llm_gateway.tokens import estimated_usage, request_tokens
+from sandbox_driver.workspace import workspace_path
 
 from agent_core import subagent_worktree as isolation
 from agent_core.argument_redaction import redact_arguments
 from agent_core.call_order import run_in_order
-from agent_core.context import ContextManager, ExecutionContext, current_execution_ctx
+from agent_core.context import (
+    OBSERVED_WINDOW_RATIO,
+    ContextManager,
+    ExecutionContext,
+    current_execution_ctx,
+)
+from agent_core.context_policy import with_cache_breakpoints
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.leaked_calls import (
     LEAK_NOTICE,
@@ -38,6 +46,12 @@ from agent_core.leaked_calls import (
 from agent_core.progress import ProgressTracker
 from agent_core.repeats import repeat_note
 from agent_core.retry_policy import execute_stream_with_retry
+from agent_core.subagent_background import (
+    CANCELLED_SUMMARY,
+    NEVER_STARTED_SUMMARY,
+    cancelled_run,
+    unfinished_result,
+)
 from agent_core.subagent_context import (
     child_callbacks,
     inherited_sections,
@@ -45,6 +59,7 @@ from agent_core.subagent_context import (
     workspace_brief,
 )
 from agent_core.subagent_events import SubagentEvents
+from agent_core.subagent_lanes import SubagentLanes
 from agent_core.subagent_report import (
     parse_report,
     render_for_parent,
@@ -57,12 +72,14 @@ from agent_core.subagent_roles import (
     EDIT_TOOLS,
     merge_repository_roles,
 )
-from agent_core.subagent_scope import SubagentFrame, current_tool_call_id
+from agent_core.subagent_scope import OwnTree, SubagentFrame, current_tool_call_id
 from agent_core.summarizer import model_summarizer
-from agent_core.tools.clamp import WINDOWED_TOOLS, clamp_tool_result
+from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts, clamp_tool_result
 from agent_core.tools.live_output import LiveOutput, current_live_output
-from agent_core.tools.offload import offload_tool_output
+from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD, offload_tool_output
+from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
+from agent_core.transcript import INTERRUPTED_TOOL_RESULT
 from agent_core.truncation import (
     CUT_REASONS,
     MAX_CUT_RETRIES,
@@ -74,6 +91,7 @@ from agent_core.truncation import (
     split_truncated,
     truncation_notice,
 )
+from agent_core.turn_context import image_note
 from specifications.interfaces.agent import (
     NO_STEP_LIMIT,
     SUBAGENT_RUN_ACTIVE,
@@ -89,6 +107,7 @@ from specifications.interfaces.agent import (
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
     ChatMessage,
+    ContextWindowExceededError,
     LLMGatewayProtocol,
     ModelCatalogueProtocol,
     ModelExecutionError,
@@ -128,6 +147,7 @@ SUBAGENT_ERRORS: collections.Counter[str] = collections.Counter()
 COLLECT_TIMEOUT_SECONDS = 600
 CLEANUP_TIMEOUT_SECONDS = 60
 CANCEL_WAIT_SECONDS = 10
+LEAKS_SHOWN = 10
 
 
 def _count_error(stage: str, subagent_id: str) -> None:
@@ -196,8 +216,61 @@ class _Generation:
             call["arguments"] += function["arguments"]
 
 
+# What one process remembers of ended children; older ones are read from the store.
+MAX_REMEMBERED = 256
+_Key = tuple[str, str, str]
+
+
+def _remember[T](known: collections.OrderedDict[_Key, T], key: _Key, value: T) -> None:
+    known[key] = value
+    known.move_to_end(key)
+    while len(known) > MAX_REMEMBERED:
+        known.popitem(last=False)
+
+
+def _run_of(record: SubagentRunRecord) -> tuple[str, str, str]:
+    return record.org_id, record.session_id, record.subagent_id
+
+
+def _max_writers() -> int:
+    ctx = current_execution_ctx.get()
+    return ctx.callbacks.max_parallel_writers if ctx is not None else 1
+
+
+async def _cancel_tasks(tasks: list[asyncio.Task[SubagentTaskResult]], what: str) -> None:
+    for task in tasks:
+        task.cancel()
+    if not tasks:
+        return
+    done, _ = await asyncio.wait(tasks, timeout=CANCEL_WAIT_SECONDS)
+    for task in done:
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("Cancelling %s failed", what, exc_info=task.exception())
+
+
+async def _to_the_end[T](work: Coroutine[Any, Any, T]) -> T:
+    """Run ``work`` whole even when the caller is cancelled meanwhile (a Stop while a child's
+    work is brought back), then let the cancellation through."""
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        raise
+
+
+def _leak_note(changed: list[str]) -> str:
+    """What the parent is told when its own files changed while a child worked elsewhere."""
+    more = f" and {len(changed) - LEAKS_SHOWN} more" if len(changed) > LEAKS_SHOWN else ""
+    return (
+        f"Your own tree changed while it worked: {', '.join(changed[:LEAKS_SHOWN])}{more}. "
+        "Unless you or another subagent made those changes, this one wrote outside its tree: "
+        "check them with git_diff."
+    )
+
+
 @dataclass
-class _BranchInfo:
+class BranchInfo:
     """Where a child's branch lives, for ``merge_subagent_branch``."""
 
     repository: str
@@ -221,10 +294,13 @@ class SubagentRunner:
         self.dispatcher = dispatcher or ToolDispatcher(registry=registry)
         self.configs: dict[str, SubagentConfig] = configs or dict(DEFAULT_SUBAGENT_CONFIGS)
         self.context_manager = ContextManager(catalogue=catalogue)
-        self._background: dict[str, asyncio.Task[SubagentTaskResult]] = {}
-        self._sessions: dict[str, str] = {}  # the session each of them works for
-        self._finished: dict[str, SubagentTaskResult] = {}
-        self.branches: dict[str, _BranchInfo] = {}
+        # All keyed by organization, session and child: an id alone opens nothing.
+        self._background: dict[_Key, asyncio.Task[SubagentTaskResult]] = {}
+        self._finished: collections.OrderedDict[_Key, SubagentTaskResult] = (
+            collections.OrderedDict()
+        )
+        self._branches: collections.OrderedDict[_Key, BranchInfo] = collections.OrderedDict()
+        self.lanes = SubagentLanes()
 
     def roles(self) -> Mapping[str, SubagentConfig]:
         """The organization's roles for this turn (else the runner's own), plus the roles the
@@ -292,6 +368,31 @@ class SubagentRunner:
         resolved = self._resolve(request, subagent_id)
         if isinstance(resolved, SubagentTaskResult):
             return resolved
+        async with self._writer_lane(resolved, session_id):
+            return await self._execute(request, session_id, resolved, subagent_id, event_queue,
+                                       default_model)  # fmt: skip
+
+    @contextlib.asynccontextmanager
+    async def _writer_lane(self, config: SubagentConfig, session_id: str) -> AsyncIterator[None]:
+        if not {tool.name for tool in self.tools_for(config)} & EDIT_OR_COMMAND_TOOLS:
+            yield
+            return
+        async with self.lanes.writer(
+            self._key("", session_id)[:2],
+            shared=config.isolation == "none",
+            writers=_max_writers(),
+        ):
+            yield
+
+    async def _execute(
+        self,
+        request: SubagentTaskRequest,
+        session_id: str,
+        resolved: SubagentConfig,
+        subagent_id: str,
+        event_queue: asyncio.Queue[AgentEvent | None] | None,
+        default_model: str,
+    ) -> SubagentTaskResult:
         ctx = current_execution_ctx.get()
         events = SubagentEvents(
             session_id=session_id,
@@ -332,6 +433,7 @@ class SubagentRunner:
             parent_tool_call_id=request.parent_tool_call_id or current_tool_call_id.get(),
         )
         now = int(time.time())
+        session = (ctx.tenant_org_id, session_id)
         record = SubagentRunRecord(
             id=f"run_{uuid.uuid4().hex[:16]}",
             org_id=ctx.tenant_org_id,
@@ -340,18 +442,29 @@ class SubagentRunner:
             role=resolved.id,
             task=request.task,
             context=request.context,
-            status="running",
+            status="queued" if self.lanes.join_background(session) else "running",
             background=True,
             parent_tool_call_id=request.parent_tool_call_id,
             created_at=now,
             updated_at=now,
         )
-        await runs.save_run(record)
+        try:
+            await runs.save_run(record)
+        except BaseException:
+            self.lanes.leave_background(session)
+            raise
+        key = (record.org_id, session_id, subagent_id)
         task = asyncio.create_task(self._run_background(record, request, session_id, default_model))
-        self._background[subagent_id] = task
-        self._sessions[subagent_id] = session_id
+        self._background[key] = task
+
+        def ended(_: asyncio.Task[SubagentTaskResult]) -> None:
+            self._background.pop(key, None)
+            self.lanes.leave_background(session)
+
+        task.add_done_callback(ended)
+        waits = " It starts when one of those running ends." if record.status == "queued" else ""
         return (
-            f"Started {resolved.id} subagent {subagent_id} in the background. Check it with "
+            f"Started {resolved.id} subagent {subagent_id} in the background.{waits} Check it with "
             f"`subagent_status` (subagent_id {subagent_id}) or `wait_for` target=subagent; "
             "it reports when it finishes."
         )
@@ -365,24 +478,35 @@ class SubagentRunner:
     ) -> SubagentTaskResult:
         ctx = current_execution_ctx.get()
         runs = ctx.callbacks.subagent_runs if ctx is not None else None
-        status, result = "failed", None
+        key = (record.org_id, session_id, record.subagent_id)
+        status, result, started = "failed", None, False
         try:
-            result = await self.run(request, session_id, None, default_model)
+            async with self.lanes.background(key[:2], writers=_max_writers()):
+                if record.status == "queued" and runs is not None:
+                    stored = await runs.get_run(*_run_of(record))
+                    if stored is None or stored.status == "cancelled":
+                        raise asyncio.CancelledError  # by another replica, while it waited
+                    record = dataclasses.replace(record, status="running")
+                    await runs.save_run(record)
+                started = True
+                result = await self.run(request, session_id, None, default_model)
             status = result.status
             return result
         except asyncio.CancelledError:
             status = "cancelled"
             raise
         finally:
-            self._background.pop(record.subagent_id, None)
-            self._sessions.pop(record.subagent_id, None)
-            if result is not None:
-                self._finished[record.subagent_id] = result
+            # A cancelled child's own report was kept as it ended.
+            result = result or self._finished.get(key)
+            if result is None and not started:
+                await self._announce_never_started(record, status)
             if runs is not None:
                 finished = dataclasses.replace(
                     record,
                     status=status,
-                    result=result_to_dict(result) if result is not None else None,
+                    result=result_to_dict(result)
+                    if result is not None
+                    else unfinished_result(record, status, NEVER_STARTED_SUMMARY),
                     cost_usd=result.cost if result is not None else 0.0,
                     updated_at=int(time.time()),
                 )
@@ -391,14 +515,42 @@ class SubagentRunner:
                 except Exception:
                     _count_error("saving the background run", record.subagent_id)
 
+    async def _announce_never_started(self, record: SubagentRunRecord, status: str) -> None:
+        """A queued child that never ran still ends, for whoever lists it as running."""
+        ctx = current_execution_ctx.get()
+        sink = ctx.callbacks.subagent_event_sink if ctx is not None else None
+        if sink is None:
+            return
+        events = SubagentEvents(
+            session_id=record.session_id,
+            subagent_id=record.subagent_id,
+            parent_tool_call_id=record.parent_tool_call_id,
+            queue=None,
+            sink=sink,
+        )
+        payload = unfinished_result(record, status, NEVER_STARTED_SUMMARY)
+        try:
+            await events.emit("subagent_completed", payload)
+        except Exception:
+            _count_error("forwarding an event", record.subagent_id)
+
+    def _key(self, subagent_id: str, session_id: str | None = None) -> _Key:
+        ctx = current_execution_ctx.get()
+        org = ctx.tenant_org_id if ctx is not None else ""
+        return org, session_id or (ctx.session_id if ctx is not None else ""), subagent_id
+
+    def keep_result(self, session_id: str, result: SubagentTaskResult) -> None:
+        _remember(self._finished, self._key(result.subagent_id or "", session_id), result)
+
     async def settled(self, subagent_id: str) -> SubagentTaskResult | None:
         """The finished result of a child, or ``None`` while it still runs (or is unknown)."""
-        if subagent_id in self._background:
+        key = self._key(subagent_id)
+        if key in self._background:
             return None
-        if subagent_id in self._finished:
-            return self._finished[subagent_id]
+        if key in self._finished:
+            return self._finished[key]
         stored = await self._stored_run(subagent_id)
-        if stored is None or stored.status in ("queued", "running") or stored.result is None:
+        if stored is None or stored.status in SUBAGENT_RUN_ACTIVE or stored.result is None:
             return None
         return result_from_dict(stored.result)
 
@@ -414,54 +566,59 @@ class SubagentRunner:
             return None
 
     async def status(self, subagent_id: str) -> str:
-        if subagent_id in self._background:
-            return f"Subagent {subagent_id} is still running."
-        if (result := await self.settled(subagent_id)) is not None:
+        running = self._key(subagent_id) in self._background
+        if not running and (result := await self.settled(subagent_id)) is not None:
             return render_for_parent(result)
         stored = await self._stored_run(subagent_id)
         if stored is None:
             return f"There is no subagent {subagent_id} in this session."
+        if running and stored.status != "queued":
+            return f"Subagent {subagent_id} is still running."
         return f"Subagent {subagent_id} ({stored.role}) is {stored.status}."
 
     async def cancel(self, subagent_id: str) -> str:
-        task = self._background.get(subagent_id)
+        task = self._background.get(self._key(subagent_id))
         if task is not None:
-            task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=CANCEL_WAIT_SECONDS)
-            except (asyncio.CancelledError, TimeoutError):
-                pass
-            except Exception:
-                _count_error("cancelling", subagent_id)
-            return f"Cancelled subagent {subagent_id}; its partial transcript is saved."
+            await _cancel_tasks([task], subagent_id)
         stored = await self._stored_run(subagent_id)
+        ctx = current_execution_ctx.get()
+        runs = ctx.callbacks.subagent_runs if ctx is not None else None
+        if stored is not None and stored.status in SUBAGENT_RUN_ACTIVE and runs is not None:
+            # Another replica runs it: it reads its run between steps and stops. Also a task
+            # cancelled before its first step, which recorded nothing.
+            await runs.save_run(cancelled_run(stored))
+            if task is None:
+                return f"Asked subagent {subagent_id} to stop; it stops at its next step."
+        if task is not None:
+            return f"Cancelled subagent {subagent_id}; its partial transcript is saved."
         if stored is None:
             return f"There is no subagent {subagent_id} in this session."
-        if stored.status not in ("queued", "running"):
-            return f"Subagent {subagent_id} already ended ({stored.status})."
-        ctx = current_execution_ctx.get()
-        if ctx is not None and ctx.callbacks.subagent_runs is not None:
-            # Another replica runs it: it reads its run between steps and stops.
-            await ctx.callbacks.subagent_runs.save_run(
-                dataclasses.replace(stored, status="cancelled", updated_at=int(time.time()))
-            )
-        return f"Asked subagent {subagent_id} to stop; it stops at its next step."
+        return f"Subagent {subagent_id} already ended ({stored.status})."
 
     async def cancel_session(self, session_id: str) -> None:
-        """Cancel the background children this process runs for a session that is deleted. One on
-        another replica finds its run gone at its next step, and stops."""
-        for subagent_id in [known for known, of in self._sessions.items() if of == session_id]:
-            await self.cancel(subagent_id)
+        """Cancel every background child this process runs for a session (deleted, or its person
+        asked). One on another replica reads its run at its next step, and stops."""
+        tasks = [task for key, task in self._background.items() if key[1] == session_id]
+        await _cancel_tasks(tasks, session_id)
 
     async def is_active(self, subagent_id: str) -> bool:
         """Whether a background child of that id has not ended yet."""
-        if subagent_id in self._background:
+        if self._key(subagent_id) in self._background:
             return True
         run = await self._stored_run(subagent_id)
         return run is not None and run.status in SUBAGENT_RUN_ACTIVE
 
-    def remember_branch(self, subagent_id: str, repository: str, role: str) -> None:
-        self.branches[subagent_id] = _BranchInfo(repository=repository, role=role)
+    def branch(self, subagent_id: str) -> BranchInfo | None:
+        return self._branches.get(self._key(subagent_id))
+
+    def remember_branch(
+        self, subagent_id: str, repository: str, role: str, session_id: str | None = None
+    ) -> None:
+        key = self._key(subagent_id, session_id)
+        _remember(self._branches, key, BranchInfo(repository=repository, role=role))
+
+    def forget_branch(self, subagent_id: str) -> None:
+        self._branches.pop(self._key(subagent_id), None)
 
 
 class _SubagentExecution:
@@ -512,6 +669,13 @@ class _SubagentExecution:
         self._edited: list[str] = []
         self._dirty_before: set[str] = set()
         self._worktree: isolation.Worktree | None = None
+        # The parent's files as a worktree child started, and those that changed meanwhile.
+        self._parent_before = ""
+        self._parent_changed: list[str] = []
+        # The last reply's prompt size, as the provider counted it (0 once the context changed).
+        self._measured_tokens = 0
+        # The window as a provider's refusal showed it to be (0: none did).
+        self._observed_window = 0
         self._repository = ""
         self._branch: str | None = None
         # Why the child's work is not in the session's repository, and the sandbox that holds it.
@@ -527,35 +691,54 @@ class _SubagentExecution:
 
     async def execute(self) -> SubagentTaskResult:
         parent = current_execution_ctx.get()
-        await self._announce_started()
         try:
+            await self._announce_started()
             child_ctx = await self._prepare(parent)
-        except isolation.IsolationError as err:
-            self._status, self._final_summary = (
-                "failed",
-                (f"The subagent did not run: {err}. Nothing was written to your tree."),
-            )
-            await self._remove_tree()
-            return await self._finish(collect=False)
-        except (Exception, asyncio.CancelledError):
-            await asyncio.shield(asyncio.ensure_future(self._remove_tree()))
+        except asyncio.CancelledError:
+            self._status, self._final_summary = "cancelled", "Cancelled before it started working."
+            await _to_the_end(self._abandon())
             raise
+        except Exception as err:
+            if not isinstance(err, isolation.IsolationError):
+                _count_error("preparing it", self._subagent_id)
+            self._status = "failed"
+            self._final_summary = (
+                f"The subagent did not run: {err}. Nothing was written to your tree."
+            )
+            return await _to_the_end(self._abandon())
         ctx_token = current_execution_ctx.set(child_ctx) if child_ctx is not None else None
         scope_token = self._enter_model_scope()
         try:
             await self._run_with_wall_clock()
         except asyncio.CancelledError:
             self._status = "cancelled"
-            self._final_summary = self._final_summary or "Cancelled before it finished."
-            # The clean-up runs outside the cancelled task, so the cancellation cannot cut it.
-            await asyncio.shield(asyncio.ensure_future(self._finish()))
+            self._final_summary = self._final_summary or CANCELLED_SUMMARY
+            await _to_the_end(self._finish())
             raise
         finally:
             if scope_token is not None:
                 current_model_scope.reset(scope_token)
             if ctx_token is not None:
                 current_execution_ctx.reset(ctx_token)
-        return await self._finish()
+        return await _to_the_end(self._finish())
+
+    async def _abandon(self) -> SubagentTaskResult:
+        """End a child that never got to work: its tree, sandbox and refs go, and it is said."""
+        await self._remove_tree()
+        await self._drop_refs()
+        return await self._finish(collect=False)
+
+    async def _drop_refs(self) -> None:
+        driver = self._runner.registry._driver
+        if driver is None or not self._repository or self._config.isolation == "none":
+            return
+        try:
+            async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+                await isolation.drop_branch(
+                    driver, self._session_id, self._repository, self._subagent_id
+                )
+        except Exception:
+            _count_error("deleting its branch", self._subagent_id)
 
     def _enter_model_scope(self) -> Any:
         scope = current_model_scope.get()
@@ -581,12 +764,19 @@ class _SubagentExecution:
         """The child's tree (failing rather than writing to the parent's), context and prompt."""
         if parent is not None:
             await self._isolate(parent)
+        own_tree: OwnTree | None = None
+        linked: tuple[str, ...] = ()
+        unlinked: tuple[str, ...] = ()
+        if self._worktree is not None:
+            own_tree = OwnTree(workspace_path(self._worktree.root), self._worktree.directory)
+            linked, unlinked = self._worktree.linked, self._worktree.unlinked
         frame = SubagentFrame(
             subagent_id=self._subagent_id,
             role=self._config.id,
             # A background child may outlive the turn whose gates would reach the person.
             can_ask_user=self._config.can_ask_user and not self._request.background,
             parent_tool_call_id=self._events.parent_tool_call_id,
+            own_tree=own_tree,
         )
         sections = await inherited_sections(
             self._config, self._request, parent, self._runner.registry._driver, self._session_id
@@ -596,10 +786,17 @@ class _SubagentExecution:
             if self._worktree
             else (parent.active_repository if parent else "")
         )
-        brief = workspace_brief(self._permitted, active, self._isolated)
+        brief = workspace_brief(
+            self._permitted,
+            active,
+            self._isolated,
+            own_tree=own_tree,
+            linked=linked,
+            unlinked=unlinked,
+        )
         system = "\n\n".join([self._config.system_prompt, brief, *sections])
         context = f"\nContext: {self._request.context}" if self._request.context else ""
-        self._say(ChatMessage(role="system", content=system))
+        self._say(ChatMessage(role="system", content=system, cacheable=True))
         self._say(
             ChatMessage(role="user", content=f"Delegated task: {self._request.task}{context}")
         )
@@ -612,9 +809,15 @@ class _SubagentExecution:
             guidance_in_effect={},
             guidance_pending=[],
             guidance_in_result=True,
+            turn_images=[],
             skills_in_effect={},
             skill_texts={},
             standing_pending=[],
+            folders_pending={},
+            loaded_tools=set(parent.loaded_tools),
+            loaded_tools_order=list(parent.loaded_tools_order),
+            instruction_folders=set(),
+            instruction_chars=0,
             subagent=frame,
             checkpoint_owner=None if self._isolated else parent.checkpoint_owner or parent,
             checkpoint_lock=asyncio.Lock(),
@@ -664,8 +867,13 @@ class _SubagentExecution:
         if mode == "sandbox":
             await self._isolate_in_sandbox(parent)
             return
+        # Named before it exists: whatever fails or is stopped from here on, it is removed.
+        self._worktree = isolation.worktree_of(self._repository, self._subagent_id)
         self._worktree = await isolation.setup_worktree(
             driver, self._session_id, self._repository, self._subagent_id
+        )
+        self._parent_before = await isolation.tree_state(
+            driver, self._session_id, self._worktree.root
         )
 
     async def _isolate_in_sandbox(self, parent: ExecutionContext) -> None:
@@ -692,6 +900,10 @@ class _SubagentExecution:
             self._changed = list(self._edited)
             return
         if self._worktree is not None:
+            changed = await isolation.changed_since(
+                driver, self._session_id, self._worktree.root, self._parent_before
+            )
+            self._parent_changed = [f for f in changed if not f.startswith(".majordome/")]
             await isolation.commit_worktree(
                 driver, self._session_id, self._worktree, self._config.id
             )
@@ -715,7 +927,7 @@ class _SubagentExecution:
         self._changed = files
         self._changes = SubagentChanges(branch=self._branch, diff_stat=stat, files=files)
         for name in [self._subagent_id, *self._others] if self._branch else self._others:
-            self._runner.remember_branch(name, self._repository, self._config.id)
+            self._runner.remember_branch(name, self._repository, self._config.id, self._session_id)
 
     async def _cleanup(self) -> None:
         driver = self._runner.registry._driver
@@ -750,7 +962,9 @@ class _SubagentExecution:
         if not self._isolated:
             return True  # it worked in the session's own tree; only the list of files is unknown
         self._not_brought_back = reason
-        self._runner.remember_branch(self._subagent_id, self._repository, self._config.id)
+        self._runner.remember_branch(
+            self._subagent_id, self._repository, self._config.id, self._session_id
+        )
         return False
 
     async def _keep_tree(self) -> None:
@@ -769,12 +983,16 @@ class _SubagentExecution:
         if collect:
             if await self._bring_work_back():
                 await self._remove_tree()
+                if self._changes is not None and not self._changes.files:
+                    await self._drop_refs()
             else:
                 await self._keep_tree()
         await self._events.flush()
         if self._forward_queue is not None:
             await self._forward_queue.put(None)
         result = self._result()
+        if self._request.background:
+            self._runner.keep_result(self._session_id, result)
         await self._announce_completed(result)
         await self._persist_transcript(result)
         return result
@@ -890,25 +1108,33 @@ class _SubagentExecution:
                 return True
         return False
 
+    async def _generate_recovering(self, *, with_tools: bool = True) -> _Generation:
+        """One model call, made again after a compaction when the request did not fit."""
+        try:
+            return await self._generate(with_tools=with_tools)
+        except ContextWindowExceededError:
+            refused_at = request_tokens(
+                self._model, self._messages, [*self._tools, self._report_tool]
+            )
+            self._observed_window = int(refused_at * OBSERVED_WINDOW_RATIO)
+            await self._keep_context_small(force_compaction=True)
+            return await self._generate(with_tools=with_tools)
+
     async def _generate_with_recovery(self) -> _Generation | None:
         try:
-            return await self._generate()
-        except ModelExecutionError as err:
-            if getattr(err, "finish_reason", None) != CONTEXT_WINDOW_EXCEEDED:
-                self._status = "failed"
-                self._final_summary = f"Subagent error during generation: {err}"
-                return None
+            return await self._generate_recovering()
         except Exception as err:
-            self._status = "failed"
-            self._final_summary = f"Subagent error during generation: {err}"
+            self._fail("generation", err)
             return None
-        await self._keep_context_small(force_compaction=True)
-        try:
-            return await self._generate()
-        except Exception as err:
-            self._status = "failed"
-            self._final_summary = f"Subagent error during generation: {err}"
-            return None
+
+    def _fail(self, stage: str, err: Exception) -> None:
+        """End as failed, keeping what it had said: the parent reads its findings and the error."""
+        self._status = "failed"
+        self._append_to_summary(f"Subagent error during {stage}: {err}")
+
+    def _append_to_summary(self, note: str) -> None:
+        said = self._final_summary.strip()
+        self._final_summary = f"{said}\n\n{note}" if said else note
 
     def _say(self, message: ChatMessage) -> None:
         self._messages.append(message)
@@ -931,20 +1157,26 @@ class _SubagentExecution:
         ctx = current_execution_ctx.get()
         generation = ctx.policy.generation if ctx is not None else None
         tools = [*self._tools, self._report_tool]
+        targets = [generation.context_target_tokens if generation else 0, self._observed_window]
+        before = list(self._messages)
         result = await self._runner.context_manager.enforce_hygiene_async(
             self._model,
             self._messages,
             summarize=model_summarizer(self._runner.gateway, self._model, tools),
             tools=tools,
             overrides=generation.context_windows if generation else (),
-            target_tokens=generation.context_target_tokens if generation else 0,
+            target_tokens=min((t for t in targets if t > 0), default=0),
             step=self._turns_taken,
             last_compaction_step=self._last_compaction_step,
             force_compaction=force_compaction,
+            measured_tokens=self._measured_tokens,
+            reserve_tokens=(generation.max_tokens or 0) if generation else 0,
         )
         if getattr(result, "compacted", False):
             self._last_compaction_step = self._turns_taken
         self._messages = list(result)
+        if self._messages != before:
+            self._measured_tokens = 0  # measured before the context changed
 
     async def _final_report(self) -> None:
         """A limit was reached while the delegate was still working: one tool-less call turns
@@ -954,9 +1186,9 @@ class _SubagentExecution:
         reason = self._stop_reason or "its limit"
         self._say(ChatMessage(role="user", content=FINAL_REPORT_NOTE.format(reason=reason)))
         try:
-            generation = await self._generate(with_tools=False)
+            generation = await self._generate_recovering(with_tools=False)
         except Exception as err:
-            self._final_summary = f"Subagent error during its final report: {err}"
+            self._append_to_summary(f"Subagent error during its final report: {err}")
             return
         if generation.text:
             self._final_summary = generation.text
@@ -974,6 +1206,8 @@ class _SubagentExecution:
             summary = f"{self._kept_note()}\n\n{summary}".strip()
         elif note := isolation.other_work_note(self._subagent_id, self._others):
             summary = f"{note}\n\n{summary}".strip()
+        if self._parent_changed:
+            summary = f"{_leak_note(self._parent_changed)}\n\n{summary}".strip()
         if report is not None:
             report.changes = self._changes
             report.status, report.summary = status, summary
@@ -1086,6 +1320,8 @@ class _SubagentExecution:
     # --- model calls ------------------------------------------------------------------------
 
     async def _generate(self, with_tools: bool = True) -> _Generation:
+        if not with_tools and binds_reasoning(self._model):
+            forget_reasoning_blocks(self._messages)  # each block is tied to the tools it came with
         turn_ctx = current_execution_ctx.get()
         gen = turn_ctx.policy.generation if turn_ctx else None
         reasoning_effort = self._config.reasoning_effort or (gen.reasoning_effort if gen else None)
@@ -1097,8 +1333,9 @@ class _SubagentExecution:
             )
         model_request = ModelRequest(
             model=self._model,
-            # A copy: the conversation keeps growing after the request is sent.
-            messages=list(self._messages),
+            # A copy (the conversation keeps growing after the request is sent), with prompt-cache
+            # breakpoints: the next step reads it all from cache.
+            messages=with_cache_breakpoints(list(self._messages)),
             tools=[*self._tools, self._report_tool] if with_tools else None,
             temperature=self._config.temperature,
             max_tokens=gen.max_tokens if gen else None,
@@ -1126,6 +1363,8 @@ class _SubagentExecution:
 
     async def _feed_generation_chunk(self, generation: _Generation, chunk: Any) -> None:
         if getattr(chunk, "error", None):
+            if getattr(chunk, "finish_reason", None) == CONTEXT_WINDOW_EXCEEDED:
+                raise ContextWindowExceededError(chunk.error)
             raise ModelExecutionError(
                 chunk.error, getattr(chunk, "refusal", None), getattr(chunk, "retry_after", None)
             )
@@ -1178,6 +1417,8 @@ class _SubagentExecution:
         )
         self._tokens += prompt + completion
         self._cost += cost
+        if generation.usage:
+            self._measured_tokens = prompt
         ctx = current_execution_ctx.get()
         if ctx is not None:
             ctx.turn_spend.add_subagent(self._subagent_id, cost)
@@ -1243,11 +1484,19 @@ class _SubagentExecution:
         )
         reports = [c for c in calls if c.get("name") == self._report_tool.name]
         others = [c for c in calls if c.get("name") != self._report_tool.name]
-        outputs = await run_in_order(self._runner.registry, others, self._execute)
-        results = dict(zip([c["id"] for c in others], outputs, strict=True))
-        for call in reports:
-            results[call["id"]] = self._accept_report(call)
-        self._record_results(calls, results, prior_messages)
+        results: dict[str, str] = {}
+
+        async def execute(call: dict[str, Any]) -> None:
+            results[call["id"]] = await self._execute(call)
+
+        try:
+            await run_in_order(self._runner.registry, others, execute)
+            for call in reports:
+                results[call["id"]] = self._accept_report(call)
+        finally:
+            # Its wall clock or a Stop may cut the batch: a call left unanswered would make the
+            # provider refuse every later request, its final report first.
+            self._record_results(calls, results, prior_messages)
 
     def _record_results(
         self, calls: list[dict[str, Any]], results: dict[str, str], prior: list[ChatMessage]
@@ -1260,10 +1509,16 @@ class _SubagentExecution:
             arguments = str(call.get("arguments") or "{}")
             signatures.append((name, arguments))
             mutated = mutated or name in EDIT_TOOLS
-            result = results[call["id"]]
+            result = results.get(call["id"], INTERRUPTED_TOOL_RESULT)
             if note := repeat_note(prior, name, arguments, result):
                 result = f"{result}\n\n{note}"
             self._say(ChatMessage(role="tool", content=result, tool_call_id=call["id"]))
+        ctx = current_execution_ctx.get()
+        if ctx is not None and ctx.subagent is not None and ctx.turn_images:
+            shown = image_note(ctx.turn_images)
+            ctx.turn_images.clear()
+            self._messages.append(shown)
+            self._record.append(dataclasses.replace(shown, attachments=None))
         if detected := self._progress_tracker.record_step_signature(signatures, mutated=mutated):
             if detected.suggested_nudge:
                 self._say(ChatMessage(role="user", content=detected.suggested_nudge))
@@ -1318,12 +1573,13 @@ class _SubagentExecution:
         except json.JSONDecodeError as err:
             return f"Error: the arguments are not valid JSON ({err}).", "error"
         if name in EDIT_TOOLS:
-            target = str(args.get("path") or args.get("file_path") or args.get("target_file") or "")
-            if target and target not in self._edited:
-                self._edited.append(target)
+            for target in edited_paths(name, args):
+                if target not in self._edited:
+                    self._edited.append(target)
         dispatcher = self._runner.dispatcher
         try:
-            raw_out = await dispatcher.run_guarded(self._sandbox_id, name, args)
+            with capturing_cuts() as cuts:
+                raw_out = await dispatcher.run_guarded(self._sandbox_id, name, args)
         except TimeoutError:
             return f"Tool execution timed out after {dispatcher.tool_timeout_seconds}s", "error"
         except Exception as err:
@@ -1331,11 +1587,15 @@ class _SubagentExecution:
         output = self._redact(raw_out) if isinstance(raw_out, str) else str(raw_out)
         if name not in WINDOWED_TOOLS:
             ctx = current_execution_ctx.get()
+            full = cuts.restore(raw_out) if isinstance(raw_out, str) else None
             output = await offload_tool_output(
                 output,
                 self._sandbox_id,
                 call_id,
+                threshold=ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD,
                 driver=self._runner.registry._driver,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
+                tool_name=name,
+                full=None if full is None else self._redact(full),
             )
         return clamp_tool_result(name, output), "completed"

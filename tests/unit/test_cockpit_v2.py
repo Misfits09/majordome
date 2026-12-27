@@ -314,6 +314,15 @@ async def test_setup_health_says_what_is_missing_and_where_to_fix_it(
     }
     assert checks["models"].status == "ok" and checks["search"].status == "ok"
 
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-invented")
+    await save_org_config(None, "cockpit_health", "models", {"zero_retention": True}, [])
+    try:
+        found = await setup_health(None, "cockpit_health", None, "")
+    finally:
+        await save_org_config(None, "cockpit_health", "models", {}, [])
+    (recall,) = [c for c in found if c.id == "embeddings"]
+    assert recall.status == "warning" and "Zero retention" in recall.detail
+
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "g")
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "s")
     monkeypatch.setenv("SSO_OPEN_SIGN_IN", "true")

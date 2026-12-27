@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import time
 from typing import TYPE_CHECKING, Annotated, Literal, NotRequired, TypedDict
 
@@ -11,8 +10,10 @@ from agent_core.context import current_execution_ctx
 from agent_core.guidance import servers_of_tools
 from agent_core.tool_loading import resolve_tool_name
 from agent_core.tools.builtin import delegation
+from agent_core.tools.discovery import ranked
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
+    CORE_TOOLS,
     PLAN_APPROVAL_ACTION,
     AgentEvent,
     ServerGuidance,
@@ -20,8 +21,6 @@ from specifications.interfaces.agent import (
 
 if TYPE_CHECKING:
     from agent_core.tools.registry import ToolRegistry
-
-logger = logging.getLogger(__name__)
 
 
 class ChecklistTask(TypedDict):
@@ -37,6 +36,47 @@ class ChecklistTask(TypedDict):
 
 
 MAX_TOOLS_LISTED = 60
+MAX_SKILLS_FOUND = 10
+MAX_SKILL_NAMES_CHARS = 2_000
+
+
+async def _search(registry: ToolRegistry, query: str) -> str:
+    """The tools this turn may call that answer ``query``, and the skills that do."""
+    definitions = {
+        d.name: d
+        for d in registry.get_tool_definitions()
+        if d.name != "search_tools" and not registry.blocked_for_turn(d.name)
+    }
+    entries = [(name, d.description) for name, d in definitions.items()]
+    names = ranked(entries, query, frozenset(CORE_TOOLS)) if query else sorted(definitions)
+    lines = [
+        f"- {name}{' [load_tools first]' if registry.is_deferred(name) else ''}"
+        f"{' [read its guidance first]' if registry.guidance_unread(name) else ''}: "
+        f"{(definitions[name].description.strip().splitlines() or [''])[0][:120]}"
+        for name in names[:MAX_TOOLS_LISTED]
+    ]
+    if len(names) > MAX_TOOLS_LISTED:
+        more = len(names) - MAX_TOOLS_LISTED
+        lines.append(f"... and {more} more; narrow the search with a keyword.")
+    if "execute_skill" in definitions:
+        lines += await _matching_skills(registry, query)
+    if not lines:
+        return f"No tool or skill matches '{query[:200]}'. Call search_tools with no query."
+    return "\n".join(lines)
+
+
+async def _matching_skills(registry: ToolRegistry, query: str) -> list[str]:
+    list_skills = registry._turn_callback("list_skills")
+    if list_skills is None:
+        return []
+    skills: dict[str, str] = dict(await list_skills())
+    if not skills:
+        return []
+    if not query:
+        return [f"Skills (run with execute_skill): {', '.join(skills)[:MAX_SKILL_NAMES_CHARS]}"]
+    found = ranked(list(skills.items()), query)[:MAX_SKILLS_FOUND]
+    lines = [f"- {name}: {' '.join(skills[name].split())[:120]}" for name in found]
+    return ["Skills (run with execute_skill):", *lines] if lines else []
 
 
 def register(registry: ToolRegistry) -> None:
@@ -50,36 +90,15 @@ def register(registry: ToolRegistry) -> None:
 def _register_discovery_tools(registry: ToolRegistry) -> None:
     @registry._tool(
         description=(
-            "List the tools available to you in this session, optionally filtered by a keyword "
-            "(matched against names and descriptions). Use it when a call fails with 'no tool "
-            "named ...' or when you are unsure what exists, instead of guessing a name."
+            "Find the tools and skills available to you by what you want to do, e.g. 'ci logs' "
+            "or 'undo changes'; with no query, list every tool. Use it when a call fails with "
+            "'no tool named ...' or when you are unsure what exists, instead of guessing a name."
         )
     )
     async def search_tools(
-        query: Annotated[
-            str, Field(description="Keyword to look for, e.g. 'github' or 'file'. Empty lists all.")
-        ] = "",
+        query: Annotated[str, Field(description="What you are looking for. Empty lists all.")] = "",
     ) -> str:
-        needle = query.strip().lower()
-        matches = [
-            definition
-            for definition in sorted(registry.get_tool_definitions(), key=lambda d: d.name)
-            if not needle
-            or needle in definition.name.lower()
-            or needle in definition.description.lower()
-        ]
-        if not matches:
-            return f"No tool matches '{query}'. Call search_tools with no query to list them all."
-        lines = [
-            f"- {d.name}{' [load_tools first]' if registry.is_deferred(d.name) else ''}"
-            f"{' [read its guidance first]' if registry.guidance_unread(d.name) else ''}: "
-            f"{(d.description.strip().splitlines() or [''])[0][:120]}"
-            for d in matches[:MAX_TOOLS_LISTED]
-        ]
-        more = len(matches) - MAX_TOOLS_LISTED
-        if more > 0:
-            lines.append(f"... and {more} more; narrow the search with a keyword.")
-        return "\n".join(lines)
+        return await _search(registry, query.strip())
 
     @registry._tool(
         description=(
@@ -257,18 +276,6 @@ def _register_checklist_tools(registry: ToolRegistry) -> None:
         if on_plan:
             on_plan(tasks)
         completed = sum(1 for t in tasks if t.get("status") == "completed")
-        s_id = ctx.session_id if ctx else registry._session_id
-        if registry._driver and s_id:
-            try:
-                from agent_core.checklist import tasks_to_plan_markdown
-                from agent_core.tools import tier2
-
-                plan_md = tasks_to_plan_markdown(tasks)
-                await registry._ensure_sandbox(s_id)
-                ws_path = registry.workspace_file(".majordome/PLAN.md")
-                await tier2.file_write(registry._driver, s_id, ws_path, plan_md, overwrite=True)
-            except Exception as e:
-                logger.debug("Failed to sync checklist to .majordome/PLAN.md: %s", e)
         return f"Task checklist updated: {completed}/{len(tasks)} tasks completed."
 
 

@@ -5,19 +5,31 @@ id), ``stream_event`` deltas (``--include-partial-messages``), ``assistant`` mes
 calls and per-call usage, one event per content block, sharing the message id),
 ``user`` tool results, ``rate_limit_event`` and ``result``. Control requests (``interrupt``,
 ``get_context_usage``) travel on the same stdin and are answered by ``control_response``.
+
+With ``--replay-user-messages`` the CLI echoes each message when it takes it into a turn. A
+message it gets too late for the running turn starts one of its own, after that turn's
+``result``: the platform's turn goes on until the CLI has taken everything it was sent.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
-from agent_core.harness.cli_tools import claude_display
+from agent_core.harness.cli_tools import (
+    CLAUDE_ASKED_TOOLS,
+    CLAUDE_UNAVAILABLE_TOOLS,
+    claude_display,
+    claude_gate,
+)
 from agent_core.harness.protocol import (
     MAX_SHOWN_RESULT_CHARS,
     CliAdapter,
+    CliImage,
     HarnessSink,
     StepUsage,
     TurnEnd,
@@ -36,11 +48,19 @@ from specifications.interfaces.harness import (
 # the platform for every decision (``--permission-prompt-tool``), which applies the mode.
 _PERMISSION_MODES = {"plan": "plan", "bypass": "bypassPermissions"}
 _EDIT_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+# The CLI has no "none" or "minimal" effort.
+_EFFORTS = {"none": "low", "minimal": "low"}
+# A platform tool may wait for a person: the CLI must not give up on it first.
+_MCP_TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000
+_NO_THREAD = "No conversation found with session ID"
+_CREATED_TASK = re.compile(r"Task #(\d+)")
+_MAX_ERROR_CHARS = 1000
 
 
 class ClaudeCodeAdapter(CliAdapter):
     kind = "claude_code"
     supports_steering = True  # verified: a mid-turn user message is taken at the next step
+    enforces_budget = True  # --max-budget-usd
 
     def __init__(self, launch: HarnessLaunch, sink: HarnessSink) -> None:
         super().__init__(launch, sink)
@@ -53,6 +73,13 @@ class ClaudeCodeAdapter(CliAdapter):
         self._streamed_usage: dict[str, tuple[str, dict[str, Any]]] = {}
         self._last_context_tokens = 0
         self._context_window = 0
+        # Messages written to the CLI that it has not taken yet: uuid -> steering key ("" for
+        # the turn's own message).
+        self._unconsumed: dict[str, str] = {}
+        self._opening = ""
+        self._answers: list[str] = []
+        self._interrupting = False
+        self._checklist = {str(t.get("id")): dict(t) for t in launch.checklist}
 
     # -- start -------------------------------------------------------------------------
 
@@ -69,6 +96,9 @@ class ClaudeCodeAdapter(CliAdapter):
     def config_files(self, mcp_command: list[str]) -> list[HarnessFile]:
         launch = self.launch
         settings: dict[str, Any] = {"model": launch.model}
+        if launch.gate_every_call:
+            # ``ask`` rules hold in every mode, so hooks see the calls the CLI allows itself.
+            settings["permissions"] = {"ask": list(CLAUDE_ASKED_TOOLS)}
         if launch.allowed_models:
             # Subagents (the Task tool's ``model``) and ``/model`` cannot leave the list. The CLI
             # silently swaps a refused model for its default, so the engine verifies anyway.
@@ -102,6 +132,7 @@ class ClaudeCodeAdapter(CliAdapter):
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            "--replay-user-messages",
             "--model",
             launch.model,
             "--settings",
@@ -123,13 +154,12 @@ class ClaudeCodeAdapter(CliAdapter):
         ]
         if launch.thread_id:
             argv += ["--resume", launch.thread_id]
-        if launch.spec.reasoning_effort:
-            argv += ["--effort", launch.spec.reasoning_effort]
+        if effort := launch.spec.reasoning_effort:
+            argv += ["--effort", _EFFORTS.get(effort, effort)]
         if launch.max_budget_usd:
             argv += ["--max-budget-usd", f"{launch.max_budget_usd:.2f}"]
-        if launch.disallowed_cli_tools:
-            argv += ["--disallowedTools", ",".join(launch.disallowed_cli_tools)]
-        return argv
+        disallowed = sorted({*launch.disallowed_cli_tools, *CLAUDE_UNAVAILABLE_TOOLS})
+        return [*argv, "--disallowedTools", ",".join(disallowed)]
 
     def env(self) -> dict[str, str]:
         small = self.launch.small_model
@@ -145,6 +175,10 @@ class ClaudeCodeAdapter(CliAdapter):
             # Linux it needs bubblewrap; the supervisor turns it off where that cannot run.
             "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
             "DISABLE_AUTOUPDATER": "1",
+            # A background task's end would start a turn nobody asked for; the platform's
+            # process tools and ``wait_for`` do that work.
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            "MCP_TOOL_TIMEOUT": str(_MCP_TOOL_TIMEOUT_MS),
             "IS_SANDBOX": "1",
         }
 
@@ -158,23 +192,50 @@ class ClaudeCodeAdapter(CliAdapter):
 
     # -- turns ------------------------------------------------------------------------------
 
-    async def start_turn(self, prompt: str) -> None:
-        await self._user_message(prompt)
+    @property
+    def owes_answer(self) -> bool:
+        return bool(self._unconsumed)
 
-    async def steer(self, text: str) -> bool:
-        await self._user_message(text)
+    def rebind(self, launch: HarnessLaunch, sink: HarnessSink) -> None:
+        super().rebind(launch, sink)
+        self._checklist = {str(t.get("id")): dict(t) for t in launch.checklist}
+
+    async def start_turn(self, prompt: str, images: Sequence[CliImage] = ()) -> None:
+        self._answers, self._interrupting, self._unconsumed = [], False, {}
+        content: str | list[dict[str, Any]] = prompt
+        if images:
+            content = [
+                *(
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": i.mime, "data": i.data},
+                    }
+                    for i in images
+                ),
+                {"type": "text", "text": prompt},
+            ]
+        self._opening = await self._user_message(content, "")
+
+    async def steer(self, key: str, text: str) -> bool:
+        await self._user_message(text, key)
         return True
 
     async def interrupt(self) -> None:
+        self._interrupting = True
         await self._control("interrupt")
 
     async def request_context_usage(self) -> None:
         await self._control("get_context_usage")
 
-    async def _user_message(self, text: str) -> None:
+    async def _user_message(self, content: str | list[dict[str, Any]], key: str) -> str:
+        sent = str(uuid.uuid4())
+        self._unconsumed[sent] = key
         await self.sink.send(
-            json.dumps({"type": "user", "message": {"role": "user", "content": text}})
+            json.dumps(
+                {"type": "user", "uuid": sent, "message": {"role": "user", "content": content}}
+            )
         )
+        return sent
 
     async def _control(self, subtype: str) -> None:
         request_id = f"majordome-{subtype}-{uuid.uuid4().hex[:8]}"
@@ -206,7 +267,10 @@ class ClaudeCodeAdapter(CliAdapter):
         elif kind == "assistant":
             await self._assistant(event)
         elif kind == "user":
-            await self._tool_results(event)
+            if event.get("isReplay"):
+                await self._replayed(str(event.get("uuid") or ""))
+            else:
+                await self._tool_results(event)
         elif kind == "rate_limit_event":
             await self.sink.quota(quota_of(event.get("rate_limit_info") or {}))
         elif kind == "control_response":
@@ -214,6 +278,10 @@ class ClaudeCodeAdapter(CliAdapter):
         elif kind == "result":
             return await self._result(event)
         return None
+
+    async def _replayed(self, sent: str) -> None:
+        if key := self._unconsumed.pop(sent, None):
+            await self.sink.taken(key)
 
     async def _system(self, event: dict[str, Any]) -> None:
         subtype = event.get("subtype")
@@ -347,13 +415,15 @@ class ClaudeCodeAdapter(CliAdapter):
             )
             shown = claude_display(name, arguments)
             failed = bool(block.get("is_error"))
+            result = result_text(block.get("content"))
+            call = claude_gate(name, arguments)
+            if call is not None and (hook := await self.sink.after_tool(call, result)):
+                result = f"{result}\n\n[post_tool hook failed] {hook}"
             payload = {
                 "id": call_id,
                 "name": shown.name,
                 "arguments": json.dumps(shown.arguments),
-                "result": clamp_output(
-                    result_text(block.get("content")), max_bytes=MAX_SHOWN_RESULT_CHARS
-                ),
+                "result": clamp_output(result, max_bytes=MAX_SHOWN_RESULT_CHARS),
                 "status": "error" if failed else "completed",
                 "duration_ms": max(1, int((time.monotonic() - started) * 1000)),
             }
@@ -364,8 +434,31 @@ class ClaudeCodeAdapter(CliAdapter):
                 )
                 continue
             await self.sink.emit("tool_completed", payload)
+            if not failed:
+                await self._task_changed(name, arguments, result)
             if name in _EDIT_TOOLS and not failed and shown.arguments.get("path"):
                 await self.sink.file_changed(str(shown.arguments["path"]))
+
+    async def _task_changed(self, name: str, arguments: dict[str, Any], result: str) -> None:
+        """Claude Code's task tools keep the platform's checklist."""
+        if name == "TaskCreate" and (made := _CREATED_TASK.search(result)):
+            self._checklist[made[1]] = {
+                "id": made[1],
+                "title": str(arguments.get("subject") or ""),
+                "status": "pending",
+            }
+        elif name == "TaskUpdate" and (task := self._checklist.get(str(arguments.get("taskId")))):
+            status = str(arguments.get("status") or task.get("status"))
+            if status == "deleted":
+                del self._checklist[str(arguments.get("taskId"))]
+            else:
+                task["status"] = status
+                task["title"] = str(arguments.get("subject") or task.get("title") or "")
+        else:
+            return
+        await self.sink.emit(
+            "plan_updated", {"tasks": [dict(task) for task in self._checklist.values()]}
+        )
 
     async def _control_response(self, event: dict[str, Any]) -> None:
         response = event.get("response") or {}
@@ -382,14 +475,37 @@ class ClaudeCodeAdapter(CliAdapter):
                 self._context_window = int(figures["contextWindow"])
         if expires := event.get("credential_expires_at"):
             await self.sink.quota({"expires_at": str(expires), "as_of": int(time.time())})
+        return self._turn_end(event)
+
+    def _turn_end(self, event: dict[str, Any]) -> TurnEnd:
         text = str(event.get("result") or "")
-        if event.get("terminal_reason") == "aborted_streaming":
-            return TurnEnd(answer=text, interrupted=True)
+        # Whatever a result says after the platform interrupted it is the interruption
+        # (``aborted_streaming`` while it wrote, ``aborted_tools`` while a tool ran), unless
+        # the CLI had already completed everything it was asked.
+        reason = str(event.get("terminal_reason") or "")
+        finished = reason == "completed" and not self.owes_answer
+        if reason.startswith("aborted") or (self._interrupting and not finished):
+            return TurnEnd(answer=self._joined(text), interrupted=True)
         if event.get("is_error") or event.get("subtype") != "success":
-            return TurnEnd(
-                error=text or str(event.get("subtype") or "error"), error_kind=error_kind_of(event)
+            errors = "; ".join(str(e) for e in event.get("errors") or [])
+            lost = bool(self.launch.thread_id) and (
+                event.get("startup_failure_reason") == "resume_target_not_found"
+                or _NO_THREAD in errors
             )
-        return TurnEnd(answer=text)
+            return TurnEnd(
+                error=(text or errors or str(event.get("subtype") or "error"))[:_MAX_ERROR_CHARS],
+                error_kind=error_kind_of(event),
+                lost_thread=lost,
+            )
+        if self._opening in self._unconsumed:
+            # The end of a turn the CLI began by itself, before it took the person's message.
+            return TurnEnd(answer=text, more=True)
+        answer = self._joined(text)
+        self._answers = [answer]
+        return TurnEnd(answer=answer, more=self.owes_answer)
+
+    def _joined(self, text: str) -> str:
+        return "\n\n".join(part for part in (*self._answers, text) if part)
 
 
 def result_text(content: Any) -> str:

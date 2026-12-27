@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from agent_core.turn_context import is_context_note
 from api.bootstrap.background import _wake_for_waits, take_over_lost_turns
 from api.db.models import SessionQueuedMessageModel, TurnTraceModel
 from api.db.store import TurnTraceStore
@@ -288,7 +289,7 @@ async def test_a_replica_replaced_while_it_prepared_says_nothing_about_the_turn(
     assert deployment.endings() == ["completed"] and await _statuses(deployment) == ["completed"]
     history = (await deployment.session()).conversation_history
     assert [m.role for m in history] == ["user", "assistant"], "no note of a restart or a Stop"
-    log = await deployment.log()
+    log = [m for m in await deployment.log() if not is_context_note(m)]
     assert [m.role for m in log] == ["user", "assistant", "tool", "assistant"]
     assert "done" in (log[2].content or ""), "the command's own result"
 
@@ -395,7 +396,7 @@ async def test_a_turn_accepted_by_a_server_that_died_before_it_began_runs_once(
                 )
             elif path == "wait":
                 wait = SessionWait(
-                    id="w1",
+                    id=f"w1_{deployment.session_id}",
                     session_id=deployment.session_id,
                     tenant_org_id=deployment.org,
                     kind="time",
@@ -422,9 +423,11 @@ async def test_a_turn_accepted_by_a_server_that_died_before_it_began_runs_once(
     begun = len(deployment.model.work)
     with b.acting():
         if path == "wait":
-            assert (await waits.get_wait(deployment.session_id, "w1", deployment.org)).status == (
-                "completed"
-            )
+            assert (
+                await waits.get_wait(
+                    deployment.session_id, f"w1_{deployment.session_id}", deployment.org
+                )
+            ).status == ("completed")
         await b.takes_over()
         await deployment.ended(1)
         await b.takes_over()

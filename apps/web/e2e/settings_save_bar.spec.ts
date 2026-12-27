@@ -50,6 +50,23 @@ test.describe("Settings: one save bar, search and grouped fields", () => {
     await expect(field).toHaveValue("15");
   });
 
+  test("a save keeps what another administrator changed since the page was opened", async ({ page, request }) => {
+    const settings = `${API_URL}/v1/admin/settings/budgets`;
+    await page.goto("/settings/org/spend");
+    const cost = page.getByTestId("settings-field-budgets-max_turn_cost_usd");
+    await expect(cost).toBeEnabled();
+
+    const other = await request.put(settings, { data: { config: { max_continuations: 7 }, locked_keys: [] } });
+    expect(other.ok()).toBeTruthy();
+
+    await cost.fill("12");
+    await page.getByTestId("settings-save-all").click();
+    await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+
+    const { config } = await (await request.get(settings)).json();
+    expect([config.max_turn_cost_usd, config.max_continuations]).toEqual([12, 7]);
+  });
+
   test("a setting is found by what it does and the page scrolls to it", async ({ page }) => {
     await page.goto("/settings/user/profile");
     await page.getByTestId("settings-search-open").click();

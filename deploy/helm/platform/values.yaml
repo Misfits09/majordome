@@ -2,10 +2,12 @@
 # Declare variables to be passed into your templates.
 global:
   domain: "majordome.example.com"
-  # Air-gapped / offline mode: stops the backend fetching anything from the internet at
-  # startup (LiteLLM's model price list). Pair with a self-hosted model endpoint stored for
+  # Air-gapped / offline mode: the backend fetches nothing from the internet at startup. Pair with a self-hosted model endpoint stored for
   # the organization and an internal registry for images; see doc/install/air-gapped.md.
   airGapped: false
+  # Model prices and sizes come from the table shipped with the release. true downloads LiteLLM's
+  # current table from its public repository at each start instead (never when air-gapped).
+  downloadModelPrices: false
 
 # Enterprise Identity & Authentication Configuration
 auth:
@@ -152,8 +154,6 @@ backend:
     # Knowledge-base ingestion limits per document (characters / embedded chunks).
     MAJORDOME_KB_MAX_DOCUMENT_CHARS: "2000000"
     MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: "2000"
-    # Optional pinned model for the per-session memory summary; defaults to the turn model.
-    MAJORDOME_MEMORY_SUMMARY_MODEL: ""
     # Governance: authenticated-path rate limits bound
     # turns per user and per org the same way the Slack path is bounded.
     MAJORDOME_API_RATE_LIMIT_PER_USER: "60"

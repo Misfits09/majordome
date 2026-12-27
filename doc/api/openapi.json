@@ -143,7 +143,7 @@
         "description": "Custom Agent Persona configuration.",
         "properties": {
           "active_tools": {
-            "description": "Tools sent with every step besides the core set, by name or pattern (mcp__signoz*__*search*); every other allowed tool is listed by name and loaded when the agent needs it",
+            "description": "MCP tools sent with every step, by name or pattern (mcp__signoz*__*search*); every other allowed MCP tool is listed by name and loaded when the agent needs it. The platform's own tools are always sent",
             "items": {
               "type": "string"
             },
@@ -1040,6 +1040,7 @@
           "file": {
             "contentMediaType": "application/octet-stream",
             "description": "A SKILL.md, or a skill's folder as .zip/.skill",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -1055,6 +1056,7 @@
           "file": {
             "contentMediaType": "application/octet-stream",
             "description": "File to attach to the session",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -1138,6 +1140,23 @@
           "server_id"
         ],
         "title": "CallerServerBody",
+        "type": "object"
+      },
+      "CancelledSubagentsResponse": {
+        "properties": {
+          "cancelled": {
+            "description": "The subagents asked to stop",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cancelled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "CancelledSubagentsResponse",
         "type": "object"
       },
       "CandidateList": {
@@ -4162,6 +4181,14 @@
             "title": "Kind",
             "type": "string"
           },
+          "limits": {
+            "description": "What an agent gives up when it runs through this CLI",
+            "items": {
+              "type": "string"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/HarnessModelView"
@@ -4195,7 +4222,8 @@
           "title",
           "provider",
           "enabled",
-          "models"
+          "models",
+          "limits"
         ],
         "title": "HarnessKindView",
         "type": "object"
@@ -4248,6 +4276,14 @@
             "title": "Kinds",
             "type": "array"
           },
+          "missing_tools": {
+            "description": "Platform tools no external harness offers and its CLI has no equivalent of",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Tools",
+            "type": "array"
+          },
           "org_keys": {
             "title": "Org Keys",
             "type": "boolean"
@@ -4276,7 +4312,8 @@
           "subscriptions_in_sandboxes",
           "org_keys",
           "terms_version",
-          "terms_text"
+          "terms_text",
+          "missing_tools"
         ],
         "title": "HarnessOverview",
         "type": "object"
@@ -8677,6 +8714,38 @@
         "title": "RunnerView",
         "type": "object"
       },
+      "RunningSubagentModel": {
+        "properties": {
+          "role": {
+            "description": "Role key of the subagent",
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "description": "running, or queued until one of the others ends",
+            "title": "Status",
+            "type": "string"
+          },
+          "subagent_id": {
+            "description": "Subagent delegation identifier",
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "task": {
+            "description": "The start of the task it was given",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "role",
+          "task",
+          "status"
+        ],
+        "title": "RunningSubagentModel",
+        "type": "object"
+      },
       "SandboxBody": {
         "properties": {
           "capabilities": {
@@ -11267,9 +11336,15 @@
             "type": "string"
           },
           "temperature": {
-            "default": 0.2,
-            "title": "Temperature",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
           },
           "tier": {
             "default": "default",
@@ -11859,6 +11934,19 @@
       },
       "TeamSettingsBody": {
         "properties": {
+          "base_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the defaults are replaced",
+            "title": "Base Config"
+          },
           "config": {
             "additionalProperties": true,
             "description": "The team's defaults; only organization defaults",
@@ -12236,7 +12324,7 @@
           },
           "core": {
             "default": false,
-            "description": "A core tool: sent with every step whenever the agent may use it",
+            "description": "A core tool: one almost every task uses",
             "title": "Core",
             "type": "boolean"
           },
@@ -12301,7 +12389,7 @@
       "ToolLoadingPreview": {
         "properties": {
           "core": {
-            "description": "The core tools, sent with every step when allowed",
+            "description": "The core tools: the ones almost every task uses",
             "items": {
               "type": "string"
             },
@@ -12309,12 +12397,17 @@
             "type": "array"
           },
           "deferred": {
-            "description": "Allowed tools listed by name, loaded on demand",
+            "description": "Allowed MCP tools listed by name, loaded on demand",
             "items": {
               "type": "string"
             },
             "title": "Deferred",
             "type": "array"
+          },
+          "kept_active": {
+            "description": "MCP tools among those sent with every step",
+            "title": "Kept Active",
+            "type": "integer"
           },
           "reason": {
             "description": "What this means for the agent, in a sentence",
@@ -12322,7 +12415,7 @@
             "type": "string"
           },
           "sent": {
-            "description": "Tools sent with every step: core, active and loading",
+            "description": "Tools sent with every step: the platform's own and the MCP tools kept active",
             "title": "Sent",
             "type": "integer"
           },
@@ -12332,7 +12425,7 @@
             "type": "integer"
           },
           "warning_at": {
-            "description": "Above this many tools sent, the page warns",
+            "description": "Above this many MCP tools kept active, the page warns",
             "title": "Warning At",
             "type": "integer"
           }
@@ -12340,6 +12433,7 @@
         "required": [
           "core",
           "sent",
+          "kept_active",
           "total",
           "deferred",
           "warning_at",
@@ -12351,7 +12445,7 @@
       "ToolLoadingPreviewRequest": {
         "properties": {
           "active_tools": {
-            "description": "Tools kept active besides the core set, or patterns",
+            "description": "MCP tools kept active (sent with every step), or patterns",
             "items": {
               "type": "string"
             },
@@ -12731,6 +12825,12 @@
             "title": "Reasoning Limit Stops",
             "type": "integer"
           },
+          "reasoning_refusals": {
+            "default": 0,
+            "description": "Steps whose signed reasoning the provider refused",
+            "title": "Reasoning Refusals",
+            "type": "integer"
+          },
           "shell_file_operations": {
             "default": 0,
             "description": "Shell commands that searched, read, listed or edited files",
@@ -12759,6 +12859,12 @@
             "default": 0,
             "description": "Time tools spent running, ms",
             "title": "Tool Ms",
+            "type": "integer"
+          },
+          "uncached_steps": {
+            "default": 0,
+            "description": "Steps read at full price although the provider had cached the turn before",
+            "title": "Uncached Steps",
             "type": "integer"
           }
         },
@@ -13120,6 +13226,34 @@
       "UpdateOrgSettingsRequest": {
         "description": "Payload to update organization defaults and locked keys for a domain.",
         "properties": {
+          "base_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the domain is replaced",
+            "title": "Base Config"
+          },
+          "base_locked_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The locks the form showed",
+            "title": "Base Locked Keys"
+          },
           "config": {
             "additionalProperties": true,
             "description": "Organization default settings",
@@ -21615,6 +21749,94 @@
         "summary": "Download Session Attachment",
         "tags": [
           "Attachments"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/background-subagents": {
+      "delete": {
+        "description": "Stop every background subagent of the session (\"Cancel all\"), keeping what each had found\nin its transcript. The turn, if one runs, goes on.",
+        "operationId": "cancel_background_subagents_v1_sessions__session_id__background_subagents_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelledSubagentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel every background subagent of a session",
+        "tags": [
+          "Subagents"
+        ]
+      },
+      "get": {
+        "description": "The background subagents of the session that have not ended. Stopping a turn leaves them\nrunning.",
+        "operationId": "list_background_subagents_v1_sessions__session_id__background_subagents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunningSubagentModel"
+                  },
+                  "title": "Response List Background Subagents V1 Sessions  Session Id  Background Subagents Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List the background subagents still running for a session",
+        "tags": [
+          "Subagents"
         ]
       }
     },

@@ -2,15 +2,43 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping
 from email.utils import parsedate_to_datetime
+
+import httpx
+import litellm
 
 from specifications.interfaces.llm import ModelExecutionError
 
 
 class DataGovernanceError(ModelExecutionError):
     """The organization's data rules (zero retention, region) cannot be honoured for this provider."""
+
+
+# How providers say a request exceeds the window, where LiteLLM's mapping misses them.
+_TOO_LONG = re.compile(
+    r"context_length_exceeded|context_window_exceeded|maximum context length|prompt is too long"
+    r"|exceeds? (the )?(context limit|context length|context window)"
+    r"|exceeds the maximum number of tokens|input is too long|request_too_large",
+    re.IGNORECASE,
+)
+
+
+def is_context_overflow(error: Exception) -> bool:
+    """Whether the model found the request too large, so that compacting it can help. The words
+    of a provider behind a gateway are nested in the message or the body."""
+    if isinstance(error, litellm.exceptions.ContextWindowExceededError):
+        return True
+    status = getattr(error, "status_code", None)
+    if not isinstance(error, litellm.exceptions.APIError) and status not in (400, 413):
+        return False
+    if status == 413:
+        return True
+    if status != 400:
+        return False
+    return _TOO_LONG.search(f"{error} {getattr(error, 'body', '') or ''}") is not None
 
 
 # Non-retryable error substrings / signatures that represent user or client configuration mistakes
@@ -60,6 +88,11 @@ _RETRYABLE_PATTERNS = (
     "server disconnected",
     "remote protocol error",
     "remoteprotocolerror",
+    # The gateway hands on a failure as text: LiteLLM's class names say what it was.
+    "ratelimiterror",
+    "serviceunavailableerror",
+    "internalservererror",
+    "apiconnectionerror",
 )
 
 
@@ -90,6 +123,19 @@ def retry_after_seconds(err: Exception) -> float | None:
             seconds = when.timestamp() - time.time()
         return max(0.0, seconds)
     return None
+
+
+def never_sent(err: BaseException) -> bool:
+    """Whether no connection was made, so the provider got nothing to bill."""
+    cause: BaseException | None = err
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        # The nearest timeout tells of this try; one further down is an earlier try's.
+        if isinstance(cause, httpx.TimeoutException):
+            return isinstance(cause, httpx.ConnectTimeout | httpx.PoolTimeout)
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def is_quota_exhausted(err: Exception | str) -> bool:

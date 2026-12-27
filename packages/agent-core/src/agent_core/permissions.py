@@ -100,6 +100,7 @@ READ_TOOLS: frozenset[str] = frozenset(
         "enter_plan_mode",
         "exit_plan_mode",
         "request_approval",
+        "forget",
         "remember",
         # Stages a proposal only: a person approves it before anything changes.
         "propose_change",
@@ -118,9 +119,7 @@ READ_TOOLS: frozenset[str] = frozenset(
         "list_artifacts",
     }
 )
-EDIT_TOOLS: frozenset[str] = frozenset(
-    {"file_write", "file_edit", "apply_patch", "apply_diff_file"}
-)
+EDIT_TOOLS: frozenset[str] = frozenset({"file_write", "file_edit", "apply_patch"})
 # Edits that raise their own gate, with what the person must see (a merged branch's whole
 # diff): plan mode refuses them like any edit, but no mode gates them a second time.
 SELF_GATED_EDIT_TOOLS: frozenset[str] = frozenset({"merge_subagent_branch"})

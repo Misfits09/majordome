@@ -29,6 +29,7 @@ from api.models import (
     KnowledgeQueryResponse,
     KnowledgeQueryResultItem,
 )
+from api.services.embeddings import EmbeddingError
 from api.services.git_credentials import resolve_session_git_credentials
 from api.services.git_gateway_env import github_api_url_of
 from api.services.knowledge import (
@@ -331,9 +332,12 @@ async def ingest_knowledge_document(
                     source_type=req.source_type,
                     metadata_json=req.metadata,
                     embedding_model=await _embedding_model(db_mgr, org_id),
+                    user_id=viewer.user_id,
                 )
             except IngestionLimitError as err:
                 raise HTTPException(status_code=413, detail=str(err)) from err
+            except EmbeddingError as err:
+                raise HTTPException(status_code=502, detail=f"Not indexed. {err}") from err
             return KnowledgeDocumentResponse(
                 id=doc.id,
                 kb_id=doc.kb_id,
@@ -439,9 +443,14 @@ async def import_knowledge(
                     source_type=req.kind,
                     metadata_json={"source": document.source},
                     embedding_model=model,
+                    user_id=user_id,
                 )
             except IngestionLimitError as err:
                 raise HTTPException(status_code=413, detail=f"{document.title}: {err}") from err
+            except EmbeddingError as err:
+                raise HTTPException(
+                    status_code=502, detail=f"Not indexed: {document.title}. {err}"
+                ) from err
             created.append(
                 KnowledgeDocumentResponse(
                     id=doc.id,

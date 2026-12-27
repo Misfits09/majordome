@@ -14,6 +14,7 @@ dependencies = [
     "llm-gateway",
     "config-engine",
     "mcp-runner[client]",
+    "majordome-runner",
     "pydantic>=2.7.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "asyncpg>=0.29.0",
@@ -48,5 +49,5 @@ packages = ["src/api"]
 [dependency-groups]
 dev = [
     "types-croniter>=6.2.4.20261006",
-    "types-pyyaml>=6.0.12.20261217",
+    "types-pyyaml>=6.0.12.20261220",
 ]

@@ -58,7 +58,7 @@ async def test_oversized_document_is_refused_before_any_embedding(
         embedded.append(text)
         return [0.0]
 
-    monkeypatch.setattr(knowledge, "compute_embedding", spy)
+    monkeypatch.setattr(knowledge, "embed_text", spy)
     session = _RecordingSession()
     with pytest.raises(knowledge.IngestionLimitError, match="limit is 100"):
         await knowledge.ingest_document(session, "kb", "org", "t", "x" * 101)  # type: ignore[arg-type]
@@ -93,7 +93,7 @@ async def test_chunks_are_embedded_in_order_with_bounded_concurrency(
         in_flight -= 1
         return [float(len(text))]
 
-    monkeypatch.setattr(knowledge, "compute_embedding", fake)
+    monkeypatch.setattr(knowledge, "embed_text", fake)
     content = "\n\n".join(f"paragraph {i} " * 120 for i in range(30))
     session = _RecordingSession()
     await knowledge.ingest_document(session, "kb", "org", "t", content)  # type: ignore[arg-type]

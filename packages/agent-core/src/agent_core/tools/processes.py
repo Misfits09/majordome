@@ -10,7 +10,7 @@ Each process lives in ``/tmp/majordome/proc/<id>/``::
     cmd     the command line, for display
     meta    ``name`` and optional ``port``, one per line
     pid     the process group leader
-    out.log combined stdout and stderr, capped by ``ulimit -f``
+    out.log combined stdout and stderr, the newest of it up to 10 MiB
     exit    the exit code, written by the wrapper when the command ends
     stopped present when the agent (or a person) stopped it
 
@@ -30,7 +30,6 @@ from agent_core.tools.clamp import clamp_output
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 PROC_ROOT = "/tmp/majordome/proc"
-LOG_LIMIT_BLOCKS = 20480  # ulimit -f counts 512-byte blocks: a 10 MiB log
 MAX_WAIT_SECONDS = 300
 DEFAULT_TAIL_LINES = 100
 MAX_TAIL_LINES = 500
@@ -77,23 +76,24 @@ def _clean_name(name: str | None, command: str) -> str:
     return base[:60].strip() or "process"
 
 
+# Runs the command with bash where there is one, as ``bash_exec`` does, and keeps the newest half
+# of its log once it is full. Reads come in blocks: one endless line must not fill memory.
 _WRAPPER = (
-    "import subprocess, sys\n"
+    "import shutil, subprocess, sys\n"
     "cmd, out_file, exit_file = sys.argv[1], sys.argv[2], sys.argv[3]\n"
     "max_bytes = 10 * 1024 * 1024\n"
-    "p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)\n"
-    "with open(out_file, 'wb') as f:\n"
-    "    if p.stdout:\n"
-    "        for line in p.stdout:\n"
-    "            f.write(line)\n"
-    "            f.flush()\n"
-    "            if f.tell() > max_bytes:\n"
-    "                f.seek(max_bytes // 2)\n"
-    "                rem = f.read()\n"
-    "                f.seek(0)\n"
-    "                f.truncate(0)\n"
-    "                f.write(rem)\n"
-    "                f.flush()\n"
+    "p = subprocess.Popen(cmd, shell=True, executable=shutil.which('bash'), "
+    "stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)\n"
+    "with open(out_file, 'w+b') as f:\n"
+    "    for block in iter(lambda: p.stdout.read1(65536), b''):\n"
+    "        f.write(block)\n"
+    "        if f.tell() > max_bytes:\n"
+    "            f.seek(-(max_bytes // 2), 2)\n"
+    "            rest = f.read()\n"
+    "            f.seek(0)\n"
+    "            f.truncate(0)\n"
+    "            f.write(rest)\n"
+    "        f.flush()\n"
     "rc = p.wait()\n"
     "with open(exit_file, 'w') as f:\n"
     "    f.write(str(rc) + '\\n')\n"

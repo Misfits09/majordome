@@ -59,6 +59,7 @@ HARNESS_APPROVAL_TOOL_FULL = f"mcp__{HARNESS_MCP_SERVER}__{HARNESS_APPROVAL_TOOL
 HARNESS_PLATFORM_TOOLS: tuple[str, ...] = (
     "remember",
     "recall",
+    "forget",
     "kb_search",
     "ask_question",
     "request_approval",
@@ -93,7 +94,99 @@ HARNESS_PLATFORM_TOOLS: tuple[str, ...] = (
     "process_output",
     "process_stop",
     "process_wait",
+    "execute_skill",
+    "session_rename",
+    "update_task_checklist",
+    "agent_sessions_list",
+    "agent_session_read",
+    "browser_inspect",
+    "browser_session",
 )
+
+_CLI_DOES_IT = "the CLI's own shell, file, search and web tools do it"
+_CLI_SUBAGENTS = "the CLI runs its own subagents; the platform's roles are not used"
+_CLI_LOADS = "the CLI loads its own tools and does its own reasoning"
+_CLI_ENVIRONMENT = "it sets variables for the platform's shell, which the CLI does not use"
+
+# Every built-in platform tool a harness turn does not offer, with the reason (a test holds the
+# tool catalogue to this list and ``HARNESS_PLATFORM_TOOLS``).
+HARNESS_EXCLUDED_TOOLS: Mapping[str, str] = {
+    **dict.fromkeys(
+        (
+            "file_read",
+            "file_write",
+            "file_edit",
+            "apply_patch",
+            "list_dir",
+            "grep_search",
+            "glob_files",
+            "code_search",
+            "bash_exec",
+            "package_manager",
+            "run_tests",
+            "lint",
+            "typecheck",
+            "build",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_commit",
+            "git_branch",
+            "git_checkpoint",
+            "git_revert",
+            "git_status_all",
+            "repo_foreach",
+            "workspace_status",
+            "web_fetch",
+            "web_search",
+        ),
+        _CLI_DOES_IT,
+    ),
+    **dict.fromkeys(("search_tools", "load_tools", "load_guidance", "think"), _CLI_LOADS),
+    **dict.fromkeys(
+        (
+            "delegate_subagent",
+            "delegate_subagents_parallel",
+            "subagent_status",
+            "subagent_cancel",
+            "merge_subagent_branch",
+        ),
+        _CLI_SUBAGENTS,
+    ),
+    **dict.fromkeys(("env_set", "env_unset", "env_list"), _CLI_ENVIRONMENT),
+    "view_image": "the CLI opens images itself",
+    "enter_plan_mode": "plan mode is the session's permission mode",
+    "exit_plan_mode": "Claude Code's own plan approval asks you; Codex cannot leave plan mode",
+}
+
+# Excluded tools nothing on the CLI's side stands in for: the agent editor warns about them.
+HARNESS_MISSING_TOOLS: tuple[str, ...] = tuple(
+    name
+    for name, reason in HARNESS_EXCLUDED_TOOLS.items()
+    if reason in (_CLI_SUBAGENTS, _CLI_ENVIRONMENT)
+)
+
+# What an agent gives up on each runtime, as the agent editor and the documentation say it.
+_HARNESS_LIMITS: tuple[str, ...] = (
+    "The Model section (model, temperature, reasoning effort) applies to Majordome's loop only.",
+    "Majordome's subagent roles are not used: the program runs its own subagents.",
+    "Environment variables set with env_set do not reach the program's shell.",
+    "No Changes entry for files changed by shell commands.",
+)
+HARNESS_LIMITS: Mapping[str, tuple[str, ...]] = {
+    "claude_code": (
+        *_HARNESS_LIMITS,
+        "A post_tool hook's failure on the program's own tools reaches it as a message, "
+        "after the step.",
+    ),
+    "codex": (
+        *_HARNESS_LIMITS,
+        "Codex runs its own read-only commands (ls, cat, grep...) and web searches without "
+        "asking, so hooks and approvals do not see them.",
+        "Plan mode stays read-only: change the session's permission mode to go on.",
+        "A tool list without file_read still lets the shell read files.",
+    ),
+}
 
 # Supervisor frames are newline-delimited JSON. A CLI line (a whole tool result) can be large,
 # so a frame may be up to this; a longer one is dropped and reported, never cut (cut JSON is
@@ -229,6 +322,17 @@ class HarnessLaunch:
     small_model: str = ""
     # The CLI's thread to resume, when the session has one for this harness.
     thread_id: str | None = None
+    # How many platform turns have run on that thread, on any replica: a warm CLI that missed
+    # one holds a stale conversation and is not reused.
+    thread_turns: int = 0
+    # The whole conversation, bounded like ``seed_transcript``: what a new thread starts with
+    # when the CLI no longer has the one to resume.
+    transcript: str = ""
+    # The session's checklist, which the CLI's task tools go on changing.
+    checklist: tuple[Mapping[str, Any], ...] = ()
+    # Organization hooks or always-gated tools apply: the CLI asks before every call, those it
+    # would run without asking included.
+    gate_every_call: bool = False
     # Skills and any other files to write under the harness home before starting.
     files: tuple[HarnessFile, ...] = ()
     home: str = HARNESS_HOME_DIR

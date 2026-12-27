@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 from pydantic import Field
 
 from agent_core.context import current_execution_ctx
+from agent_core.own_tree import command_in_own_tree
 from agent_core.tools import processes as process_tools
 from specifications.interfaces.sandbox import SandboxStatus
 
@@ -27,19 +28,24 @@ async def _do_process_start(
         return "Error: Sandbox not initialized for process_start"
     driver, session_id = target
     await registry._ensure_sandbox(session_id)
+    folder = (
+        await registry.resolve_path(session_id, workdir)
+        if workdir.strip()
+        else await registry.shell_dir(session_id)
+    )
     ctx = current_execution_ctx.get()
     limit = ctx.callbacks.max_background_processes if ctx is not None else 5
     result = await process_tools.start_process(
         driver,
         session_id,
-        command,
+        command_in_own_tree(command),
         name=name,
         port=port,
-        workdir=workdir,
+        workdir=folder,
         max_running=limit,
     )
     await registry._processes_changed(session_id)
-    return result
+    return f"{result}\n[in {folder}]"
 
 
 async def _do_process_list(registry: "ToolRegistry") -> str:
@@ -94,8 +100,8 @@ def register(registry: "ToolRegistry") -> None:
             int | None, Field(description="TCP port the process serves on, if any.")
         ] = None,
         workdir: Annotated[
-            str, Field(description="Directory to run in (default: /workspace).")
-        ] = "/workspace",
+            str, Field(description="Directory to run in (default: the active repository).")
+        ] = "",
     ) -> str:
         return await _do_process_start(registry, command, name, port, workdir)
 

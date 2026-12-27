@@ -136,7 +136,7 @@ async def test_the_default_reasoning_effort_reaches_a_model_the_catalogue_does_n
     unset = (await _plan("wire_effort_unset", request_model=unknown)).policy.generation
 
     assert configured.reasoning_effort == "low"
-    assert unset.reasoning_effort == "medium", "the platform default applies to every model"
+    assert unset.reasoning_effort == "medium", "not known not to reason: the default applies"
 
 
 @pytest.mark.setting("models.output_tokens")
