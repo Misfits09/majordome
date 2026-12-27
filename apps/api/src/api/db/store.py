@@ -248,6 +248,21 @@ class TurnTraceStore:
                 row.pending_decision = None
             return True
 
+    async def amend_usage(
+        self, trace_id: str, tenant_org_id: str, usage: Callable[[], Mapping[str, Any]]
+    ) -> bool:
+        """Put ``usage()`` in the tokens of an ended turn; ``False`` while the turn's own end is
+        still to be written. Read under the row's lock, so a later total is never replaced by an
+        earlier one. A turn carried on elsewhere keeps that account."""
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            row = await session.get(TurnTraceModel, trace_id, with_for_update=True)
+            if row is None or row.continued_by is not None:
+                return True
+            if row.ended_at is None:
+                return False
+            row.tokens = {**(row.tokens or {}), **usage()}
+            return True
+
     async def hold(self, trace_id: str, tenant_org_id: str, owner_instance: str) -> TurnStanding:
         """Make sure the turn is still this replica's before it writes its answer. ``gone``: it
         was silent for too long and another turn carries it on. ``stopped``: a person stopped it

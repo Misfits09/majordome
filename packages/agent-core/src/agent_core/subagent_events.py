@@ -132,5 +132,4 @@ class SubagentEvents:
 
     async def model_usage(self, payload: dict[str, Any]) -> None:
         """A child's model call, folded into the turn's token and cost totals (never published)."""
-        if self._sink is None:
-            await self.emit("model_usage", {**payload, "role": "subagent", **self._identity()})
+        await self.emit("model_usage", {**payload, "role": "subagent", **self._identity()})

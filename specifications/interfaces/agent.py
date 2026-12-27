@@ -233,6 +233,10 @@ class SubagentRunStoreProtocol(Protocol):
         self, org_id: str, session_id: str, subagent_id: str
     ) -> SubagentRunRecord | None: ...
 
+    async def list_active(self, org_id: str, session_id: str) -> list[SubagentRunRecord]:
+        """The session's runs that have not ended (``SUBAGENT_RUN_ACTIVE``), oldest first."""
+        ...
+
     async def renew_leases(self, owner: str, until: int) -> int:
         """Extend the lease of every active run ``owner`` holds; how many were renewed."""
         ...

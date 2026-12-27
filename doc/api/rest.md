@@ -4112,6 +4112,32 @@ Delete Team Spend Limit
 
 ## Subagents
 
+### `GET /v1/sessions/{session_id}/background-subagents`
+
+The background subagents of the session that have not ended. Stopping a turn leaves them
+running.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| session_id | path | yes | string |
+
+**Responses:** `200`
+
+### `DELETE /v1/sessions/{session_id}/background-subagents`
+
+Stop every background subagent of the session ("Cancel all"), keeping what each had found
+in its transcript. The turn, if one runs, goes on.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| session_id | path | yes | string |
+
+**Responses:** `200`
+
 ### `GET /v1/sessions/{session_id}/subagents`
 
 List delegated subagent executions for a session

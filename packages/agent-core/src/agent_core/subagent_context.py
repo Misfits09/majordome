@@ -4,12 +4,13 @@ parent (each piece bounded), its ``report`` tool, and the gates it may or may no
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 from agent_core.context import ExecutionContext
 from agent_core.subagent_roles import EDIT_OR_COMMAND_TOOLS
-from agent_core.subagent_scope import SubagentFrame
+from agent_core.subagent_scope import OwnTree, SubagentFrame
 from agent_core.tools.project_instructions import instruction_paths, read_instructions
 from specifications.interfaces.agent import (
     FINDING_SEVERITIES,
@@ -80,7 +81,15 @@ def report_tool_for(config: SubagentConfig) -> ToolDefinition:
     return ToolDefinition(REPORT_TOOL.name, REPORT_TOOL.description, schema)
 
 
-def workspace_brief(permitted: set[str], active_repository: str, isolated: bool) -> str:
+def workspace_brief(
+    permitted: set[str],
+    active_repository: str,
+    isolated: bool,
+    *,
+    own_tree: OwnTree | None = None,
+    linked: Sequence[str] = (),
+    unlinked: Sequence[str] = (),
+) -> str:
     """How the sandbox works, for a delegate that starts without the main turn's context."""
     lines = [
         "Workspace: repositories are cloned into /workspace/<name>.",
@@ -98,6 +107,22 @@ def workspace_brief(permitted: set[str], active_repository: str, isolated: bool)
         lines.append(
             "You work in a tree of your own on your own branch: your changes do not touch the "
             "main agent's tree until it merges them. Do not commit, push or switch branches."
+        )
+    if own_tree is not None:
+        lines.append(
+            f"Paths under {own_tree.repository} (the main agent's tree) are mapped to yours."
+        )
+    if linked:
+        lines.append(
+            f"Installed dependencies are linked from the main tree ({_clamp(', '.join(linked), 300)}): "
+            "do not install, update or delete packages there. A package installed there in "
+            "editable or workspace mode imports the main tree's sources, not yours."
+        )
+    if unlinked:
+        lines.append(
+            f"Not linked from the main tree ({_clamp(', '.join(unlinked), 300)}): that "
+            "environment belongs to its sources. Make your own if you need one (`uv run`, "
+            "`uv sync` or pip install)."
         )
     if not permitted & EDIT_OR_COMMAND_TOOLS:
         lines.append(

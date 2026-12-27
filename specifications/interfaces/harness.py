@@ -116,7 +116,6 @@ HARNESS_EXCLUDED_TOOLS: Mapping[str, str] = {
             "file_write",
             "file_edit",
             "apply_patch",
-            "apply_diff_file",
             "list_dir",
             "grep_search",
             "glob_files",

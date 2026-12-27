@@ -22,7 +22,9 @@ from api.services.settings import effective_settings, load_org_config
 from api.services.subagent_runs import get_subagent_run_store
 from api.services.subagent_transcripts import get_subagent_transcript_store
 from api.services.subagents import load_subagent_configs
+from api.services.turn_trace import amend_turn_usage
 from api.turns.context import TurnContext
+from api.turns.model_usage import record_model_call
 from api.turns.provisioning import child_workspace_spec, session_sandbox_resources
 from specifications.interfaces.agent import (
     AgentEvent,
@@ -183,6 +185,13 @@ async def _note_sandbox(ctx: TurnContext, sandbox_id: str, *, there: bool) -> bo
 
 def _event_sink(ctx: TurnContext) -> Callable[[AgentEvent], Awaitable[None]]:
     async def sink(event: AgentEvent) -> None:
+        if event.event_type == "model_usage":
+            # Internal, as the turn's own: it counts in the turn that started the child, which
+            # may have ended meanwhile.
+            await record_model_call(ctx, event.payload)
+            if ctx.trace.closed:
+                await amend_turn_usage(ctx.req.db_mgr, ctx.trace)
+            return
         mapped = session_event(event)
         if mapped is None:
             return

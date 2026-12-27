@@ -23,6 +23,7 @@ from sandbox_driver.workspace import (
 
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import awaiting_read, put_in_effect
+from agent_core.own_tree import in_own_tree
 from agent_core.permissions import (
     ACTION_CLASSIFIED_TOOLS,
     READ_TOOLS,
@@ -453,14 +454,16 @@ class ToolRegistry:
     async def repository_dir(self, session_id: str, path: str | None) -> str:
         """The repository a git tool acts on; raises ``RepositoryNotFoundError`` with the reason."""
         assert self._driver is not None
-        return await resolve_repository_dir(
-            self._driver, session_id, path, self._active_repository()
+        return in_own_tree(
+            await resolve_repository_dir(self._driver, session_id, path, self._active_repository())
         )
 
     async def project_dir(self, session_id: str, path: str | None) -> str:
         """The folder a test, lint, build or install command runs in."""
         assert self._driver is not None
-        return await resolve_project_dir(self._driver, session_id, path, self._active_repository())
+        return in_own_tree(
+            await resolve_project_dir(self._driver, session_id, path, self._active_repository())
+        )
 
     async def shell_dir(self, session_id: str) -> str:
         """Where a shell command runs when the agent names no folder: the active repository.
@@ -479,16 +482,19 @@ class ToolRegistry:
         """The absolute folder (or, with ``test="-e"``, file) a tool's ``path`` names."""
         active = self._active_repository()
         if self._driver is None:
-            return workspace_path(path)
-        return await resolve_relative(self._driver, session_id, path, active, test=test)
+            return in_own_tree(workspace_path(path))
+        return in_own_tree(
+            await resolve_relative(self._driver, session_id, path, active, test=test)
+        )
 
     def workspace_file(self, path: str) -> str:
         """The absolute path a file tool acts on. A relative path is inside the active
         repository, so it means the same file as in ``bash_exec``, which runs there."""
         cleaned = path.strip() or "."
         if cleaned.startswith("/"):
-            return posixpath.normpath(cleaned)
-        return posixpath.normpath(posixpath.join(self._active_repository() or WORKSPACE, cleaned))
+            return in_own_tree(posixpath.normpath(cleaned))
+        base = self._active_repository() or WORKSPACE
+        return in_own_tree(posixpath.normpath(posixpath.join(base, cleaned)))
 
     def explain_missing(self, path: str, result: str) -> str:
         """``result``, with a hint when a relative path missed because of the active repository."""

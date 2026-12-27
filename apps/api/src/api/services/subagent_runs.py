@@ -72,6 +72,14 @@ class InMemorySubagentRunStore(SubagentRunStoreProtocol):
     ) -> SubagentRunRecord | None:
         return self._runs.get((org_id, session_id, subagent_id))
 
+    async def list_active(self, org_id: str, session_id: str) -> list[SubagentRunRecord]:
+        found = [
+            run
+            for (org, session, _), run in self._runs.items()
+            if (org, session) == (org_id, session_id) and run.status in SUBAGENT_RUN_ACTIVE
+        ]
+        return sorted(found, key=lambda run: run.created_at)
+
     async def renew_leases(self, owner: str, until: int) -> int:
         renewed = 0
         for key, run in self._runs.items():
@@ -145,6 +153,19 @@ class PostgresSubagentRunStore(SubagentRunStoreProtocol):
                 )
             ).first()
             return _to_record(row) if row is not None else None
+
+    async def list_active(self, org_id: str, session_id: str) -> list[SubagentRunRecord]:
+        async with self.db_mgr.session(tenant_org_id=org_id) as session:
+            rows = await session.scalars(
+                select(SubagentRunModel)
+                .where(
+                    SubagentRunModel.org_id == org_id,
+                    SubagentRunModel.session_id == session_id,
+                    SubagentRunModel.status.in_(SUBAGENT_RUN_ACTIVE),
+                )
+                .order_by(SubagentRunModel.created_at)
+            )
+            return [_to_record(row) for row in rows]
 
     async def renew_leases(self, owner: str, until: int) -> int:
         async with self.db_mgr.session() as session:

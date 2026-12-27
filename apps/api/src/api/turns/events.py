@@ -29,6 +29,7 @@ from api.turns.attention import update_attention
 from api.turns.context import TurnContext, approver_of, sole_member
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
 from api.turns.held_stream import HeldStream
+from api.turns.model_usage import record_model_call
 from api.turns.subagent_callbacks import child_step
 from specifications.interfaces.agent import AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
@@ -360,16 +361,7 @@ class TurnEventHandlers:
     async def _model_usage(self, event: AgentEvent) -> None:
         # Per-turn token telemetry for cost attribution. Internal only: it is
         # recorded on the trace, never republished to the event bus.
-        ctx = self.ctx
-        ctx.trace.record_model_usage(event.payload)
-        await ctx.audit.record_model_call(
-            org_id=ctx.session.tenant_org_id,
-            actor_user_id=ctx.session.tenant_user_id,
-            session_id=ctx.session_id,
-            model=str(event.payload.get("model") or ctx.effective_model or "unknown"),
-            prompt_tokens=int(event.payload.get("prompt_tokens") or 0),
-            completion_tokens=int(event.payload.get("completion_tokens") or 0),
-        )
+        await record_model_call(self.ctx, event.payload)
 
     async def _thought(self, event: AgentEvent) -> None:
         state = self.ctx.state

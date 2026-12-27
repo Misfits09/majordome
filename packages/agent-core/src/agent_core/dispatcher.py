@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import threading
 import time
@@ -23,7 +24,7 @@ from agent_core.call_order import run_in_order
 from agent_core.context import current_execution_ctx
 from agent_core.repeats import repeat_note
 from agent_core.skill_blocks import is_skill_text
-from agent_core.subagent_scope import current_tool_call_id
+from agent_core.subagent_scope import CHILD_RUNNING_TOOLS, current_tool_call_id
 from agent_core.tool_slot import ToolSlot, current_tool_slot
 from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts
 from agent_core.tools.live_output import LiveOutput, current_live_output
@@ -105,8 +106,9 @@ class ToolDispatcher:
             "MAJORDOME_TOOL_TIMEOUT_SECONDS", _DEFAULT_TOOL_TIMEOUT_SECONDS
         )
         self._process_limit = asyncio.Semaphore(self.process_concurrency)
-        # session_id -> [semaphore, users]; dropped when no call of the session holds or awaits it.
-        self._session_limits: dict[str, list[Any]] = {}
+        # (session_id, delegating) -> [semaphore, users]; dropped when no call of the session
+        # holds or awaits it. Delegations are counted apart from the tools their children run.
+        self._session_limits: dict[tuple[str, bool], list[Any]] = {}
 
     @asynccontextmanager
     async def file_lock(self, session_id: str, file_path: str) -> AsyncIterator[None]:
@@ -125,14 +127,18 @@ class ToolDispatcher:
                 self._file_locks.pop(key, None)
 
     @asynccontextmanager
-    async def _slot(self, session_id: str) -> AsyncIterator[ToolSlot]:
-        """A slot under the session's and the process's limits, released on exit."""
-        entry = self._session_limits.get(session_id)
+    async def _slot(self, session_id: str, name: str) -> AsyncIterator[ToolSlot]:
+        """A slot under the limits of ``name``, released on exit: the session's and the process's
+        with the tool budget, or for a delegation the session's limit of delegations alone."""
+        delegating = name in CHILD_RUNNING_TOOLS
+        key = (session_id, delegating)
+        entry = self._session_limits.get(key)
         if entry is None:
             entry = [asyncio.Semaphore(self.max_concurrency), 0]
-            self._session_limits[session_id] = entry
+            self._session_limits[key] = entry
         entry[1] += 1
-        slot = ToolSlot([entry[0], self._process_limit], self.tool_timeout_seconds)
+        limits = [entry[0]] if delegating else [entry[0], self._process_limit]
+        slot = ToolSlot(limits, math.inf if delegating else self.tool_timeout_seconds)
         try:
             await slot.acquire()
             yield slot
@@ -140,7 +146,7 @@ class ToolDispatcher:
             slot.release()
             entry[1] -= 1
             if entry[1] == 0:
-                self._session_limits.pop(session_id, None)
+                self._session_limits.pop(key, None)
 
     async def _within_budget(self, slot: ToolSlot, name: str, args: dict[str, Any]) -> str:
         """Run the tool, failing it once its working time (waits for a person excluded) is spent."""
@@ -167,7 +173,7 @@ class ToolDispatcher:
             raise
 
     async def _run_tool(self, session_id: str, name: str, args: dict[str, Any]) -> str:
-        async with self._slot(session_id) as slot:
+        async with self._slot(session_id, name) as slot:
             return await self._within_budget(slot, name, args)
 
     async def run_guarded(self, session_id: str, name: str, args: dict[str, Any]) -> str:

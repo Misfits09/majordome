@@ -197,6 +197,7 @@ class TurnTraceAccumulator:
         # `_usage` is the per-turn token totals folded from `model_usage` events.
         self._routing: dict[str, Any] | None = None
         self._usage: dict[str, int] = {}
+        self.closed = False  # ``finish`` was called: later calls amend the stored trace
         # Summed in integer micro-dollars so thousands of sub-cent calls do not drift;
         # the trace reports dollars.
         self._cost_micro_usd = 0
@@ -344,6 +345,26 @@ class TurnTraceAccumulator:
     def cost_usd(self) -> float:
         return self._cost_micro_usd / 1_000_000.0
 
+    def usage_tokens(self) -> dict[str, Any]:
+        """The usage part of the trace's ``tokens``: totals, by model and call by call."""
+        if not self._usage:
+            return {}
+        prompt = self._usage.get("prompt_tokens", 0)
+        return {
+            "usage": {
+                **self._usage,
+                "cost_usd": round(self.cost_usd, 6),
+                # Share of the prompt the provider served from its cache: what the request
+                # layout (stable prompt first, rolling breakpoint, volatile context last) is
+                # meant to raise.
+                "cache_hit_ratio": (
+                    round(self._usage.get("cache_read_tokens", 0) / prompt, 4) if prompt else 0.0
+                ),
+            },
+            "by_model": {model: dict(totals) for model, totals in self._usage_by_model.items()},
+            "calls": list(self._model_calls),
+        }
+
     def finish(
         self,
         *,
@@ -353,21 +374,11 @@ class TurnTraceAccumulator:
         outcome: str | None = None,
     ) -> TurnTraceRecord:
         """Freeze the accumulated trace. Call exactly once, in the turn's ``finally``."""
+        self.closed = True
         tokens: dict[str, Any] = {"outcome": outcome} if outcome else {}
         if self._routing is not None:
             tokens.update(self._routing)
-        if self._usage:
-            tokens["usage"] = {**self._usage, "cost_usd": round(self.cost_usd, 6)}
-            prompt = self._usage.get("prompt_tokens", 0)
-            # Share of the prompt the provider served from its cache: what the request layout
-            # (stable prompt first, rolling breakpoint, volatile context last) is meant to raise.
-            tokens["usage"]["cache_hit_ratio"] = (
-                round(self._usage.get("cache_read_tokens", 0) / prompt, 4) if prompt else 0.0
-            )
-            tokens["by_model"] = {
-                model: dict(totals) for model, totals in self._usage_by_model.items()
-            }
-            tokens["calls"] = list(self._model_calls)
+        tokens.update(self.usage_tokens())
         if self._metrics.steps or self._metrics.tool_calls:
             tokens["metrics"] = self._metrics.as_dict()
         if self._harness or self._list_cost_micro_usd:
@@ -479,6 +490,29 @@ async def _persisted(db_manager: DatabaseSessionManager, trace: TurnTraceRecord)
         return False
     _live_turns.pop(trace.id, None)
     return True
+
+
+# How long a call made after its turn ended waits for the turn's own record to be written.
+AMEND_RETRY_SECONDS = (0.2, 1.0, 5.0, 15.0)
+
+
+async def amend_turn_usage(
+    db_manager: DatabaseSessionManager | None, accumulator: TurnTraceAccumulator
+) -> None:
+    """Write the usage of a turn that has ended again: a subagent it left running spent more.
+    A failure to write never stops the subagent."""
+    if db_manager is None:
+        return
+    store = TurnTraceStore(db_manager)
+    try:
+        for seconds in AMEND_RETRY_SECONDS:
+            if await store.amend_usage(
+                accumulator.trace_id, accumulator.org_id, accumulator.usage_tokens
+            ):
+                return
+            await asyncio.sleep(seconds)
+    except Exception:
+        logger.exception("The usage of turn %s could not be amended", accumulator.trace_id)
 
 
 async def beat_turn_leases(db_manager: DatabaseSessionManager | None) -> None:

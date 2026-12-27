@@ -452,14 +452,14 @@ async def test_an_answer_the_cli_completed_stands_when_no_further_step_fits(
     org = "harness_last_step"
     agent = await session.agent(org)
     await _monthly_limit(session, org, None, 1.0)
-    session.script([{"usage": 40_000}, {"say": "Report."}, {"answer": "The report."}])
-    assert 0.5 < _step_cost(40_000) < 1.0  # it fits once, not twice
+    session.script([{"usage": 120_000}, {"say": "Report."}, {"answer": "The report."}])
+    assert _step_cost(120_000) > 1.0  # the limit is reached as the answer ends
 
     outcome = await session.turn(org, agent)
 
     assert _status(outcome)["status"] == "completed", _status(outcome)
     assert _answer(outcome) == "The report."
-    assert await _spent(session, org) == pytest.approx(_step_cost(40_000))
+    assert await _spent(session, org) == pytest.approx(_step_cost(120_000))
 
 
 async def test_spend_limits_stop_a_turn_and_refuse_the_next(

@@ -4,9 +4,7 @@ bringing a child's branch back into the main tree."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import re
-from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, Field
@@ -14,11 +12,9 @@ from pydantic import BaseModel, Field
 from agent_core import subagent_worktree as isolation
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.subagent_report import render_for_parent
-from agent_core.subagent_roles import EDIT_OR_COMMAND_TOOLS
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
     ApprovalDetails,
-    SubagentConfig,
     SubagentTaskRequest,
 )
 
@@ -48,49 +44,19 @@ def _runner(registry: ToolRegistry) -> SubagentRunner | None:
     return runner
 
 
-def _writes(config: SubagentConfig | None, runner: SubagentRunner) -> bool:
-    return config is not None and bool(
-        {t.name for t in runner.tools_for(config)} & EDIT_OR_COMMAND_TOOLS
-    )
-
-
-class _Lanes:
-    """How many children may run at once: read-only ones freely, isolated writers up to the
-    sandbox's capacity, and writers in the shared tree one at a time."""
-
-    def __init__(self, writers: int) -> None:
-        self._isolated = asyncio.Semaphore(max(1, writers))
-        self._shared = asyncio.Semaphore(1)
-
-    @contextlib.asynccontextmanager
-    async def slot(
-        self, config: SubagentConfig | None, runner: SubagentRunner
-    ) -> AsyncIterator[None]:
-        if not _writes(config, runner):
-            yield
-            return
-        lane = self._shared if config is None or config.isolation == "none" else self._isolated
-        async with lane:
-            yield
-
-
-async def _delegate(
-    runner: SubagentRunner, ctx: ExecutionContext, delegation: Delegation, lanes: _Lanes
-) -> str:
+async def _delegate(runner: SubagentRunner, ctx: ExecutionContext, delegation: Delegation) -> str:
     request = SubagentTaskRequest(
         role=delegation.role,
         task=delegation.task,
         context=delegation.context,
         skills=delegation.skills,
     )
-    config = runner.roles().get(delegation.role.lower().strip())
-    async with lanes.slot(config, runner):
-        result = await runner.run(
-            request=request,
-            session_id=ctx.session_id,
-            event_queue=ctx.event_queue,
-            default_model=ctx.parent_model,
-        )
+    result = await runner.run(
+        request=request,
+        session_id=ctx.session_id,
+        event_queue=ctx.event_queue,
+        default_model=ctx.parent_model,
+    )
     return render_for_parent(result)
 
 
@@ -167,9 +133,8 @@ def _register_delegate(registry: ToolRegistry) -> None:
             return "No subagent delegations provided."
         if runner is None or ctx is None:
             return "Subagent delegation is not available in this session."
-        lanes = _Lanes(ctx.callbacks.max_parallel_writers)
         results = await asyncio.gather(
-            *(_delegate(runner, ctx, d, lanes) for d in delegations[:MAX_DELEGATIONS]),
+            *(_delegate(runner, ctx, d) for d in delegations[:MAX_DELEGATIONS]),
             return_exceptions=True,
         )
         reports = [
@@ -222,7 +187,7 @@ def _register_merge(registry: ToolRegistry) -> None:
             return f"'{subagent_id}' is not a subagent's id."
         if await runner.is_active(subagent_id):
             return f"Subagent {subagent_id} is still working: merge its branch once it has ended."
-        known = runner.branches.get(subagent_id)
+        known = runner.branch(subagent_id)
         repository = known.repository if known else ctx.active_repository
         if not repository:
             return "No repository is active: set the repository the subagent worked in first."
@@ -260,7 +225,8 @@ def _register_merge(registry: ToolRegistry) -> None:
                 "The merge failed while writing: your tree may be partly merged. Check git_status "
                 f"and git_diff; the whole change is on branch subagent/{subagent_id}.\n{output}"
             )
-        runner.branches.pop(subagent_id, None)
+        runner.forget_branch(subagent_id)
+        await isolation.drop_branch(driver, ctx.session_id, repository, subagent_id)
         return (
             f"Merged subagent/{subagent_id} into {repository} as uncommitted changes. Review "
             f"them with git_diff before you commit. {note}"

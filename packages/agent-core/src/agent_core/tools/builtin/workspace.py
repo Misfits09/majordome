@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from pydantic import Field
 from sandbox_driver.workspace import WORKSPACE, list_repositories
 
+from agent_core.own_tree import command_in_own_tree, in_own_tree
 from agent_core.tools.clamp import remember_cut
 
 if TYPE_CHECKING:
@@ -183,7 +184,10 @@ def _register_repo_foreach(registry: ToolRegistry) -> None:
         for repo_dir in filtered:
             name = posixpath.basename(repo_dir)
             res = await driver.exec_command(
-                session_id, command, workdir=repo_dir, timeout_seconds=60
+                session_id,
+                command_in_own_tree(command),
+                workdir=in_own_tree(repo_dir),
+                timeout_seconds=60,
             )
             out = _clamp_output(res.stdout, res.stderr)
             outputs.append(f"=== {name} (exit {res.exit_code}) ===\n{out}")

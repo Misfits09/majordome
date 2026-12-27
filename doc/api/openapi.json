@@ -1140,6 +1140,23 @@
         "title": "CallerServerBody",
         "type": "object"
       },
+      "CancelledSubagentsResponse": {
+        "properties": {
+          "cancelled": {
+            "description": "The subagents asked to stop",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cancelled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "CancelledSubagentsResponse",
+        "type": "object"
+      },
       "CandidateList": {
         "properties": {
           "members": {
@@ -8693,6 +8710,38 @@
           "created_at"
         ],
         "title": "RunnerView",
+        "type": "object"
+      },
+      "RunningSubagentModel": {
+        "properties": {
+          "role": {
+            "description": "Role key of the subagent",
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "description": "running, or queued until one of the others ends",
+            "title": "Status",
+            "type": "string"
+          },
+          "subagent_id": {
+            "description": "Subagent delegation identifier",
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "task": {
+            "description": "The start of the task it was given",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "role",
+          "task",
+          "status"
+        ],
+        "title": "RunningSubagentModel",
         "type": "object"
       },
       "SandboxBody": {
@@ -21680,6 +21729,94 @@
         "summary": "Download Session Attachment",
         "tags": [
           "Attachments"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/background-subagents": {
+      "delete": {
+        "description": "Stop every background subagent of the session (\"Cancel all\"), keeping what each had found\nin its transcript. The turn, if one runs, goes on.",
+        "operationId": "cancel_background_subagents_v1_sessions__session_id__background_subagents_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelledSubagentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel every background subagent of a session",
+        "tags": [
+          "Subagents"
+        ]
+      },
+      "get": {
+        "description": "The background subagents of the session that have not ended. Stopping a turn leaves them\nrunning.",
+        "operationId": "list_background_subagents_v1_sessions__session_id__background_subagents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunningSubagentModel"
+                  },
+                  "title": "Response List Background Subagents V1 Sessions  Session Id  Background Subagents Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List the background subagents still running for a session",
+        "tags": [
+          "Subagents"
         ]
       }
     },

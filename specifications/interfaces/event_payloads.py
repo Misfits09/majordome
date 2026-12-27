@@ -31,6 +31,11 @@ class RunningTurnPayload(TypedDict, total=False):
     current_reasoning: NotRequired[str]
 
 
+class RunningSubagent(TypedDict):
+    subagent_id: str
+    role: str
+
+
 class StatusPayload(TypedDict):
     """Progress of a turn. ``final`` marks the runner's closing event (answer stored)."""
 
@@ -72,6 +77,8 @@ class StatusPayload(TypedDict):
     context_tier3_tokens: NotRequired[int]
     # On the closing status of a turn that did not fail: what its model calls cost.
     cost_usd: NotRequired[float]
+    # On the status a person's Stop publishes: the subagents it left running in the background.
+    background_subagents: NotRequired[list[RunningSubagent]]
     # The external harness running the turn (``claude_code``, ``codex``); absent: the native loop.
     runtime: NotRequired[str]
     # On a failed turn whose limit resets later (a subscription's window): when, epoch seconds.

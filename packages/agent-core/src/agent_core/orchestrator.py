@@ -89,7 +89,7 @@ from agent_core.standing import (
 from agent_core.step_status import describe_step
 from agent_core.subagent_report import render_for_parent
 from agent_core.subagent_roles import with_role_enum
-from agent_core.subagent_scope import gate_identity
+from agent_core.subagent_scope import DELEGATION_TOOLS, gate_identity
 from agent_core.subagents import SubagentRunner
 from agent_core.summarizer import model_summarizer
 from agent_core.tool_loading import (
@@ -171,7 +171,6 @@ from specifications.interfaces.transcript import TranscriptStoreProtocol
 logger = logging.getLogger(__name__)
 
 # Their ``role`` parameter lists the turn's roles, so the model cannot name one that does not exist.
-_DELEGATION_TOOLS = frozenset({"delegate_subagent", "delegate_subagents_parallel"})
 
 
 class OrchestratorState(str, Enum):
@@ -1640,7 +1639,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         ctx = current_execution_ctx.get()
         denied = ctx.denied_tools if ctx is not None else frozenset()
         all_tools = [
-            with_role_enum(t, self.subagent_runner.roles()) if t.name in _DELEGATION_TOOLS else t
+            with_role_enum(t, self.subagent_runner.roles()) if t.name in DELEGATION_TOOLS else t
             for t in self._registry.get_tool_definitions()
             if t.name not in denied
         ]

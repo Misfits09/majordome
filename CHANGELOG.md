@@ -98,6 +98,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   browser, session and checklist tools; Claude Code's plan approval asks you. Codex now follows the
   agent's reasoning effort, tool list and turn cost limit, and waits for your answers.
 - The agent editor and the documentation say what each runtime does not do.
+- **A long delegation is no longer cut after 10 minutes**, and many delegations at once no longer
+  block each other until they all time out. A subagent that hits a limit or a model error reports
+  what it had found, recovers when its conversation outgrows the model's context, and reads its
+  history from the prompt cache on Claude models.
+- **A subagent working in its own worktree stays in it:** a file or command naming your
+  repository by its full path now changes the subagent's copy, and you are told if your tree
+  changed anyway. It finds the installed dependencies (`node_modules`, `.venv`, `venv`,
+  `vendor`), except a uv project's environment or one your repository is installed in, which it
+  makes for itself. A setup that fails or is stopped leaves no sandbox behind, a file added on both
+  sides is shown as a conflict, and merged or empty branches are deleted.
+- **Background subagents are bounded and can be stopped:** up to 8 run at once per session,
+  Stop names those still running and offers *Cancel all*, their cost counts in the turn that
+  started them, and another organization can no longer read or cancel one by its id.
 - **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
   preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
   again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:

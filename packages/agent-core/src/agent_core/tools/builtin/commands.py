@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sandbox_driver.workspace import RepositoryNotFoundError
 
 from agent_core.context import current_execution_ctx
+from agent_core.own_tree import command_in_own_tree, in_own_tree
 from agent_core.tools import browser as browser_tools
 from agent_core.tools import git_tools, tier2, verification, workspace_changes
 from agent_core.tools import images as image_tools
@@ -178,7 +179,8 @@ def _register_shell_tools(registry: "ToolRegistry") -> None:
             if cwd.strip()
             else await registry.shell_dir(session_id)
         )
-        command, workdir = fold_leading_cd(command, workdir)
+        command, workdir = fold_leading_cd(command_in_own_tree(command), workdir)
+        workdir = in_own_tree(workdir)
         if live := current_live_output.get():
             live.workdir = workdir
         if (seconds := long_sleep_in(command)) is not None:
@@ -257,6 +259,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         driver, session_id, folder = resolved
+        command = command_in_own_tree(command) if command else command
         return await tier2.run_tests(driver, session_id, command, timeout_seconds, folder)
 
     @registry._tool(
@@ -274,6 +277,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         driver, session_id, folder = resolved
+        command = command_in_own_tree(command) if command else command
         return await verification.run_check(
             driver, session_id, "lint", command, timeout_seconds, folder
         )
@@ -293,6 +297,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         driver, session_id, folder = resolved
+        command = command_in_own_tree(command) if command else command
         return await verification.run_check(
             driver, session_id, "typecheck", command, timeout_seconds, folder
         )
@@ -310,6 +315,7 @@ def _register_verification_tools(registry: "ToolRegistry") -> None:
         if isinstance(resolved, str):
             return resolved
         driver, session_id, folder = resolved
+        command = command_in_own_tree(command) if command else command
         return await verification.run_check(
             driver, session_id, "build", command, timeout_seconds, folder
         )

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 from pydantic import Field
 
 from agent_core.context import current_execution_ctx
+from agent_core.own_tree import command_in_own_tree
 from agent_core.tools import processes as process_tools
 from specifications.interfaces.sandbox import SandboxStatus
 
@@ -37,7 +38,7 @@ async def _do_process_start(
     result = await process_tools.start_process(
         driver,
         session_id,
-        command,
+        command_in_own_tree(command),
         name=name,
         port=port,
         workdir=folder,

@@ -3,6 +3,7 @@
 import React from "react";
 import { AlertTriangle, Coins, Info, RefreshCw, Square, Zap } from "lucide-react";
 import type { FlightLogEntry, SystemNotice } from "../types/mission";
+import { BackgroundSubagentsNotice } from "./BackgroundSubagentsNotice";
 import { CompactionCard } from "./CompactionCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { compactionHeadline, legacyNoticeKind, withoutLeadingEmoji } from "../lib/system-notices";
@@ -88,6 +89,8 @@ function NoticeCard({ notice, text }: { notice: SystemNotice; text: string }) {
     case "sandbox_failed":
     case "send_failed":
       return <Pill kind={notice.kind} tone="rose" icon={<AlertTriangle className={iconClass} aria-hidden="true" />} text={text} />;
+    case "background_subagents":
+      return <BackgroundSubagentsNotice subagents={notice.subagents} />;
     case "turn_stopped":
       return <Pill kind={notice.kind} tone="neutral" icon={<Square className={iconClass} aria-hidden="true" />} text={text} />;
     case "spend_warning":

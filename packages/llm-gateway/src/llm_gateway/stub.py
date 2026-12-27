@@ -49,6 +49,9 @@ WRITE_MARKER = "[stub:write]"
 # Any tool with the JSON arguments a test gives: ``[stub:call git_push {"branch": "x"}]``.
 CALL_MARKER = re.compile(r"\[stub:call ([a-z_]+) (\{.*?\})\](?=\s|$)", re.DOTALL)
 STUB_WRITTEN_PATH = "notes/written_by_agent.md"
+# A text answer held back, so a test can act while the turn or the subagent still runs.
+SLOW_MARKER = "[stub:slow]"
+SLOW_SECONDS = 45.0
 
 # marker -> (tool, JSON arguments, what the stub says it is doing)
 _MARKER_CALLS: dict[str, tuple[str, str, str]] = {
@@ -146,6 +149,14 @@ class DeterministicStubGateway(LLMGatewayProtocol):
                     return text
         return (messages[-1].content or "") if messages else ""
 
+    @staticmethod
+    def _asked_slowly(messages: list[ChatMessage]) -> bool:
+        """Whether what was last asked (a person's message, a delegated task) wants it slow."""
+        for message in reversed(messages):
+            if message.role == "user" and _REMINDER.sub("", message.content or "").strip():
+                return SLOW_MARKER in (message.content or "")
+        return False
+
     def _script(self, prompt: str) -> tuple[str, str, dict[str, object] | None]:
         """Return ``(reasoning, answer, tool_call)`` for a prompt."""
         fingerprint = _fingerprint(prompt)
@@ -202,6 +213,8 @@ class DeterministicStubGateway(LLMGatewayProtocol):
 
         if self._chunk_delay:
             await asyncio.sleep(self._chunk_delay)
+        if tool_call is None and self._asked_slowly(request.messages):
+            await asyncio.sleep(SLOW_SECONDS)
 
         for piece in _split_for_streaming(reasoning, parts=2):
             yield StreamChunk(reasoning_delta=piece)
