@@ -196,8 +196,10 @@ def done(work: Delegation, *command: str) -> str:
 
 @pytest.mark.parametrize("lock", ["kept", "removed"])
 async def test_a_childs_uv_run_never_repoints_the_parents_environment(
-    work: Delegation, lock: str
+    work: Delegation, lock: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for ours in ("UV_FROZEN", "UV_LOCKED"):  # set by CI for this repository, not for the demo
+        monkeypatch.delenv(ours, raising=False)
     (work.repo / ".gitignore").write_text(".venv\n__pycache__/\n")
     (work.repo / "pyproject.toml").write_text(PYPROJECT)
     source = work.repo / "src" / "demo" / "__init__.py"

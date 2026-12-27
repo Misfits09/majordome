@@ -146,6 +146,7 @@ def test_an_import_counts_for_whoever_imports(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(litellm, "aembedding", aembedding)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-invented")
+    monkeypatch.delenv("MAJORDOME_MODEL_STUB", raising=False)  # CI's; the real gateway books
     importer = f"importer-{uuid.uuid4().hex[:6]}"
     headers = {
         "X-Tenant-Org-Id": "test_org",

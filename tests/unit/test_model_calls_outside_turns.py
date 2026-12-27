@@ -26,7 +26,9 @@ from specifications.interfaces.session import SessionRecord
 
 @pytest.fixture
 def ledger(monkeypatch: pytest.MonkeyPatch) -> list[UsageEvent]:
-    """The calls the usage ledger books, in memory or on PostgreSQL."""
+    """The calls the usage ledger books, in memory or on PostgreSQL. They go through the real
+    gateway (CI asks for the stub), whose provider the tests replace."""
+    monkeypatch.delenv("MAJORDOME_MODEL_STUB", raising=False)
     booked: list[UsageEvent] = []
     record = UsageLedger.record
 
