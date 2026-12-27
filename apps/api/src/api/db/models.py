@@ -1065,9 +1065,10 @@ class TurnTraceModel(Base):
     continued_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resumed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # The question this turn is paused on while it waits for a person. It lives on the row, not
-    # only in a replica's memory, so a restart cannot make the question disappear.
+    # only in a replica's memory, so a restart cannot make the question disappear. Cleared to SQL
+    # NULL: a JSON ``null`` reads as a question still open, and the turn is never resumed.
     pending_decision: Mapped[dict[str, Any] | None] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), nullable=True
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
     )
 
 

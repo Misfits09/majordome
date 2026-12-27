@@ -396,7 +396,7 @@ async def test_a_turn_accepted_by_a_server_that_died_before_it_began_runs_once(
                 )
             elif path == "wait":
                 wait = SessionWait(
-                    id="w1",
+                    id=f"w1_{deployment.session_id}",
                     session_id=deployment.session_id,
                     tenant_org_id=deployment.org,
                     kind="time",
@@ -423,9 +423,11 @@ async def test_a_turn_accepted_by_a_server_that_died_before_it_began_runs_once(
     begun = len(deployment.model.work)
     with b.acting():
         if path == "wait":
-            assert (await waits.get_wait(deployment.session_id, "w1", deployment.org)).status == (
-                "completed"
-            )
+            assert (
+                await waits.get_wait(
+                    deployment.session_id, f"w1_{deployment.session_id}", deployment.org
+                )
+            ).status == ("completed")
         await b.takes_over()
         await deployment.ended(1)
         await b.takes_over()

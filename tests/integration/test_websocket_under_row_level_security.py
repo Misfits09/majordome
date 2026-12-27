@@ -14,6 +14,7 @@ import uuid
 import pytest
 from api.main import app
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from starlette.websockets import WebSocketDisconnect
 
 pytestmark = pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="needs PostgreSQL")
@@ -53,6 +54,7 @@ def test_another_organizations_socket_still_cannot_see_it() -> None:
 def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from api.db.models import TurnTraceModel
     from api.db.store import TurnTraceStore
     from api.services.turn_trace import (
         LEASE_TTL_SECONDS,
@@ -78,15 +80,22 @@ def test_a_stored_question_is_shown_again_and_answering_it_continues_the_work(
         db = client.app.state.db_manager  # type: ignore[attr-defined]
 
         async def store_question() -> None:
-            # Its server is gone: the lease of the turn that asked ran out.
             trace = TurnTraceAccumulator(
                 session_id=session_id,
                 org_id="test_org",
                 turn_index=1,
-                started_at=int(time.time()) - LEASE_TTL_SECONDS - 1,
+                started_at=int(time.time()),
             )
             await begin_turn_trace(db, trace)
             await TurnTraceStore(db).set_pending_decision(trace.trace_id, "test_org", question)
+            # Its server is gone: the lease of the turn that asked ran out. Only now, or the
+            # sweep of this server's start could resume a turn that has no question yet.
+            async with db.session(tenant_org_id="test_org") as session:
+                await session.execute(
+                    update(TurnTraceModel)
+                    .where(TurnTraceModel.id == trace.trace_id)
+                    .values(heartbeat_at=int(time.time()) - LEASE_TTL_SECONDS - 1)
+                )
 
         # The connection pool belongs to the server's event loop, so use that loop.
         client.portal.call(store_question)  # type: ignore[union-attr]

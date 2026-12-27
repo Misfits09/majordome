@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
+- A turn in which the agent asked a question, and got its answer, is resumed like any other when its
+  server stops later. It stayed interrupted.
 - Long sessions cost less and answer faster: each step now sends exactly what the step before it
   sent, plus what is new, so the provider reads the conversation from its cache. Checklist updates,
   reminders, a skill or a repository's instructions no longer make it read everything again, and
