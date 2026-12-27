@@ -15,6 +15,7 @@ from api.services.approval_rules import (
 )
 from api.services.audit import AuditService
 from api.services.decision_answer import decision_answer_prompt
+from api.services.memory import remember_others_answer
 from api.services.turn_trace import LEASE_TTL_SECONDS, TurnTraceAccumulator
 from api.turns.limits import TurnLimits, last_limits
 from specifications.interfaces.agent import (
@@ -160,13 +161,16 @@ async def answer_question(
     """
     await require_their_turn(state.session_store, org_id, session_id, answered_by)
     record = await state.session_store.get_session(session_id, org_id, include_history=False)
+    by_other = record is not None and record.tenant_user_id != answered_by
+    if by_other:  # before the turn has the answer, which may be on another replica
+        await remember_others_answer(state.session_store, session_id, org_id, answered_by)
     try:
         await state.orchestrator.submit_question_answer(
             session_id=session_id,
             question_id=question_id,
             selected_options=options,
             custom_text=text,
-            by_other=record is not None and record.tenant_user_id != answered_by,
+            by_other=by_other,
         )
     except KeyError:
         if not await continue_from_stored_question(

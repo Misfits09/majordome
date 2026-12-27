@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from agent_core.turn_context import is_context_note
 from api.bootstrap.background import _wake_for_waits, take_over_lost_turns
 from api.db.models import SessionQueuedMessageModel, TurnTraceModel
 from api.db.store import TurnTraceStore
@@ -288,7 +289,7 @@ async def test_a_replica_replaced_while_it_prepared_says_nothing_about_the_turn(
     assert deployment.endings() == ["completed"] and await _statuses(deployment) == ["completed"]
     history = (await deployment.session()).conversation_history
     assert [m.role for m in history] == ["user", "assistant"], "no note of a restart or a Stop"
-    log = await deployment.log()
+    log = [m for m in await deployment.log() if not is_context_note(m)]
     assert [m.role for m in log] == ["user", "assistant", "tool", "assistant"]
     assert "done" in (log[2].content or ""), "the command's own result"
 

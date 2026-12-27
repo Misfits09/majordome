@@ -89,6 +89,9 @@ async def load_folder_instructions(
                 continue
             ctx.instruction_folders.add(folder)
             section = await _section(ctx, driver, session_id, folder)
-            if section and not registry.add_standing_note(section, folder):
+            # The notice is its own part: under the folder's, it would replace rules an earlier
+            # turn was given whole.
+            part = "*" if section == _MORE_ELSEWHERE else folder
+            if section and not registry.add_standing_note(section, part):
                 sections.append(section)
     return "\n\n" + "\n".join(sections) if sections else ""

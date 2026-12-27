@@ -42,6 +42,9 @@ _QUOTED_HEADING = re.compile(r"^\[(?=Context: )", re.MULTILINE)
 ATTACHMENTS = "attachments"
 # State that can end: once it has, the conversation must not go on showing it as current.
 CHECKLIST, PLAN, PROGRESS, REPOSITORY = "checklist", "plan", "progress", "repository"
+# What was recalled for the session's owner alone, and for a turn someone else takes part in: the
+# first leaves the conversation when the second begins.
+OWN_MEMORIES, SHARED_MEMORIES = "memories", "shared_memories"
 _STATE = (
     CHECKLIST,
     PLAN,
@@ -52,7 +55,8 @@ _STATE = (
     "connections",
     "environment",
     REPOSITORY,
-    "memories",
+    OWN_MEMORIES,
+    SHARED_MEMORIES,
 )
 _ENDED = "(None now: disregard the earlier copy.)"
 
@@ -148,6 +152,25 @@ def without_superseded_parts(
     smaller = _render(kept, message.turn)
     said = smaller.content if smaller else f"{_OPEN}\n(Replaced by a later note.)\n{REMINDER_CLOSE}"
     return replace(message, content=said)
+
+
+_OWN_MEMORIES_PART = re.compile(
+    rf"^\[Context: {OWN_MEMORIES}\]\n.*?(?=^\[Context: |^{re.escape(REMINDER_CLOSE)}|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def withdraw_own_memories(conversation: list[ChatMessage]) -> None:
+    """Take what was recalled for the session's owner alone out of every note: someone else now
+    steers what the model answers. The one case where what was sent is not kept as it was."""
+    changed = False
+    for index, message in enumerate(conversation):
+        if OWN_MEMORIES in parts_of(message):
+            kept = _OWN_MEMORIES_PART.sub("", message.content or "")
+            conversation[index] = replace(message, content=kept)
+            changed = True
+    if changed:
+        forget_reasoning_blocks(conversation)
 
 
 def last_said(conversation: Sequence[ChatMessage]) -> dict[str, int]:

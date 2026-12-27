@@ -814,6 +814,8 @@ class _SubagentExecution:
             skill_texts={},
             standing_pending=[],
             folders_pending={},
+            loaded_tools=set(parent.loaded_tools),
+            loaded_tools_order=list(parent.loaded_tools_order),
             instruction_folders=set(),
             instruction_chars=0,
             subagent=frame,

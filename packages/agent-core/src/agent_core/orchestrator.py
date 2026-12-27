@@ -124,6 +124,8 @@ from agent_core.truncation import (
     truncation_notice,
 )
 from agent_core.turn_context import (
+    OWN_MEMORIES,
+    SHARED_MEMORIES,
     added_note,
     after_compaction,
     context_note,
@@ -132,6 +134,7 @@ from agent_core.turn_context import (
     keep_reasoning_valid,
     lasting,
     load_reasoning,
+    withdraw_own_memories,
 )
 from agent_core.turn_end import (
     ANSWER_KEPT,
@@ -1444,8 +1447,11 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         run: _TurnRun | None = None,
     ) -> list[ChatMessage]:
         """Compose the request payload with model-summarized compaction when needed."""
-        messages = [*seed_messages, *conversation]
         exec_ctx = current_execution_ctx.get()
+        if run is not None and exec_ctx is not None and exec_ctx.others_spoke:
+            run.context_parts.pop(OWN_MEMORIES, None)
+            withdraw_own_memories(conversation)
+        messages = [*seed_messages, *conversation]
         tools = self._tools_for_request(whitelisted_tools)
         generation = exec_ctx.policy.generation if exec_ctx else GenerationParams()
         targets = [generation.context_target_tokens, run.observed_window if run else 0]
@@ -1846,11 +1852,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             else user_message
         )
         memories = await self._registry.build_memory_context(recall_prompt)
+        shared = exec_ctx is not None and exec_ctx.others_spoke
         workspace = await self._registry.build_workspace_context()
         files = [] if synthetic_prompt else list(attachments or [])
         context_parts = {
             **prompt_parts(system_prompt_parts),
-            "memories": memories if isinstance(memories, str) else "",
+            SHARED_MEMORIES if shared else OWN_MEMORIES: (
+                memories if isinstance(memories, str) else ""
+            ),
             "workspace_context": workspace if isinstance(workspace, str) else "",
             **attachment_parts(files),
         }

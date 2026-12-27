@@ -14,6 +14,7 @@ from api.services.harness import admission
 from api.services.knowledge import compute_embedding
 from api.services.settings import save_org_config
 from api.services.systemone import SystemOneChoiceResult
+from api.services.usage import UsageLedger
 from fastapi.testclient import TestClient
 from llm_gateway.gateway import LiteLLMGateway
 from llm_gateway.model_policy import model_refusal
@@ -21,6 +22,20 @@ from llm_gateway.model_policy import model_refusal
 from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelRules, ModelScope, UsageEvent
 from specifications.interfaces.session import SessionRecord
+
+
+@pytest.fixture
+def ledger(monkeypatch: pytest.MonkeyPatch) -> list[UsageEvent]:
+    """The calls the usage ledger books, in memory or on PostgreSQL."""
+    booked: list[UsageEvent] = []
+    record = UsageLedger.record
+
+    async def recording(self: UsageLedger, event: UsageEvent) -> None:
+        await record(self, event)
+        booked.append(event)
+
+    monkeypatch.setattr(UsageLedger, "record", recording)
+    return booked
 
 
 class Rules:
@@ -46,7 +61,9 @@ def fake_completions(sent: list[dict[str, Any]], answer: str) -> Any:
     return acompletion
 
 
-def test_a_manual_compaction_obeys_the_data_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_manual_compaction_obeys_the_data_rules(
+    monkeypatch: pytest.MonkeyPatch, ledger: list[UsageEvent]
+) -> None:
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(litellm, "acompletion", fake_completions(sent, "## Goal\nShip it."))
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
@@ -85,7 +102,7 @@ def test_a_manual_compaction_obeys_the_data_rules(monkeypatch: pytest.MonkeyPatc
             for kwargs in sent:
                 assert kwargs["model"].startswith("openrouter/")
                 assert kwargs["extra_body"]["provider"]["zdr"] is True
-            booked = [e for e in app.state.usage_ledger._memory if e.session_id == session_id]
+            booked = [e for e in ledger if e.session_id == session_id]
             assert booked and {e.call_role for e in booked} == {"compaction"}
 
             client.put(
@@ -169,7 +186,7 @@ async def test_system_one_is_not_called_around_the_data_rules(
 
 
 def test_documents_are_embedded_under_the_rules_and_a_failure_is_shown(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ledger: list[UsageEvent]
 ) -> None:
     sent: list[dict[str, Any]] = []
     broken = True
@@ -191,7 +208,7 @@ def test_documents_are_embedded_under_the_rules_and_a_failure_is_shown(
             org = client.post("/v1/sessions", json={"title": "t"}).json()["tenant_org_id"]
 
             async def embed_as(rules: dict[str, Any]) -> list[float]:
-                await save_org_config(None, org, "models", rules, [])
+                await save_org_config(app.state.db_manager, org, "models", rules, [])
                 with organization_scope(org):
                     return await compute_embedding("text", "text-embedding-3-small")
 
@@ -204,7 +221,7 @@ def test_documents_are_embedded_under_the_rules_and_a_failure_is_shown(
 
             broken = False
             client.portal.call(embed_as, {})  # type: ignore[union-attr]
-            booked = app.state.usage_ledger._memory[-1]
+            booked = ledger[-1]
             assert (booked.org_id, booked.call_role, booked.prompt_tokens) == (
                 org,
                 "embedding",

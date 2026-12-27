@@ -22,7 +22,12 @@ from api.db.store import PostgresSessionStore
 from api.main import app
 from api.routers.memory import router as memory_router
 from api.services.knowledge import generate_deterministic_embedding
-from api.services.memory import MemoryService, others_take_part
+from api.services.memory import (
+    MemoryService,
+    others_answered,
+    others_take_part,
+    remember_others_answer,
+)
 from api.services.settings import save_org_config
 from api.turns.callbacks import _recall_project_memory_for_repo
 from httpx import ASGITransport, AsyncClient
@@ -396,3 +401,17 @@ async def test_a_colleagues_request_stays_theirs_once_the_owner_has_steered_it(
     # A turn the platform starts by itself for the owner still carries the colleague's request.
     assert reloaded is not None
     assert others_take_part(reloaded.conversation_history, owner, owner)
+
+    # Nor does the answer someone else gave: it is kept until the next request.
+    await remember_others_answer(store, session_id, org, "colleague")
+    answered = await store.get_session(session_id, org)
+    assert answered is not None and others_answered(answered)
+    await store.mutate_session(
+        session_id,
+        org,
+        lambda record: record.conversation_history.append(
+            ChatMessage(role="user", content="now the docs", author_user_id=owner)
+        ),
+    )
+    moved_on = await store.get_session(session_id, org)
+    assert moved_on is not None and not others_answered(moved_on)

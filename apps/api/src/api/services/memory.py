@@ -41,6 +41,7 @@ from api.services.settings import load_org_config
 from api.services.words import keywords
 from api.turns.limits import is_guest
 from specifications.interfaces.llm import ChatMessage, refuse_model_call_in_model_free_scope
+from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -950,6 +951,35 @@ def others_take_part(history: Sequence[ChatMessage], author: str | None, owner: 
         if message.name != "user_steering":
             break
     return bool(speakers - {None, owner})
+
+
+OTHERS_ANSWERED_KEY = "others_answered_request"
+
+
+def request_number(history: Sequence[ChatMessage]) -> int:
+    """How many requests the session has had: a message that steered a running turn is not one."""
+    return sum(1 for m in history if m.role == "user" and m.name != "user_steering")
+
+
+async def remember_others_answer(
+    store: SessionStoreProtocol, session_id: str, org_id: str, answered_by: str
+) -> None:
+    """Keep with the session that someone else answered a question of its current request: the
+    turns the platform starts to carry it on (a CI wait, a restart) still work on their words."""
+
+    def mark(record: SessionRecord) -> None:
+        if record.tenant_user_id != answered_by:
+            known = record.metadata if isinstance(record.metadata, dict) else {}
+            number = request_number(record.conversation_history)
+            record.metadata = {**known, OTHERS_ANSWERED_KEY: number}
+
+    await store.mutate_session(session_id, org_id, mark)
+
+
+def others_answered(session: SessionRecord) -> bool:
+    metadata = session.metadata if isinstance(session.metadata, dict) else {}
+    marked = metadata.get(OTHERS_ANSWERED_KEY)
+    return marked is not None and marked == request_number(session.conversation_history)
 
 
 def memory_author(ctx: ExecutionContext) -> str | None:

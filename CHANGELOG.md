@@ -80,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are no longer added to every turn (`memory.min_similarity`); `session` memories stay in their session;
   the agent can correct or `forget` your own memories, and recalled lines carry their date.
 - Memory: once someone else writes into your turn or answers its question, including during a turn
-  run by an external harness, your personal memory is no longer read or written for that turn.
+  run by an external harness, your personal memory is no longer read or written for that turn, and what it
+  recalled earlier is taken out of what the agent is sent.
 - Memory: when the embedding provider fails, nothing meaningless is stored: the entry is found by its
   words.
 - Memory: URLs, file paths and sentences about passwords are no longer refused as secrets.

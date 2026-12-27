@@ -212,7 +212,7 @@ async def clone_repository(
     return f"{outcome.message}\n{outcome.instructions}" if outcome.instructions else outcome.message
 
 
-async def _cloned_instructions(
+async def root_instructions(
     driver: SandboxDriverProtocol, session_id: str, folder: str
 ) -> str | None:
     ctx = current_execution_ctx.get()
@@ -286,5 +286,5 @@ async def clone_into_workspace(
     message = f"{head} {repo.slug} into {target}\nbranch / last commit / top level:\n{body}"
     # The repository's own instructions come with a fresh clone, once: a repeat call would only
     # repeat what the agent already has in its context.
-    instructions = None if already else await _cloned_instructions(driver, session_id, target)
+    instructions = None if already else await root_instructions(driver, session_id, target)
     return CloneOutcome(message, target, instructions)

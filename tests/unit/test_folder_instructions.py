@@ -8,6 +8,7 @@ import pytest
 from agent_core.tools.folder_instructions import _folders
 from agent_core.turn_context import (
     added_note,
+    folder_part,
     last_said,
     standing_parts,
     without_superseded_parts,
@@ -172,3 +173,48 @@ def test_a_subagents_own_tree_is_read_like_the_repository_it_stands_for() -> Non
     ]
     assert _folders("/workspace/.majordome/outputs/a.txt", ROOT) == []
     assert _folders("/etc/passwd", ROOT) == []
+
+
+@pytest.mark.asyncio
+async def test_switching_repository_adds_its_rules_and_keeps_those_of_the_first() -> None:
+    org = "org_switch_rules"
+    driver, store = await _workspace(org, {"AGENTS.md": "Mono rule.", ".git/HEAD": "ref"})
+    web = {"AGENTS.md": "Web rule.", ".git/HEAD": "ref", "a.ts": "let a = 1\n"}
+    for path, content in web.items():
+        await driver.write_file(f"session_{org}", f"/workspace/web/{path}", content)
+
+    outcome = await run_turn(
+        org,
+        driver=driver,
+        store=store,
+        script=[
+            ("set_active_repository", {"path": "/workspace/web"}),
+            ("file_read", {"path": "a.ts"}),
+            ("set_active_repository", {"path": ROOT}),
+        ],
+    )
+
+    for request in outcome.model.requests[1:4]:
+        latest = last_said(request.messages)
+        kept = [without_superseded_parts(m, latest, i) for i, m in enumerate(request.messages)]
+        said = "\n".join(str(m.content) for m in kept)
+        assert (said.count("Web rule."), said.count("Mono rule.")) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_spent_budget_never_replaces_rules_given_whole() -> None:
+    org = "org_spent_rules"
+    folders = {f"p{n}/AGENTS.md": _long(7_000) for n in range(6)}
+    driver, store = await _workspace(org, {**folders, **{f"p{n}/a.py": "a" for n in range(6)}})
+    outcome = await run_turn(
+        org,
+        driver=driver,
+        store=store,
+        script=[("file_read", {"path": f"p{n}/a.py"}) for n in range(6)],
+    )
+    notices = {
+        name
+        for name, text in standing_parts(outcome.model.requests[6].messages).items()
+        if "may have their own AGENTS.md" in text
+    }
+    assert notices == {folder_part("*")}
