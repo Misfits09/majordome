@@ -59,15 +59,19 @@ A **runner** runs your Claude Code and Codex turns on your own computer or VM, w
 
 3. In an agent's **Runtime**, choose **The requester's runner** (or *their runner when it is online, else the sandbox*).
 
-By default each session runs in a local container (Docker or Podman) from the same sandbox image as in the cloud, with the session's files under `~/.majordome-runner/sessions/`. `--native` runs jobs directly on your machine with your permissions, only where your organization allows it. Codex on a runner uses your own `codex login`.
+By default each session runs in a local container (Docker or Podman) from the same sandbox image as in the cloud, with the session's files under `~/.majordome-runner/sessions/`. `--native` runs jobs directly on your machine with your permissions, only where your organization allows it.
+
+Codex on a runner uses your own `codex login` when the agent does not pay with an API key. In a container, your login file (`~/.codex/auth.json`, or under `CODEX_HOME`) is mounted into that session's container so Codex can renew it: what the agent runs there can read and change it, as it could natively. Use an API key where that is not acceptable.
+
+A session's container runs with no new privileges, at most 1024 processes and 8 GB of memory, and is stopped after 30 minutes without use (the next turn starts it again). Change these on your machine before `connect`: `MAJORDOME_RUNNER_MEMORY` (`16g`, `0` for no limit), `MAJORDOME_RUNNER_CPUS`, `MAJORDOME_RUNNER_PIDS`, `MAJORDOME_RUNNER_IDLE_MINUTES` (`0`: never stop), and `MAJORDOME_RUNNER_NEW_PRIVILEGES=1` for an image whose commands need `sudo`. Deleting a session removes its container and folder from your machine within a few minutes of the runner being connected.
 
 **Only your own messages run on your runner.** In a session you share, others can read the work, but what they write is never given to it: a message sent while your turn runs waits for a turn of its own, on their runner, and the composer says why. Only you can answer the questions it asks and approve what it wants to run; others can deny. The transcript your runner receives leaves out what they wrote and the answers to it, and so does the context of a Slack thread.
 
-**Keep it up to date.** Upgrading Majordome does not update a runner that is already installed. When yours lacks a security fix, its row says **Update this runner** and shows the command: stop the runner, run it, and start the runner again. A session's container made before the update keeps its old tools: remove it (`docker ps -a --filter name=majordome-runner-`, then `docker rm -f <name>`) and the next turn makes a new one; the session's files are kept.
+**Keep it up to date.** Upgrading Majordome does not update a runner that is already installed. When yours lacks a security fix, its row says **Update this runner** and shows the command: stop the runner, run it, and start the runner again. A session's container is made again when the deployment's images or your limits change; the session's files are kept.
 
-A turn needs your runner online when it starts; the runner's row shows **online** while it is connected.
+A turn needs your runner online when it starts; the runner's row shows **online** while it is connected. A connection that drops during a turn does not end it: the program keeps running, and the runner has two minutes to reconnect. A wrong or removed token stops the runner with a message.
 
-On a runner the work happens on your machine, so the session's **Changes** and **Git** tabs (which read a cloud sandbox) stay empty, and the agent publishes with git on your machine instead of Majordome's `git_push` and `git_open_pr` (in a container, only what you mount or configure there can push). With several API replicas, a turn finds your runner only on the replica it is connected to.
+On a runner the work happens on your machine, so the session's **Changes** and **Git** tabs (which read a cloud sandbox) stay empty, and the agent publishes with git on your machine instead of Majordome's `git_push` and `git_open_pr` (in a container, only what you mount or configure there can push). With several API replicas, a turn finds your runner only on the replica it is connected to; a turn on another one runs in the sandbox when the agent allows it, and is otherwise refused.
 
 ## What is different from Majordome's own loop
 

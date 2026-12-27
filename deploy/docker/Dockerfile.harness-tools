@@ -6,11 +6,17 @@
 # Versions are pinned here and listed, with checksums, in /opt/majordome-harness/MANIFEST.
 ARG CLAUDE_CODE_VERSION=2.1.333
 ARG CODEX_VERSION=0.172.0
+# The SHA-256 of that version's release archives (the ``digest`` GitHub shows for each asset):
+# change them with the version.
+ARG CODEX_SHA256_AMD64=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
+ARG CODEX_SHA256_ARM64=0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e
 ARG PYTHON_VERSION=3.12
 
 FROM debian:bookworm-slim AS build
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
+ARG CODEX_SHA256_AMD64
+ARG CODEX_SHA256_ARM64
 ARG PYTHON_VERSION
 ARG TARGETARCH
 RUN apt-get update \
@@ -22,10 +28,13 @@ RUN mkdir -p /opt/majordome-harness/bin /opt/majordome-harness/lib
 # published checksum.
 RUN curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
     && cp -L /root/.local/bin/claude /opt/majordome-harness/bin/claude
-# Codex's static (musl) build: it runs on any Linux image.
-RUN arch="$([ "${TARGETARCH}" = "arm64" ] && echo aarch64 || echo x86_64)" \
-    && curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-${arch}-unknown-linux-musl.tar.gz" \
-       | tar -xz -C /tmp \
+# Codex's static (musl) build: it runs on any Linux image. Nothing of the archive is unpacked
+# before its checksum matched.
+RUN if [ "${TARGETARCH}" = "arm64" ]; then arch=aarch64 sum="${CODEX_SHA256_ARM64}"; \
+    else arch=x86_64 sum="${CODEX_SHA256_AMD64}"; fi \
+    && curl -fsSL -o /tmp/codex.tar.gz "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-${arch}-unknown-linux-musl.tar.gz" \
+    && echo "${sum}  /tmp/codex.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/codex.tar.gz -C /tmp \
     && install -m 0755 "/tmp/codex-${arch}-unknown-linux-musl" /opt/majordome-harness/bin/codex
 # A relocatable Python for the supervisor, so it needs nothing from the sandbox image.
 RUN UV_PYTHON_INSTALL_DIR=/opt/majordome-harness/python uv python install "${PYTHON_VERSION}" \

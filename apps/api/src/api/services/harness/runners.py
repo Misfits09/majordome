@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from api.db.models import HarnessRunnerModel
 from api.services.settings import effective_settings
@@ -88,10 +88,16 @@ async def member_runners(db_mgr: Any, org_id: str, user_id: str) -> list[RunnerI
         return [_info(row) for row in rows.scalars()]
 
 
+async def online_runners(db_mgr: Any, org_id: str, user_id: str) -> list[RunnerInfo]:
+    """The member's runners connected now, to any replica, the most recently seen first."""
+    online = [r for r in await member_runners(db_mgr, org_id, user_id) if r.online]
+    return sorted(online, key=lambda r: r.last_seen_at, reverse=True)
+
+
 async def online_runner(db_mgr: Any, org_id: str, user_id: str) -> RunnerInfo | None:
     """The member's runner that is connected now (the most recently seen)."""
-    online = [r for r in await member_runners(db_mgr, org_id, user_id) if r.online]
-    return max(online, key=lambda r: r.last_seen_at) if online else None
+    online = await online_runners(db_mgr, org_id, user_id)
+    return online[0] if online else None
 
 
 async def isolation_problem(db_mgr: Any, org_id: str, isolation: str) -> str | None:
@@ -244,10 +250,26 @@ async def record_presence(
     version: str | None = None,
     capabilities: dict[str, Any] | None = None,
     isolation: str | None = None,
+    leaving: str | None = None,
 ) -> None:
-    """Note that the runner is connected to ``replica`` now ("" once it disconnected)."""
+    """Note that the runner is connected to ``replica`` now ("" once it disconnected, then with
+    the replica it is ``leaving``: a runner that connected elsewhere meanwhile stays online)."""
+    if leaving is not None and _has_db(db_mgr):
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                update(HarnessRunnerModel)
+                .where(
+                    HarnessRunnerModel.id == runner_id,
+                    HarnessRunnerModel.org_id == org_id,
+                    HarnessRunnerModel.connected_replica == leaving,
+                )
+                .values(connected_replica="", last_seen_at=int(time.time()))
+            )
+        return
 
     def apply(row: HarnessRunnerModel) -> None:
+        if leaving is not None and row.connected_replica != leaving:
+            return
         row.connected_replica = replica
         row.last_seen_at = int(time.time())
         if version is not None:

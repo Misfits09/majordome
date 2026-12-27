@@ -64,8 +64,7 @@ def _connect(args: argparse.Namespace) -> int:
         print(
             "No Claude token stored: Claude Code agents paying with your subscription will fail. Run `majordome-runner login claude`."
         )
-    asyncio.run(Runner(args.url, token, host).run_forever())
-    return 0
+    return 0 if asyncio.run(Runner(args.url, token, host).run_forever()) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

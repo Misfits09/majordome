@@ -6,19 +6,25 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from api.db.models import HarnessRunnerModel, OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
+from api.db.store import PostgresSessionStore
+from api.routers.harness import _forget_deleted
 from api.services.harness.runners import (
     authenticate,
     create_runner,
     format_token,
     member_runners,
     parse_token,
+    record_presence,
     revoke_runner,
 )
 from sqlalchemy import select
+
+from specifications.interfaces.session import SessionRecord
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
@@ -61,4 +67,50 @@ async def test_runners_are_isolated_between_organizations() -> None:
     assert [r.id for r in await member_runners(db, org_a, alice)] == [runner.id]
     assert await revoke_runner(db, org_a, alice, runner.id) is True
     assert await authenticate(db, token) is None
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_replica_leaving_does_not_take_a_runner_offline_that_moved() -> None:
+    assert TEST_DATABASE_URL is not None
+    db = DatabaseSessionManager(TEST_DATABASE_URL)
+    org, user = await _org_with_member(db)
+    runner, _ = await create_runner(db, org, user, "laptop")
+    await record_presence(db, org, runner.id, replica="replica-b")
+
+    await record_presence(db, org, runner.id, replica="", leaving="replica-a")
+    assert [r.connected_replica for r in await member_runners(db, org, user)] == ["replica-b"]
+    await record_presence(db, org, runner.id, replica="", leaving="replica-b")
+    assert [r.online for r in await member_runners(db, org, user)] == [False]
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_runner_is_told_to_forget_only_the_sessions_its_organization_deleted() -> None:
+    """Read under row-level security: a session the query cannot see would be removed from the
+    member's machine."""
+    assert TEST_DATABASE_URL is not None
+    db = DatabaseSessionManager(TEST_DATABASE_URL)
+    org, user = await _org_with_member(db)
+    other, _ = await _org_with_member(db)
+    store = PostgresSessionStore(db)
+    held = f"session_{uuid.uuid4().hex[:8]}"
+    await store.create_session(
+        SessionRecord(session_id=held, tenant_org_id=org, tenant_user_id=user, title="t")
+    )
+    told: list[dict[str, object]] = []
+
+    class _Connection:
+        org_id = org
+
+        async def control(self, message: dict[str, object]) -> None:
+            told.append(message)
+
+    state = SimpleNamespace(session_store=store)
+    await _forget_deleted(state, _Connection(), [held, "session_deleted"])  # type: ignore[arg-type]
+    assert told == [{"op": "forget", "sessions": ["session_deleted"]}]
+
+    _Connection.org_id = other
+    await _forget_deleted(state, _Connection(), [held])  # type: ignore[arg-type]
+    assert told[-1] == {"op": "forget", "sessions": [held]}
     await db.close()

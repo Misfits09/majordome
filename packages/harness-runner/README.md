@@ -40,6 +40,11 @@ majordome-runner connect --url https://<your-majordome> --token rcrun_...
 | --- | --- |
 | `MAJORDOME_RUNNER_TOKEN` | The runner token, instead of `--token` |
 | `MAJORDOME_RUNNER_HOME` | Where sessions and credentials live (default `~/.majordome-runner`) |
+| `MAJORDOME_RUNNER_MEMORY` | Memory of a session's container (default `8g`; `0`: no limit) |
+| `MAJORDOME_RUNNER_CPUS` | CPUs of a session's container (default: no limit) |
+| `MAJORDOME_RUNNER_PIDS` | Processes in a session's container (default `1024`; `0`: no limit) |
+| `MAJORDOME_RUNNER_IDLE_MINUTES` | Stop a container after this long without use (default `30`; `0`: never) |
+| `MAJORDOME_RUNNER_NEW_PRIVILEGES` | `1` lets commands gain privileges (`sudo`) in the container |
 
 ## Tests
 

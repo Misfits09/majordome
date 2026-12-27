@@ -16,9 +16,11 @@ from urllib.parse import urlparse
 
 from git_engine.config import github_web_url
 from sandbox_driver.network_rules import operator_opened
+from sandbox_driver.spec_identity import specification_identity
 
 from api.services.audit import EgressPolicy
 from api.services.git_gateway_env import forge_web_urls, github_api_url_of
+from specifications.interfaces.sandbox import WorkspaceSpec
 
 TRUSTED = "trusted"
 # A mission's own choice: empty takes the organization's. A mission only ever narrows it.
@@ -27,6 +29,8 @@ MISSION_NETWORK_ACCESS = ("", TRUSTED)
 NETWORK_ACCESS_KEY = "network_access"
 # The network policy the session's running sandbox was provisioned with.
 APPLIED_NETWORK_KEY = "sandbox_network"
+# What that sandbox was made with (``specification_fingerprint``).
+APPLIED_SPECIFICATION_KEY = "sandbox_specification"
 # An allowlist of nothing (RFC 6761: it never resolves); an empty one means open access.
 NOTHING_ALLOWED = "nothing.invalid"
 
@@ -108,3 +112,9 @@ def network_fingerprint(allowlist: list[str], block_internal: bool) -> str:
     opened = ",".join(sorted(str(network) for network in operator_opened()))
     canonical = ",".join(sorted(allowlist)) + f"#{int(block_internal)}#{opened}"
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+
+def specification_fingerprint(spec: WorkspaceSpec) -> str:
+    """Identifies everything a running sandbox was made with, the hosts it may reach included."""
+    network = network_fingerprint(spec.egress_allowlist, spec.block_internal_subnets)
+    return f"{specification_identity(spec)}-{network}"

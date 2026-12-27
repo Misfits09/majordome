@@ -95,7 +95,7 @@ A change applies when a sandbox next starts, or at the session's next turn that 
 
 ## Sleeping and cleanup
 
-A sandbox starts with the first tool call that needs it. On Kubernetes that call waits up to 2 minutes for the pod, long enough for the cluster to add a node to a full pool. A pod still waiting after that is kept, and the next call waits on it; a pod whose image cannot be pulled fails at once with the reason.
+A sandbox starts with the first tool call that needs it. When the session then asks for something else (another sandbox type, image or limits, or a coding CLI agent), the next turn replaces the running sandbox: the workspace is kept, running processes are not. Going back to the built-in agent keeps the sandbox, unless an egress allowlist has to close the CLI vendor's hosts again. On Kubernetes that call waits up to 2 minutes for the pod, long enough for the cluster to add a node to a full pool. A pod still waiting after that is kept, and the next call waits on it; a pod whose image cannot be pulled fails at once with the reason.
 
 A sandbox with no activity for the idle period is stopped and its workspace volume is kept (the operator sets the period with `SANDBOX_INACTIVITY_PAUSE_SECONDS`: 30 minutes on Docker, 10 minutes on Kubernetes by default), so the next turn finds the repositories it cloned. Sandboxes executing an active turn or running background processes are held awake and never hibernated mid-flight. In multi-replica deployments, the inactivity reaper runs under cluster leader election and cross-checks active running turns and recent turn activity from the database, preventing non-executing replicas from prematurely hibernating active sandboxes. Running background processes end when a sandbox sleeps.
 

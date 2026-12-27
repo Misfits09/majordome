@@ -149,10 +149,14 @@ async def test_a_lost_thread_starts_a_new_one_and_failures_carry_their_kind() ->
 
 
 def test_the_config_keeps_credentials_out_of_files_and_commands() -> None:
-    adapter = CodexAdapter(launch(kind="codex", model="gpt-5.5-codex"), RecordingSink())
-    config = adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])[0].content
+    key = HarnessCredential(kind="api_key", provider="openai", secret="sk-invented-key")
+    fields = {"kind": "codex", "model": "gpt-5.5-codex", "credential": key}
+    adapter = CodexAdapter(launch(**fields), RecordingSink())
+    files = adapter.config_files(["/x/majordome-harness", "mcp", "--socket", "/tmp/s"])
+    config = files[0].content
 
     assert 'cli_auth_credentials_store = "ephemeral"' in config
+    assert not any(key.secret in file.content for file in files)
     assert "ignore_default_excludes = false" in config
     assert "[mcp_servers.majordome]" in config
     assert adapter.secret_fd_env() is None
@@ -221,3 +225,10 @@ async def test_a_message_codex_refuses_is_not_reported_as_taken() -> None:
     await adapter.on_line(json.dumps({"id": steer["id"], "error": {"message": "no active turn"}}))
 
     assert sink.turned_down == ["k1"] and sink.received == []
+
+
+def test_a_runner_without_a_key_reads_the_members_codex_login() -> None:
+    adapter = CodexAdapter(launch(kind="codex", model="gpt-5.5-codex"), RecordingSink())
+    config = tomllib.loads(adapter.config_files(["/x/majordome-harness", "mcp"])[0].content)
+
+    assert config["cli_auth_credentials_store"] == "file"

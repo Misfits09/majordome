@@ -101,6 +101,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document again to search it by meaning). Code search computes its cached stand-ins again.
 - The model call that summarised every turn for nothing is gone, and its stored summaries are deleted.
   `MAJORDOME_MEMORY_SUMMARY_MODEL` no longer exists.
+- Runners: a dropped connection no longer ends the running turn (the runner has two minutes to
+  come back); a wrong or removed token stops the runner with the reason instead of reconnecting for
+  ever; a runner that moved to another API replica is no longer shown offline; a runner connected to
+  another replica falls back to the sandbox, or is refused clearly, instead of failing as offline.
+- Codex with your own `codex login` now signs in on a runner, in containers too (the login file is
+  mounted into that session's container).
+- Runners remove the containers and folders of deleted sessions, stop idle containers, and make a
+  container again when the release's images change. Deleting a session also ends the coding CLI
+  kept running for it.
+- On a runner with Python 3.10, a command over its time limit is reported as such and a program that
+  does not stop when asked is killed.
+- A coding CLI started while another was still fetching the harness tools, or after that copy had
+  been cut short, no longer fails with a missing program, on the platform's Docker hosts and on
+  runners.
+- Choosing a coding CLI agent, another sandbox type or new limits while a session's sandbox was
+  running changed nothing until the sandbox went to sleep, and coding CLI turns failed meanwhile.
+  The next turn now replaces the sandbox: the workspace is kept, running processes are not.
+- On Kubernetes, the terminal, coding CLIs and MCP servers started in the sandbox now receive the
+  session's variables, including those of the sandbox type and the agent.
 - Models that do not take a temperature or a reasoning effort (current Claude and GPT models among
   them) no longer refuse subagents, compaction summaries, titles and suggestions.
 - A provider outage costs one request per retry instead of several, and a model that sends nothing
@@ -301,6 +320,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - In a shared session, another person's message no longer reads or writes the session owner's personal
   memory, nor searches their personal and team knowledge bases.
+- The harness tools image checks the Codex release against a pinned SHA-256 before unpacking it.
+- A runner's session containers now run with no new privileges, at most 1024 processes and 8 GB of
+  memory. To change this, set `MAJORDOME_RUNNER_NEW_PRIVILEGES=1`, `MAJORDOME_RUNNER_PIDS` or
+  `MAJORDOME_RUNNER_MEMORY` (`0`: no limit) where the runner runs.
 - Data rules now cover every model call: the provider allowlist, the allowed and forbidden models,
   zero retention and region are checked for subagents, fail-over and fast models, embeddings, the
   Slack classifier, manual `/compact` and Claude Code or Codex turns, not only for a turn's main

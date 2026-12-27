@@ -28,6 +28,7 @@ from sqlalchemy import select
 from api.db.models import SessionModel
 from api.services.agent_sessions import PRIVATE_MARKERS
 from api.services.harness.catalogue import governed_id, resolve_alias
+from api.services.harness.runner_host import runner_host_for
 from api.services.harness.runners import online_runner
 from api.services.mission_records import MISSION_ID_KEY
 from api.services.model_rules import model_rules
@@ -147,14 +148,16 @@ async def choose_host(db_mgr: Any, org_id: str, requester: str, spec: HarnessSpe
     """The host this turn runs on: the member's runner when it is online and wanted."""
     if spec.host == "sandbox":
         return spec
-    runner = await online_runner(db_mgr, org_id, requester)
-    if runner is not None:
+    if await runner_host_for(db_mgr, org_id, requester) is not None:
         return replace(spec, host="runner")
     if spec.host == "runner_then_sandbox":
         return replace(spec, host="sandbox")
+    state = "offline: start it on your machine"
+    if await online_runner(db_mgr, org_id, requester) is not None:
+        state = "connected to another server of this deployment: restart it to try again"
     raise HarnessUnavailableError(
         "harness_unavailable",
-        "Your runner is offline: start it on your machine (Settings > Subscriptions & runners). "
+        f"Your runner is {state} (Settings > Subscriptions & runners). "
         "Your messages run on your own runner only, never on another member's.",
     )
 

@@ -15,12 +15,34 @@ from typing import Any
 import websockets
 
 from majordome_runner import __version__
-from majordome_runner.credentials import token_for
-from majordome_runner.hosts import ContainerHost, NativeHost, session_dir
+from majordome_runner.credentials import codex_login, token_for
+from majordome_runner.hosts import (
+    CONTAINER_CODEX_LOGIN,
+    ContainerHost,
+    NativeHost,
+    link_in_workspace,
+    local_sessions,
+    note_session,
+)
+from majordome_runner.link import RESUME_GRACE_SECONDS, Link
 
 logger = logging.getLogger("majordome_runner")
 
 PING_SECONDS = 20.0
+# How long a job being stopped may take before it is killed.
+STOP_SECONDS = 5.0
+# A connection that lasted this long was a good one: the next retry starts soon again.
+SETTLED_SECONDS = 30.0
+# How often the runner tidies up: idle containers, and the folders of deleted sessions.
+SWEEP_SECONDS = 300.0
+# How many sessions one message asks about.
+REPORTED_SESSIONS = 500
+# The platform's close code for a token it will not take again.
+REFUSED_CODE = 4401
+REFUSED_MESSAGE = (
+    "The platform refused this runner's token: it is wrong, or the runner was removed. "
+    "Add a runner again in Settings > Subscriptions & runners."
+)
 # The variable naming the descriptor Claude Code reads its subscription token from.
 _CLAUDE_TOKEN_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
 
@@ -45,17 +67,16 @@ class Job:
 
     def _transform(self, line: bytes) -> list[bytes]:
         """A ``start`` frame gets this machine's paths and, when the platform sent no
-        credential, the member's own token from this machine (never sent to the platform)."""
+        credential, the member's own sign-in from this machine (never sent to the platform)."""
         try:
             frame = json.loads(line)
         except ValueError:
             return [line]
         if not isinstance(frame, dict) or frame.get("t") != "start":
             return [line]
+        sandbox_env = {k: str(v) for k, v in (frame.get("env") or {}).items()}
         frame["argv"] = [self.host.local(self.session_id, str(a)) for a in frame.get("argv") or []]
-        frame["env"] = {
-            k: self.host.local(self.session_id, str(v)) for k, v in (frame.get("env") or {}).items()
-        }
+        frame["env"] = {k: self.host.local(self.session_id, v) for k, v in sandbox_env.items()}
         lines: list[bytes] = []
         program = Path(frame["argv"][0]).name if frame["argv"] else ""
         if program == "claude" and not frame.get("secret_fd_env"):
@@ -64,20 +85,22 @@ class Job:
                 lines.append(json.dumps({"t": "secret", "value": token}).encode())
                 frame["secret_fd_env"] = _CLAUDE_TOKEN_FD
         if program == "codex":
-            self._link_codex_login(frame["env"])
+            self._link_codex_login(sandbox_env.get("CODEX_HOME", ""))
         lines.append(json.dumps(frame).encode())
         return lines
 
-    def _link_codex_login(self, env: dict[str, str]) -> None:
-        """Codex uses the member's own ``codex login`` (``~/.codex/auth.json``) on this machine."""
-        source = Path.home() / ".codex" / "auth.json"
-        home = env.get("CODEX_HOME")
-        if not home or not source.exists() or isinstance(self.host, ContainerHost):
+    def _link_codex_login(self, codex_home: str) -> None:
+        """Codex uses the member's own ``codex login`` (``auth.json``) on this machine: the file
+        itself natively, its mount in the session's container."""
+        source = codex_login()
+        if not codex_home or not source.is_file():
             return
-        target = Path(home) / "auth.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            target.symlink_to(source)
+        target = CONTAINER_CODEX_LOGIN if isinstance(self.host, ContainerHost) else str(source)
+        try:
+            link_in_workspace(self.session_id, f"{codex_home}/auth.json", target)
+        except (OSError, RuntimeError) as err:
+            # The turn still starts: Codex then says it is not signed in.
+            logger.warning("Could not give Codex your sign-in: %s", err)
 
     async def _write(self, line: bytes) -> None:
         stdin = self.process.stdin
@@ -97,8 +120,8 @@ class Job:
             with contextlib.suppress(ProcessLookupError):
                 self.process.terminate()
             try:
-                await asyncio.wait_for(self.process.wait(), 5)
-            except TimeoutError:
+                await asyncio.wait_for(self.process.wait(), STOP_SECONDS)
+            except asyncio.TimeoutError:  # noqa: UP041 (distinct on Python 3.10)
                 with contextlib.suppress(ProcessLookupError):
                     self.process.kill()
 
@@ -112,45 +135,64 @@ class Runner:
         self.token = token
         self.host = host
         self.jobs: dict[str, Job] = {}
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._send_lock = asyncio.Lock()
         self._ws: Any = None
+        self._link = Link()
+        # Set when the platform acknowledged something: a full link has room again.
+        self._room = asyncio.Event()
+        # The platform's name for this link ("": it cannot carry one over to a new connection).
+        self._link_id = ""
+        self._giving_up: asyncio.Task[Any] | None = None
+        self._connected_at: float | None = None
+        # Whose sessions this connection serves: this deployment and member.
+        self._owner = ""
 
     def capabilities(self) -> dict[str, Any]:
         return {
             "claude": bool(shutil.which("claude")) or isinstance(self.host, ContainerHost),
             "codex": bool(shutil.which("codex")) or isinstance(self.host, ContainerHost),
             "claude_signed_in": token_for("claude") is not None,
+            "codex_signed_in": codex_login().is_file(),
             # The platform asks the owner of a runner that does not say so to update it.
             "confined_writes": True,
         }
 
-    async def run_forever(self) -> None:
+    async def run_forever(self) -> bool:
+        """Serve until the platform refuses the runner (``False``)."""
         delay = 1.0
-        while True:
-            try:
-                await self.run_once()
-                delay = 1.0
-            except PermissionError as err:
-                logger.error("%s", err)
-                return
-            except Exception as err:  # the platform restarted, the network dropped
-                logger.warning("Disconnected (%s); reconnecting in %.0fs", err, delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 60.0)
+        sweeper = asyncio.ensure_future(self._sweep())
+        try:
+            while True:
+                self._connected_at = None
+                try:
+                    await self.run_once()
+                    delay = 1.0
+                except PermissionError as err:
+                    logger.error("%s", err)
+                    return False
+                except Exception as err:  # the platform restarted, the network dropped
+                    if _close_code(err) == REFUSED_CODE:
+                        logger.error(REFUSED_MESSAGE)
+                        return False
+                    if self._lasted():
+                        delay = 1.0
+                    logger.warning("Disconnected (%s); reconnecting in %.0fs", err, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60.0)
+        finally:
+            sweeper.cancel()
+            await self._give_up()
+
+    def _lasted(self) -> bool:
+        started = self._connected_at
+        return (
+            started is not None and asyncio.get_running_loop().time() - started >= SETTLED_SECONDS
+        )
 
     async def run_once(self) -> None:
         async with websockets.connect(self.url, max_size=64 * 1024 * 1024) as ws:
-            self._ws = ws
-            await self.send(
-                {
-                    "op": "hello",
-                    "token": self.token,
-                    "version": __version__,
-                    "isolation": self.host.isolation,
-                    "capabilities": self.capabilities(),
-                }
-            )
+            await ws.send(json.dumps(self._hello()))
             welcome = json.loads(await ws.recv())
             if welcome.get("op") != "welcome":
                 raise PermissionError(
@@ -161,27 +203,136 @@ class Runner:
             )
             pinger = asyncio.ensure_future(self._ping())
             try:
+                # Inside the try: a connection lost while sending again arms the give-up timer.
+                await self._take_over(ws, welcome)
+                await self.report_sessions()
                 async for raw in ws:
-                    self._spawn(self.handle(json.loads(raw)))
+                    await self._incoming(json.loads(raw))
             finally:
                 pinger.cancel()
-                for job in list(self.jobs.values()):
-                    await job.stop()
-                self.jobs.clear()
+                self._ws = None
+                await self._lost()
+
+    def _hello(self) -> dict[str, Any]:
+        return {
+            "op": "hello",
+            "token": self.token,
+            "version": __version__,
+            "isolation": self.host.isolation,
+            "capabilities": self.capabilities(),
+            "resume": {"link": self._link_id, "received": self._link.received},
+        }
+
+    async def _take_over(self, ws: Any, welcome: dict[str, Any]) -> None:
+        """Carry on over ``ws``: send again what the platform missed, or start afresh when it
+        no longer holds this runner's jobs."""
+        if self._giving_up is not None:
+            self._giving_up.cancel()
+            self._giving_up = None
+        self._owner = f"{self.url} {welcome.get('owner') or ''}"
+        if not (welcome.get("resumed") and welcome.get("link") == self._link_id):
+            await self._give_up()
+            self._link_id = str(welcome.get("link") or "")
+        async with self._send_lock:
+            self._acknowledged(welcome.get("received"))
+            for message in self._link.kept():
+                await ws.send(json.dumps(message))
+            self._ws = ws
+        self._connected_at = asyncio.get_running_loop().time()
+
+    async def _lost(self) -> None:
+        """The connection ended: jobs run on for a while, for the next one to take up."""
+        if not self._link_id:
+            await self._give_up()
+        elif self._giving_up is None:
+
+            async def later() -> None:
+                await asyncio.sleep(RESUME_GRACE_SECONDS)
+                self._giving_up = None
+                logger.warning("The connection did not come back: stopping the running jobs")
+                await self._give_up()
+
+            self._giving_up = asyncio.ensure_future(later())
+
+    async def _give_up(self) -> None:
+        """Stop every job and forget the link."""
+        jobs = list(self.jobs.values())
+        self.jobs.clear()
+        self._link, self._link_id = Link(), ""
+        self._room.set()
+        for job in jobs:
+            await job.stop()
+
+    async def _incoming(self, message: dict[str, Any]) -> None:
+        op = message.get("op")
+        if op in ("pong", "ack"):
+            self._acknowledged(message.get("ack"))
+        elif op == "forget":
+            for session_id in message.get("sessions") or []:
+                self._spawn(self.forget(str(session_id)))
+        elif self._link.take(message):
+            self._spawn(self.handle(message))
+            if (ack := self._link.acknowledgement()) is not None:
+                await self._control({"op": "ack", "ack": ack})
+
+    def _acknowledged(self, seq: object) -> None:
+        self._link.acknowledged(seq)
+        self._room.set()
 
     async def _ping(self) -> None:
         while True:
             await asyncio.sleep(PING_SECONDS)
-            await self.send({"op": "ping"})
+            await self._control({"op": "ping", "ack": self._link.received})
+
+    async def _control(self, message: dict[str, Any]) -> None:
+        """Send what belongs to this connection alone; lost with it."""
+        async with self._send_lock:
+            if self._ws is not None:
+                with contextlib.suppress(websockets.ConnectionClosed):
+                    await self._ws.send(json.dumps(message))
 
     def _spawn(self, coro: Any) -> None:
-        task: asyncio.Task[None] = asyncio.ensure_future(coro)
+        task: asyncio.Task[Any] = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
     async def send(self, message: dict[str, Any]) -> None:
+        """Send to the platform; without a connection it waits for the next one."""
         async with self._send_lock:
-            await self._ws.send(json.dumps(message))
+            if self._link_id:
+                message = self._link.stamp(message)
+            if self._ws is not None:
+                with contextlib.suppress(websockets.ConnectionClosed):
+                    await self._ws.send(json.dumps(message))
+
+    # -- tidying up ---------------------------------------------------------------------
+
+    async def report_sessions(self) -> None:
+        """Ask the platform which of the sessions kept here were deleted."""
+        held = await asyncio.to_thread(local_sessions, self._owner)
+        for start in range(0, len(held), REPORTED_SESSIONS):
+            batch = held[start : start + REPORTED_SESSIONS]
+            await self._control({"op": "sessions", "sessions": batch})
+
+    async def forget(self, session_id: str) -> None:
+        """Remove a deleted session's jobs, container and folder."""
+        for job in list(self.jobs.values()):
+            if job.session_id == session_id:
+                await job.stop()
+        await self.host.forget(session_id)
+        logger.info("Removed the deleted session %s", session_id)
+
+    async def _sweep(self) -> None:
+        while True:
+            await asyncio.sleep(SWEEP_SECONDS)
+            try:
+                busy = {job.session_id for job in self.jobs.values()}
+                await self.host.stop_idle(busy)
+                await self.report_sessions()
+            except Exception:
+                logger.warning("Could not tidy up the runner's sessions", exc_info=True)
+
+    # -- requests -------------------------------------------------------------------------
 
     async def handle(self, message: dict[str, Any]) -> None:
         op = str(message.get("op") or "")
@@ -198,11 +349,7 @@ class Runner:
     async def _dispatch(self, op: str, message: dict[str, Any]) -> dict[str, Any] | None:
         session_id = str(message.get("session") or "")
         if op == "prepare":
-            if isinstance(self.host, ContainerHost):
-                self.host.image = str(message.get("image") or self.host.image)
-                self.host.tools_image = str(message.get("tools_image") or self.host.tools_image)
-            await self.host.prepare(session_id)
-            return {"op": "ok"}
+            return await self._prepare(session_id, message)
         if op == "file.write":
             await self.host.write_file(
                 session_id,
@@ -232,6 +379,14 @@ class Runner:
             await job.stop()
         return None
 
+    async def _prepare(self, session_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(self.host, ContainerHost):
+            self.host.image = str(message.get("image") or self.host.image)
+            self.host.tools_image = str(message.get("tools_image") or self.host.tools_image)
+        await asyncio.to_thread(note_session, session_id, self._owner)
+        await self.host.prepare(session_id, login=str(message.get("login") or ""))
+        return {"op": "ok"}
+
     async def _open_job(self, session_id: str, message: dict[str, Any]) -> dict[str, Any]:
         argv = [str(a) for a in message.get("argv") or []]
         env = {str(k): str(v) for k, v in (message.get("env") or {}).items()}
@@ -257,12 +412,17 @@ class Runner:
                     "data": base64.b64encode(chunk).decode(),
                 }
             )
+            # Too much waits for the platform: leave the rest in the program's pipe.
+            while self._link.full and job_id in self.jobs:
+                self._room.clear()
+                await self._room.wait()
         if stream == "stdout":
             code = await job.process.wait()
-            self.jobs.pop(job_id, None)
-            await self.send({"op": "job.exit", "job": job_id, "code": code})
+            if self.jobs.pop(job_id, None) is not None:
+                await self.send({"op": "job.exit", "job": job_id, "code": code})
 
 
-def forget_session(session_id: str) -> None:
-    """Remove a session's local folder (the platform released it)."""
-    shutil.rmtree(session_dir(session_id), ignore_errors=True)
+def _close_code(err: BaseException) -> int | None:
+    """The code the platform closed the connection with, when it did."""
+    received = getattr(err, "rcvd", None)
+    return getattr(received, "code", None)

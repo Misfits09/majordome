@@ -67,6 +67,12 @@ router = APIRouter(prefix="/v1", tags=["External harnesses"])
 HELLO_TIMEOUT_SECONDS = 15.0
 PRESENCE_EVERY_SECONDS = 30.0
 REMOVAL_CHECK_SECONDS = 15.0
+# How many of its sessions a runner may ask about at once.
+MAX_HELD_SESSIONS = 500
+REFUSED_RUNNER = (
+    "The platform refused this runner's token: it is wrong, or the runner was removed. "
+    "Add a runner again in Settings > Subscriptions & runners."
+)
 RUNNER_PACKAGE_DIR_ENV = "MAJORDOME_RUNNER_PACKAGE_DIR"
 # What a runner says of itself once its file writes cannot leave the session's folder.
 CONFINED_WRITES = "confined_writes"
@@ -446,6 +452,8 @@ async def runner_socket(websocket: WebSocket) -> None:
         else None
     )
     if runner is None or hello.get("op") != "hello":
+        # Said in words too: a runner from before stops on it instead of reconnecting for ever.
+        await websocket.send_json({"op": "refused", "message": REFUSED_RUNNER})
         await websocket.close(code=4401)
         return
     isolation = str(hello.get("isolation") or "container")
@@ -453,9 +461,8 @@ async def runner_socket(websocket: WebSocket) -> None:
         await websocket.send_json({"op": "refused", "message": problem})
         await websocket.close(code=4403)
         return
-    connection = RunnerConnection(runner.id, runner.org_id, runner.user_id, websocket.send_json)
-    RUNNER_HUB.attach(connection)
     replica = socket.gethostname()
+    # Before the welcome: a runner that has it is online.
     await record_presence(
         db_mgr,
         runner.org_id,
@@ -467,13 +474,47 @@ async def runner_socket(websocket: WebSocket) -> None:
         else {},
         isolation=isolation,
     )
-    await websocket.send_json({"op": "welcome", "runner": runner.id})
+    connection, generation = await _welcome(websocket, runner, hello)
     try:
         await _serve_until_removed(websocket, connection, db_mgr, replica)
     finally:
-        RUNNER_HUB.detach(connection)
-        with contextlib.suppress(Exception):
-            await record_presence(db_mgr, runner.org_id, runner.id, replica="")
+        # A newer socket of this replica may serve the runner by now: leave it alone.
+        if connection.generation == generation:
+            current = RUNNER_HUB.holds(connection)
+            RUNNER_HUB.detach(connection, generation)
+            if current:
+                with contextlib.suppress(Exception):
+                    await record_presence(
+                        db_mgr, runner.org_id, runner.id, replica="", leaving=replica
+                    )
+
+
+async def _welcome(
+    websocket: WebSocket, runner: RunnerInfo, hello: dict[str, Any]
+) -> tuple[RunnerConnection, int]:
+    """Welcome the runner: on the connection it comes back to, or on a new one."""
+    asked = hello.get("resume")
+    resume = asked if isinstance(asked, dict) else None
+    welcome = {"op": "welcome", "runner": runner.id, "owner": f"{runner.org_id}/{runner.user_id}"}
+    if resume is not None:
+        held = RUNNER_HUB.resumable(runner.id, str(resume.get("link") or ""))
+        if held is not None:
+            await held.resume(
+                websocket.send_json, {**welcome, "link": held.link_id}, resume.get("received")
+            )
+            return held, held.generation
+    connection = RunnerConnection(
+        runner.id,
+        runner.org_id,
+        runner.user_id,
+        websocket.send_json,
+        resumable=resume is not None,
+    )
+    # Before the hub offers it to turns, so nothing reaches the runner ahead of its welcome.
+    await websocket.send_json({**welcome, "link": connection.link_id, "resumed": False})
+    RUNNER_HUB.attach(connection)
+    await RUNNER_HUB.announce_moved(runner.id, getattr(websocket.app.state, "event_bus", None))
+    return connection, connection.generation
 
 
 async def _serve_until_removed(
@@ -483,11 +524,14 @@ async def _serve_until_removed(
     whether or not it cooperates."""
     serving = asyncio.ensure_future(_serve_runner(websocket, connection, db_mgr, replica))
     removed = asyncio.ensure_future(connection.removed.wait())
+    superseded = asyncio.ensure_future(connection.superseded.wait())
     watching = asyncio.ensure_future(_watch_removal(connection, db_mgr))
     try:
-        done, _ = await asyncio.wait({serving, removed}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            {serving, removed, superseded}, return_when=asyncio.FIRST_COMPLETED
+        )
     finally:
-        for task in (serving, removed, watching):
+        for task in (serving, removed, superseded, watching):
             task.cancel()
     if serving in done:
         serving.result()
@@ -524,6 +568,30 @@ async def _serve_runner(
             last_presence = loop.time()
             await record_presence(db_mgr, connection.org_id, connection.runner_id, replica=replica)
             if message.get("op") == "ping":
-                await websocket.send_json({"op": "pong"})
+                await connection.ping(message)
                 continue
+        if message.get("op") == "sessions":
+            await _forget_deleted(websocket.app.state, connection, message.get("sessions"))
+            continue
         await connection.receive(message)
+
+
+async def _forget_deleted(state: Any, connection: RunnerConnection, held: object) -> None:
+    """Tell the runner which of the sessions it keeps were deleted: only one the store says is
+    gone, never one it could not read."""
+    store = getattr(state, "session_store", None)
+    if store is None or not isinstance(held, list):
+        return
+    gone: list[str] = []
+    try:
+        for session_id in [str(item) for item in held[:MAX_HELD_SESSIONS]]:
+            record = await store.get_session(
+                session_id, tenant_org_id=connection.org_id, include_history=False
+            )
+            if record is None:
+                gone.append(session_id)
+    except Exception:
+        logger.warning("Could not check the runner's sessions", exc_info=True)
+        return
+    if gone:
+        await connection.control({"op": "forget", "sessions": gone})

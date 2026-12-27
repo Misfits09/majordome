@@ -221,7 +221,9 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
     )
     host = None
     if spec.host == "runner":
-        host = await _runner_host(ctx, requester)
+        # Codex reads its own login file; Claude's token is handed over by the runner itself.
+        login = "codex" if spec.kind == "codex" and credential is None else ""
+        host = await _runner_host(ctx, requester, login)
     return HarnessLaunch(
         spec=spec,
         model=resolved.model,
@@ -265,10 +267,10 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
     )
 
 
-async def _runner_host(ctx: TurnContext, requester: str) -> Any:
+async def _runner_host(ctx: TurnContext, requester: str, login: str) -> Any:
     from api.services.harness.runner_host import runner_host_for
 
-    host = await runner_host_for(ctx.req.db_mgr, ctx.session.tenant_org_id, requester)
+    host = await runner_host_for(ctx.req.db_mgr, ctx.session.tenant_org_id, requester, login)
     if host is None:
         raise HarnessUnavailableError(
             "harness_unavailable",

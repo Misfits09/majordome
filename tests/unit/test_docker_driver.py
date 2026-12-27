@@ -3,6 +3,7 @@
 import asyncio
 import io
 import tarfile
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -321,3 +322,25 @@ def test_a_pinned_tools_image_is_not_pulled_again_and_offline_uses_the_local_cop
     assert driver._sync_harness_tools("ghcr.io/misfits09/majordome-harness-tools:dev").endswith(
         "3" * 32
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_gate")
+async def test_a_running_sandbox_made_to_another_specification_is_replaced() -> None:
+    client = _client_without_container()
+    driver = DockerSandboxDriver(client=client)
+    spec = WorkspaceSpec("s1", "org", "u1", "python:3.12-slim")
+    await driver.ensure_workspace(spec)
+    await driver.start_sandbox("s1")
+    running = MagicMock(status="running", labels=client.containers.run.call_args.kwargs["labels"])
+    client.containers.get.side_effect = None
+    client.containers.get.return_value = running
+
+    await driver.start_sandbox("s1")
+    running.remove.assert_not_called()
+
+    await driver.ensure_workspace(replace(spec, resources=ResourceLimits(memory_limit="8Gi")))
+    await driver.start_sandbox("s1")
+
+    running.remove.assert_called_once_with(force=True)
+    assert client.containers.run.call_args.kwargs["mem_limit"] == 8 * 1024**3

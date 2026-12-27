@@ -57,6 +57,7 @@ from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import DockerProcess, shell_command
 from sandbox_driver.pty import SHELL_LAUNCHER, DockerPty
 from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixin
+from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
 from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
@@ -96,6 +97,15 @@ logger = logging.getLogger(__name__)
 # Where the harness tools are mounted, and the label recording which tools image a container has.
 HARNESS_TOOLS_MOUNT = "/opt/majordome-harness"
 HARNESS_TOOLS_LABEL = "majordome.harness_tools"
+SPECIFICATION_LABEL = "majordome.specification"
+# Fills the tools volume once, whoever asks first: the lock serialises those asking at once, and
+# the marker is written last, so a copy that was cut short is made again. The runner fills its
+# volume with the same script (``majordome_runner.hosts``).
+HARNESS_TOOLS_FILL = (
+    "flock /target/.lock sh -c '[ -f /target/.complete ] || "
+    "{ find /target -mindepth 1 -maxdepth 1 ! -name .lock -exec rm -rf {} + && "
+    f"cp -a {HARNESS_TOOLS_MOUNT}/. /target/ && sync && touch /target/.complete; }}'"
+)
 # The switch back to file tools writing as root, whatever user the sandbox runs as.
 FILE_TOOLS_AS_ROOT = "SANDBOX_FILE_TOOLS_AS_ROOT"
 # Docker itself ends the stream of a command that left a process behind, two seconds after the
@@ -227,7 +237,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             # A sandbox started before its agent ran a harness lacks the tools, and one
             # started under another network policy (or before there was one) keeps it:
             # recreate it (the workspace volume, and so everything in it, stays).
-            if existing.status == "running" and mounted == spec.harness_tools:
+            # One made without the identity label is taken as made to the specification.
+            identity = specification_identity(spec)
+            as_specified = labels.get(SPECIFICATION_LABEL, identity) == identity
+            if existing.status == "running" and mounted == spec.harness_tools and as_specified:
                 if labels.get(NETWORK_LABEL) == (plan.policy_id if plan else None) and (
                     plan is None
                     or gate_is_current(
@@ -252,6 +265,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             "majordome.tenant.org": spec.tenant_org_id,
             "majordome.tenant.user": spec.tenant_user_id,
             "majordome.managed": "true",
+            SPECIFICATION_LABEL: specification_identity(spec),
         }
         environment = {**DEFAULT_SANDBOX_CACHE_ENV, **dict(spec.env_vars)}
         volumes = {volume_name: {"bind": "/workspace", "mode": "rw"}}
@@ -313,7 +327,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     def _sync_pull_for_start(self, session_id: str, spec: WorkspaceSpec) -> None:
         """Fetch what a new sandbox needs; a running one is left to ``_sync_start``."""
         current = self._sync_get_container(session_id)
-        if current is None or current.status != "running":
+        labels = current.labels if current is not None else None
+        made_as = labels.get(SPECIFICATION_LABEL) if isinstance(labels, dict) else None
+        replaced = made_as not in (None, specification_identity(spec))
+        if current is None or current.status != "running" or replaced:
             for image in filter(None, (spec.container_image, spec.harness_tools)):
                 self._sync_pull_missing(image)
 
@@ -379,26 +396,21 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         a new release's CLIs are a new tools image, never a new sandbox image.
         """
         # Named after the image's id, not its tag: a new build of a moving tag (``:dev``)
-        # gets a new volume instead of the one filled from the previous build.
-        name = "majordome-harness-tools-" + self._harness_tools_image(image).split(":")[-1][:32]
+        # gets a new volume instead of the one filled from the previous build. The ``2-``
+        # keeps apart the volumes filled before there was a marker.
+        image_id = self._harness_tools_image(image).split(":")[-1][:32]
+        name = f"majordome-harness-tools-2-{image_id}"
         try:
             self._client.volumes.get(name)
-            return name
         except docker.errors.NotFound:
-            pass
-        self._client.volumes.create(name=name, labels={"majordome.managed": "true"})
-        try:
-            self._client.containers.run(
-                image,
-                command=["sh", "-c", f"cp -a {HARNESS_TOOLS_MOUNT}/. /target/"],
-                volumes={name: {"bind": "/target", "mode": "rw"}},
-                remove=True,
-                network_mode="none",
-            )
-        except Exception:
-            # A half-filled volume would be reused as if complete: remove it.
-            self._client.volumes.get(name).remove(force=True)
-            raise
+            self._client.volumes.create(name=name, labels={"majordome.managed": "true"})
+        self._client.containers.run(
+            image,
+            command=["sh", "-c", HARNESS_TOOLS_FILL],
+            volumes={name: {"bind": "/target", "mode": "rw"}},
+            remove=True,
+            network_mode="none",
+        )
         return name
 
     def _harness_tools_image(self, image: str) -> str:

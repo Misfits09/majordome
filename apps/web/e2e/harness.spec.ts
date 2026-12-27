@@ -224,6 +224,28 @@ test.describe("External harnesses", () => {
     await expect(page.getByTestId("runner-row")).toContainText("offline");
   });
 
+  test("a runner without a Codex login says how to sign in before a Codex agent can run", async ({ page, request }) => {
+    await harnessSettings(request, { allow_subscriptions: true });
+    const { token } = await (await request.post(`${API}/v1/harness/runners`, { data: { name: "Codex box" } })).json();
+    const socket = new WebSocket(`${API.replace(/^http/, "ws")}/v1/runners/connect`);
+    await new Promise((resolve, reject) => {
+      socket.onopen = () => socket.send(JSON.stringify({ op: "hello", token, version: "0.18.0", isolation: "container", capabilities: { codex: true, codex_signed_in: false, confined_writes: true } }));
+      socket.onmessage = resolve;
+      socket.onclose = reject;
+    });
+    try {
+      await page.goto("/settings/agents");
+      await page.getByTestId("agent-new").click();
+      await page.getByTestId("agent-section-runtime").click();
+      await page.getByTestId("runtime-codex").check();
+      await page.getByTestId("runtime-host").selectOption("runner");
+      await page.getByTestId("runtime-auth").selectOption("subscription");
+      await expect(page.getByTestId("readiness-runner-login")).toContainText("codex login");
+    } finally {
+      socket.close();
+    }
+  });
+
   test("the owner of a runner without the write fix is told to update it", async ({ page, request }) => {
     const { token } = await (await request.post(`${API}/v1/harness/runners`, { data: { name: "Old box" } })).json();
     const socket = new WebSocket(`${API.replace(/^http/, "ws")}/v1/runners/connect`);

@@ -1,6 +1,6 @@
 """Let a memory or a chunk have no vector, search chunks by their words, drop session summaries.
 
-Revision ID: 097_recall_without_vectors
+Revision ID: 094_recall_without_vectors
 Revises: 093_model_call_estimates
 """
 
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "097_recall_without_vectors"
+revision: str = "094_recall_without_vectors"
 down_revision: str | None = "093_model_call_estimates"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

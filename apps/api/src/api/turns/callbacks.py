@@ -257,6 +257,8 @@ def _sandbox_provisioner(
     # The sandboxes other than the session's that this turn brought up: no session record says
     # so, and neither their rules nor their credentials change until it ends.
     ready: set[str] = set()
+    # Sandboxes already compared with what the session asks for, in this turn.
+    checked: set[str] = set()
 
     async def ensure_sandbox(target_session_id: str) -> None:
         assert req.driver is not None
@@ -275,7 +277,9 @@ def _sandbox_provisioner(
             binding=ctx.binding,
             egress=ctx.governance.egress,
             parent_session_id=ctx.session_id,
+            check_specification=target_session_id not in checked,
         )
+        checked.add(target_session_id)
         publisher = publisher_of(ctx)
         if publisher != session.tenant_user_id:
             # Provisioning sets the owner's git access up; this turn publishes as its requester.

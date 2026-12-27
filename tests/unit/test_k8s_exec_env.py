@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from kubernetes_asyncio.stream import ws_client
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 
@@ -123,6 +128,36 @@ async def test_a_terminal_loads_the_environment_from_a_private_file_not_its_argv
 
     argv = ws.connect_get_namespaced_pod_exec.call_args.kwargs["command"]
     assert SECRET not in " ".join(argv)
-    assert commands and commands[0].startswith("umask 077 && export -p > /tmp/.majordome-env-")
+    assert commands and commands[0].startswith("umask 077 && sh -c 'export -p' > /tmp/")
     path = commands[0].rsplit(" ", 1)[-1]
     assert f". {path}" in argv[-1] and f"rm -f {path}" in argv[-1]
+
+
+@pytest.mark.skipif(not (shutil.which("dash") and shutil.which("bash")), reason="needs bash, dash")
+async def test_a_process_in_the_pod_receives_the_variables_of_every_layer(tmp_path: Path) -> None:
+    """The file is written by a command (bash) and read by the terminal's shell (dash): both run
+    here, so a variable a shell cannot read back is seen."""
+    from specifications.interfaces.sandbox import ExecResult
+
+    driver = _driver()
+    awkward = "two words, \"quotes\", 'single', $HOME\nand a second line"
+    driver.set_session_env_layer("s1", "agent", {"AGENT_VALUE": awkward})
+
+    async def exec_command(session_id: str, command: str, **_: object) -> ExecResult:
+        done = subprocess.run(  # noqa: ASYNC221
+            ["bash", "-c", command],
+            env={"PATH": os.environ["PATH"], **driver.merged_env(session_id, None)},
+            capture_output=True,
+            text=True,
+        )
+        return ExecResult(done.returncode, done.stdout, done.stderr, 1)
+
+    driver.exec_command = exec_command  # type: ignore[assignment,method-assign]
+    prefix = await driver._terminal_environment("s1")
+    read = subprocess.run(  # noqa: ASYNC221
+        ["dash", "-c", prefix + 'printf %s "$AGENT_VALUE"'],
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+    )
+    assert read.stdout == awkward

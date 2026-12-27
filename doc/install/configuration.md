@@ -263,6 +263,12 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_RUNNER_PACKAGE_DIR` | path | `/app/runner` | Where the backend image keeps the runner wheel it serves at `/v1/runners/package/<file>`. |
 | `MAJORDOME_RUNNER_TOKEN` | string | *(empty)* | On a member's machine: the runner token, instead of `majordome-runner connect --token`. |
 | `MAJORDOME_RUNNER_HOME` | path | `~/.majordome-runner` | On a member's machine: where the runner keeps sessions and the member's own sign-in (readable by them alone). |
+| `CODEX_HOME` | path | `~/.codex` | On a member's machine: where `codex login` keeps the sign-in the runner gives Codex. |
+| `MAJORDOME_RUNNER_MEMORY` | string | `8g` | On a member's machine: the memory of a session's container (`0`: no limit). |
+| `MAJORDOME_RUNNER_CPUS` | number | *(empty)* | On a member's machine: the CPUs of a session's container (empty: no limit). |
+| `MAJORDOME_RUNNER_PIDS` | integer | `1024` | On a member's machine: the processes of a session's container (`0`: no limit). |
+| `MAJORDOME_RUNNER_IDLE_MINUTES` | number | `30` | On a member's machine: stop a session's container after this long without use (`0`: never). |
+| `MAJORDOME_RUNNER_NEW_PRIVILEGES` | flag | *(empty)* | On a member's machine: `1` lets commands in a session's container gain privileges (`sudo`). |
 
 ### Sandbox sizing, web access, tracing and tuning
 

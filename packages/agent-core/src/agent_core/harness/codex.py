@@ -4,7 +4,7 @@ The requests and notifications are those of the pinned Codex, which the contract
 against (``tests/contract/test_harness_cli_contract.py``); reads stay tolerant, so a missing
 field degrades what the cockpit shows, never the turn. The API key goes over the app-server's
 own stdin (``account/login/start``) with an ephemeral credential store, so no variable,
-argument or file holds it.
+argument or file holds it. A member's runner without a key uses their ``codex login`` file.
 """
 
 from __future__ import annotations
@@ -85,12 +85,16 @@ class CodexAdapter(CliAdapter):
             if tool in launch.disallowed_cli_tools
             for feature in features
         ]
+        # A key arrives over stdin and stays in memory; without one Codex uses the ``codex
+        # login`` the runner put in its home, which only the file store reads.
+        keyed = launch.credential is not None and launch.credential.kind == "api_key"
+        store = "ephemeral" if keyed else "file"
         # ``approval_policy`` is not written here: each thread and turn states it, and Codex
         # refuses to start on a configuration that names ``untrusted``.
         lines = [
             f"model = {json.dumps(launch.model)}",
             'model_provider = "openai"',
-            'cli_auth_credentials_store = "ephemeral"',
+            f'cli_auth_credentials_store = "{store}"',
             # Codex searches without asking, so the gate never sees it.
             *(['web_search = "disabled"'] if "WebSearch" in launch.disallowed_cli_tools else []),
             "",

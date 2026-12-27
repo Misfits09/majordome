@@ -383,7 +383,7 @@ class Supervisor:
             self.signal_cli("TERM")
             try:
                 await asyncio.wait_for(self.cli.wait(), STOP_GRACE_SECONDS)
-            except TimeoutError:
+            except asyncio.TimeoutError:  # noqa: UP041 (distinct on Python 3.10)
                 self.signal_cli("KILL")
                 with contextlib.suppress(Exception):
                     await self.cli.wait()
