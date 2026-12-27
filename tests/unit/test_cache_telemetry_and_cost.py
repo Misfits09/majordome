@@ -199,7 +199,7 @@ async def test_b9_property_serialized_tools_array_monotonic_append() -> None:
         ctx.loaded_tools_order = []
 
         # Request 1 (before load)
-        tools_req1 = [t.name for t in orchestrator._tools_for_request(None)]
+        tools_req1 = [t.name for t in orchestrator.tools.for_request(None)]
         assert "mcp__beta__tool1" not in tools_req1
         assert "mcp__zeta__tool2" not in tools_req1
 
@@ -207,7 +207,7 @@ async def test_b9_property_serialized_tools_array_monotonic_append() -> None:
         await registry.load(["mcp__zeta__tool2"])
 
         # Request 2 (after loading zeta)
-        tools_req2 = [t.name for t in orchestrator._tools_for_request(None)]
+        tools_req2 = [t.name for t in orchestrator.tools.for_request(None)]
         # Prefix must be byte-identical to Request 1
         assert tools_req2[: len(tools_req1)] == tools_req1
         assert tools_req2[len(tools_req1) :] == ["mcp__zeta__tool2"]
@@ -216,7 +216,7 @@ async def test_b9_property_serialized_tools_array_monotonic_append() -> None:
         await registry.load(["mcp__beta__tool1"])
 
         # Request 3 (after loading beta)
-        tools_req3 = [t.name for t in orchestrator._tools_for_request(None)]
+        tools_req3 = [t.name for t in orchestrator.tools.for_request(None)]
         # Prefix must be byte-identical to Request 2
         assert tools_req3[: len(tools_req2)] == tools_req2
         assert tools_req3[len(tools_req2) :] == ["mcp__beta__tool1"]

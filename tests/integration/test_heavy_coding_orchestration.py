@@ -127,7 +127,7 @@ async def test_heavy_coding_orchestration_context_hygiene() -> None:
     assert any(
         ev.event_type == "status" and ev.payload.get("status") == "completed" for ev in events
     )
-    history = orchestrator._session_histories["heavy-session"]
+    history = orchestrator.conversations.resident["heavy-session"]
 
     # Assert that tool outputs were clamped by Tier 1
     tool_messages = [m for m in history if m.role == "tool"]

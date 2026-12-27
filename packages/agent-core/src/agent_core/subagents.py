@@ -18,19 +18,18 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Coroutine, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
-from llm_gateway.pricing import estimate_cost_usd
-from llm_gateway.reasoning import binds_reasoning, forget_reasoning_blocks, merge_reasoning_blocks
-from llm_gateway.tokens import estimated_usage, request_tokens
+from llm_gateway.reasoning import binds_reasoning, forget_reasoning_blocks
+from llm_gateway.tokens import request_tokens
 from sandbox_driver.workspace import workspace_path
 
 from agent_core import subagent_worktree as isolation
 from agent_core.argument_redaction import redact_arguments
 from agent_core.call_order import run_in_order
 from agent_core.context import (
-    OBSERVED_WINDOW_RATIO,
     ContextManager,
     ExecutionContext,
     current_execution_ctx,
@@ -38,14 +37,12 @@ from agent_core.context import (
 from agent_core.context_policy import with_cache_breakpoints
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.leaked_calls import (
-    LEAK_NOTICE,
-    MAX_LEAK_RETRIES,
-    contains_leaked_calls,
     strip_leaked_calls,
 )
+from agent_core.model_reply import ModelReply, ReplyCollector, stream_reply
 from agent_core.progress import ProgressTracker
 from agent_core.repeats import repeat_note
-from agent_core.retry_policy import execute_stream_with_retry
+from agent_core.step_engine import StepEngine
 from agent_core.subagent_background import (
     CANCELLED_SUMMARY,
     NEVER_STARTED_SUMMARY,
@@ -82,16 +79,11 @@ from agent_core.tools.registry import ToolRegistry
 from agent_core.transcript import INTERRUPTED_TOOL_RESULT
 from agent_core.truncation import (
     CUT_REASONS,
-    MAX_CUT_RETRIES,
-    MAX_EMPTY_RETRIES,
     cut_answer_note,
-    cut_calls_give_up,
     empty_reply_give_up,
-    empty_reply_notice,
-    split_truncated,
-    truncation_notice,
 )
 from agent_core.turn_context import image_note
+from agent_core.usage_accounting import CallUsage, book_usage, usage_of
 from specifications.interfaces.agent import (
     NO_STEP_LIMIT,
     SUBAGENT_RUN_ACTIVE,
@@ -105,12 +97,9 @@ from specifications.interfaces.agent import (
     SubagentTranscriptRecord,
 )
 from specifications.interfaces.llm import (
-    CONTEXT_WINDOW_EXCEEDED,
     ChatMessage,
-    ContextWindowExceededError,
     LLMGatewayProtocol,
     ModelCatalogueProtocol,
-    ModelExecutionError,
     ModelRequest,
     ToolDefinition,
     current_model_scope,
@@ -181,39 +170,6 @@ def unknown_role(
         status="failed",
         subagent_id=subagent_id,
     )
-
-
-@dataclass
-class _Generation:
-    """What one model call produced."""
-
-    text: str = ""
-    reasoning: str = ""
-    reasoning_blocks: list[dict[str, Any]] = field(default_factory=list)
-    tool_calls: dict[int, dict[str, Any]] = field(default_factory=dict)
-    usage: dict[str, int] | None = None
-    cost_usd: float | None = None
-    finish_reason: str | None = None
-    # The model that answered, when a fail-over took over.
-    model: str = ""
-
-    def produced_text(self) -> str:
-        return (
-            self.text
-            + self.reasoning
-            + "".join(call["arguments"] for call in self.tool_calls.values())
-        )
-
-    def add_tool_call_delta(self, delta: dict[str, Any]) -> None:
-        index = delta.get("index", 0)
-        call = self.tool_calls.setdefault(
-            index, {"id": delta.get("id"), "name": "", "arguments": ""}
-        )
-        function = delta.get("function") or {}
-        if function.get("name"):
-            call["name"] = function["name"]
-        if function.get("arguments"):
-            call["arguments"] += function["arguments"]
 
 
 # What one process remembers of ended children; older ones are read from the store.
@@ -654,10 +610,10 @@ class _SubagentExecution:
         self._turns_taken = 0
         self._last_compaction_step: int | None = None
         self._tool_calls_count = 0
-        self._empty_retries = 0
-        self._leaked_retries = 0
-        self._cut_retries = 0
         self._nudged_for_report = False
+        # What the platform has to say to the model with its next request.
+        self._next_notes: list[str] = []
+        self._engine = StepEngine(self)
         self._progress_tracker = ProgressTracker()
         self._status = "completed"
         self._stop_reason = ""
@@ -1000,8 +956,8 @@ class _SubagentExecution:
     # --- the loop ----------------------------------------------------------------------------
 
     async def _run_turns(self) -> None:
-        while not self._report:
-            if not self._has_steps_left():
+        while True:
+            if self.steps_left() == 0:
                 self._stop_reason = f"{self._config.max_turns} steps"
                 await self._final_report()
                 return
@@ -1010,48 +966,85 @@ class _SubagentExecution:
                 await self._final_report()
                 return
             self._turns_taken += 1
-            await self._keep_context_small()
-            generation = await self._generate_with_recovery()
-            if generation is None:
+            try:
+                reply = await self._engine.reply()
+            except Exception as err:
+                self._fail("generation", err)
                 return
-            if generation.text:
-                self._final_summary = generation.text
-                self._empty_retries = 0
-            retry = self._handle_step_tool_calls(generation)
-            if self._cut_retries > MAX_CUT_RETRIES:
+            if await self._engine.act_on(reply):
                 return
-            if retry:
-                continue
-            if not generation.tool_calls:
-                if self._should_continue_without_tools(generation):
-                    continue
-                return
-            await self._run_tool_calls(generation)
 
-    def _should_continue_without_tools(self, generation: _Generation) -> bool:
-        """A reply with no tool call: retry an empty one, ask once for the report, else stop."""
-        if not generation.text and self._nudged_for_report:
-            return False  # its answer before the nudge stands
-        if not generation.text:
-            if self._empty_retries < MAX_EMPTY_RETRIES:
-                self._empty_retries += 1
-                notice = empty_reply_notice(
-                    generation.finish_reason, remaining_steps=self._steps_left()
-                )
-                self._say(ChatMessage(role="user", content=notice))
-                return True
-            self._status = "partial"
-            self._final_summary = empty_reply_give_up(generation.finish_reason)
-            return False
-        if not self._nudged_for_report and self._has_steps_left():
+    # --- what the step engine asks of the loop ----------------------------------------------
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def label(self) -> str:
+        return f"subagent {self._subagent_id}"
+
+    async def ask(self, *, force_compaction: bool) -> ModelReply:
+        self._say_notes()
+        await self._keep_context_small(force_compaction=force_compaction)
+        return await self._generate()
+
+    async def _ask_for_report(self, *, force_compaction: bool) -> ModelReply:
+        if force_compaction:
+            await self._keep_context_small(force_compaction=True)
+        return await self._generate(with_tools=False)
+
+    def estimated_tokens(self) -> int:
+        return request_tokens(self._model, self._messages, [*self._tools, self._report_tool])
+
+    def window_refused(self, refused_at: int, observed_window: int) -> None:
+        self._observed_window = observed_window
+
+    def tell(self, notice: str) -> None:
+        self._next_notes.append(notice)
+
+    def _say_notes(self) -> None:
+        notes, self._next_notes = self._next_notes, []
+        for note in notes:
+            self._say(ChatMessage(role="user", content=note))
+
+    def steps_left(self) -> int | None:
+        limit = self._config.max_turns
+        return None if limit == NO_STEP_LIMIT else max(0, limit - self._turns_taken)
+
+    async def run_calls(self, reply: ModelReply) -> bool:
+        # An answer it was only asked to report again is still its answer, whatever it says next.
+        if reply.text.strip() and not self._nudged_for_report:
+            self._final_summary = reply.text
+        await self._run_tool_calls(reply)
+        return self._report is not None
+
+    async def take_answer(self, reply: ModelReply) -> bool:
+        """An answer in plain text: ask once for it as a report, which is what the parent reads."""
+        self._final_summary = reply.text
+        if not self._nudged_for_report and self.steps_left() != 0:
             self._nudged_for_report = True
-            self._say(ChatMessage(role="assistant", content=generation.text))
-            self._say(ChatMessage(role="user", content=REPORT_NUDGE))
-            return True
-        if generation.finish_reason in CUT_REASONS:
+            self._say(ChatMessage(role="assistant", content=reply.text))
+            self.tell(REPORT_NUDGE)
+            return False
+        if reply.finish_reason in CUT_REASONS:
             self._status = "partial"
-            self._final_summary = generation.text + cut_answer_note(generation.finish_reason)
-        return False
+            self._final_summary = reply.text + cut_answer_note(reply.finish_reason)
+        return True
+
+    def answer_stands(self) -> bool:
+        return self._nudged_for_report
+
+    def why_empty(self, finish_reason: str | None) -> str:
+        return empty_reply_give_up(finish_reason)
+
+    async def give_up(self, said: str, explanation: str) -> bool:
+        self._status = "partial"
+        answered = self._final_summary if self._nudged_for_report else said
+        self._final_summary = f"{answered}\n\n{explanation}".strip()
+        return True
+
+    # --- its limits -------------------------------------------------------------------------
 
     async def _over_budget(self) -> str:
         """Why the child must stop and report now (its dollars, the turn's, a cancellation)."""
@@ -1081,52 +1074,6 @@ class _SubagentExecution:
             return False
         return stored is None or stored.status == "cancelled"
 
-    def _handle_step_tool_calls(self, generation: _Generation) -> bool:
-        """Process truncation/leaked calls and check if tools should run; True if retry step."""
-        generation.tool_calls, cut = split_truncated(
-            generation.tool_calls, generation.finish_reason
-        )
-        if generation.tool_calls and contains_leaked_calls(generation.text):
-            generation.text = strip_leaked_calls(generation.text)
-            self._final_summary = generation.text
-        if cut and not generation.tool_calls:
-            self._say(
-                ChatMessage(role="user", content=truncation_notice(cut, again=self._cut_retries))
-            )
-            self._cut_retries += 1
-            if self._cut_retries > MAX_CUT_RETRIES:
-                self._status, self._final_summary = "partial", cut_calls_give_up(cut)
-            return True
-        self._cut_retries = 0
-        if cut:
-            self._say(ChatMessage(role="user", content=truncation_notice(cut)))
-        if not generation.tool_calls and contains_leaked_calls(generation.text):
-            self._final_summary = strip_leaked_calls(generation.text)
-            if self._leaked_retries < MAX_LEAK_RETRIES:
-                self._leaked_retries += 1
-                self._say(ChatMessage(role="user", content=LEAK_NOTICE))
-                return True
-        return False
-
-    async def _generate_recovering(self, *, with_tools: bool = True) -> _Generation:
-        """One model call, made again after a compaction when the request did not fit."""
-        try:
-            return await self._generate(with_tools=with_tools)
-        except ContextWindowExceededError:
-            refused_at = request_tokens(
-                self._model, self._messages, [*self._tools, self._report_tool]
-            )
-            self._observed_window = int(refused_at * OBSERVED_WINDOW_RATIO)
-            await self._keep_context_small(force_compaction=True)
-            return await self._generate(with_tools=with_tools)
-
-    async def _generate_with_recovery(self) -> _Generation | None:
-        try:
-            return await self._generate_recovering()
-        except Exception as err:
-            self._fail("generation", err)
-            return None
-
     def _fail(self, stage: str, err: Exception) -> None:
         """End as failed, keeping what it had said: the parent reads its findings and the error."""
         self._status = "failed"
@@ -1139,14 +1086,6 @@ class _SubagentExecution:
     def _say(self, message: ChatMessage) -> None:
         self._messages.append(message)
         self._record.append(message)
-
-    def _has_steps_left(self) -> bool:
-        limit = self._config.max_turns
-        return limit == NO_STEP_LIMIT or self._turns_taken < limit
-
-    def _steps_left(self) -> int | None:
-        limit = self._config.max_turns
-        return None if limit == NO_STEP_LIMIT else max(0, limit - self._turns_taken)
 
     async def _keep_context_small(self, force_compaction: bool = False) -> None:
         """Prune and compact the delegate's conversation like the main agent's.
@@ -1183,15 +1122,16 @@ class _SubagentExecution:
         what it gathered into a report instead of returning its last half-thought."""
         if self._status != "cancelled":
             self._status = "partial"
+        self._say_notes()
         reason = self._stop_reason or "its limit"
         self._say(ChatMessage(role="user", content=FINAL_REPORT_NOTE.format(reason=reason)))
         try:
-            generation = await self._generate_recovering(with_tools=False)
+            reply = await self._engine.within_window(self._ask_for_report)
         except Exception as err:
             self._append_to_summary(f"Subagent error during its final report: {err}")
             return
-        if generation.text:
-            self._final_summary = generation.text
+        if said := strip_leaked_calls(reply.text):
+            self._final_summary = said
 
     # --- results and events -------------------------------------------------------------------
 
@@ -1319,7 +1259,7 @@ class _SubagentExecution:
 
     # --- model calls ------------------------------------------------------------------------
 
-    async def _generate(self, with_tools: bool = True) -> _Generation:
+    async def _generate(self, with_tools: bool = True) -> ModelReply:
         if not with_tools and binds_reasoning(self._model):
             forget_reasoning_blocks(self._messages)  # each block is tied to the tools it came with
         turn_ctx = current_execution_ctx.get()
@@ -1346,105 +1286,36 @@ class _SubagentExecution:
             zero_retention=turn_ctx.zero_retention if turn_ctx else False,
             region=turn_ctx.region if turn_ctx else "",
         )
-        generation, model_used = await execute_stream_with_retry(
-            gateway=self._runner.gateway,
-            request=model_request,
-            collector_factory=_Generation,
-            feed_chunk=self._feed_generation_chunk,
+        reply, model = await stream_reply(
+            self._runner.gateway,
+            model_request,
+            lambda: ReplyCollector(
+                partial(self._events.progress, is_reasoning=True),
+                partial(self._events.progress, is_reasoning=False),
+            ),
             session_id=self._session_id,
-            event_queue=None,
             health=turn_ctx.provider_health if turn_ctx else None,
             stopped=self._cancel_requested if self._request.background else None,
         )
-        generation.model = model_used
         await self._events.flush()
-        await self._record_usage(generation)
-        return generation
+        usage = usage_of(reply, model, model_request)
+        await self._record_usage(usage, measured=bool(reply.reported_usage))
+        return reply.reply(cost_usd=usage.cost_usd)
 
-    async def _feed_generation_chunk(self, generation: _Generation, chunk: Any) -> None:
-        if getattr(chunk, "error", None):
-            if getattr(chunk, "finish_reason", None) == CONTEXT_WINDOW_EXCEEDED:
-                raise ContextWindowExceededError(chunk.error)
-            raise ModelExecutionError(
-                chunk.error, getattr(chunk, "refusal", None), getattr(chunk, "retry_after", None)
-            )
-        if getattr(chunk, "token_usage", None):
-            generation.usage = chunk.token_usage
-            generation.cost_usd = getattr(chunk, "cost_usd", None)
-        if getattr(chunk, "finish_reason", None):
-            generation.finish_reason = chunk.finish_reason
-        if getattr(chunk, "reasoning_blocks", None):
-            merge_reasoning_blocks(generation.reasoning_blocks, chunk.reasoning_blocks)
-        if getattr(chunk, "reasoning_delta", None):
-            generation.reasoning += chunk.reasoning_delta
-            await self._events.progress(chunk.reasoning_delta, is_reasoning=True)
-        if getattr(chunk, "text_delta", None):
-            generation.text += chunk.text_delta
-            await self._events.progress(chunk.text_delta, is_reasoning=False)
-        if getattr(chunk, "tool_call_delta", None):
-            generation.add_tool_call_delta(chunk.tool_call_delta)
-
-    def _usage_of(self, generation: _Generation) -> tuple[int, int, int, int]:
-        if not generation.usage:
-            prompt, completion = estimated_usage(
-                self._model, self._messages, self._tools, generation.produced_text()
-            )
-            return prompt, completion, 0, 0
-        usage = generation.usage
-        return (
-            int(usage.get("prompt_tokens") or 0),
-            int(usage.get("completion_tokens") or 0),
-            int(usage.get("cache_read_tokens") or usage.get("cache_read_input_tokens") or 0),
-            int(
-                usage.get("cache_creation_tokens") or usage.get("cache_creation_input_tokens") or 0
-            ),
-        )
-
-    async def _record_usage(self, generation: _Generation) -> None:
+    async def _record_usage(self, usage: CallUsage, *, measured: bool) -> None:
         """Count the child's call against its own budget, the turn's, and the ledger."""
-        model = generation.model or self._model
-        prompt, completion, cache_read, cache_creation = self._usage_of(generation)
-        cost = (
-            generation.cost_usd
-            if generation.cost_usd is not None
-            else estimate_cost_usd(
-                model,
-                prompt,
-                completion,
-                cache_read_tokens=cache_read,
-                cache_creation_tokens=cache_creation,
-            )
-        )
-        self._tokens += prompt + completion
-        self._cost += cost
-        if generation.usage:
-            self._measured_tokens = prompt
+        self._tokens += usage.prompt_tokens + usage.completion_tokens
+        self._cost += usage.cost_usd
+        if measured:
+            self._measured_tokens = usage.prompt_tokens
         ctx = current_execution_ctx.get()
         if ctx is not None:
-            ctx.turn_spend.add_subagent(self._subagent_id, cost)
+            ctx.turn_spend.add_subagent(self._subagent_id, usage.cost_usd)
         await self._events.model_usage(
-            {
-                "model": model,
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-                "cache_read_tokens": cache_read,
-                "cache_creation_tokens": cache_creation,
-                "cost_usd": cost,
-            }
+            {"model": usage.model, **usage.tokens(), "cost_usd": usage.cost_usd}
         )
-        gateway = self._runner.gateway
-        if not hasattr(gateway, "record_usage") or getattr(gateway, "records_usage", False):
-            return
         try:
-            await gateway.record_usage(
-                tenant_org_id=ctx.tenant_org_id if ctx else "default_org",
-                tenant_user_id=ctx.tenant_user_id if ctx else "dev_user",
-                model=model,
-                prompt_tokens=prompt,
-                completion_tokens=completion,
-                cache_read_tokens=cache_read,
-                cache_creation_tokens=cache_creation,
-            )
+            await book_usage(self._runner.gateway, usage)
         except Exception:
             # Accounting must never fail the delegated task itself.
             _count_error("recording usage", self._subagent_id)
@@ -1457,18 +1328,17 @@ class _SubagentExecution:
         redactor = ctx.callbacks.redact_tool_output if ctx and ctx.callbacks else None
         return redact_arguments(raw, redactor)
 
-    async def _run_tool_calls(self, generation: _Generation) -> None:
-        calls = list(generation.tool_calls.values())
+    async def _run_tool_calls(self, reply: ModelReply) -> None:
+        calls = list(reply.tool_calls.values())
         for call in calls:
             call["id"] = call.get("id") or f"call_{uuid.uuid4().hex[:8]}"
-        self._leaked_retries = 0
         prior_messages = list(self._messages)
         self._say(
             ChatMessage(
                 role="assistant",
-                content=generation.text or None,
-                reasoning=generation.reasoning or None,
-                reasoning_blocks=generation.reasoning_blocks or None,
+                content=reply.text or None,
+                reasoning=reply.reasoning or None,
+                reasoning_blocks=reply.reasoning_blocks or None,
                 tool_calls=[
                     {
                         "id": call["id"],

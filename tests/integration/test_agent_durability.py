@@ -257,10 +257,10 @@ async def test_turn_handler_records_a_provider_failure_as_error() -> None:
 async def test_resident_conversations_are_bounded_and_evicted_ones_rehydrate() -> None:
     store = InMemoryTranscriptStore()
     orchestrator = _orchestrator(store, RecordingGateway())
-    orchestrator.max_cached_sessions = 2
+    orchestrator.conversations.max_sessions = 2
     for n in range(5):
         await _run(orchestrator, f"s{n}", "first request")
-    assert len(orchestrator._session_histories) <= 2
+    assert len(orchestrator.conversations.resident) <= 2
 
     gateway = RecordingGateway()
     follow = _orchestrator(store, gateway)

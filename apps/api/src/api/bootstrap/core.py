@@ -251,7 +251,7 @@ def _build_backpressure(
     through /metrics.
     """
     gate, locks = build_backpressure()
-    orchestrator.human_wait_scope = gate.suspended
+    orchestrator.gates.human_wait_scope = gate.suspended
     if cluster_dsn is not None:
         # A session runs one turn at a time across processes, not merely within one.
         locks = ClusterSessionLocks(cluster_dsn, capacity=session_lock_capacity())
@@ -266,7 +266,7 @@ def _bind_transcript_store(
     store: TranscriptStoreProtocol = (
         PostgresTranscriptStore(db_manager) if db_manager else InMemoryTranscriptStore()
     )
-    orchestrator.transcript_store = store
+    orchestrator.conversations.transcript_store = store
     return store
 
 
@@ -277,7 +277,7 @@ def _bind_compaction_store(
     store: CompactionStoreProtocol = (
         PostgresCompactionStore(db_manager) if db_manager else InMemoryCompactionStore()
     )
-    orchestrator.compaction_store = store
+    orchestrator.conversations.compaction_store = store
     return store
 
 

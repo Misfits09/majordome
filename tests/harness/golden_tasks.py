@@ -222,7 +222,7 @@ async def _outcome(task_id: str, *, memory: bool = False, prompt: str) -> Outcom
     return Outcome(
         task_id=task_id,
         events=events,
-        conversation=list(orchestrator._session_histories.get(session_id, [])),
+        conversation=list(orchestrator.conversations.resident.get(session_id, [])),
         driver=driver,
         gateway=gateway,
         registry=registry,
@@ -340,7 +340,7 @@ async def _multi_turn() -> Outcome:
     )
     first = await _drain(orchestrator, session_id, "First question.")
     second = await _drain(orchestrator, session_id, "Second question.")
-    conversation = list(orchestrator._session_histories.get(session_id, []))
+    conversation = list(orchestrator.conversations.resident.get(session_id, []))
     return Outcome(
         task_id="multi_turn_continuity",
         events=[*first, *second],

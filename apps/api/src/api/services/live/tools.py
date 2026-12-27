@@ -37,7 +37,7 @@ def is_live_run(session: SessionRecord) -> bool:
 
 class CallerLink:
     """Asks a live run's caller, whichever replica holds its connection. ``parked`` gives back
-    what the turn holds while it waits (``AsyncReActOrchestrator.parked``)."""
+    what the turn holds while it waits (``HumanGates.parked``)."""
 
     def __init__(
         self, db_mgr: Any, wake: LiveWake, org_id: str, run_id: str, parked: Parked

@@ -9,6 +9,8 @@ This package implements the core agent execution layer as defined in `specificat
 ### Components
 
 1. **Async ReAct Orchestrator (`agent_core.orchestrator`):**
+   - `orchestrator.py` is the turn's story, `react_loop.py` its steps and `step_engine.py` what a reply asks for, shared with the subagents' loop (`subagents.py`).
+   - `conversations.py` (durable log and cache), `turn_requests.py` (model calls), `tool_selection.py`, `human_gates.py` (questions and approvals), `progress_policy.py`, `steering.py` and `usage_accounting.py` serve them.
    - Pure Python `asyncio` execution loop.
    - Pydantic v2 event streaming (`AgentEvent`, `ReasoningDelta`, `ToolExecution`, `FileDiff`, `InteractiveQuestion`).
    - Interactive Decision Gating: Suspends execution in `PAUSED_FOR_INPUT` when an `InteractiveQuestion` is raised and resumes seamlessly upon receiving `submit_question_answer`.

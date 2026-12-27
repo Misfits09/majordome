@@ -401,7 +401,7 @@ def test_a_shell_can_open_the_repositories_it_has_to_clone() -> None:
         )
         token = current_execution_ctx.set(ctx)
         try:
-            sent = {tool.name for tool in orchestrator._allowed_tools(listed)}
+            sent = {tool.name for tool in orchestrator.tools.allowed(listed)}
             blocked = registry.blocked_for_turn("clone_repository")
         finally:
             current_execution_ctx.reset(token)

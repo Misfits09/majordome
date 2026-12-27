@@ -329,7 +329,9 @@ class TestParallelToolExecutionAndLocking:
         messages: list[ChatMessage] = []
 
         t0 = time.monotonic()
-        await orchestrator._execute_tool_calls("session-1", tool_calls_raw, event_queue, messages)
+        await orchestrator.dispatcher.execute_tool_calls(
+            "session-1", tool_calls_raw, event_queue, messages
+        )
         elapsed = time.monotonic() - t0
 
         # If run sequentially, 3 * 0.1s = ~0.30s. If concurrent, ~0.10s-0.18s.
@@ -376,7 +378,9 @@ class TestParallelToolExecutionAndLocking:
         event_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         messages: list[ChatMessage] = []
 
-        await orchestrator._execute_tool_calls("session-2", tool_calls_raw, event_queue, messages)
+        await orchestrator.dispatcher.execute_tool_calls(
+            "session-2", tool_calls_raw, event_queue, messages
+        )
 
         # Due to per-path file locking on same.py, the first write must end before the second starts
         assert execution_order == [

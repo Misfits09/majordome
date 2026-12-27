@@ -147,7 +147,7 @@ async def test_post_failure_synthesis_on_turn_budget_exhaustion() -> None:
     assert "Maximum turn limit reached" in synthesis_event.payload["reason"]
 
     # History should contain the synthesis answer
-    history = orchestrator._session_histories[session_id]
+    history = orchestrator.conversations.resident[session_id]
     assistant_msgs = [m for m in history if m.role == "assistant"]
     assert any("Here is the final synthesized answer" in (m.content or "") for m in assistant_msgs)
     assert orchestrator.get_session_state(session_id) == OrchestratorState.COMPLETED.value

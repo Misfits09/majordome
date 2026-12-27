@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCANNED = [
     ROOT / "apps" / "api" / "src",
     ROOT / "packages" / "slack-assistant" / "src",
-    ROOT / "packages" / "agent-core" / "src" / "agent_core" / "orchestrator.py",
-    ROOT / "packages" / "agent-core" / "src" / "agent_core" / "subagents.py",
+    # The loops and what they use; the tools package holds the registry itself.
+    *sorted((ROOT / "packages" / "agent-core" / "src" / "agent_core").glob("*.py")),
 ]
 FORBIDDEN = {
     "bind_sandbox",

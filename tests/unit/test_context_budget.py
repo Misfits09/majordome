@@ -148,7 +148,7 @@ async def test_a_request_refused_as_too_large_is_compacted_and_retried_once() ->
     orchestrator = AsyncReActOrchestrator(
         model, ToolRegistry(driver=FakeSandboxDriver(), session_id="s_over")
     )
-    history = orchestrator._session_histories.setdefault("s_over", [])
+    history = orchestrator.conversations.resident.setdefault("s_over", [])
     history.append(ChatMessage(role="user", content="start"))
     for index in range(10):
         history += _write_call(index, 50)
@@ -176,15 +176,15 @@ async def test_a_request_too_large_for_the_fail_over_is_compacted_and_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "agent_core.orchestrator.execute_stream_with_retry",
+        "agent_core.model_reply.execute_stream_with_retry",
         partial(execute_stream_with_retry, delays=()),
     )
     model = _OverloadedThenOverflowingModel(limit=12)
     orchestrator = AsyncReActOrchestrator(
         model, ToolRegistry(driver=FakeSandboxDriver(), session_id="s_over_failover")
     )
-    orchestrator.fallback_models = ["acme/backup"]
-    history = orchestrator._session_histories.setdefault("s_over_failover", [])
+    orchestrator.requests.fallback_models = ["acme/backup"]
+    history = orchestrator.conversations.resident.setdefault("s_over_failover", [])
     history.append(ChatMessage(role="user", content="start"))
     for index in range(10):
         history += _write_call(index, 50)
@@ -197,7 +197,7 @@ async def test_a_second_refusal_ends_the_turn_with_an_error() -> None:
     orchestrator = AsyncReActOrchestrator(
         model, ToolRegistry(driver=FakeSandboxDriver(), session_id="s_over2")
     )
-    history = orchestrator._session_histories.setdefault("s_over2", [])
+    history = orchestrator.conversations.resident.setdefault("s_over2", [])
     history.append(ChatMessage(role="user", content="start"))
     for index in range(10):
         history += _write_call(index, 50)

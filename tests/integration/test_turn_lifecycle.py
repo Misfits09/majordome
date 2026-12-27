@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from agent_core.react_loop import ReActLoop
 from agent_core.turn_end import STOPPED_NOTE
 from api.routers import goals
 from api.services.accepted_turns import AcceptedTurnStore, live_accepted
@@ -89,9 +90,9 @@ async def test_a_stop_before_the_first_step_leaves_nothing_running(
     if moment == "prompt":
         monkeypatch.setattr(runner_module, "build_system_prompt", blocked)
     elif moment == "working_memory":
-        monkeypatch.setattr(replica.orchestrator, "_read_working_memory", blocked)
+        monkeypatch.setattr(replica.orchestrator.requests, "read_working_memory", blocked)
     elif moment in ("opening", "opened"):
-        flush = replica.orchestrator._flush_transcript
+        flush = replica.orchestrator.conversations.flush
         opening = blocked if moment == "opening" else then_blocked(flush)
 
         async def held(*args: Any) -> Any:
@@ -99,7 +100,7 @@ async def test_a_stop_before_the_first_step_leaves_nothing_running(
             # before ``stop`` returns.
             return await (flush if reached.is_set() else opening)(*args)
 
-        monkeypatch.setattr(replica.orchestrator, "_flush_transcript", held)
+        monkeypatch.setattr(replica.orchestrator.conversations, "flush", held)
     elif moment == "started":
         monkeypatch.setattr(AcceptedTurnStore, "start", then_blocked(AcceptedTurnStore.start))
     with replica.acting():
@@ -137,7 +138,7 @@ async def test_a_failure_while_the_turn_is_set_up_ends_it(
     async def broken(*_: Any, **__: Any) -> Any:
         raise RuntimeError("the sandbox did not answer")
 
-    monkeypatch.setattr(replica.orchestrator, "_read_working_memory", broken)
+    monkeypatch.setattr(replica.orchestrator.requests, "read_working_memory", broken)
     with replica.acting():
         await asyncio.wait_for(await replica.send("Go"), 10)
         monkeypatch.undo()
@@ -245,7 +246,7 @@ async def test_a_failure_after_a_tool_call_starts_no_continuation(
     async def broken(*_: Any, **__: Any) -> Any:
         raise RuntimeError("engine error")
 
-    monkeypatch.setattr(replica.orchestrator, "_after_tool_calls", broken)
+    monkeypatch.setattr(ReActLoop, "_after_tool_calls", broken)
     with replica.acting():
         await asyncio.wait_for(await replica.send("Do it all"), 10)
         await asyncio.sleep(0.1)

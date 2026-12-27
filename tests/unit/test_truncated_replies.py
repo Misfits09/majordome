@@ -55,7 +55,7 @@ async def test_the_cut_call_is_not_run_and_the_model_is_told_to_split_it() -> No
     assert "big.py" not in driver.file_snapshot("s_cut")
     reminder = model.requests[1].messages[-1].content or ""
     assert "cut off at the output token limit" in reminder and "`file_write`" in reminder
-    history = orchestrator._session_histories["s_cut"]
+    history = orchestrator.conversations.resident["s_cut"]
     assert not any(m.tool_calls for m in history), "nothing half-written is recorded"
 
 
@@ -112,7 +112,7 @@ async def test_dangling_tool_preface_continues_instead_of_ending_turn() -> None:
     assert any(
         e.event_type == "status" and e.payload.get("discard_partial") is True for e in events
     )
-    history = orchestrator._session_histories["s_preface"]
+    history = orchestrator.conversations.resident["s_preface"]
     assert history[-1].content == "Root cause identified: NATS consumers decoded raw proto."
 
 

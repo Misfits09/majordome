@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
+from agent_core.context import ExecutionContext
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools import code_search, git_tools, verification
 from agent_core.tools.registry import ToolRegistry
+from agent_core.turn_requests import seed_messages
+from agent_core.turn_run import TurnRun
 from api.services import code_index
 from llm_gateway.gateway import LiteLLMGateway
 
@@ -51,15 +55,13 @@ def test_system_prompt_render_handles_empty_sections() -> None:
 
 
 def test_the_seed_is_only_the_stable_prompt_marked_cacheable() -> None:
-    seed = AsyncReActOrchestrator._build_seed_messages(
-        SystemPrompt(stable="STABLE", dynamic="VOLATILE"), None
-    )
+    seed = seed_messages(SystemPrompt(stable="STABLE", dynamic="VOLATILE"), None)
     # The per-turn part is a note of the conversation (``turn_context``).
     assert [(m.role, m.content, m.cacheable) for m in seed] == [("system", "STABLE", True)]
 
 
 def test_seed_messages_legacy_single_prompt_is_fully_stable() -> None:
-    seed = AsyncReActOrchestrator._build_seed_messages(None, "legacy prompt")
+    seed = seed_messages(None, "legacy prompt")
     assert len(seed) == 1
     assert seed[0].content == "legacy prompt"
     assert seed[0].cacheable is True
@@ -67,14 +69,21 @@ def test_seed_messages_legacy_single_prompt_is_fully_stable() -> None:
 
 async def test_prepare_dispatch_messages_keeps_seed_out_of_conversation() -> None:
     orchestrator = AsyncReActOrchestrator(gateway=LiteLLMGateway(), registry=ToolRegistry())
-    seed_messages = AsyncReActOrchestrator._build_seed_messages(
-        SystemPrompt(stable="S", dynamic="D"), None
-    )
     conversation = [ChatMessage(role="user", content="hello")]
-
-    messages = await orchestrator._prepare_dispatch_messages_async(
-        "gpt-4o", seed_messages, conversation
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    run = TurnRun(
+        session_id="s",
+        org_id="o",
+        conversation=conversation,
+        seed_messages=seed_messages(SystemPrompt(stable="S", dynamic="D"), None),
+        react_model="gpt-4o",
+        turn_limit=1,
+        event_queue=queue,
+        whitelisted_tools=None,
+        exec_ctx=ExecutionContext(session_id="s", event_queue=queue, parent_model="gpt-4o"),
     )
+
+    messages = await orchestrator.requests.prepare(run)
 
     assert [m.role for m in messages] == ["system", "user"]
     # The session conversation must never contain the system prompt itself.
