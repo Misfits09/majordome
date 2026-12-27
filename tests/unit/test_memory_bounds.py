@@ -316,8 +316,9 @@ async def test_an_answer_says_whether_it_came_from_someone_else(
 ) -> None:
     state = MagicMock(db_manager=None, event_bus=AsyncMock())
     state.orchestrator = AsyncMock()
-    state.session_store.get_session = AsyncMock(
-        return_value=MagicMock(tenant_user_id="u1", is_processing=False)
+    state.session_store = AsyncMock()
+    state.session_store.get_session.return_value = MagicMock(
+        tenant_user_id="u1", is_processing=False
     )
 
     await answer_question(state, ORG, "s1", "q1", ["yes"], None, answered_by)
