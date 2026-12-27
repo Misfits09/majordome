@@ -15,9 +15,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from agent_core.context import current_execution_ctx
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.git_tools import mark_session_base_command
-from agent_core.tools.project_instructions import instruction_paths, read_instructions
+from agent_core.tools.project_instructions import (
+    announce_cut,
+    instruction_paths,
+    read_instructions,
+)
+from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.git_host import FORGE_LABELS, ForgeApiProtocol
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
@@ -206,6 +212,18 @@ async def clone_repository(
     return f"{outcome.message}\n{outcome.instructions}" if outcome.instructions else outcome.message
 
 
+async def _cloned_instructions(
+    driver: SandboxDriverProtocol, session_id: str, folder: str
+) -> str | None:
+    ctx = current_execution_ctx.get()
+    limit = (ctx.policy if ctx else TurnPolicy()).instructions_max_bytes
+    if ctx is not None:
+        ctx.instruction_folders.add(folder)
+    return await read_instructions(
+        driver, session_id, instruction_paths(folder), limit, on_cut=announce_cut
+    )
+
+
 async def clone_into_workspace(
     driver: SandboxDriverProtocol,
     session_id: str,
@@ -268,7 +286,5 @@ async def clone_into_workspace(
     message = f"{head} {repo.slug} into {target}\nbranch / last commit / top level:\n{body}"
     # The repository's own instructions come with a fresh clone, once: a repeat call would only
     # repeat what the agent already has in its context.
-    instructions = (
-        None if already else await read_instructions(driver, session_id, instruction_paths(target))
-    )
+    instructions = None if already else await _cloned_instructions(driver, session_id, target)
     return CloneOutcome(message, target, instructions)

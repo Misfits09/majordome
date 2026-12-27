@@ -17,7 +17,7 @@ from agent_core.standing import (
     render_skills,
     skills_missing_from,
 )
-from agent_core.turn_context import ATTACHMENTS, CHECKLIST, PLAN, PROGRESS
+from agent_core.turn_context import ATTACHMENTS, CHECKLIST, PLAN, PROGRESS, REPOSITORY, folder_part
 from specifications.interfaces.agent import ServerGuidance, SystemPrompt
 from specifications.interfaces.llm import AttachmentRef, ChatMessage
 
@@ -94,10 +94,11 @@ def present_state(
 def take_pending(ctx: ExecutionContext | None) -> dict[str, str]:
     """What the agent put in effect during its last step (MCP guidance, the instructions of a
     repository it cloned), to be said now; later turns find it said."""
-    if ctx is None or not (ctx.guidance_pending or ctx.standing_pending):
+    if ctx is None or not (ctx.guidance_pending or ctx.standing_pending or ctx.folders_pending):
         return {}
     parts = guidance_parts(ctx.guidance_pending)
     if ctx.standing_pending:
-        parts["repository"] = "\n\n".join(ctx.standing_pending)
-    ctx.guidance_pending, ctx.standing_pending = [], []
+        parts[REPOSITORY] = "\n\n".join(ctx.standing_pending)
+    parts.update({folder_part(folder): text for folder, text in ctx.folders_pending.items()})
+    ctx.guidance_pending, ctx.standing_pending, ctx.folders_pending = [], [], {}
     return parts

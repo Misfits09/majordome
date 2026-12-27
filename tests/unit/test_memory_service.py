@@ -20,13 +20,8 @@ from api.services.memory import (
     MemoryService,
     _decay_factor,
     format_recall_block,
-    resolve_summary_model,
     secret_reason,
-    summarise_transcript,
-    write_session_summary,
 )
-
-from specifications.interfaces.llm import ChatMessage, StreamChunk
 
 
 def _hash_embedder(dim: int = 64):
@@ -308,88 +303,8 @@ def test_format_recall_block_is_empty_without_records() -> None:
     records: Sequence[MemoryRecord] = [_record(created_at=1)]
     block = format_recall_block(records)
     assert "Recalled Long-Term Memory" in block
-    assert "mem_test" not in block
+    assert "1970-01-01, mem_test] x" in block  # what "replaces" and "forget" take
 
 
 def test_remember_max_constant_is_positive() -> None:
     assert MAX_IN_MEMORY_MEMORIES > 0
-
-
-class _TextGateway:
-    """Minimal gateway stand-in that returns one fixed summary sentence."""
-
-    def __init__(self, text: str = "Refactored the deploy pipeline.") -> None:
-        self.text = text
-
-    async def chat_stream(self, request):
-        yield StreamChunk(text_delta=self.text)
-
-
-class _BrokenGateway:
-    async def chat_stream(self, request):
-        raise RuntimeError("summary provider down")
-        yield StreamChunk()  # pragma: no cover - makes this an async generator
-
-
-def _recording_service() -> tuple[MemoryService, dict]:
-    service = _service()
-    written: dict = {}
-
-    async def _capture(**kwargs):
-        written.update(kwargs)
-
-    service.write_summary = _capture  # type: ignore[method-assign]
-    return service, written
-
-
-@pytest.mark.asyncio
-async def test_write_session_summary_distils_and_persists() -> None:
-    service, written = _recording_service()
-
-    await write_session_summary(
-        memory_service=service,
-        gateway=_TextGateway(),
-        model="openrouter/cheap-model",
-        session_id="sess-summary",
-        org_id="default_org",
-        conversation=[
-            ChatMessage(role="user", content="Refactor the deploy pipeline"),
-            ChatMessage(role="assistant", content="Done, with a retry."),
-        ],
-        turn_index=2,
-    )
-
-    assert written["summary_text"] == "Refactored the deploy pipeline."
-    assert written["session_id"] == "sess-summary"
-    assert written["turn_end"] == 2
-
-
-@pytest.mark.asyncio
-async def test_write_session_summary_never_fails_the_turn() -> None:
-    service, written = _recording_service()
-
-    # A down provider is logged and skipped; it must not raise into the turn's finally.
-    await write_session_summary(
-        memory_service=service,
-        gateway=_BrokenGateway(),
-        model="m",
-        session_id="sess-summary",
-        org_id="default_org",
-        conversation=[ChatMessage(role="user", content="hello")],
-        turn_index=1,
-    )
-
-    assert written == {}
-
-
-def test_resolve_summary_model_prefers_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(memory_module.SUMMARY_MODEL_ENV, raising=False)
-    assert resolve_summary_model("default/model") == "default/model"
-
-    monkeypatch.setenv(memory_module.SUMMARY_MODEL_ENV, "openrouter/cheap")
-    assert resolve_summary_model("default/model") == "openrouter/cheap"
-
-
-def test_summarise_transcript_is_bounded() -> None:
-    messages = [ChatMessage(role="user", content="x" * 10_000)]
-    assert len(summarise_transcript(messages)) <= memory_module.SUMMARY_TRANSCRIPT_CHARS

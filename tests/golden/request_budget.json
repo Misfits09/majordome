@@ -18,6 +18,7 @@
     "file_edit",
     "file_read",
     "file_write",
+    "forget",
     "git_branch",
     "git_checkpoint",
     "git_commit",
@@ -73,7 +74,7 @@
     "web_search",
     "workspace_status"
   ],
-  "tool_definition_chars": 48594,
-  "system_prompt_chars": 9991,
-  "overhead_tokens": 13094
+  "tool_definition_chars": 50111,
+  "system_prompt_chars": 9953,
+  "overhead_tokens": 13473
 }

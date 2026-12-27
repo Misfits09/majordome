@@ -237,7 +237,8 @@ async def test_search_tools_lists_and_filters_the_available_tools() -> None:
     nothing = await registry.call_tool("search_tools", {"query": "zzzz-nope"})
 
     # The unfiltered listing stops at its cap, so a tool near the end is asked for by name.
-    assert "- file_read:" in everything
-    assert "- search_tools:" in await registry.call_tool("search_tools", {"query": "search_tools"})
+    last = sorted(d.name for d in registry.get_tool_definitions())[-1]
+    assert "- file_read:" in everything and f"- {last}" not in everything
+    assert f"- {last}" in await registry.call_tool("search_tools", {"query": last})
     assert "web_fetch" in filtered and "file_read" not in filtered
-    assert "No tool matches" in nothing
+    assert "No tool or skill matches" in nothing

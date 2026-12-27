@@ -10,6 +10,7 @@ from sandbox_driver.workspace import WORKSPACE
 from agent_core.context import current_execution_ctx
 from agent_core.tools import code_search as code_search_tools
 from agent_core.tools import tier2
+from agent_core.tools.folder_instructions import load_folder_instructions
 from agent_core.tools.lsp import run_diagnostics_on_file
 from agent_core.tools.offload import read_offloaded
 from agent_core.tools.patch_files import apply_patch_files
@@ -119,6 +120,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
             return "Error: Sandbox not initialized for file_read"
         await registry._ensure_sandbox(s_id)
         target = await _readable(registry, s_id, path)
+        rules = await load_folder_instructions(registry, s_id, [target])
         result = await tier2.file_read(
             registry._driver, s_id, target, start_line, end_line, line_numbers
         )
@@ -126,7 +128,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
             if (kept := await _kept_copy(s_id, target, path)) is not None:
                 shown = render_window(path, kept, start_line, end_line, line_numbers)
                 return f"{shown}\n[The sandbox has no such file: this is the session's saved copy.]"
-        return registry.explain_missing(path, result)
+        return registry.explain_missing(path, result) + rules
 
     @registry._tool(
         description=(
@@ -159,7 +161,7 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
         if diag:
             msg += diag
-        return msg
+        return msg + await load_folder_instructions(registry, s_id, [ws_path])
 
     @registry._tool(
         description=("Replace a block of a file. It must occur exactly once unless replace_all.")
@@ -193,7 +195,8 @@ def _register_file_editing_tools(registry: "ToolRegistry") -> None:
         diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
         if diag:
             msg += diag
-        return registry.explain_missing(path, msg)
+        rules = await load_folder_instructions(registry, s_id, [ws_path])
+        return registry.explain_missing(path, msg) + rules
 
 
 def _register_patch_tools(registry: "ToolRegistry") -> None:
@@ -220,7 +223,8 @@ def _register_patch_tools(registry: "ToolRegistry") -> None:
             diag = await run_diagnostics_on_file(registry._driver, s_id, ws_path)
             if diag:
                 msg += diag
-        return msg
+        written = [ws_path for ws_path, _ in changes]
+        return msg + await load_folder_instructions(registry, s_id, written)
 
 
 def _register_file_search_tools(registry: "ToolRegistry") -> None:

@@ -100,6 +100,7 @@ READ_TOOLS: frozenset[str] = frozenset(
         "enter_plan_mode",
         "exit_plan_mode",
         "request_approval",
+        "forget",
         "remember",
         # Stages a proposal only: a person approves it before anything changes.
         "propose_change",

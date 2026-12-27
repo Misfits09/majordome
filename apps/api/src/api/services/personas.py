@@ -66,7 +66,7 @@ _READ_ONLY_TOOLS = [
 _REVIEW_TOOLS = [
     "git_diff", "git_log", "git_status", "clone_repository", "set_active_repository",
     "github_pull_request", "github_read_file", "github_search",
-    "forge_change_request", "forge_read_file",
+    "forge_change_request", "forge_read_file", "execute_skill", "kb_search",
 ]  # fmt: skip
 
 DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
@@ -159,7 +159,7 @@ DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
         ),
         # Empty model: the member's or organization's choice, whichever provider it is.
         model="",
-        whitelisted_tools=[*_READ_ONLY_TOOLS, "git_diff", "git_log", "git_status"],
+        whitelisted_tools=[*_READ_ONLY_TOOLS, *_REVIEW_TOOLS],
         icon="shield",
     ),
 )

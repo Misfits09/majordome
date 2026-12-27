@@ -222,6 +222,7 @@ class TurnEventHandlers:
             "tool_call": self._tool_call,
             "tool_completed": self._tool_completed,
             "file_diff": self._file_diff,
+            "instructions_cut": self._instructions_cut,
             "command_output": self._command_output,
             "interactive_question": self._interactive_question,
             GATE_SETTLED: self._gate_settled,
@@ -519,6 +520,9 @@ class TurnEventHandlers:
         self.ctx.trace.record_file_diff(payload)
         await self._publish(EventType.FILE_DIFF, payload)
 
+    async def _instructions_cut(self, event: AgentEvent) -> None:
+        await self._publish(EventType.INSTRUCTIONS_CUT, event.payload)
+
     async def _interactive_question(self, event: AgentEvent) -> None:
         ctx = self.ctx
         question = self._scrubbed(event.payload)
@@ -744,7 +748,9 @@ class TurnEventHandlers:
             reasoning="".join(state.reasoning_parts[state.reasoning_attached :]).strip() or None,
             tool_calls=list(state.executed_tools) or None,
         )
-        message = ChatMessage(role="user", content=content, author_user_id=author)
+        message = ChatMessage(
+            role="user", content=content, author_user_id=author, name="user_steering"
+        )
 
         def split_turn(record: SessionRecord) -> None:
             if so_far.content or so_far.reasoning or so_far.tool_calls:

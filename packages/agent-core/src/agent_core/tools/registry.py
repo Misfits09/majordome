@@ -135,7 +135,9 @@ class ToolRegistry:
         self._on_ensure_sandbox_callback: Callable[[str], Awaitable[None]] | None = None
         self._on_approval_callback: Callable[[str, str, str], Awaitable[str]] | None = None
         self._on_code_search_callback: Callable[[str, int], Awaitable[str]] | None = None
-        self._on_memory_remember_callback: Callable[[str, str, str], Awaitable[str]] | None = None
+        self._on_memory_remember_callback: memory_tools.RememberCallback | None = None
+        self._on_memory_forget_callback: Callable[[str], Awaitable[str]] | None = None
+        self._on_memory_context_callback: memory_tools.RecallCallback | None = None
         self._on_memory_recall_callback: Callable[[str, str | None, int], Awaitable[str]] | None = (
             None
         )
@@ -163,6 +165,7 @@ class ToolRegistry:
             "github_unwatch",
             "github_watch",
             "propose_change",
+            "forget",
             "remember",
             "request_approval",
             "subagent_cancel",
@@ -207,12 +210,17 @@ class ToolRegistry:
     def set_memory_callbacks(
         self,
         *,
-        remember: Callable[[str, str, str], Awaitable[str]],
-        recall: Callable[[str, str | None, int], Awaitable[str]],
+        remember: memory_tools.RememberCallback,
+        recall: memory_tools.RecallCallback,
+        forget: Callable[[str], Awaitable[str]] | None = None,
+        context: memory_tools.RecallCallback | None = None,
     ) -> None:
-        """Bind the tenant-scoped long-term-memory callbacks."""
+        """Bind the memory tools; ``context`` is the automatic recall of a turn's start, which
+        ``recall`` serves when none is given."""
         self._on_memory_remember_callback = remember
         self._on_memory_recall_callback = recall
+        self._on_memory_forget_callback = forget
+        self._on_memory_context_callback = context
 
     async def build_memory_context(self, query: str) -> str:
         """Return recalled memories for the dynamic prompt suffix, or ``""``.
@@ -221,12 +229,11 @@ class ToolRegistry:
         outage) degrades to "no memories" and is logged, keeping the stable cached prefix
         and the turn itself intact.
         """
-        if self._on_memory_recall_callback is None:
+        recall = self._on_memory_context_callback or self._on_memory_recall_callback
+        if recall is None:
             return ""
         try:
-            return await self._on_memory_recall_callback(
-                query, None, memory_tools.DEFAULT_RECALL_LIMIT
-            )
+            return await recall(query, None, memory_tools.DEFAULT_RECALL_LIMIT)
         except Exception:
             logger.exception("Recalled-memory injection failed")
             return ""
@@ -995,7 +1002,7 @@ class ToolRegistry:
                 await remember(ctx.session_id, dict(ctx.guidance_in_effect))
         return fresh
 
-    async def put_skill_in_effect(self, name: str, body: str) -> bool:
+    async def put_skill_in_effect(self, name: str, body: str, source: str = "") -> bool:
         """Record an instruction skill as in effect for the session; whether it was not already.
 
         The text itself is the tool's result, which pruning leaves whole and compaction
@@ -1005,20 +1012,23 @@ class ToolRegistry:
         ctx = current_execution_ctx.get()
         if ctx is None or ctx.guidance_in_result:
             return False
-        if not put_skill_in_effect(ctx, name, body):
+        if not put_skill_in_effect(ctx, name, body, source):
             return False
         if remember := self._turn_callback("skills_read"):
             await remember(ctx.session_id, dict(ctx.skills_in_effect))
         return True
 
     @staticmethod
-    def add_standing_note(text: str) -> bool:
-        """Add text to the turn's context note from the next step on (it is rebuilt from the
-        session's state on later turns); ``False`` when there is no such note to add it to."""
+    def add_standing_note(text: str, folder: str = "") -> bool:
+        """Say in a context note, from the next step on, a repository's instructions, or those of
+        its subfolder ``folder``; ``False`` when there is no such note to add them to."""
         ctx = current_execution_ctx.get()
         if ctx is None or ctx.guidance_in_result or not text.strip():
             return False
-        ctx.standing_pending.append(text.strip())
+        if folder:
+            ctx.folders_pending[folder] = text.strip()
+        else:
+            ctx.standing_pending.append(text.strip())
         return True
 
     async def load(self, names: list[str]) -> list[str]:

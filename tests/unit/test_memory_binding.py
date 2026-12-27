@@ -20,7 +20,7 @@ class _RecordingRegistry:
         self.remember: Any = None
         self.recall: Any = None
 
-    def set_memory_callbacks(self, *, remember: Any, recall: Any) -> None:
+    def set_memory_callbacks(self, *, remember: Any, recall: Any, **_: Any) -> None:
         self.remember = remember
         self.recall = recall
 
@@ -45,12 +45,12 @@ async def test_callbacks_resolve_the_tenant_from_the_execution_context(
 ) -> None:
     created: list[_FakeService] = []
 
-    def _factory(db: Any, **kwargs: Any) -> _FakeService:
-        service = _FakeService(db, **kwargs)
+    async def _factory(db: Any, org_id: str, redactor: Any = None) -> _FakeService:
+        service = _FakeService(db)
         created.append(service)
         return service
 
-    monkeypatch.setattr(mem, "MemoryService", _factory)
+    monkeypatch.setattr(mem, "memory_service_for", _factory)
     registry = _RecordingRegistry()
     mem.bind_context_memory_callbacks(registry, object())  # type: ignore[arg-type]
 
@@ -82,7 +82,6 @@ async def test_callbacks_resolve_the_tenant_from_the_execution_context(
 async def test_callbacks_degrade_without_a_turn_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(mem, "MemoryService", _FakeService)
     registry = _RecordingRegistry()
     mem.bind_context_memory_callbacks(registry, object())  # type: ignore[arg-type]
 

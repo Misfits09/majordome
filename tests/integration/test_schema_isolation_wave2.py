@@ -25,7 +25,6 @@ from api.db.models import (
     OrganizationModel,
     SessionGoalModel,
     SessionModel,
-    SessionSummaryModel,
     SlackBotModel,
     SlackPrivateThreadModel,
     SlackRouteDecisionModel,
@@ -43,7 +42,6 @@ TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 NEW_WAVE2_TABLES: tuple[str, ...] = (
     "attachments",
     "memories",
-    "session_summaries",
     "slack_workspace_quotas",
     # Added by M12 (migration 009) and covered by the same isolation guarantees.
     "session_messages",
@@ -255,17 +253,6 @@ async def test_new_wave2_tables_deny_cross_tenant_reads(
             )
         )
         session.add(
-            SessionSummaryModel(
-                session_id=session_a,
-                org_id=org_a,
-                summary="Discussed production deploy windows.",
-                embedding=embedding,
-                turn_start=1,
-                turn_end=3,
-                updated_at=now,
-            )
-        )
-        session.add(
             SlackWorkspaceQuotaModel(
                 team_id=f"team_{suffix}",
                 org_id=org_a,
@@ -343,7 +330,6 @@ async def test_new_wave2_tables_deny_cross_tenant_reads(
     for model in (
         AttachmentModel,
         MemoryModel,
-        SessionSummaryModel,
         SlackWorkspaceQuotaModel,
         SlackBotModel,
         SlackRouteDecisionModel,

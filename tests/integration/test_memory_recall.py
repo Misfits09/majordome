@@ -8,20 +8,27 @@ test is the real pgvector cosine search under Row-Level Security.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 
 import pytest
+from agent_core.context import ExecutionContext, current_execution_ctx
 from api.db.models import OrganizationModel, SessionModel, UserModel
 from api.db.session import DatabaseSessionManager
+from api.db.store import PostgresSessionStore
 from api.main import app
 from api.routers.memory import router as memory_router
 from api.services.knowledge import generate_deterministic_embedding
-from api.services.memory import MemoryService
+from api.services.memory import MemoryService, others_take_part
+from api.services.settings import save_org_config
+from api.turns.callbacks import _recall_project_memory_for_repo
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+
+from specifications.interfaces.llm import ChatMessage
 
 ADMIN_DB_URL = os.getenv("ADMIN_DATABASE_URL", "")
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
@@ -117,6 +124,55 @@ async def test_cross_session_recall_returns_memory_and_is_tenant_scoped(
 
 
 @pytest.mark.asyncio
+async def test_memories_without_vectors_are_found_by_words_and_session_ones_stay_put(
+    admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    org, user, session_id = f"org_w_{suffix}", f"user_w_{suffix}", f"sess_w_{suffix}"
+    await _seed_tenant(admin_manager, org, user, session_id)
+
+    async def no_vector(_content: str) -> None:
+        return None
+
+    service = MemoryService(app_manager, embedder=no_vector)
+    stored = await service.remember(org_id=org, user_id=user, content="The runbook is in ops/")
+    assert stored.record is not None
+    repeated = await service.remember(org_id=org, user_id=user, content="the runbook is in OPS/")
+    assert repeated.status == "updated"
+    await service.remember(
+        org_id=org,
+        user_id=user,
+        content="This session works on branch feature-x",
+        scope="session",
+        source_session_id=session_id,
+    )
+
+    async def unasked(query: str, session: str | None) -> list[str]:
+        records = await service.recall(
+            org_id=org, user_id=user, query=query, session_id=session, automatic=True
+        )
+        return [r.content for r in records]
+
+    assert await unasked("translate a poem", session_id) == []
+    assert await unasked("where are the runbooks?", None) == ["the runbook is in OPS/"]
+    assert await unasked("which branch?", session_id) == ["This session works on branch feature-x"]
+    assert await unasked("which branch?", None) == []
+
+    # A provider that works again reads the query; the rows it never read are still found.
+    async def vector(_content: str) -> list[float]:
+        return generate_deterministic_embedding("anything")
+
+    later = MemoryService(app_manager, embedder=vector)
+    found = await later.recall(org_id=org, user_id=user, query="runbook", automatic=True)
+    assert [r.content for r in found] == ["the runbook is in OPS/"]
+    corrected = await later.remember(
+        org_id=org, user_id=user, content="The runbook moved to docs/", replaces=found[0].id
+    )
+    assert corrected.status == "replaced"
+    assert await later.forget(org_id=org, user_id=user, memory_id=found[0].id) is False
+
+
+@pytest.mark.asyncio
 async def test_dedupe_updates_instead_of_inserting(
     admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
 ) -> None:
@@ -158,37 +214,6 @@ async def test_forget_removes_memory_for_owner_only(
     )
     assert await service.forget(org_id=org_id, user_id=user_id, memory_id=outcome.record.id) is True
     assert await service.list_memories(org_id=org_id, user_id=user_id) == []
-
-
-@pytest.mark.asyncio
-async def test_session_summary_round_trip(
-    admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
-) -> None:
-    suffix = uuid.uuid4().hex[:6]
-    org_id, user_id, session_id = f"org_s_{suffix}", f"user_s_{suffix}", f"sess_s_{suffix}"
-    await _seed_tenant(admin_manager, org_id, user_id, session_id)
-
-    service = MemoryService(app_manager, embedder=_deterministic_embedder())
-    await service.write_summary(
-        session_id=session_id,
-        org_id=org_id,
-        summary_text="Refactored the deploy pipeline and added a retry.",
-        turn_start=1,
-        turn_end=3,
-    )
-    await service.write_summary(
-        session_id=session_id,
-        org_id=org_id,
-        summary_text="Refactored the deploy pipeline and added a retry with backoff.",
-        turn_start=1,
-        turn_end=4,
-    )
-
-    summary = await service.get_summary(session_id=session_id, org_id=org_id)
-    assert summary == "Refactored the deploy pipeline and added a retry with backoff."
-
-    # Another tenant cannot read the summary even by primary key.
-    assert await service.get_summary(session_id=session_id, org_id=f"org_other_{suffix}") is None
 
 
 @pytest.mark.asyncio
@@ -300,3 +325,74 @@ async def test_only_an_administrator_approves_an_organization_memory(
 
         after = (await client.get("/v1/memories", headers=headers("c", "developer"))).json()
         assert [m["content"] for m in after["memories"]] == [content]
+
+
+@pytest.mark.asyncio
+async def test_a_clone_recalls_the_repository_memory_only_as_the_organization_allows(
+    admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
+) -> None:
+    suffix = uuid.uuid4().hex[:6]
+    org, user, session_id = f"org_c_{suffix}", f"user_c_{suffix}", f"sess_c_{suffix}"
+    await _seed_tenant(admin_manager, org, user, session_id)
+    service = MemoryService(app_manager)
+    for content, scope in (
+        ("backend-svc: build and test with uv run pytest", "user"),
+        ("frontend-svc: build and test with pnpm test", "user"),
+    ):
+        assert (
+            await service.remember(
+                org_id=org, user_id=user, content=content, kind="convention", scope=scope
+            )
+        ).record
+
+    async def cloned(*, others_spoke: bool = False) -> str | None:
+        ctx = ExecutionContext(
+            session_id=session_id,
+            event_queue=asyncio.Queue(),
+            parent_model="test-model",
+            tenant_org_id=org,
+            tenant_user_id=user,
+        )
+        ctx.others_spoke = others_spoke
+        token = current_execution_ctx.set(ctx)
+        try:
+            return await _recall_project_memory_for_repo(
+                app_manager, org, session_id, "/workspace/backend-svc"
+            )
+        finally:
+            current_execution_ctx.reset(token)
+
+    note = await cloned()
+    assert note is not None and "uv run pytest" in note and "frontend-svc" not in note
+    assert await cloned(others_spoke=True) is None, "the owner's memory is theirs"
+
+    await save_org_config(app_manager, org, "memory", {"enabled": False}, [])
+    assert await cloned() is None, "memory is off for this organization"
+
+
+@pytest.mark.asyncio
+async def test_a_colleagues_request_stays_theirs_once_the_owner_has_steered_it(
+    admin_manager: DatabaseSessionManager, app_manager: DatabaseSessionManager
+) -> None:
+    tag = uuid.uuid4().hex[:8]
+    org, owner, session_id = f"org_{tag}", f"usr_{tag}", f"ses_{tag}"
+    await _seed_tenant(admin_manager, org, owner, session_id)
+    store = PostgresSessionStore(app_manager)
+    await store.mutate_session(
+        session_id,
+        org,
+        lambda record: record.conversation_history.extend(
+            [
+                ChatMessage(role="user", content="deploy it", author_user_id="colleague"),
+                ChatMessage(
+                    role="user", content="to staging", author_user_id=owner, name="user_steering"
+                ),
+            ]
+        ),
+    )
+
+    reloaded = await store.get_session(session_id, org)
+
+    # A turn the platform starts by itself for the owner still carries the colleague's request.
+    assert reloaded is not None
+    assert others_take_part(reloaded.conversation_history, owner, owner)

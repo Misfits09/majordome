@@ -180,7 +180,10 @@ async def inherited_sections(
     inherit = set(config.inherit)
     if "agents_md" in inherit and driver is not None and parent.active_repository:
         if text := await read_instructions(
-            driver, session_id, instruction_paths(parent.active_repository)
+            driver,
+            session_id,
+            instruction_paths(parent.active_repository),
+            parent.policy.instructions_max_bytes,
         ):
             sections.append(text.strip())
     if "memory" in inherit and parent.callbacks.subagent_memories is not None:

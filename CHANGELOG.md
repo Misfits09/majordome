@@ -74,6 +74,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reasoning budget of a model no longer changes from one step to the next.
 - Context gauge: it counts the whole request from the first step, and draws the pruning and
   compaction thresholds your organization set instead of 70% and 85%.
+- Memory: an entry is at most 2,000 characters and what a turn recalls is bounded; unrelated memories
+  are no longer added to every turn (`memory.min_similarity`); `session` memories stay in their session;
+  the agent can correct or `forget` your own memories, and recalled lines carry their date.
+- Memory: once someone else writes into your turn or answers its question, including during a turn
+  run by an external harness, your personal memory is no longer read or written for that turn.
+- Memory: when the embedding provider fails, nothing meaningless is stored: the entry is found by its
+  words.
+- Memory: URLs, file paths and sentences about passwords are no longer refused as secrets.
+- The built-in Security Auditor can clone and read the repository it audits; it and the Reviewer can
+  search knowledge bases and load skills.
+- Agents are no longer told about skills or git tools they may not call; `search_tools` finds tools
+  and skills (also past the thirtieth) by what one wants to do; `execute_skill` fills `$ARGUMENTS`.
+- Inline pull request reviews and artifact edits have a parameter description the model can read.
+- The platform prompt no longer contradicts itself about installing dependencies and verifying.
+- A repository's `AGENTS.md` is given whole up to 32 KB (`general.project_instructions_max_bytes`,
+  it was about 11 KB), the session says when one is cut, and a subfolder's file is read when the agent
+  first works there.
+- Memory settings (off, embedding model) also apply when a repository is cloned.
+- Knowledge search covers every collection the agent may read (it stopped at five), names them, and
+  with hybrid search also matches exact words such as an error code. Without a working embedding
+  model, nothing meaningless is stored and searches match words. The upgrade removes the stand-in
+  vectors earlier releases stored: those memories and passages are found by their words (import a
+  document again to search it by meaning). Code search computes its cached stand-ins again.
+- The model call that summarised every turn for nothing is gone, and its stored summaries are deleted.
+  `MAJORDOME_MEMORY_SUMMARY_MODEL` no longer exists.
 - Models that do not take a temperature or a reasoning effort (current Claude and GPT models among
   them) no longer refuse subagents, compaction summaries, titles and suggestions.
 - A provider outage costs one request per retry instead of several, and a model that sends nothing
@@ -264,6 +289,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sandboxes`: a forked session no longer lists, restores or deletes the workspace snapshots of the session it came from, forks made by earlier versions included.
 
 ### Security
+- In a shared session, another person's message no longer reads or writes the session owner's personal
+  memory, nor searches their personal and team knowledge bases.
 - Data rules now cover every model call: the provider allowlist, the allowed and forbidden models,
   zero retention and region are checked for subagents, fail-over and fast models, embeddings, the
   Slack classifier, manual `/compact` and Claude Code or Codex turns, not only for a turn's main

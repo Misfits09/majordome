@@ -53,6 +53,7 @@ class EventType(str, Enum):
     PLAN_DECIDED = "plan_decided"  # A person approved or rejected a proposed plan on its card
     GIT_PUBLISHED = "git_published"  # A person committed, pushed or opened a PR from the cockpit
     HARNESS_STATUS = "harness_status"  # An external harness reported its quota or context use
+    INSTRUCTIONS_CUT = "instructions_cut"  # An instructions file was too long to give whole
     ERROR = "error"  # Unrecoverable or tool error
 
 

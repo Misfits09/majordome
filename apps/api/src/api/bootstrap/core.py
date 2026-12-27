@@ -34,7 +34,7 @@ from api.services.git_gateway import GitGateway
 from api.services.goals import InMemoryGoalStore, PostgresGoalStore
 from api.services.harness.runner_hub import RUNNER_HUB
 from api.services.live.wake import wake_of
-from api.services.memory import MemoryPolicy, bind_context_memory_callbacks
+from api.services.memory import bind_context_memory_callbacks
 from api.services.metrics import (
     GlobalConcurrencyGate,
     SessionWriteLocks,
@@ -281,26 +281,15 @@ def _bind_compaction_store(
     return store
 
 
-async def memory_policy_for(db_manager: DatabaseSessionManager | None, org_id: str) -> MemoryPolicy:
-    """The organization's ``memory`` settings as the policy the memory service enforces."""
-    conf, _ = await load_org_config(db_manager, org_id, "memory")
-    return MemoryPolicy.from_settings(conf)
-
-
 def _bind_long_term_memory(
     tool_registry: ToolRegistry, db_manager: DatabaseSessionManager | None
 ) -> None:
     """Bind memory once for every turn path (web, Slack, webhooks, subagents); the callbacks
     resolve org/user/session from the turn's execution context."""
 
-    async def _policy(org_id: str) -> MemoryPolicy:
-        return await memory_policy_for(db_manager, org_id)
-
     async def _redactor(org_id: str) -> object:
         conf, _ = await load_org_config(db_manager, org_id, "governance")
         # MemoryService expects a callable redactor, so hand it the bound method.
         return Redactor(RedactionPolicy.from_settings(conf)).redact_text
 
-    bind_context_memory_callbacks(
-        tool_registry, db_manager, policy_provider=_policy, redactor_provider=_redactor
-    )
+    bind_context_memory_callbacks(tool_registry, db_manager, redactor_provider=_redactor)

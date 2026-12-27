@@ -6,7 +6,6 @@ import time
 from typing import Any
 
 from api.services.interrupted_work import drop_saved_work
-from api.services.memory import MemoryService, write_session_summary
 from api.services.metrics import record_turn
 from api.services.settings import effective_settings
 from api.services.title import apply_ai_title
@@ -14,7 +13,6 @@ from api.services.turn_trace import (
     INTERRUPTED_TURN_ERROR,
     TAKEN_OVER_TURN_ERROR,
     persist_turn_trace,
-    user_turn_index,
 )
 from api.turns.context import TurnContext, TurnRequest, TurnState
 from api.turns.followup import EARLIER_REQUESTS, suggest_followup
@@ -255,7 +253,7 @@ def record_metrics(state: TurnState) -> None:
 
 
 async def housekeeping(req: TurnRequest, state: TurnState) -> None:
-    """Memory distillation and AI titling, for a turn that reached an answer."""
+    """AI titling, for a turn that reached an answer."""
     if state.turn_error or getattr(state, "is_continuation", False):
         return
     session = await req.store.get_session(req.session_id)
@@ -265,18 +263,6 @@ async def housekeeping(req: TurnRequest, state: TurnState) -> None:
         state.router,
         state.effective_model or platform_default_model(req.orchestrator),
     )
-    if req.db_mgr is not None:
-        # Distillation is auxiliary work, so route it to the "summarize" model (a fast/cheap
-        # model under balanced/economy modes).
-        await write_session_summary(
-            memory_service=MemoryService(req.db_mgr),
-            gateway=req.orchestrator.gateway,
-            model=router.model_for("summarize") if router is not None else fallback,
-            session_id=req.session_id,
-            org_id=session.tenant_org_id,
-            conversation=session.conversation_history,
-            turn_index=user_turn_index(session.conversation_history),
-        )
     # AI titling: one cheap structured call on the first turn, only while
     # the title is still a placeholder / heuristic value, and never over a user rename.
     # Best-effort: it cannot fail the turn.

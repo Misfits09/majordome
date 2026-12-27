@@ -154,8 +154,6 @@ backend:
     # Knowledge-base ingestion limits per document (characters / embedded chunks).
     MAJORDOME_KB_MAX_DOCUMENT_CHARS: "2000000"
     MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: "2000"
-    # Optional pinned model for the per-session memory summary; defaults to the turn model.
-    MAJORDOME_MEMORY_SUMMARY_MODEL: ""
     # Governance: authenticated-path rate limits bound
     # turns per user and per org the same way the Slack path is bounded.
     MAJORDOME_API_RATE_LIMIT_PER_USER: "60"

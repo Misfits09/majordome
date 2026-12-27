@@ -32,6 +32,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `public_session_links` | Organization | bool | `False` | Let members create read-only public links to a session's conversation (anyone with the link can read it; turning this off disables links already issued). |
 | `image_hosts` | Organization | list | empty | Sites whose images show at once in answers (such as images.example.com, or *.example.com). An image from any other site shows after a click, because loading it can send away what its address holds. |
 | `max_turns` | Organization (ceiling: may only be lowered); operator default `AGENT_MAX_TURNS` | min 0, max 500 | `100` | Maximum reasoning steps per turn (0: no limit, the turn runs until the agent answers, is cancelled or reaches a cost cap). It is the default for agents, and the ceiling for an agent that sets its own limit. |
+| `project_instructions_max_bytes` | Organization | min 4096, max 131072 | `32768` | How much of a repository's instructions file (AGENTS.md) the agent is given; a longer one is cut in the middle, and the session says so. |
 | `output_offload_threshold` | Organization | min 500, max 100000 | `6000` | Character threshold above which tool execution outputs are offloaded to /workspace/.majordome/outputs with head and tail preserved in context. |
 | `session_files_max_mb` | Organization | min 1, max 1024 | `64` | Megabytes of files kept with one session outside its sandbox (offloaded tool outputs, the scratch files of an agent without a sandbox). The oldest are evicted past it; one file is at most a sixteenth of it, up to 4 MB. |
 | `plan_critic` | Organization | bool | `False` | Before a person decides on a plan the agent proposes (exit_plan_mode), a 'reviewer' subagent reads it and its notes are shown on the plan card and given to the agent. Costs one subagent run per proposed plan. |
@@ -174,6 +175,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `scope_allowlist` | Organization | list | `['user', 'org', 'session']` | Memory scopes the agent may write. |
 | `kind_allowlist` | Organization | list | `['fact', 'preference', 'decision', 'convention']` | Memory kinds the agent may write. |
 | `top_k` | Organization | min 1, max 50 | `5` | Memories recalled per turn. |
+| `min_similarity` | Organization | min 0, max 1 | unset | Cosine similarity a memory needs to be recalled without being asked for; empty uses the embedding model's own floor, 0 recalls the nearest whatever they are about. |
 | `dedupe_similarity` | Organization | min 0, max 1 | `0.95` | Cosine similarity above which a new memory updates an existing one. |
 | `decay_half_life_days` | Organization | min 1 | `90.0` | Half-life of a memory's ranking weight since last use. |
 | `embedding_model` | Organization | str | empty | Embedding model for semantic recall (1536 dimensions, called like any model: with the organization's keys, data rules and spend limits). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither key, recall falls back to keyword matching and Setup health says so. |

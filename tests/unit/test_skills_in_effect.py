@@ -239,3 +239,38 @@ async def test_a_code_skill_still_returns_its_output() -> None:
     )
 
     assert not any(r.startswith("<skill") for r in _tool_results(_with_tools(outcome)[-1]))
+
+
+async def test_a_skill_given_arguments_reads_them_and_stays_in_effect() -> None:
+    body = "Upgrade $ARGUMENTS. Then run the tests."
+    skills_lookup._memory_skills[ORG]["skill-upgrade"] = {
+        "name": "upgrade",
+        "scope": "org",
+        "is_active": True,
+        "runtime": "text",
+        "code": "",
+        "body": body,
+    }
+    store = InMemorySessionStore()
+
+    first = await run_turn(
+        ORG,
+        script=[
+            ("execute_skill", {"skill_name": "upgrade", "arguments": {"package": "left-pad"}}),
+            ("execute_skill", {"skill_name": "upgrade", "arguments": {"package": "right-pad"}}),
+        ],
+        store=store,
+    )
+
+    results = _tool_results(_with_tools(first)[-1])
+    assert "Upgrade left-pad." in results[0] and "$ARGUMENTS" not in results[0]
+    assert "Upgrade right-pad." in results[1], "new arguments, the instructions read again"
+    assert first.session.metadata[SKILLS_READ_KEY] == {"upgrade": _digest(body)}
+
+    # A turn whose conversation no longer carries the block: the note gives it back.
+    again = await run_turn(ORG, prompt="Carry on.", store=store)
+
+    request = _with_tools(again)[0]
+    assert _mentions(request, "[Skills changed]") == 0, "nobody edited it"
+    assert _mentions(request, "Then run the tests.") == 1
+    assert _mentions(request, "$ARGUMENTS") == 0

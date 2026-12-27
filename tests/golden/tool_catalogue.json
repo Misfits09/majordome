@@ -48,12 +48,12 @@
     }
   },
   {
-    "description": "List the tools available to you in this session, optionally filtered by a keyword (matched against names and descriptions). Use it when a call fails with 'no tool named ...' or when you are unsure what exists, instead of guessing a name.",
+    "description": "Find the tools and skills available to you by what you want to do, e.g. 'ci logs' or 'undo changes'; with no query, list every tool. Use it when a call fails with 'no tool named ...' or when you are unsure what exists, instead of guessing a name.",
     "name": "search_tools",
     "parameters": {
       "properties": {
         "query": {
-          "description": "Keyword to look for, e.g. 'github' or 'file'. Empty lists all.",
+          "description": "What you are looking for. Empty lists all.",
           "type": "string"
         }
       },
@@ -451,7 +451,22 @@
         "edits": {
           "description": "Exact replacements to make instead of sending the whole text.",
           "items": {
-            "$ref": "#/$defs/ArtifactEdit"
+            "description": "One exact replacement in an artifact's text.",
+            "properties": {
+              "new_text": {
+                "description": "What it becomes (empty deletes it).",
+                "type": "string"
+              },
+              "old_text": {
+                "description": "Text to replace; it must occur exactly once.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "old_text",
+              "new_text"
+            ],
+            "type": "object"
           },
           "type": "array"
         }
@@ -487,7 +502,7 @@
     }
   },
   {
-    "description": "Search PostgreSQL pgvector knowledge bases for semantic documentation, architecture guides, and API specs.",
+    "description": "Search the knowledge bases (documents the organization uploaded: runbooks, standards, product notes) by meaning and by exact words. Searches every base you may read unless kb_id names one, by id or name; the answer names the bases.",
     "name": "kb_search",
     "parameters": {
       "properties": {
@@ -511,7 +526,7 @@
     }
   },
   {
-    "description": "Persist a durable fact, preference, decision or convention for future sessions. Use it deliberately for knowledge worth keeping across sessions; never store secrets or credentials (they are refused).",
+    "description": "Persist a durable fact, preference, decision or convention for future sessions, in a sentence or two (2,000 characters at most). Use it deliberately for knowledge worth keeping across sessions; when it corrects a memory, pass that id as replaces. Never store secrets or credentials (they are refused).",
     "name": "remember",
     "parameters": {
       "properties": {
@@ -527,6 +542,10 @@
             "decision",
             "convention"
           ],
+          "type": "string"
+        },
+        "replaces": {
+          "description": "Id of the memory this one corrects, as recall lists it.",
           "type": "string"
         },
         "scope": {
@@ -575,12 +594,28 @@
     }
   },
   {
+    "description": "Delete one of this person's memories, when they ask to forget it or it is wrong with nothing to put in its place. Takes the id recall lists; organization memories are removed by a person, not by this tool.",
+    "name": "forget",
+    "parameters": {
+      "properties": {
+        "memory_id": {
+          "description": "The memory's id, such as mem_1a2b\u2026",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "description": "Load or run a skill from the organization's library (the available names are listed under [Skills] in your instructions). An instruction skill returns its full instructions for you to follow; a code skill runs with the given arguments. Call it before starting work the skill covers.",
     "name": "execute_skill",
     "parameters": {
       "properties": {
         "arguments": {
-          "description": "Arguments for a code skill; pass {} for an instruction skill.",
+          "description": "A code skill's inputs, or what an instruction skill is for; or {}.",
           "type": "object"
         },
         "skill_name": {
@@ -915,7 +950,35 @@
         "review_comments": {
           "description": "Inline comments of the review, each on a changed line (review).",
           "items": {
-            "$ref": "#/$defs/InlineComment"
+            "description": "One inline comment of a review, on a line of the pull request's diff.",
+            "properties": {
+              "body": {
+                "description": "The comment.",
+                "type": "string"
+              },
+              "line": {
+                "description": "Line number in the file's new version (RIGHT) or old (LEFT).",
+                "type": "integer"
+              },
+              "path": {
+                "description": "File path in the repository.",
+                "type": "string"
+              },
+              "side": {
+                "description": "Which version the line is in.",
+                "enum": [
+                  "RIGHT",
+                  "LEFT"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line",
+              "body"
+            ],
+            "type": "object"
           },
           "type": "array"
         },
@@ -1184,7 +1247,35 @@
         "review_comments": {
           "description": "Inline comments of the review.",
           "items": {
-            "$ref": "#/$defs/InlineComment"
+            "description": "One inline comment of a review, on a line of the pull request's diff.",
+            "properties": {
+              "body": {
+                "description": "The comment.",
+                "type": "string"
+              },
+              "line": {
+                "description": "Line number in the file's new version (RIGHT) or old (LEFT).",
+                "type": "integer"
+              },
+              "path": {
+                "description": "File path in the repository.",
+                "type": "string"
+              },
+              "side": {
+                "description": "Which version the line is in.",
+                "enum": [
+                  "RIGHT",
+                  "LEFT"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line",
+              "body"
+            ],
+            "type": "object"
           },
           "type": "array"
         },
@@ -2127,7 +2218,7 @@
           "type": "string"
         },
         "target_branch": {
-          "description": "Base branch to merge into (default: main).",
+          "description": "Base branch to merge into (default: the repository's).",
           "type": "string"
         },
         "title": {

@@ -560,6 +560,9 @@ class _Run:
         sole = self.launch.sole_author if self.launch is not None else ""
         if sole and message.author_user_id != sole:
             return False  # it stays stored, and runs as a turn of its author's own
+        # Before the CLI can act on it: its next memory call is then no longer the owner's.
+        if message.author_user_id not in (None, self.ctx.tenant_user_id):
+            self.ctx.others_spoke = True
         self._hand_over(_Steered(uuid.uuid4().hex, message.content, message))
         return True
 

@@ -152,6 +152,11 @@ class ExecutionContext:
     parent_model: str
     tenant_org_id: str = "default_org"
     tenant_user_id: str = "dev_user"
+    # Someone other than the session's owner asked for this turn or wrote into it: the owner's
+    # personal memory and collections are then not theirs to use.
+    others_spoke: bool = False
+    # The session, which ``session_id`` is not for a subagent working in its own sandbox.
+    root_session_id: str = ""
     plan_mode: bool = False
     # Set once the workspace has been snapshotted for this turn, before its first change.
     checkpointed: bool = False
@@ -193,6 +198,12 @@ class ExecutionContext:
     skills_in_effect: dict[str, str] = field(default_factory=dict)
     skill_texts: dict[str, str] = field(default_factory=dict)
     standing_pending: list[str] = field(default_factory=list)
+    # The same for a subfolder's instructions, by folder: they add to the repository's.
+    folders_pending: dict[str, str] = field(default_factory=dict)
+    # Subfolders whose ``AGENTS.md`` was looked for this turn, and how much of them was added
+    # (``tools/folder_instructions.py``).
+    instruction_folders: set[str] = field(default_factory=set)
+    instruction_chars: int = 0
     # Model data governance for every request this turn makes: propagated
     # onto each ModelRequest so the gateway can pass it to the provider.
     zero_retention: bool = False

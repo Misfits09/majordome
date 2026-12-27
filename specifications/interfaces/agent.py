@@ -450,6 +450,7 @@ class ClusterRelayProtocol(Protocol):
         question_id: str,
         selected_options: list[str],
         custom_text: str | None,
+        by_other: bool = False,
     ) -> bool:
         """Answer a question held by another replica; ``False`` if none holds it."""
         ...
@@ -614,6 +615,9 @@ class TurnCallbacks:
     # Runs a code skill (its output) or loads an instruction skill, whose instructions come back
     # as ``SkillInstructions`` so the engine keeps them in effect instead of in a tool result.
     execute_skill: Callable[[str, dict[str, Any]], Awaitable[str | SkillInstructions]] | None = None
+    # ``(name, description)`` of every skill ``execute_skill`` would load: what ``search_tools``
+    # searches beyond the ones the prompt lists.
+    list_skills: Callable[[], Awaitable[list[tuple[str, str]]]] | None = None
     # Called with (session id, skill -> digest of the instructions in effect) when the agent puts
     # a skill in effect, so later turns carry it too.
     skills_read: Callable[[str, dict[str, str]], Awaitable[None]] | None = None
@@ -1106,6 +1110,9 @@ class SkillInstructions:
 
     name: str
     body: str
+    # The skill's text as stored, when ``body`` has this call's arguments filled in: what the
+    # session records having read, so that the arguments do not read as an edit of the skill.
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -1167,6 +1174,11 @@ class TurnMark:
     rewinds: int = 0
 
 
+# A repository's own instructions (``AGENTS.md``) the agent is given unless the organization
+# sets otherwise: whole for all but very long files.
+REPOSITORY_INSTRUCTION_BYTES = 32_768
+
+
 @dataclass(frozen=True)
 class TurnPolicy:
     """Organization/agent policy applied to one turn (carried on the execution context)."""
@@ -1195,6 +1207,11 @@ class TurnPolicy:
     max_turn_cost_usd: float | None = None
     sandbox_profile: str = ""
     attribution: ModelAttribution = field(default_factory=lambda: ModelAttribution())
+    # Someone other than the session's owner asked for this turn (see
+    # ``ExecutionContext.others_spoke``).
+    others_spoke: bool = False
+    # How much of a repository's instructions file the agent is given.
+    instructions_max_bytes: int = REPOSITORY_INSTRUCTION_BYTES
     # ``general.plan_critic``: a ``reviewer`` subagent reads a plan before the person decides.
     plan_critic: bool = False
     # Tools that raise a human gate on every call whatever the permission mode, and that no
@@ -1354,9 +1371,11 @@ class AgentOrchestratorProtocol(ABC):
         question_id: str,
         selected_options: list[str],
         custom_text: str | None = None,
+        by_other: bool = False,
     ) -> None:
         """
-        Submits the user's answer to an interactive clarification question.
+        Submits the user's answer to an interactive clarification question. ``by_other``:
+        someone other than the session's owner answered (``ExecutionContext.others_spoke``).
         """
         pass
 

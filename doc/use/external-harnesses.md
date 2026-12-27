@@ -73,7 +73,7 @@ On a runner the work happens on your machine, so the session's **Changes** and *
 
 The vendor's program runs the turn, so it brings its own tools (shell, edits, search, web), its own compaction and its own subagents. The agent's tool list and the Slack channel's apply to them: without `bash_exec` there is no shell, without `file_edit` no edits (Codex can still run its own read-only commands, such as `ls` and `cat`). Through Majordome it also gets:
 
-* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`), **knowledge bases**, **skills** (those that run Python included), `ask_question` and `request_approval`, artifacts, change proposals, mission deliveries and Slack's tools in a Slack thread;
+* the organization's **MCP servers** of the agent, your **memories** (`remember`, `recall`, `forget`), **knowledge bases**, **skills** (those that run Python included), `ask_question` and `request_approval`, artifacts, change proposals, mission deliveries and Slack's tools in a Slack thread;
 * **repositories**: `clone_repository` clones into the sandbox, runs the organization's repository setup and makes the repository the one `git_push` publishes (`set_active_repository` switches between clones);
 * **publishing**: `git_push` and `git_open_pr` with your identity and the organization's signing (the sandbox holds no forge credential, so the program cannot push by itself);
 * **durable waits**: `wait_for` (CI, a review, a background process, a delay) ends the turn as *waiting*, and the session wakes with the result; `github_watch` follows a pull request. The program's own schedulers and background tasks are off;

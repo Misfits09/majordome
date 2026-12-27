@@ -130,6 +130,7 @@ from agent_core.turn_context import (
     end_attachments,
     image_note,
     keep_reasoning_valid,
+    lasting,
     load_reasoning,
 )
 from agent_core.turn_end import (
@@ -744,6 +745,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
                 answered = True
             finally:
                 answer = self.gates.forget_question(question_id)
+                self._close_to_others(question_id, current_execution_ctx.get())
                 event_queue.put_nowait(gate_settled(session_id, question_id, answered))
 
             if external is not None and external.stop is not None and external.stop.stopped:
@@ -893,6 +895,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             parent_model=effective_model,
             tenant_org_id=tenant_org_id,
             tenant_user_id=tenant_user_id,
+            others_spoke=policy is not None and policy.others_spoke,
+            root_session_id=session_id,
             allowed_tools=(
                 frozenset(whitelisted_tools)
                 if whitelisted_tools is not None and "*" not in whitelisted_tools
@@ -1897,9 +1901,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         if ctx is None:
             return
         parts = take_pending(ctx)
-        if "repository" in parts:
-            run.context_parts["repository"] = parts["repository"]
-        if note := added_note(parts, _turn_number(ctx)):
+        run.context_parts.update(lasting(parts))
+        if note := added_note(parts, run.conversation, _turn_number(ctx)):
             run.conversation.append(note)
         if ctx.turn_images:
             run.conversation.append(image_note(ctx.turn_images, _turn_number(ctx)))
@@ -2000,6 +2003,8 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         for message in taken:
             if run.exec_ctx is not None:
                 run.exec_ctx.message_taken()
+                if message.author_user_id not in (None, run.exec_ctx.tenant_user_id):
+                    run.exec_ctx.others_spoke = True
             content = await self._as_read(
                 message.content, run.session_id, run.react_model, run.exec_ctx
             )
@@ -2390,6 +2395,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             answered = True
         finally:
             answer = self.gates.forget_question(question_id)
+            self._close_to_others(question_id, run.exec_ctx)
             run.event_queue.put_nowait(gate_settled(run.session_id, question_id, answered))
 
         self._session_states[run.session_id] = OrchestratorState.RUNNING.value
@@ -2627,17 +2633,23 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         question_id: str,
         selected_options: list[str],
         custom_text: str | None = None,
+        by_other: bool = False,
     ) -> None:
         try:
             self.gates.submit_question_answer(
-                session_id, question_id, selected_options, custom_text
+                session_id, question_id, selected_options, custom_text, by_other
             )
         except KeyError:
             relay = self.cluster_relay
             if relay is None or not await relay.forward_question(
-                session_id, question_id, selected_options, custom_text
+                session_id, question_id, selected_options, custom_text, by_other
             ):
                 raise
+
+    def _close_to_others(self, question_id: str, ctx: ExecutionContext | None) -> None:
+        """Someone else's answer steers the turn: the owner's personal memory is off for it."""
+        if self.gates.take_answered_by_other(question_id) and ctx is not None:
+            ctx.others_spoke = True
 
     async def submit_human_approval(
         self,

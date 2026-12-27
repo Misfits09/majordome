@@ -36,8 +36,14 @@ def _collapse_optional(schema: dict[str, Any]) -> dict[str, Any]:
     return {**concrete[0], **rest}
 
 
-def _inline_refs(schema: dict[str, Any], definitions: dict[str, Any]) -> dict[str, Any]:
-    """Replace ``$ref: #/$defs/X`` with the definition, as providers differ on ref support."""
+def _inline_refs(schema: Any, definitions: dict[str, Any]) -> Any:
+    """Replace every ``$ref: #/$defs/X`` with the definition, wherever it sits (``anyOf``,
+    ``items``, ``additionalProperties``…), as providers differ on ref support and ``$defs`` is
+    dropped."""
+    if isinstance(schema, list):
+        return [_inline_refs(item, definitions) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
     reference = schema.get("$ref")
     if isinstance(reference, str) and reference.startswith("#/$defs/"):
         resolved = definitions[reference.removeprefix("#/$defs/")]
@@ -45,13 +51,7 @@ def _inline_refs(schema: dict[str, Any], definitions: dict[str, Any]) -> dict[st
             {**resolved, **{k: v for k, v in schema.items() if k != "$ref"}}, definitions
         )
     return {
-        key: (
-            {name: _inline_refs(sub, definitions) for name, sub in value.items()}
-            if key == "properties" and isinstance(value, dict)
-            else _inline_refs(value, definitions)
-            if key == "items" and isinstance(value, dict)
-            else value
-        )
+        key: value if key == "$defs" else _inline_refs(value, definitions)
         for key, value in schema.items()
     }
 
@@ -69,6 +69,8 @@ def _normalise(schema: dict[str, Any]) -> dict[str, Any]:
             continue
         if keyword == "properties" and isinstance(value, dict):
             cleaned[keyword] = {name: _normalise(sub) for name, sub in value.items()}
+        elif keyword in ("anyOf", "oneOf", "allOf") and isinstance(value, list):
+            cleaned[keyword] = [_normalise(v) if isinstance(v, dict) else v for v in value]
         elif keyword == "items" and isinstance(value, dict):
             cleaned[keyword] = _normalise(value)
         else:

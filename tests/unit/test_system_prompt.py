@@ -95,8 +95,12 @@ async def test_the_stable_prompt_carries_no_per_turn_content() -> None:
 
 
 def _ctx(store: InMemorySessionStore, record: SessionRecord, driver: Any) -> Any:
+    binding = SimpleNamespace(policy=TurnPolicy())
     return SimpleNamespace(
-        req=SimpleNamespace(driver=driver, store=store), session=record, session_id="s1"
+        req=SimpleNamespace(driver=driver, store=store),
+        session=record,
+        session_id="s1",
+        binding=binding,
     )
 
 

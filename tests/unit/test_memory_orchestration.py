@@ -110,7 +110,7 @@ async def test_recall_tool_is_registered_and_delegates() -> None:
     registry = ToolRegistry()
     seen: dict[str, Any] = {}
 
-    async def remember_cb(content: str, kind: str, scope: str) -> str:
+    async def remember_cb(content: str, kind: str, scope: str, replaces: str | None = None) -> str:
         seen["remember"] = (content, kind, scope)
         return "stored"
 

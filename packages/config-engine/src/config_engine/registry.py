@@ -311,6 +311,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             env=("AGENT_MAX_TURNS", "MAX_TURNS"),
         ),
         _spec(
+            "project_instructions_max_bytes",
+            "int",
+            32768,
+            "org",
+            "apps/api/src/api/services/turn_service.py",
+            "How much of a repository's instructions file (AGENTS.md) the agent is given; a "
+            "longer one is cut in the middle, and the session says so.",
+            minimum=4096,
+            maximum=131072,
+        ),
+        _spec(
             "output_offload_threshold",
             "int",
             6000,
@@ -1352,6 +1363,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             maximum=50,
         ),
         _spec(
+            "min_similarity",
+            "float",
+            None,
+            "org",
+            "apps/api/src/api/services/memory.py",
+            "Cosine similarity a memory needs to be recalled without being asked for; empty "
+            "uses the embedding model's own floor, 0 recalls the nearest whatever they are about.",
+            minimum=0,
+            maximum=1,
+        ),
+        _spec(
             "dedupe_similarity",
             "float",
             0.95,
@@ -1549,7 +1571,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
 
 # Presentation only: which settings a form folds under "Advanced", and what a number counts.
 _ADVANCED: dict[str, frozenset[str]] = {
-    "general": frozenset({"output_offload_threshold", "session_files_max_mb"}),
+    "general": frozenset(
+        {"output_offload_threshold", "project_instructions_max_bytes", "session_files_max_mb"}
+    ),
     "models": frozenset(
         {
             "context_windows",
@@ -1627,13 +1651,20 @@ _ADVANCED: dict[str, frozenset[str]] = {
         }
     ),
     "memory": frozenset(
-        {"dedupe_similarity", "decay_half_life_days", "kind_allowlist", "scope_allowlist"}
+        {
+            "dedupe_similarity",
+            "decay_half_life_days",
+            "kind_allowlist",
+            "min_similarity",
+            "scope_allowlist",
+        }
     ),
     "user_preferences": frozenset({"git_branch_prefix"}),
 }
 _UNITS: dict[str, str] = {
     "max_turns": "steps",
     "output_offload_threshold": "characters",
+    "project_instructions_max_bytes": "bytes",
     "context_target_tokens": "tokens",
     "max_tokens": "tokens",
     "context_prune_percent": "percent",

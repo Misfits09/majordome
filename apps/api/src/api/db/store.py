@@ -705,7 +705,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             data["author_user_id"] = msg.author_user_id
         if msg.created_at is not None:
             data["created_at"] = msg.created_at
-        for key in ("agent_id", "agent_name", "model", "files"):
+        for key in ("name", "agent_id", "agent_name", "model", "files"):
             if getattr(msg, key) is not None:
                 data[key] = getattr(msg, key)
         return data
@@ -722,6 +722,7 @@ class PostgresSessionStore(SessionStoreProtocol):
         return ChatMessage(
             role=data.get("role", "user"),
             content=data.get("content", ""),
+            name=data.get("name"),
             tool_calls=data.get("tool_calls"),
             tool_call_id=data.get("tool_call_id"),
             reasoning=data.get("reasoning"),

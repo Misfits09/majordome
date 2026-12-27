@@ -159,12 +159,14 @@ async def answer_question(
     reached.
     """
     await require_their_turn(state.session_store, org_id, session_id, answered_by)
+    record = await state.session_store.get_session(session_id, org_id, include_history=False)
     try:
         await state.orchestrator.submit_question_answer(
             session_id=session_id,
             question_id=question_id,
             selected_options=options,
             custom_text=text,
+            by_other=record is not None and record.tenant_user_id != answered_by,
         )
     except KeyError:
         if not await continue_from_stored_question(

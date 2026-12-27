@@ -33,6 +33,7 @@ from api.services.workspace_release import RELEASED_AT, released_notice
 from api.turns.context import TurnContext
 from api.turns.working_memory import session_plan_parts
 from specifications.interfaces.agent import GitPolicy, SystemPrompt, TurnPolicy
+from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
@@ -136,19 +137,14 @@ def sandbox_guidance(tools: PromptTools) -> list[str]:
             "the user's wording and the conversation",
             *(
                 [
-                    "`kb_search` and the skills you can read, which often map services to repositories"
+                    "`kb_search`"
+                    + (" and the skills you can read" if tools.can("execute_skill") else "")
+                    + ", which often map services to repositories"
                 ]
                 if tools.can("kb_search")
                 else []
             ),
-            *(
-                [
-                    "`github_find_repositories`, `github_read_file` (a README, AGENTS.md or a "
-                    "directory, without cloning) and `github_issues`"
-                ]
-                if tools.has("github_find_repositories", "github_read_file")
-                else []
-            ),
+            *_github_lookups(tools),
         ]
         lines.append(
             "- If code is needed, first work out WHICH repository: "
@@ -171,11 +167,27 @@ def sandbox_guidance(tools: PromptTools) -> list[str]:
         )
     if tools.can("bash_exec"):
         lines.append(
-            "- The default image has git, Python with uv, Node, build tools, ripgrep and fd; "
-            "install anything else with the package manager. A Polyglot sandbox type adds Go, "
-            "Rust and Java 21."
+            "- The default image has git, Python with uv, Node, build tools, ripgrep and fd. "
+            "You are not root: add packages with `uv`, `pnpm` or `npm`, never `apt`. A "
+            "Polyglot sandbox type adds Go, Rust and Java 21."
         )
     return lines
+
+
+def _github_lookups(tools: PromptTools) -> list[str]:
+    reading = "`github_read_file` (a README, AGENTS.md or a directory, without cloning)"
+    found = [
+        text
+        for tool, text in (
+            ("github_find_repositories", "`github_find_repositories`"),
+            ("github_read_file", reading),
+            ("github_issues", "`github_issues`"),
+        )
+        if tools.can(tool)
+    ]
+    if not found or found == ["`github_issues`"]:
+        return []
+    return [found[0] if len(found) == 1 else f"{', '.join(found[:-1])} and {found[-1]}"]
 
 
 def workspace_guidance(tools: PromptTools) -> list[str]:
@@ -222,8 +234,9 @@ def editing_guidance(tools: PromptTools) -> list[str]:
     if tools.has(*CHECK_TOOLS):
         lines.append(
             "- Verify what you changed with the project's own build and test commands before you "
-            "say it works. Report failures with their output and never claim a check you did not "
-            "run; run only checks that already work, and do not set up a toolchain to run one."
+            "say it works, installing the project's dependencies first but no new language or "
+            "system toolchain. Report failures with their output and never claim a check you did "
+            "not run."
         )
     return ["\n[Editing and verifying]", *lines] if lines else []
 
@@ -241,7 +254,7 @@ def working_style_guidance(tools: PromptTools) -> str:
         "behaves, what a flag does), assume what it documents, implement, and let a build or a "
         "test settle it instead of reading its source.",
         "- Build and test here in the sandbox as soon as there is something to build: it is your "
-        "fastest feedback loop. Prepare the repository's tooling first as its instructions say.",
+        "fastest feedback loop. Set the project up as its instructions say.",
         "- When an edit, write or rebase step succeeds, trust the tool output and move on. Do "
         "not repeat `git status` or re-read a file you just wrote without a change in between.",
         "- When a call fails on the environment (a refused credential, no network, a "
@@ -261,8 +274,7 @@ def working_style_guidance(tools: PromptTools) -> str:
             "- For work of three or more steps or touching multiple components, immediately "
             "initialize and maintain a task checklist with `update_task_checklist`: update it when "
             "a task starts or finishes (not on every step, and never re-send an unchanged list) and "
-            "settle it before you answer. It is permanently preserved across context compactions so "
-            "you never lose progress. Say you are nearly done only when the next step is the final "
+            "settle it before you answer. It survives context compactions. Say you are nearly done only when the next step is the final "
             "answer."
         )
     if tools.can("create_artifact"):
@@ -347,41 +359,102 @@ SIGNING_GUIDANCE = {
 }
 
 
-def git_guidance(git_bundle: GitCredentialBundle | None, policy: GitPolicy) -> list[str]:
+def _commit_guidance(policy: GitPolicy, tools: PromptTools) -> list[str]:
+    if not tools.has("git_commit", *PUBLISH_TOOLS):
+        return []
+    publish = tools.named(*PUBLISH_TOOLS)
+    steps = ", ".join(
+        step
+        for tool, step in (
+            ("git_branch", "create a branch (`git_branch`)"),
+            (
+                "git_commit",
+                "commit (`git_commit`, with `amend` to fold a fix into a pull request's last commit)",
+            ),
+        )
+        if tools.can(tool)
+    )
+    if tools.has("git_push") and tools.has("git_open_pr"):
+        steps += ", then publish with `git_push`, or `git_open_pr` to also open the pull request"
+    elif publish:
+        steps += f", then publish with {publish}"
+    signing = SIGNING_GUIDANCE.get(policy.signing, SIGNING_GUIDANCE["none"])
+    return [
+        f"- Never commit to `{policy.default_branch}` or the repository's own default branch: "
+        f"{steps.removeprefix(', ')}. {signing if tools.can('git_push') else ''}".rstrip()
+    ]
+
+
+def _github_tools_guidance(tools: PromptTools) -> list[str]:
+    covered = [
+        text
+        for tool, text in (
+            (
+                "github_pull_request",
+                "`github_pull_request` (diff, checks, review threads, replies, reviews, merge)",
+            ),
+            ("github_actions", "`github_actions` (runs, a failed job's log, re-runs)"),
+            ("github_issues", "`github_issues`"),
+            ("github_releases", "`github_releases`"),
+            ("github_search", "`github_search`"),
+        )
+        if tools.can(tool)
+    ]
+    if not covered:
+        return []
+    line = "- Everything else on GitHub goes through the platform's tools: " + ", ".join(covered)
+    if tools.can("github_api"):
+        line += ", and `github_api` for anything they do not cover"
+    line += "."
+    then = [
+        text
+        for tool, text in (
+            ("github_pull_request", "answer a review with `reply_to_thread`"),
+            ("github_actions", "diagnose CI from `job_logs`"),
+        )
+        if tools.can(tool)
+    ]
+    if then:
+        joined = "; ".join(then)
+        line += f" {joined[0].upper()}{joined[1:]}."
+    return [line]
+
+
+def _forge_guidance(git_bundle: GitCredentialBundle, tools: PromptTools) -> list[str]:
+    labels = " and ".join(FORGE_LABELS[kind] for kind in git_bundle.forge_tokens)
+    parts = []
+    if publish := tools.named(*PUBLISH_TOOLS):
+        parts.append(f"publish with the same {publish}")
+    if through := tools.named("forge_change_request", "forge_ci", "forge_issues"):
+        parts.append(f"reviews, CI and issues go through {through}")
+    return [f"- {labels}: {'; '.join(['clone by https URL', *parts])}."]
+
+
+def git_guidance(
+    git_bundle: GitCredentialBundle | None, policy: GitPolicy, tools: PromptTools | None = None
+) -> list[str]:
     """How the agent works with git and GitHub here, and any problem with its access."""
+    tools = tools or PromptTools()
     reach = {
         "app": "repositories the organization's GitHub App can read",
         "member": "repositories the member's linked GitHub account can read",
     }.get(git_bundle.mode if git_bundle else "", "public repositories only")
-    signing = SIGNING_GUIDANCE.get(policy.signing, SIGNING_GUIDANCE["none"])
+    opening = "; `clone_repository` opens private ones" if tools.can("clone_repository") else ""
     lines = [
         "\n[Git and GitHub]",
         "- The sandbox holds no GitHub credential and needs none: `git clone` and `git fetch` "
-        f"work through the platform ({reach}; `clone_repository` opens private ones). `git push` "
+        f"work through the platform ({reach}{opening}). `git push` "
         "and the `gh` CLI do not work here. Do not search the environment for tokens. If the "
         'platform answers "expired git gateway credential", say so and stop: '
         "never decode tokens, rewrite remotes (`insteadOf`) or fake one.",
-        f"- Never commit to `{policy.default_branch}` or the repository's own default branch: "
-        "create a branch (`git_branch`), commit "
-        "(`git_commit`, with `amend` to fold a fix into a pull request's last commit), then "
-        "publish with `git_push`, or `git_open_pr` to also open the pull request. "
-        f"{signing}",
-        "- Everything else on GitHub goes through the platform's tools: `github_pull_request` "
-        "(diff, checks, review threads, replies, reviews, merge), `github_actions` (runs, a "
-        "failed job's log, re-runs), `github_issues`, `github_releases`, `github_search`, and "
-        "`github_api` for anything they do not cover. Answer a review with `reply_to_thread`; "
-        "diagnose CI from `job_logs`.",
+        *_commit_guidance(policy, tools),
+        *_github_tools_guidance(tools),
         f"- Committer identity: '{git_bundle.author_name}' <{git_bundle.author_email}>."
         if git_bundle
         else "- Committer identity: the organization's bot.",
     ]
     if git_bundle and git_bundle.forge_tokens:
-        labels = " and ".join(FORGE_LABELS[kind] for kind in git_bundle.forge_tokens)
-        lines.append(
-            f"- {labels}: clone by https URL, publish with the same `git_push` and `git_open_pr`; "
-            "reviews, CI and issues go through `forge_change_request`, `forge_ci` and "
-            "`forge_issues`."
-        )
+        lines += _forge_guidance(git_bundle, tools)
     if git_bundle and git_bundle.mode == "public":
         lines.append(
             "- Private repositories need the member to link GitHub in Settings > Git & version "
@@ -426,12 +499,14 @@ def _first_sentence(text: str, limit: int) -> str:
     return flat[: end + 1 if 0 < end < limit else limit]
 
 
-async def _skills_guidance(ctx: TurnContext) -> list[str]:
+async def _skills_guidance(ctx: TurnContext, tools: PromptTools) -> list[str]:
     """Names and summaries of the skills this member's agent may load.
 
     Without this the model cannot know a skill exists: ``execute_skill`` takes a name and nothing
     else tells it which names there are.
     """
+    if not tools.can("execute_skill"):
+        return []
     skills = await list_visible_skills(
         ctx.req.db_mgr,
         ctx.session.tenant_org_id,
@@ -451,7 +526,8 @@ async def _skills_guidance(ctx: TurnContext) -> list[str]:
         summary = _first_sentence(description, SKILL_SUMMARY_CHARS)
         lines.append(f"  - `{name}`: {summary}")
     if len(skills) > MAX_SKILLS_LISTED:
-        lines.append(f"  - ... and {len(skills) - MAX_SKILLS_LISTED} more.")
+        more = len(skills) - MAX_SKILLS_LISTED
+        lines.append(f"  - ... and {more} more: find them with `search_tools`.")
     return lines
 
 
@@ -488,15 +564,15 @@ async def build_system_prompt(
         showing_work_guidance(tools),
     ]
     if tools.sandbox and tools.has(*SANDBOX_TOOLS):
-        env_details += git_guidance(git_bundle, ctx.binding.policy.git)
+        env_details += git_guidance(git_bundle, ctx.binding.policy.git, tools)
         if not tools.has(*PUBLISH_TOOLS):
             env_details.append(
-                "- Publishing is not available here (`git_push` and `git_open_pr` are disabled): "
-                "commit locally if it helps, and tell the person what they can publish themselves."
+                "- Publishing is not available here: tell the person what they can publish "
+                "themselves."
             )
     env_details = [line for line in env_details if line]
     env_details += await _organization_guidance(ctx, member_prefs)
-    env_details += await _skills_guidance(ctx)
+    env_details += await _skills_guidance(ctx, tools)
     env_details += await _subagents_guidance(ctx, tools)
     # The active repository's instructions change whenever the agent switches repository (in
     # multi-repository work, many times a session): in the cached prefix every switch made the
@@ -651,8 +727,27 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
     if req.driver is None or session.sandbox_status != SandboxStatus.RUNNING:
         same = remembered.get("repository") == repository
         return str(remembered.get("text") or "") if same else None
-    text = await load_project_instructions(req.driver, ctx.session_id, repository) or ""
+    cut: list[tuple[str, int, int]] = []
+    text = (
+        await load_project_instructions(
+            req.driver,
+            ctx.session_id,
+            repository,
+            ctx.binding.policy.instructions_max_bytes,
+            lambda path, size, limit: cut.append((path, size, limit)),
+        )
+        or ""
+    )
     if remembered != {"repository": repository, "text": text}:
+        # Said once for each version of the file, not at every turn.
+        for path, size, limit in cut:
+            await req.event_bus.publish(
+                SessionEvent(
+                    session_id=ctx.session_id,
+                    event_type=EventType.INSTRUCTIONS_CUT,
+                    payload={"path": path, "bytes": size, "limit": limit},
+                )
+            )
 
         def remember(record: SessionRecord) -> None:
             known = record.metadata if isinstance(record.metadata, dict) else {}

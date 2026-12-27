@@ -27,6 +27,9 @@ from agent_core.skill_blocks import (
 from specifications.interfaces.agent import SkillsInEffect
 
 MAX_SKILL_CHARS = 20_000
+ARGUMENTS_PLACEHOLDER = "$ARGUMENTS"
+# What the placeholder reads as when a later turn gets a skill back from the store.
+_EARLIER_ARGUMENTS = "(what you gave when you loaded this skill)"
 
 _CLOSING_TAG = re.compile(r"</\s*skill\b", re.IGNORECASE)
 _SKILL_FOLLOW = "Follow these instructions for the work they cover; they stay in effect for the rest of the session."
@@ -48,7 +51,7 @@ def skills_at_turn_start(skills: SkillsInEffect) -> dict[str, str]:
         if used + size > SKILL_BUDGET_CHARS:
             continue
         used += size
-        chosen[name] = body
+        chosen[name] = body.replace(ARGUMENTS_PLACEHOLDER, _EARLIER_ARGUMENTS)
     return dict(reversed(list(chosen.items())))
 
 
@@ -123,13 +126,14 @@ def render_skills(skills: Mapping[str, str], *, added: bool = False) -> str:
     )
 
 
-def put_skill_in_effect(ctx: ExecutionContext, name: str, body: str) -> bool:
-    """Record a skill as in effect for the session; whether it was not already (same text)."""
+def put_skill_in_effect(ctx: ExecutionContext, name: str, body: str, source: str = "") -> bool:
+    """Record a skill as in effect for the session; whether it was not already (same text).
+    ``source`` is the text as stored, where ``body`` has arguments filled in."""
     text = body.strip()
     if not text or ctx.skill_texts.get(name) == text:
         return False
     ctx.skills_in_effect.pop(name, None)  # loaded again: now the most recent
-    ctx.skills_in_effect[name] = digest_of(text)
+    ctx.skills_in_effect[name] = digest_of(source.strip() or text)
     ctx.skill_texts[name] = text
     return True
 

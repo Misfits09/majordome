@@ -66,9 +66,11 @@ class ClusterRelay:
         question_id: str,
         selected_options: list[str],
         custom_text: str | None,
+        by_other: bool = False,
     ) -> bool:
         return await self._hand_over(
             {
+                "by_other": by_other,
                 "gate": "question",
                 "session_id": session_id,
                 "id": question_id,
@@ -153,6 +155,7 @@ class ClusterRelay:
                 decision["id"],
                 list(decision.get("selected_options") or []),
                 decision.get("custom_text"),
+                bool(decision.get("by_other")),
             )
 
     async def _on_gate_ack(self, body: dict[str, Any]) -> None:

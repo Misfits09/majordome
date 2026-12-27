@@ -11,14 +11,15 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict
 from typing import Any, TypedDict
 
+from agent_core.context import current_execution_ctx
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
 from agent_core.subagent_roles import load_repository_roles, merge_repository_roles
 from sandbox_driver.profiles import parse_memory_mb
 
-from api.services.memory import MemoryPolicy, MemoryService, format_recall_block
+from api.services.memory import format_recall_block, memory_service_for, personal_memory_user
 from api.services.model_defaults import model_for_tier
 from api.services.session_support import active_repository_of
-from api.services.settings import effective_settings, load_org_config
+from api.services.settings import effective_settings
 from api.services.subagent_runs import get_subagent_run_store
 from api.services.subagent_transcripts import get_subagent_transcript_store
 from api.services.subagents import load_subagent_configs
@@ -139,15 +140,18 @@ def _model_resolver(ctx: TurnContext, models: Mapping[str, Any]) -> Callable[[Su
 
 def _memories(ctx: TurnContext) -> Callable[[str], Awaitable[str]]:
     db_mgr, org = ctx.req.db_mgr, ctx.session.tenant_org_id
-    requester = ctx.binding.policy.attribution.requester_user_id or ctx.session.tenant_user_id
 
     async def subagent_memories(task: str) -> str:
-        if db_mgr is None:
+        turn = current_execution_ctx.get()
+        if db_mgr is None or turn is None:
             return ""
-        conf, _ = await load_org_config(db_mgr, org, "memory")
-        service = MemoryService(db_mgr, policy=MemoryPolicy.from_settings(conf))
-        records = await service.recall(
-            org_id=org, user_id=requester, query=task, limit=MEMORIES_RECALLED
+        records = await (await memory_service_for(db_mgr, org)).recall(
+            org_id=org,
+            user_id=personal_memory_user(turn),
+            query=task,
+            limit=MEMORIES_RECALLED,
+            session_id=turn.root_session_id or turn.session_id,
+            automatic=True,
         )
         return format_recall_block(records)
 

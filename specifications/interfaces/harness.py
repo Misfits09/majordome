@@ -59,6 +59,7 @@ HARNESS_APPROVAL_TOOL_FULL = f"mcp__{HARNESS_MCP_SERVER}__{HARNESS_APPROVAL_TOOL
 HARNESS_PLATFORM_TOOLS: tuple[str, ...] = (
     "remember",
     "recall",
+    "forget",
     "kb_search",
     "ask_question",
     "request_approval",

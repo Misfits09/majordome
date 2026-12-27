@@ -57,6 +57,20 @@ _STATE = (
 _ENDED = "(None now: disregard the earlier copy.)"
 
 
+_FOLDER = "folder:"
+
+
+def folder_part(folder: str) -> str:
+    """The part of a subfolder's instructions. Its own, so that it never stands in for the
+    repository's; a digest, since a folder's name may hold what a part's name cannot."""
+    return f"{_FOLDER}{hashlib.sha256(folder.encode()).hexdigest()[:12]}"
+
+
+def lasting(parts: Mapping[str, str]) -> dict[str, str]:
+    """The instructions among ``parts``, to say again if a compaction removes them."""
+    return {n: text for n, text in parts.items() if n == REPOSITORY or n.startswith(_FOLDER)}
+
+
 def _clean(text: str) -> str:
     """A part's text as it is written: nothing in it reads as the end of the note or as a part."""
     return _QUOTED_HEADING.sub("[ ", escape_tags(text.strip()))
@@ -105,9 +119,16 @@ def context_note(
     return _render(new, turn)
 
 
-def added_note(parts: Mapping[str, str], turn: int | None = None) -> ChatMessage | None:
-    """Parts that came into effect during the turn, whatever else the conversation holds."""
-    return _render({name: _clean(text) for name, text in parts.items()}, turn)
+def added_note(
+    parts: Mapping[str, str], conversation: Sequence[ChatMessage] = (), turn: int | None = None
+) -> ChatMessage | None:
+    """Parts that came into effect during the turn. Each turn reads a subfolder's instructions
+    anew: they are only said again once they changed."""
+    held = standing_parts(conversation) if any(n.startswith(_FOLDER) for n in parts) else {}
+    said = {name: _clean(text) for name, text in parts.items()}
+    return _render(
+        {n: t for n, t in said.items() if not n.startswith(_FOLDER) or held.get(n) != t}, turn
+    )
 
 
 def _render(parts: Mapping[str, str], turn: int | None) -> ChatMessage | None:

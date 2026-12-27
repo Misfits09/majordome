@@ -573,6 +573,7 @@ class TurnService:
         max_cost = float(budgets["max_turn_cost_usd"]) if budgets.get("max_turn_cost_usd") else None
         sandbox_profile = str(getattr(agent, "sandbox_profile", "") or "standard")
         return TurnPolicy(
+            instructions_max_bytes=int(general["project_instructions_max_bytes"]),
             generation=generation,
             git=await TurnService._git_policy(db_mgr, org_id, user_id, agent),
             hooks=parse_hooks(governance.get("hooks")),

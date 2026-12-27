@@ -11,12 +11,13 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import case, literal, select
+from sqlalchemy import ColumnElement, and_, case, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import KnowledgeBaseModel, KnowledgeChunkModel, KnowledgeDocumentModel
 from api.services.embeddings import EmbeddingError, organization_scope, provider_embedding
 from api.services.ownership import visible_clause
+from api.services.words import search_terms
 from specifications.interfaces.llm import refuse_model_call_in_model_free_scope
 from specifications.interfaces.ownership import Viewer
 
@@ -57,6 +58,14 @@ def generate_deterministic_embedding(text: str, dim: int = 1536) -> list[float]:
     if norm > 0:
         vector = [v / norm for v in vector]
     return vector
+
+
+async def embed_text(text: str, model_name: str) -> list[float] | None:
+    """The embedding of ``text``; ``None`` when no provider is configured. Raises
+    ``EmbeddingError`` when the configured one cannot be used. What is stored is a model's
+    vector or none: a stand-in one would stay wrong after the provider is fixed."""
+    refuse_model_call_in_model_free_scope()
+    return await provider_embedding(text, model_name)
 
 
 async def compute_embedding(text: str, model_name: str = "text-embedding-3-small") -> list[float]:
@@ -131,12 +140,12 @@ def max_chunks_per_document() -> int:
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 
 
-async def _embed_all(chunks: list[str], model: str) -> list[list[float]]:
+async def _embed_all(chunks: list[str], model: str) -> list[list[float] | None]:
     gate = asyncio.Semaphore(EMBEDDING_CONCURRENCY)
 
-    async def embed(chunk: str) -> list[float]:
+    async def embed(chunk: str) -> list[float] | None:
         async with gate:
-            return await compute_embedding(chunk, model)
+            return await embed_text(chunk, model)
 
     return list(await asyncio.gather(*(embed(chunk) for chunk in chunks)))
 
@@ -213,6 +222,15 @@ async def ingest_document(
     return doc
 
 
+# What one search returns to the agent, and how many collection names its answer spells out.
+MAX_SEARCH_RESULTS = 10
+MAX_NAMES_LISTED = 30
+MAX_SEARCH_TERMS = 12
+# Reciprocal rank fusion: the constant that keeps one ranking from deciding alone.
+_RANK_CONSTANT = 60
+_SIMPLE: Any = literal_column("'simple'")
+
+
 async def query_knowledge_base(
     session: AsyncSession,
     kb_id: str,
@@ -221,93 +239,112 @@ async def query_knowledge_base(
     limit: int = 5,
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
 ) -> list[dict[str, Any]]:
-    """Execute cosine distance query against knowledge_chunks."""
+    """The chunks of one collection that best answer ``query_text``."""
+    hybrid = await session.scalar(
+        select(KnowledgeBaseModel.hybrid_search).where(KnowledgeBaseModel.id == kb_id)
+    )
+    worded = [] if hybrid is False else [kb_id]
+    return await _search_chunks(
+        session, org_id, [kb_id], worded, query_text, limit, embedding_model
+    )
+
+
+async def _search_chunks(
+    session: AsyncSession,
+    org_id: str,
+    kb_ids: Sequence[str],
+    worded_ids: Sequence[str],
+    query_text: str,
+    limit: int,
+    embedding_model: str,
+) -> list[dict[str, Any]]:
+    """Search ``kb_ids`` by meaning, and ``worded_ids`` (hybrid ones) also by their words, then
+    merge the two rankings. What has no vector (no query one, or a chunk stored without a model)
+    is searched by words in every collection."""
     try:
         with organization_scope(org_id):
-            query_vector = await compute_embedding(query_text, embedding_model)
+            vector = await embed_text(query_text, embedding_model)
     except EmbeddingError as err:
-        logger.warning("Searching %s by keyword: %s", kb_id, err)
-        return await _keyword_matches(session, kb_id, org_id, query_text, limit)
-    logger.debug("Querying KB %s for '%s' with limit %d", kb_id, query_text, limit)
-
-    # pgvector cosine distance: embedding.cosine_distance(query_vector)
-    # Cosine similarity: 1 - cosine_distance
-    distance_expr = KnowledgeChunkModel.embedding.cosine_distance(query_vector)
-    stmt = (
+        logger.warning("Searching %d knowledge bases by words only: %s", len(kb_ids), err)
+        vector = None
+    base = (
         select(
             KnowledgeChunkModel.id,
             KnowledgeChunkModel.content,
             KnowledgeChunkModel.chunk_index,
+            KnowledgeChunkModel.kb_id,
             KnowledgeDocumentModel.title,
-            (1.0 - distance_expr).label("similarity"),
         )
         .join(KnowledgeDocumentModel, KnowledgeChunkModel.doc_id == KnowledgeDocumentModel.id)
-        .where(KnowledgeChunkModel.kb_id == kb_id)
         .where(KnowledgeChunkModel.org_id == org_id)
-        .order_by(distance_expr.asc())
-        .limit(limit)
     )
-
-    result = await session.execute(stmt)
-    rows = result.all()
-
-    results: list[dict[str, Any]] = []
-    for row in rows:
-        sim = float(row.similarity) if row.similarity is not None else 0.0
-        results.append(
-            {
-                "id": str(row.id),
-                "content": str(row.content),
-                "chunk_index": int(row.chunk_index),
-                "title": str(row.title),
-                "score": round(max(0.0, min(1.0, sim)), 4),
-            }
+    rankings: list[list[tuple[Any, float]]] = []
+    if vector is not None:
+        distance = KnowledgeChunkModel.embedding.cosine_distance(vector)
+        rows = await session.execute(
+            base.add_columns((1.0 - distance).label("score"))
+            .where(KnowledgeChunkModel.kb_id.in_(list(kb_ids)))
+            .where(KnowledgeChunkModel.embedding.is_not(None))
+            .order_by(distance.asc())
+            .limit(limit)
         )
-
-    logger.debug("Query returned %d matching chunks", len(results))
-    return results
-
-
-async def _keyword_matches(
-    session: AsyncSession, kb_id: str, org_id: str, query_text: str, limit: int
-) -> list[dict[str, Any]]:
-    """Chunks holding the query's words, when the query cannot be embedded: a word-hash vector
-    means nothing against a provider's vectors."""
-    words = list(dict.fromkeys(re.findall(r"\w{3,}", query_text.lower())))[:8]
-    if not words:
-        return []
-    matched = sum(
-        (case((KnowledgeChunkModel.content.ilike(f"%{word}%"), 1), else_=0) for word in words),
-        literal(0),
-    )
-    rows = await session.execute(
-        select(
-            KnowledgeChunkModel.id,
-            KnowledgeChunkModel.content,
-            KnowledgeChunkModel.chunk_index,
-            KnowledgeDocumentModel.title,
-            matched.label("matched"),
+        rankings.append([(row, float(row.score)) for row in rows.all()])
+    else:
+        worded_ids = kb_ids
+    terms = search_terms(query_text)[:MAX_SEARCH_TERMS]
+    if terms:
+        document = func.to_tsvector(_SIMPLE, KnowledgeChunkModel.content)
+        queries = [func.plainto_tsquery(_SIMPLE, term) for term in terms]
+        any_term: ColumnElement[Any] = queries[0]
+        for query in queries[1:]:
+            any_term = any_term.op("||")(query)
+        matched = sum((case((document.op("@@")(q), 1), else_=0) for q in queries), literal(0))
+        rows = await session.execute(
+            base.add_columns(matched.label("score"))
+            .where(
+                or_(
+                    KnowledgeChunkModel.kb_id.in_(list(worded_ids)),
+                    and_(
+                        KnowledgeChunkModel.kb_id.in_(list(kb_ids)),
+                        KnowledgeChunkModel.embedding.is_(None),
+                    ),
+                )
+            )
+            .where(document.op("@@")(any_term))
+            .order_by(matched.desc(), func.ts_rank(document, any_term).desc())
+            .limit(limit)
         )
-        .join(KnowledgeDocumentModel, KnowledgeChunkModel.doc_id == KnowledgeDocumentModel.id)
-        .where(KnowledgeChunkModel.kb_id == kb_id, KnowledgeChunkModel.org_id == org_id)
-        .where(matched > 0)
-        .order_by(matched.desc(), KnowledgeChunkModel.chunk_index)
-        .limit(limit)
-    )
-    return [
-        {
-            "id": str(row.id),
-            "content": str(row.content),
-            "chunk_index": int(row.chunk_index),
-            "title": str(row.title),
-            "score": round(int(row.matched) / len(words), 4),
-        }
-        for row in rows.all()
-    ]
+        rankings.append([(row, int(row.score) / len(terms)) for row in rows.all()])
+    return _fused(rankings, limit)
 
 
-# Searching more collections than this per call costs an embedding lookup each and rarely helps.
-MAX_COLLECTIONS_PER_SEARCH = 5
+def _fused(rankings: Sequence[Sequence[tuple[Any, float]]], limit: int) -> list[dict[str, Any]]:
+    """Reciprocal rank fusion of the rankings; a hit reports the score of the first that has it."""
+    weights: dict[str, float] = {}
+    hits: dict[str, dict[str, Any]] = {}
+    for ranking in rankings:
+        for rank, (row, score) in enumerate(ranking):
+            key = str(row.id)
+            weights[key] = weights.get(key, 0.0) + 1.0 / (_RANK_CONSTANT + rank)
+            hits.setdefault(
+                key,
+                {
+                    "id": key,
+                    "content": str(row.content),
+                    "chunk_index": int(row.chunk_index),
+                    "kb_id": str(row.kb_id),
+                    "title": str(row.title),
+                    "score": round(max(0.0, min(1.0, score)), 4),
+                },
+            )
+    best = sorted(weights, key=lambda key: (weights[key], hits[key]["score"]), reverse=True)
+    return [hits[key] for key in best[:limit]]
+
+
+def _names(collections: Sequence[Any]) -> str:
+    listed = ", ".join(str(kb.name)[:80] for kb in collections[:MAX_NAMES_LISTED])
+    more = len(collections) - MAX_NAMES_LISTED
+    return f"{listed} (and {more} more)" if more > 0 else listed
 
 
 async def search_knowledge(
@@ -336,25 +373,35 @@ async def search_knowledge(
     )
     if allowed_kb_ids:
         stmt = stmt.where(KnowledgeBaseModel.id.in_(list(allowed_kb_ids)))
-    candidates = list((await session.execute(stmt.order_by(KnowledgeBaseModel.name))).scalars())
-    if not candidates:
+    collections = list((await session.execute(stmt.order_by(KnowledgeBaseModel.name))).scalars())
+    if not collections:
         return "No knowledge base is available to this agent."
 
     if kb_ref:
         wanted = kb_ref.strip().lower()
-        candidates = [kb for kb in candidates if kb.id == kb_ref or kb.name.lower() == wanted]
-        if not candidates:
-            return f"Knowledge base '{kb_ref}' is not available to this agent."
+        chosen = [kb for kb in collections if kb.id == kb_ref or kb.name.lower() == wanted]
+        if not chosen:
+            return (
+                f"Knowledge base '{kb_ref[:80]}' is not available to this agent. "
+                f"Available: {_names(collections)}."
+            )
+        collections = chosen
 
-    hits: list[dict[str, Any]] = []
-    for kb in candidates[:MAX_COLLECTIONS_PER_SEARCH]:
-        for hit in await query_knowledge_base(
-            session, kb.id, org_id, query_text, limit=limit, embedding_model=embedding_model
-        ):
-            hits.append({**hit, "kb": kb.name})
-    hits.sort(key=lambda hit: hit["score"], reverse=True)
-    if not hits:
-        return f"No knowledge base entries matched '{query_text}'."
-    return "\n\n".join(
-        f"[{h['title']} - {h['kb']} (score {h['score']})]\n{h['content']}" for h in hits[:limit]
+    hits = await _search_chunks(
+        session,
+        org_id,
+        [kb.id for kb in collections],
+        [kb.id for kb in collections if kb.hybrid_search is not False],
+        query_text,
+        max(1, min(limit, MAX_SEARCH_RESULTS)),
+        embedding_model,
     )
+    searched = f"Knowledge bases searched: {_names(collections)}."
+    if not hits:
+        return f"No knowledge base entries matched '{query_text[:200]}'. {searched}"
+    named = {kb.id: str(kb.name)[:80] for kb in collections}
+    found = "\n\n".join(
+        f"[{h['title'][:200]} - {named[h['kb_id']]} (score {h['score']})]\n{h['content']}"
+        for h in hits
+    )
+    return f"{found}\n\n{searched}"

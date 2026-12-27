@@ -203,9 +203,6 @@ data:
   {{- if .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES }}
   MAJORDOME_ATTACHMENT_INLINE_BYTES: {{ .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES | quote }}
   {{- end }}
-  {{- if .Values.backend.env.MAJORDOME_MEMORY_SUMMARY_MODEL }}
-  MAJORDOME_MEMORY_SUMMARY_MODEL: {{ .Values.backend.env.MAJORDOME_MEMORY_SUMMARY_MODEL | quote }}
-  {{- end }}
   {{- if .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER }}
   MAJORDOME_API_RATE_LIMIT_PER_USER: {{ .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER | quote }}
   {{- end }}

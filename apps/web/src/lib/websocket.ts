@@ -953,6 +953,15 @@ export class MissionWebSocket {
         break;
       }
 
+      case "instructions_cut": {
+        const kb = (value: unknown) => `${Math.round(Number(value ?? 0) / 1024)} KB`;
+        const text =
+          `${String(payload.path ?? "The instructions file")} is ${kb(payload.bytes)}: ` +
+          `the agent was given ${kb(payload.limit)} of it.`;
+        store.appendFlightLog(noticeEntry(`instructions-${eventKey}`, { kind: "info", text }, eventTime));
+        break;
+      }
+
       case "budget_warning": {
         const spent = Number(payload.spent ?? 0);
         const amount = Number(payload.amount ?? 0);

@@ -44,6 +44,7 @@ from api.services.harness.launch import note_thread_seen
 from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
+from api.services.memory import others_take_part
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore, turn_running
 from api.services.redaction import RedactionPolicy, Redactor
@@ -993,6 +994,11 @@ class TurnRunner:
         )
         return replace(
             ctx.binding.policy,
+            others_spoke=others_take_part(
+                ctx.session.conversation_history,
+                ctx.req.author_user_id,
+                ctx.session.tenant_user_id,
+            ),
             turn=TurnMark(ctx.trace.turn_index, len(rewinds_of(ctx.session.metadata))),
             gated_tools=overlay.gated_tools if overlay is not None else frozenset(),
             git=effective_signing_policy(completed, git_bundle.signing),
