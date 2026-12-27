@@ -77,6 +77,27 @@ class ModelScope:
 
 current_model_scope: ContextVar[ModelScope | None] = ContextVar("current_model_scope", default=None)
 
+
+@dataclass(frozen=True)
+class ModelRules:
+    """The organization's rules on which models may be called, and how."""
+
+    # Providers that may receive organization data; empty allows all.
+    provider_allowlist: tuple[str, ...] = ()
+    # ``fnmatch`` patterns over model ids; forbidden wins, an empty allowlist allows all.
+    allowed_models: tuple[str, ...] = ()
+    forbidden_models: tuple[str, ...] = ()
+    zero_retention: bool = False
+    region: str = ""
+
+
+@runtime_checkable
+class ModelRulesResolverProtocol(Protocol):
+    async def resolve(self, scope: ModelScope) -> ModelRules:
+        """The rules of the organization (and team) a call is made for, as they are now."""
+        ...
+
+
 # The ``call_role`` of work that must never reach a model: the sandbox MCP serves tools to an
 # agent that runs elsewhere, so it buys no tokens of its own. Every place that calls a provider
 # (completions in the gateway, embeddings) refuses a call made under this role.
@@ -120,6 +141,8 @@ class UsageEvent:
     subagent_id: str | None = None
     call_role: str = ""
     requester_user_id: str | None = None
+    # The tokens were counted here, not reported by the provider.
+    estimated: bool = False
 
 
 class BudgetExceededError(RuntimeError):
@@ -353,8 +376,8 @@ class ModelRequest:
     model: str  # e.g. "openrouter/anthropic/claude-3.7-sonnet"
     messages: list[ChatMessage]
     tools: list[ToolDefinition] | None = None
-    # None: the provider's own (what a reasoning model gets unless someone chose a value).
-    temperature: float | None = 0.2
+    # None: the provider's own. A value the model does not take is left out by the gateway.
+    temperature: float | None = None
     max_tokens: int | None = None
     thinking_budget_tokens: int | None = None  # e.g., 4096 for Claude 3.7
     reasoning_effort: str | None = None  # none, minimal, low, medium, high, xhigh or max
@@ -445,6 +468,8 @@ class ModelExecutionError(RuntimeError):
 
 # `StreamChunk.finish_reason` of a call refused because the request exceeds the model's window.
 CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded"
+# `StreamChunk.finish_reason` of a call stopped because the model sent nothing for too long.
+SILENT_TIMEOUT = "silent_timeout"
 
 
 class ContextWindowExceededError(ModelExecutionError):

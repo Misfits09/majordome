@@ -54,7 +54,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `forbidden_models` | Organization | list | empty | fnmatch patterns of models that are never allowed. |
 | `custom_models` | Organization | list | empty | Extra model ids offered in the picker, e.g. a private vLLM or Ollama model (`ollama/llama3.1`, `hosted_vllm/qwen2.5-coder`); pair with an organization key that sets the endpoint's base URL. |
 | `temperature` | Org default, member override | min 0, max 2 | `0.2` | Default sampling temperature for models that do not reason (an agent persona may override it). Reasoning models get the provider's own temperature unless the organization or the agent sets one explicitly (several reasoning APIs reject it), and extended thinking on an Anthropic model always takes the provider's. |
-| `default_reasoning_effort` | Org default, member override | `` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | `medium` | How much the model reasons before it acts when the agent does not choose: less is faster and cheaper, and keeps an agent from deliberating for minutes over a decision it could test. none turns reasoning off. An OpenRouter model that does not take the level gets the nearest one it does. The default (medium) applies to the reasoning models the platform knows; a value set here is also sent to other models. Empty leaves it to the provider. |
+| `default_reasoning_effort` | Org default, member override | `` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | `medium` | How much the model reasons before it acts when the agent does not choose: less is faster and cheaper, and keeps an agent from deliberating for minutes over a decision it could test. none turns reasoning off. An OpenRouter model that does not take the level gets the nearest one it does. The default (medium) is not sent to a model known not to reason, or to a self-hosted one the platform does not know; a value set here is sent to them too, where they take it. Empty leaves it to the provider. |
 | `reasoning_step_limit_tokens` | Organization | min 0, max 200000 | `8000` | Reasoning tokens (estimated) a step may spend before it acts. Past it the step is stopped once and asked again with reasoning off and a note to decide, so a model that deliberates for minutes over a choice it could test gets on with it. It never ends the turn. 0 turns the limit off. |
 | `max_tokens` | Organization | min 1, max 200000 | `32000` | Most completion tokens per call: each call asks for the smaller of this and the model's own maximum output (16384 for a model the platform does not know). Reasoning models spend output on thinking, so a low value cuts long patches. The matching entry of output_tokens, then an agent's own limit, win over it. |
 | `output_tokens` | Organization | dict | `{}` | Maximum completion tokens per model name or pattern (e.g. \{'*': 64000, 'claude*': 64000\}), overriding the catalogue default ceiling. |
@@ -66,7 +66,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `member_keys` | Organization | `off` / `fallback` / `preferred` | `preferred` | How members' own provider keys are used, for members allowed to bring their own (the bring_own_keys capability): off = never, fallback = only for a provider the organization has no key for, preferred = before the organization's key. |
 | `provider_allowlist` | Organization | list | empty | Model providers that may receive organization data; empty allows all. |
 | `zero_retention` | Organization | bool | `False` | Ask providers not to retain prompts or completions. Enforced for OpenRouter models; a call to a provider that cannot honour it is refused rather than sent. |
-| `region` | Organization | str | empty | Pin inference to a provider region. Enforced for Vertex AI and Bedrock models; a call to any other provider is refused rather than sent. |
+| `region` | Organization | str | empty | Require inference in a provider region. A call to a provider that cannot be asked for it is refused rather than sent; self-hosted models are always accepted. |
 
 ## Turn and task limits (`budgets`)
 
@@ -175,7 +175,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `top_k` | Organization | min 1, max 50 | `5` | Memories recalled per turn. |
 | `dedupe_similarity` | Organization | min 0, max 1 | `0.95` | Cosine similarity above which a new memory updates an existing one. |
 | `decay_half_life_days` | Organization | min 1 | `90.0` | Half-life of a memory's ranking weight since last use. |
-| `embedding_model` | Organization | str | empty | Embedding model for semantic recall (1536 dimensions, called with the deployment's key). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither key, recall falls back to keyword matching and Setup health says so. |
+| `embedding_model` | Organization | str | empty | Embedding model for semantic recall (1536 dimensions, called like any model: with the organization's keys, data rules and spend limits). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither key, recall falls back to keyword matching and Setup health says so. |
 
 ## Access (capabilities by role) (`access`)
 

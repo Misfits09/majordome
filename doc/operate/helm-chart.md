@@ -419,7 +419,8 @@ The runner holds only the secret it shares with the backend: no database credent
 | `backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | `2000` | Most chunks one document may produce |
 | `backend.env.MAJORDOME_RESEAL_AT_START` | `true` | `false` keeps what releases up to 0.18 sealed with another key, so that you can go back to 0.18 |
 | `backend.env.MAJORDOME_ALLOW_LIMITED_MAINTENANCE` | `false` | `true` starts the API although `ADMIN_DATABASE_URL` cannot see every organization's rows |
-| `global.airGapped` | `false` | Sets `LITELLM_LOCAL_MODEL_COST_MAP` so nothing is fetched from the internet at startup (see [air-gapped installs](/install/air-gapped)) |
+| `global.airGapped` | `false` | Nothing is fetched from the internet at startup, whatever `global.downloadModelPrices` says (see [air-gapped installs](/install/air-gapped)) |
+| `global.downloadModelPrices` | `false` | Downloads LiteLLM's current model price table at each start instead of using the one shipped with the release (`LITELLM_LOCAL_MODEL_COST_MAP`) |
 | `sandbox.defaultImage` | `""` | Image new sandboxes start from (sets `MAJORDOME_DEFAULT_SANDBOX_IMAGE`); empty uses the published devbox `ghcr.io/misfits09/majordome-sandbox:latest` with git, Python, Node, uv, gh and ripgrep. Point it at a mirror for private or air-gapped clusters |
 | `sandbox.imagePullSecrets` | `[]` | Image-pull Secrets (in the sandbox namespace) for a private registry |
 

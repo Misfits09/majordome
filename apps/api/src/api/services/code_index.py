@@ -25,7 +25,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.db.models import CodeEmbeddingModel
-from api.services.knowledge import compute_embedding
+from api.services.embeddings import EmbeddingError, organization_scope
+from api.services.knowledge import compute_embedding, generate_deterministic_embedding
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -254,9 +255,15 @@ class CodeEmbeddings:
             async with gate:
                 return await compute_embedding(text, model)
 
-        fresh = dict(zip(missing, await asyncio.gather(*map(one, missing.values())), strict=True))
-        if fresh:
-            await self._save(org_id, model, fresh)
+        with organization_scope(org_id):
+            embedded = await asyncio.gather(*map(one, missing.values()))
+        fresh = dict(zip(missing, embedded, strict=True))
+        # A word-hash vector is not the model's: stored, it would outlive the missing provider.
+        semantic = {
+            h: v for h, v in fresh.items() if v != generate_deterministic_embedding(missing[h])
+        }
+        if semantic:
+            await self._save(org_id, model, semantic)
         return [known.get(h) or fresh[h] for h in hashes]
 
     async def _load(self, org_id: str, model: str, hashes: set[str]) -> dict[str, list[float]]:
@@ -331,7 +338,21 @@ async def build_code_index(
             logger.debug("Skipping unreadable file %s: %s", path, err)
             continue
         chunks = chunk_source(content)
-        vectors = await store.embed(org_id, model, [body for _, body in chunks])
+        try:
+            vectors = await store.embed(org_id, index.model, [body for _, body in chunks])
+        except EmbeddingError as err:
+            # Keyword search only, and nothing of it is saved: the next index asks again.
+            logger.warning("Indexing %s by keyword: %s", session_id, err)
+            return await build_code_index(
+                driver,
+                session_id,
+                max_files=max_files,
+                max_chunks=max_chunks,
+                max_bytes=max_bytes,
+                embeddings=store,
+                org_id=org_id,
+                model="",
+            )
         for (start_line, body), vector in zip(chunks, vectors, strict=True):
             if _budget_exhausted(index, max_chunks, max_bytes):
                 break
@@ -368,7 +389,10 @@ async def search_code_index(
     """Embed a query and retrieve the closest code chunks from the index."""
     if index.size == 0:
         return []
-    query_vector = await compute_embedding(query, index.model)
+    try:
+        query_vector = await compute_embedding(query, index.model)
+    except EmbeddingError:
+        query_vector = generate_deterministic_embedding(query)
     return index.search(query_vector, limit=limit, query_text=query)
 
 

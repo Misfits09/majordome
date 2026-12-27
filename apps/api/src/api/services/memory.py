@@ -34,6 +34,7 @@ from sqlalchemy import delete, select
 
 from api.db.models import MemoryModel, SessionSummaryModel
 from api.db.session import DatabaseSessionManager
+from api.services.embeddings import organization_scope
 from api.services.knowledge import compute_embedding, generate_deterministic_embedding
 from specifications.interfaces.llm import (
     ChatMessage,
@@ -308,7 +309,8 @@ class MemoryService:
         if self._redactor is not None:
             cleaned, redactions = self._redactor(cleaned)
 
-        vector = await self._embed(cleaned)
+        with organization_scope(org_id, user_id):
+            vector = await self._embed(cleaned)
 
         record = MemoryRecord(
             id=f"mem_{uuid.uuid4().hex[:16]}",
@@ -478,8 +480,9 @@ class MemoryService:
         effective_limit = min(limit or self._policy.top_k, MAX_RECALL_LIMIT)
         if effective_limit <= 0:
             return []
-        vector = await self._embed(clean_query)
-        candidates = await self._search(org_id, user_id, scope, vector)
+        with organization_scope(org_id, user_id):
+            vector = await self._embed(clean_query)
+            candidates = await self._search(org_id, user_id, scope, vector)
         now = int(time.time())
         for candidate in candidates:
             score = (candidate.similarity or 0.0) * _decay_factor(
@@ -562,7 +565,8 @@ class MemoryService:
         text = (summary_text or "").strip()
         if not text or self._db is None:
             return
-        vector = await self._embed(text)
+        with organization_scope(org_id):
+            vector = await self._embed(text)
         now = int(time.time())
         async with self._db.session(tenant_org_id=org_id) as session:
             model = await session.get(SessionSummaryModel, session_id)

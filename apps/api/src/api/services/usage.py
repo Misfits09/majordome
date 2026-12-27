@@ -12,14 +12,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 
 from api.db.models import UsageEventModel
 from specifications.interfaces.llm import UsageEvent
 
-# Calls paid with the organization's money (a key bound to an agent is the organization's or
-# a member's shared key: it counts against that agent's limits, like an organization key).
-PLATFORM_FUNDED = ("platform", "org", "agent")
 GROUPINGS = ("agent", "credential", "member")
 UNATTRIBUTED = "unattributed"
 
@@ -64,51 +61,30 @@ class UsageLedger:
                     subagent_id=event.subagent_id,
                     call_role=event.call_role or None,
                     requester_user_id=event.requester_user_id,
+                    estimated=event.estimated,
                 )
             )
 
-    async def spend_usd(
-        self,
-        org_id: str,
-        *,
-        since: int,
-        user_id: str | None = None,
-        session_id: str | None = None,
-        session_prefix: str | None = None,
-        platform_funded_only: bool = True,
-    ) -> float:
-        """Total cost since ``since``.
-
-        ``platform_funded_only`` leaves out calls paid with a member's own provider key:
-        that money is theirs, not the organization's budget.
-        """
+    async def calls_since(self, org_id: str, since: int) -> list[dict[str, Any]]:
+        """Who spent what since ``since``, added up per caller, session and hour."""
+        who = ("user_id", "requester_user_id", "agent_id", "session_id", "key_source")
         if self._db is None:
-            return round(
-                sum(
-                    e.cost_usd
-                    for e in self._memory
-                    if e.org_id == org_id
-                    and e.created_at >= since
-                    and (user_id is None or e.user_id == user_id)
-                    and (session_id is None or e.session_id == session_id)
-                    and (session_prefix is None or (e.session_id or "").startswith(session_prefix))
-                    and (not platform_funded_only or e.key_source in PLATFORM_FUNDED)
-                ),
-                6,
-            )
-        statement = select(func.coalesce(func.sum(UsageEventModel.cost_usd), 0.0)).where(
-            UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since
+            return [
+                {**{f: getattr(e, f) for f in who}, "hour": e.created_at - e.created_at % 3600,
+                 "cost_usd": e.cost_usd}
+                for e in self._memory
+                if e.org_id == org_id and e.created_at >= since
+            ]  # fmt: skip
+        columns = [getattr(UsageEventModel, f) for f in who]
+        an_hour = literal(3600, literal_execute=True)
+        hour = (UsageEventModel.created_at - UsageEventModel.created_at % an_hour).label("hour")
+        statement = (
+            select(*columns, hour, func.sum(UsageEventModel.cost_usd).label("cost_usd"))
+            .where(UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since)
+            .group_by(*columns, hour)
         )
-        if user_id is not None:
-            statement = statement.where(UsageEventModel.user_id == user_id)
-        if session_id is not None:
-            statement = statement.where(UsageEventModel.session_id == session_id)
-        if session_prefix is not None:
-            statement = statement.where(UsageEventModel.session_id.startswith(session_prefix))
-        if platform_funded_only:
-            statement = statement.where(UsageEventModel.key_source.in_(PLATFORM_FUNDED))
         async with self._db.session(tenant_org_id=org_id) as session:
-            return round(float(await session.scalar(statement) or 0.0), 6)
+            return [dict(row) for row in (await session.execute(statement)).mappings()]
 
     async def summary(
         self, org_id: str, *, since: int, user_id: str | None = None
@@ -150,7 +126,7 @@ class UsageLedger:
         if by not in GROUPINGS:
             raise ValueError(f"group by one of {GROUPINGS}")
         totals: dict[str, dict[str, Any]] = {}
-        for row in await self._attributed(org_id, since, user_id):
+        for row in await self._rows(org_id, since, user_id):
             key = {
                 "agent": row["agent_id"],
                 "credential": row["credential_id"],
@@ -172,29 +148,6 @@ class UsageLedger:
             entry["completion_tokens"] += row["completion_tokens"]
         return sorted(totals.values(), key=lambda e: -e["cost_usd"])
 
-    async def _attributed(
-        self, org_id: str, since: int, user_id: str | None
-    ) -> list[dict[str, Any]]:
-        fields = ("agent_id", "credential_id", "requester_user_id", "user_id")
-        if self._db is None:
-            return [
-                {**_event_row(e), **{f: getattr(e, f, None) for f in fields}}
-                for e in self._memory
-                if e.org_id == org_id
-                and e.created_at >= since
-                and (user_id is None or (e.requester_user_id or e.user_id) == user_id)
-            ]
-        statement = select(UsageEventModel).where(
-            UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since
-        )
-        async with self._db.session(tenant_org_id=org_id) as session:
-            rows = (await session.execute(statement)).scalars().all()
-        return [
-            {**_event_row(r), **{f: getattr(r, f, None) for f in fields}}
-            for r in rows
-            if user_id is None or (r.requester_user_id or r.user_id) == user_id
-        ]
-
     async def session_events(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
         """Every call of one session, oldest first, as plain rows."""
         if self._db is None:
@@ -215,40 +168,29 @@ class UsageLedger:
             return [_event_row(r) for r in (await session.execute(statement)).scalars()]
 
     async def _rows(self, org_id: str, since: int, user_id: str | None) -> list[dict[str, Any]]:
+        """Calls since ``since``; with ``user_id``, those that person asked for, in their own
+        sessions or a colleague's."""
         if self._db is None:
-            return [
-                {
-                    "model": e.model,
-                    "prompt_tokens": e.prompt_tokens,
-                    "completion_tokens": e.completion_tokens,
-                    "cache_read_tokens": e.cache_read_tokens,
-                    "cache_creation_tokens": e.cache_creation_tokens,
-                    "cost_usd": e.cost_usd,
-                    "key_source": e.key_source,
-                }
-                for e in self._memory
-                if e.org_id == org_id
-                and e.created_at >= since
-                and (user_id is None or e.user_id == user_id)
+            events: list[Any] = [
+                e for e in self._memory if e.org_id == org_id and e.created_at >= since
             ]
-        statement = select(UsageEventModel).where(
-            UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since
-        )
-        if user_id is not None:
-            statement = statement.where(UsageEventModel.user_id == user_id)
-        async with self._db.session(tenant_org_id=org_id) as session:
-            return [
-                {
-                    "model": r.model,
-                    "prompt_tokens": r.prompt_tokens,
-                    "completion_tokens": r.completion_tokens,
-                    "cache_read_tokens": r.cache_read_tokens,
-                    "cache_creation_tokens": r.cache_creation_tokens,
-                    "cost_usd": r.cost_usd,
-                    "key_source": r.key_source,
-                }
-                for r in (await session.execute(statement)).scalars()
-            ]
+        else:
+            statement = select(UsageEventModel).where(
+                UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since
+            )
+            if user_id is not None:
+                requester = func.coalesce(
+                    func.nullif(UsageEventModel.requester_user_id, ""), UsageEventModel.user_id
+                )
+                statement = statement.where(requester == user_id)
+            async with self._db.session(tenant_org_id=org_id) as session:
+                events = list((await session.execute(statement)).scalars())
+        fields = ("agent_id", "credential_id", "requester_user_id", "user_id")
+        return [
+            {**_event_row(e), **{f: getattr(e, f, None) for f in fields}}
+            for e in events
+            if user_id is None or (e.requester_user_id or e.user_id) == user_id
+        ]
 
 
 def _event_row(event: Any) -> dict[str, Any]:

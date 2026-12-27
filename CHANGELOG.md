@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- Model prices, context sizes and supported parameters come from the table shipped with the release,
+  no longer from a copy downloaded at each start; Setup health says which. Set
+  `LITELLM_LOCAL_MODEL_COST_MAP=False` (Helm: `global.downloadModelPrices: true`) to download it as
+  before.
 - **Outbound webhooks: a stopped turn sends the new `turn.cancelled` event**, no longer
   `turn.completed`; choose it on the webhooks that should hear of it. Turn reports have an
   `outcome`, and a turn that reached its cost limit without an answer sends `turn.failed`.
@@ -41,6 +45,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
+- Models that do not take a temperature or a reasoning effort (current Claude and GPT models among
+  them) no longer refuse subagents, compaction summaries, titles and suggestions.
+- A provider outage costs one request per retry instead of several, and a model that sends nothing
+  is called once, with its cost recorded as estimated. Reasoning models may think longer before their
+  first word.
+- A request too large for the model (OpenRouter and others) compacts the conversation instead of
+  failing the turn.
+- Titles, suggestions and Slack routing work with OpenAI's strict structured output.
+- Claude's signed reasoning is kept between steps through OpenRouter.
+- Two administrators saving settings no longer erase each other's changes, and the audit log records
+  old and new values.
+- Reasoning effort: leaving the organization's default empty now leaves it to the provider, a value
+  that is not a level is refused, and the platform's own default is no longer sent to models known
+  not to reason, which made every turn fail on them.
+- The platform's own prices and context sizes for its default models were out of date, so Claude,
+  GPT, Gemini and DeepSeek calls could be estimated or compacted with the wrong figures.
+- Spend limits: a new limit starts from what was already spent in its current window, instead of
+  zero.
+- Usage: your own usage follows the messages you sent, so what you ask in a colleague's session
+  counts as yours and not theirs.
+- Spend limits: a blocking limit now stops the next call once it is reached, instead of refusing
+  calls far below it on the worst-case estimate; at most one call can go over. The message says what
+  was spent and what calls in progress hold.
+- Spend limits: stopping a turn at the wrong moment no longer leaves money held, and a call longer
+  than 15 minutes is still counted.
+- Spend limits: a team's limit no longer replaces the organization's. Limits are resolved for each
+  owner apart, then every one of them counts; of two limits of one kind for a member from the same
+  owner, the newest applies, as before.
 - **Stop works at any moment of a turn, and for good.** It reaches a turn that is still waiting,
   preparing or starting, no longer leaves the session hanging, and a stopped turn is not taken up
   again after a restart or by another replica. It ends as *stopped* everywhere, not as completed:
@@ -165,6 +197,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sandboxes`: a forked session no longer lists, restores or deletes the workspace snapshots of the session it came from, forks made by earlier versions included.
 
 ### Security
+- Data rules now cover every model call: the provider allowlist, the allowed and forbidden models,
+  zero retention and region are checked for subagents, fail-over and fast models, embeddings, the
+  Slack classifier, manual `/compact` and Claude Code or Codex turns, not only for a turn's main
+  model. A fail-over model, fast model or subagent role they exclude is refused when it is saved.
+- `/compact` uses the model, keys, spend limits and data rules of the session's next turn, instead
+  of the platform's default model and key.
+- Zero retention asks OpenRouter for zero-data-retention routing, a provider preference can no
+  longer weaken a data rule, and a required region refuses Gemini (Google AI Studio), which has no
+  region. Clear the region setting to use it.
+- Embeddings for knowledge bases, memories and code search use the organization's keys, spend
+  limits, data rules and usage ledger; a provider failure fails a document import instead of storing
+  placeholder vectors.
 - A command that wipes the workspace or the machine now waits for a person in more spellings (quotes, long options, `cd` then `*`, `find -delete`, `sh -c`) and also when sent to the test, build, lint and type-check tools. Cleaning build and dependency folders still runs without asking.
 - `sandbox`: with PostgreSQL, the optional idle clean-up (`SANDBOX_INACTIVITY_CLEANUP_SECONDS`) treated every session as deleted and could purge the workspace of a live one. It now purges only sessions that no longer exist.
 - `sandbox` (Docker): file tools act as the sandbox's user instead of root, so they can no longer change system files or read-only ones. `SANDBOX_FILE_TOOLS_AS_ROOT=true` restores the old behaviour.

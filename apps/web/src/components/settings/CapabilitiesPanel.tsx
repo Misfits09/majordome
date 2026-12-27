@@ -41,13 +41,14 @@ export const CapabilitiesPanel: React.FC = () => {
   ).length;
 
   const save = async (): Promise<boolean> => {
-    const config = Object.fromEntries(
-      CAPABILITIES.map((c) => [c.key, ["owner", ...(grid[c.key] ?? []).filter((r) => r !== "owner")]]),
-    );
+    const stored = (roles: Grid) =>
+      Object.fromEntries(
+        CAPABILITIES.map((c) => [c.key, ["owner", ...(roles[c.key] ?? []).filter((r) => r !== "owner")]]),
+      );
     const res = await fetch("/v1/admin/settings/access", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ config, locked_keys: locked }),
+      body: JSON.stringify({ config: stored(grid), locked_keys: locked, base_config: stored(initial), base_locked_keys: locked }),
     });
     if (res.ok) await load();
     return res.ok;

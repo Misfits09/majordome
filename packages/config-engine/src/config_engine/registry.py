@@ -497,9 +497,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "How much the model reasons before it acts when the agent does not choose: less is "
             "faster and cheaper, and keeps an agent from deliberating for minutes over a decision "
             "it could test. none turns reasoning off. An OpenRouter model that does not take the "
-            "level gets the nearest one it does. The default (medium) applies to the reasoning "
-            "models the platform knows; a value set here is also sent to other models. Empty "
-            "leaves it to the provider.",
+            "level gets the nearest one it does. The default (medium) is not sent to a model known "
+            "not to reason, or to a self-hosted one the platform does not know; a value set here "
+            "is sent to them too, where they take it. Empty leaves it to the provider.",
             choices=("", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
         ),
         _spec(
@@ -626,8 +626,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _TURN_RUNNER,
-            "Pin inference to a provider region. Enforced for Vertex AI and Bedrock models; a "
-            "call to any other provider is refused rather than sent.",
+            "Require inference in a provider region. A call to a provider that cannot be asked "
+            "for it is refused rather than sent; self-hosted models are always accepted.",
         ),
     ),
     "budgets": (
@@ -1362,10 +1362,10 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _MEMORY,
-            "Embedding model for semantic recall (1536 dimensions, called with the deployment's "
-            "key). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's "
-            "gemini-embedding-001. With neither key, recall falls back to keyword matching and "
-            "Setup health says so.",
+            "Embedding model for semantic recall (1536 dimensions, called like any model: with "
+            "the organization's keys, data rules and spend limits). Empty picks one by provider: "
+            "OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither "
+            "key, recall falls back to keyword matching and Setup health says so.",
         ),
     ),
     "access": (
@@ -1747,6 +1747,8 @@ def _coerce_number(spec: SettingSpec, value: Any) -> float:
 def _coerce_str(spec: SettingSpec, value: Any) -> str:
     if not isinstance(value, str):
         raise ValueError("must be text")
+    if spec.choices and value.strip() not in spec.choices:
+        raise ValueError(f"must be one of: {', '.join(filter(None, spec.choices))}, or empty")
     return value.strip()
 
 

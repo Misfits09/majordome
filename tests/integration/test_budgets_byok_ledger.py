@@ -7,9 +7,12 @@ ledger and settings are in-process unless a test needs PostgreSQL.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -22,12 +25,13 @@ from api.services.model_credentials import (
     NewCredential,
     provider_of,
 )
-from api.services.settings import reset_memory_settings
+from api.services.settings import load_org_config, reset_memory_settings, update_org_config
 from api.services.spend_limits import SpendLimit
 from api.services.usage import UsageLedger, month_start
 from llm_gateway.gateway import LiteLLMGateway
 
 from specifications.interfaces.llm import (
+    BudgetExceededError,
     ChatMessage,
     ModelRequest,
     ModelScope,
@@ -200,7 +204,7 @@ async def test_a_turn_over_its_limit_makes_zero_provider_calls(
 ) -> None:
     gateway, _, budget, _ = stack
     await budget.store.create(_limit(1.0))
-    await _spend(budget, 0.999)
+    await _spend(budget, 1.0)
 
     chunks = await _call(gateway)
 
@@ -226,7 +230,7 @@ async def test_a_session_limit_applies_to_that_session_only(
 ) -> None:
     gateway, _, budget, _ = stack
     await budget.store.create(_limit(0.5, period="session"))
-    await _spend(budget, 0.4999, user=USER, session="busy")
+    await _spend(budget, 0.5, user=USER, session="busy")
 
     busy = await _call(gateway, session="busy")
     fresh = await _call(gateway, session="another")
@@ -352,15 +356,10 @@ async def test_the_ledger_survives_a_restart_and_is_tenant_isolated(tenant_rows:
     await first.close()
 
     restarted = UsageLedger(DatabaseSessionManager(TEST_DB_URL))  # a different process, later
-    assert await restarted.spend_usd("test_org", since=month_start()) == 1.25
-    assert (
-        await restarted.spend_usd("test_org", since=month_start(), platform_funded_only=False)
-        == 10.25
-    )
-    assert (
-        await restarted.spend_usd("test_org", since=month_start(), session_prefix="slack_") == 1.25
-    )
-    assert await restarted.spend_usd("usage_org", since=0) == 0.0, "another tenant sees nothing"
+    mine = await restarted.summary("test_org", since=month_start())
+    assert mine["total_cost_usd"] == 10.25 and mine["own_key_cost_usd"] == 9.0
+    other = await restarted.summary("usage_org", since=0)
+    assert other["calls"] == 0, "another tenant sees nothing"
 
 
 @pytest.mark.skipif(not TEST_DB_URL, reason="TEST_DATABASE_URL not configured")
@@ -452,3 +451,119 @@ async def test_a_turn_runs_and_its_usage_is_attributed_to_org_member_and_session
         (ORG, USER, session_id)
     }
     assert all(e.cost_usd > 0 for e in entries)
+
+
+# -- a limit added after the spending -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "database",
+    [
+        False,
+        pytest.param(True, marks=pytest.mark.skipif(not TEST_DB_URL, reason="no database")),
+    ],
+)
+async def test_a_new_limit_counts_what_was_already_spent(database: bool, tenant_rows: None) -> None:
+    from api.db.session import DatabaseSessionManager
+
+    db = DatabaseSessionManager(TEST_DB_URL) if database else None
+    ledger = UsageLedger(db)
+    before = BudgetService(db, ledger)
+    now = int(time.time())
+
+    async def call(cost: float, **fields: Any) -> None:
+        await ledger.record(
+            UsageEvent(
+                "test_org", "member_user", "m", 1, 1, cost_usd=cost, created_at=now, **fields
+            )
+        )
+
+    await call(2.0, session_id="s1")
+    await call(1.0, session_id="s2")
+    await call(0.5, session_id="s1", requester_user_id="member_b")
+    await call(9.0, key_source="user")  # a member's own key counts against nothing
+    # Last month's spend is outside the window.
+    await ledger.record(
+        UsageEvent("test_org", "member_user", "m", 1, 1, cost_usd=7.0, created_at=now - 40 * 86400)
+    )
+
+    monthly = await before.add_limit(replace(_limit(3.0), id="", org_id="test_org"))
+    each = await before.add_limit(
+        replace(_limit(10.0), id="", org_id="test_org", subject_kind="member")
+    )
+    session = await before.add_limit(
+        replace(_limit(10.0, period="session"), id="", org_id="test_org")
+    )
+
+    async def used(limit_id: str, **scope: Any) -> float:
+        status = await before.status(ModelScope("test_org", "member_user", **scope))
+        return next(item.spent_usd for item in status.limits if item.limit.id == limit_id)
+
+    assert await used(monthly.id) == pytest.approx(3.5)
+    assert await used(each.id) == pytest.approx(3.0)
+    assert await used(each.id, requester_user_id="member_b") == pytest.approx(0.5)
+    assert await used(session.id, session_id="s1") == pytest.approx(2.5)
+    with pytest.raises(BudgetExceededError):
+        await before.reserve(
+            ModelScope("test_org", "member_user"), estimate_usd=0.1, key_source="platform"
+        )
+    mine = await ledger.summary("test_org", since=month_start(), user_id="member_b")
+    assert mine["total_cost_usd"] == pytest.approx(0.5), "what I asked for is mine"
+    theirs = await ledger.summary("test_org", since=month_start(), user_id="member_user")
+    assert theirs["total_cost_usd"] == pytest.approx(12.0)
+    if db is not None:
+        await db.close()
+
+
+@pytest.mark.skipif(not TEST_DB_URL, reason="no database")
+@pytest.mark.asyncio
+async def test_saves_made_at_once_on_postgresql_all_hold(tenant_rows: None) -> None:
+    from api.db.session import DatabaseSessionManager
+
+    db = DatabaseSessionManager(TEST_DB_URL)
+
+    def adds(key: str) -> Any:
+        return lambda config, locked: ({**config, key: True}, locked)
+
+    keys = [f"k{n}" for n in range(8)]
+    # No row yet: the first saves race to create it.
+    await asyncio.gather(*(update_org_config(db, "test_org", "models", adds(k)) for k in keys))
+    stored, _ = await load_org_config(db, "test_org", "models")
+    assert set(stored) >= set(keys)
+    await db.close()
+
+
+@pytest.mark.skipif(not TEST_DB_URL, reason="no database")
+@pytest.mark.asyncio
+async def test_a_reservation_on_postgresql_is_given_back_once_and_still_counts(
+    tenant_rows: None,
+) -> None:
+    from api.db.session import DatabaseSessionManager
+
+    db = DatabaseSessionManager(TEST_DB_URL)
+    admin = DatabaseSessionManager(os.environ["ADMIN_DATABASE_URL"])
+    service = BudgetService(db, UsageLedger(db))
+    await service.add_limit(replace(_limit(1.0), id="", org_id="test_org"))
+    scope = ModelScope("test_org", "member_user")
+
+    async def reserve() -> Any:
+        return await service.reserve(scope, estimate_usd=4.0, key_source="platform")
+
+    async def used() -> float:
+        return float((await service.status(scope)).limits[0].spent_usd)
+
+    reservation = await reserve()
+    with pytest.raises(BudgetExceededError, match="held by calls in progress"):
+        await reserve()
+    assert await service.release_stale(admin, older_than=-1) == 1
+    assert await service.release_stale(admin, older_than=-1) == 0
+    assert await used() == 0.0
+    # The call was only slow: its cost still counts, once.
+    await service.settle(reservation, actual_usd=1.5)
+    await service.settle(reservation, actual_usd=1.5)
+    assert await used() == pytest.approx(1.5)
+    with pytest.raises(BudgetExceededError):
+        await reserve()
+    await db.close()
+    await admin.close()

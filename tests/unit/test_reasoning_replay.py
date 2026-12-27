@@ -122,9 +122,14 @@ def test_other_families_receive_no_reasoning(model: str) -> None:
 
 def test_temperature_stays_for_requests_without_extended_thinking() -> None:
     gateway = LiteLLMGateway()
-    plain = ModelRequest(model="anthropic/claude-sonnet-4-5", messages=_conversation())
+    plain = ModelRequest(
+        model="anthropic/claude-sonnet-4-5", messages=_conversation(), temperature=0.2
+    )
     openai = ModelRequest(
-        model="openai/o4-mini", messages=_conversation(), thinking_budget_tokens=1
+        model="openai/gpt-4o",
+        messages=_conversation(),
+        thinking_budget_tokens=1,
+        temperature=0.2,
     )
 
     assert "temperature" in gateway._completion_kwargs(plain.model, plain)

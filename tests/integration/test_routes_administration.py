@@ -16,6 +16,7 @@ from api.services.knowledge_import import ImportedDocument
 from api.services.slack_bots import OAuthClient, SlackBotRecord, SlackBotStore, SlackTokens
 from fastapi.testclient import TestClient
 
+from specifications.interfaces.llm import UsageEvent
 from tests.support.real_app import (
     Tenant,
     anonymous_is_refused,
@@ -170,6 +171,25 @@ def test_an_administrator_changes_a_spend_limit(
     assert client.patch(one, json={"amount_usd": 40}, headers=tenant.admin).status_code == 200
     (kept,) = client.get(limits, headers=tenant.admin).json()
     assert kept["amount_usd"] == 40
+
+
+def test_a_limit_added_today_shows_what_this_month_already_spent(
+    client: TestClient, tenant: Tenant
+) -> None:
+    assert client.get("/v1/me/access", headers=tenant.owner).status_code == 200
+    spent = UsageEvent(tenant.org, tenant.user("owner"), "m", 1, 1, cost_usd=900.0)
+    assert client.portal is not None
+    client.portal.call(app.state.usage_ledger.record, spent)
+
+    created = client.post(
+        "/v1/admin/spend-limits",
+        json={"subject_kind": "org", "period": "month", "amount_usd": 1000},
+        headers=tenant.admin,
+    )
+
+    assert created.status_code == 200, created.text
+    (listed,) = client.get("/v1/admin/spend-limits", headers=tenant.admin).json()
+    assert listed["spent_usd"] == 900.0
 
 
 def test_an_administrator_subscribes_and_unsubscribes_an_address(

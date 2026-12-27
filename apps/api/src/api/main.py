@@ -95,6 +95,7 @@ from api.routers.workspace import router as workspace_router
 from api.routers.workspace_snapshots import router as workspace_snapshots_router
 from api.sandbox_mcp.server import sandbox_mcp_http_app
 from api.security_guards import enforce_production_config
+from api.services.embeddings import bind_embeddings
 from api.services.metrics import (
     drain_endpoint,
     metrics_endpoint,
@@ -161,6 +162,8 @@ async def _shut_down(
     code_index_cache = getattr(app.state, "code_index_cache", None)
     if code_index_cache is not None:
         code_index_cache.clear()
+    # The gateway reads this database at each call: nothing embeds through it once it is closed.
+    bind_embeddings(None)
 
     # Dispose the connection pool inside the loop that created it. Without this,
     # every application lifespan (notably across repeated TestClient contexts)

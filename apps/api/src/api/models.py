@@ -354,6 +354,14 @@ class UpdateOrgSettingsRequest(BaseModel):
     locked_keys: list[str] = Field(
         default_factory=list, description="Keys that users are prohibited from overriding"
     )
+    base_config: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "The values the form showed. With it, only what differs from them is saved, so two "
+            "people saving at once keep both changes; without it the domain is replaced"
+        ),
+    )
+    base_locked_keys: list[str] | None = Field(None, description="The locks the form showed")
 
 
 class ResetSessionsResponse(BaseModel):
@@ -571,7 +579,7 @@ class SubagentConfigModel(BaseModel):
     disallowed_tools: list[str] = Field(
         default_factory=list, description="Tools the role never gets, even under `*`."
     )
-    temperature: float = 0.2
+    temperature: float | None = None
     enabled: bool = True
     tier: Literal["fast", "default", "frontier"] = Field(
         "default", description="Model tier when `model` is empty: fast, default or frontier."

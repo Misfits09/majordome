@@ -41,7 +41,7 @@ A credential reaches the program on a file descriptor (Claude Code) or over its 
 
 ## Models
 
-Harness models obey the organization's **Model policy** (`models.allowed_models` and `forbidden_models`, under `anthropic/…` and `openai/…`). A turn pins its alias to a model id, tells the program which models it may use, and checks the model the program reports on every step: one the organization does not allow stops the turn.
+Harness models obey the organization's **Model policy** (`models.allowed_models` and `forbidden_models`, under `anthropic/…` and `openai/…`) and its data rules: the program talks to its vendor itself, so a turn starts only when `provider_allowlist` admits that vendor and neither `zero_retention` nor `region` is required. A turn pins its alias to a model id, tells the program which models it may use, and checks the model the program reports on every step: one the organization does not allow stops the turn.
 
 ## Sandboxes and network
 

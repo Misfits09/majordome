@@ -62,6 +62,7 @@ from agent_core.leaked_calls import (
     contains_leaked_calls,
     strip_leaked_calls,
 )
+from agent_core.model_scope import turn_model_scope
 from agent_core.notes import automatic_turn_prompt, without_engine_notes
 from agent_core.outcomes import exit_code, refused
 from agent_core.pace import pace_notice
@@ -160,7 +161,6 @@ from specifications.interfaces.llm import (
     ModelExecutionError,
     ModelRequest,
     ModelRouterProtocol,
-    ModelScope,
     StreamChunk,
     ToolDefinition,
     current_model_scope,
@@ -1010,21 +1010,14 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
         # Every model call this turn makes (ReAct steps, subagents, and the title/summary/
         # follow-up calls the caller makes afterwards) is attributed to, and budget-checked
         # for, this tenant, member and session.
-        attribution = exec_ctx.policy.attribution
         current_model_scope.set(
-            ModelScope(
-                org_id=tenant_org_id,
-                user_id=tenant_user_id,
-                session_id=session_id,
+            turn_model_scope(
+                tenant_org_id,
+                tenant_user_id,
+                session_id,
+                exec_ctx.policy,
                 zero_retention=zero_retention,
                 region=region,
-                provider_preferences=exec_ctx.policy.generation.provider_preferences,
-                requester_user_id=attribution.requester_user_id,
-                agent_id=attribution.agent_id,
-                credential_bindings=attribution.credential_bindings,
-                strict_binding=attribution.strict_binding,
-                team_id=attribution.team_id,
-                turn_id=attribution.turn_id,
                 call_role="react",
             )
         )

@@ -100,6 +100,16 @@ def _present(values: Mapping[str, Any], key: str) -> bool:
     return key in values and value is not None and value != ""
 
 
+def _decided(values: Mapping[str, Any], spec: _Spec) -> bool:
+    """Whether the organization or the operator decided ``spec``: for a text setting that lists
+    empty among its choices, saying empty is a decision; a value outside them (stored before
+    they were checked) is not one."""
+    choices: tuple[str, ...] = getattr(spec, "choices", ())
+    if getattr(spec, "kind", "") != "str" or not choices:
+        return _present(values, spec.key)
+    return spec.key in values and values[spec.key] in choices
+
+
 _QUANTITY_SUFFIXES = {
     "m": 1e-3,
     "k": 1e3,
@@ -145,9 +155,9 @@ def _lowers(candidate: Any, ceiling: Any) -> bool:
 
 def _upper(spec: _Spec, ctx: ResolveContext) -> Resolved:
     """The decider's value: organization, else instance, else platform default."""
-    if spec.policy != "instance" and spec.policy != "member" and _present(ctx.org, spec.key):
+    if spec.policy != "instance" and spec.policy != "member" and _decided(ctx.org, spec):
         return Resolved(ctx.org[spec.key], "org")
-    if _present(ctx.instance, spec.key):
+    if _decided(ctx.instance, spec):
         return Resolved(ctx.instance[spec.key], "instance")
     return Resolved(spec.default, "platform")
 

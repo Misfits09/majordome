@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from llm_gateway.errors import DataGovernanceError
+from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.structured import generate_structured
 from pydantic import BaseModel, Field
 from slack_assistant.bot import (
@@ -27,7 +29,11 @@ from sqlalchemy import delete, desc, select
 from api.db.models import SlackRouteDecisionModel
 from api.db.session import DatabaseSessionManager
 from api.services.personas import get_persona
-from api.services.systemone import call_systemone_choice, is_systemone_model
+from api.services.systemone import (
+    call_systemone_choice,
+    is_systemone_model,
+    normalize_systemone_model,
+)
 from api.turns.routing import _resolve_turn_routing
 from specifications.interfaces.llm import (
     ChatMessage,
@@ -252,6 +258,21 @@ async def _dispatch_classification(
         return await _classify_via_structured(gateway, model_name, question, text, thread_excerpt)
 
 
+async def _may_call_directly(
+    gateway: LLMGatewayProtocol, scope: ModelScope, model_name: str
+) -> bool:
+    """Whether the organization's rules let a call skip the gateway: not one it must mark with
+    zero retention or a region, nor one they exclude (structured output then says why)."""
+    check = getattr(gateway, "check_allowed", None)
+    if check is None:
+        return True
+    try:
+        rules = await check(scope, f"openrouter/{normalize_systemone_model(model_name)}")
+    except DataGovernanceError:
+        return False
+    return not (rules.zero_retention or rules.region)
+
+
 async def _try_systemone(
     gateway: LLMGatewayProtocol,
     scope: ModelScope,
@@ -261,29 +282,33 @@ async def _try_systemone(
     thread_excerpt: str,
 ) -> RouteDecision | None:
     """A System One decision, or ``None`` to use structured output instead. The call bypasses
-    the gateway, so the spending caps are checked and the usage booked here."""
+    the gateway, so the data rules and spending caps are checked and the usage booked here."""
+    if not await _may_call_directly(gateway, scope, model_name):
+        return None
     api_key, key_source = await _resolve_openrouter_key(gateway, scope, model_name)
     if not api_key:
         return None
     guard = getattr(gateway, "budget_guard", None)
+    reservation = None
     if guard is not None:
-        # The call costs input tokens only and has no LiteLLM price: nothing to set aside,
-        # but a limit that is already full refuses it.
+        # Input tokens only, and few: nothing to set aside, but a reached limit refuses it.
         reservation = await guard.reserve(scope, estimate_usd=0.0, key_source=key_source)
-        if reservation is not None:
-            await guard.settle(reservation, actual_usd=0.0)
+    cost = 0.0
     try:
         decision, input_tokens = await _classify_via_systemone(
             api_key, model_name, question, text, thread_excerpt
         )
+        cost = estimate_cost_usd(model_name, input_tokens, 0)
     except Exception as err:
         logger.warning("System One failed for %s, using structured output: %s", model_name, err)
         return None
+    finally:
+        if reservation is not None and guard is not None:
+            await guard.settle(reservation, actual_usd=cost)
     sink = getattr(gateway, "usage_sink", None)
     if sink is not None:
         try:
-            # System One bills input tokens only; LiteLLM has no price for it, so the
-            # ledger records the tokens and leaves the cost to the provider's invoice.
+            # LiteLLM has no price for System One: the platform's own table does.
             await sink.record(
                 UsageEvent(
                     org_id=scope.org_id,
@@ -291,7 +316,7 @@ async def _try_systemone(
                     model=model_name,
                     prompt_tokens=input_tokens,
                     completion_tokens=0,
-                    cost_usd=0.0,
+                    cost_usd=cost,
                     key_source=key_source,
                     agent_id=scope.agent_id,
                     call_role=scope.call_role,

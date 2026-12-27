@@ -9,6 +9,7 @@ would be a quiet policy bypass, and reporting a save as successful when it was n
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -18,7 +19,7 @@ from typing import Any
 
 from config_engine import CascadingSettingsResolver, Preset, Resolved, ResolvedSettings
 from config_engine.registry import legacy_keys_for, specs_for, writable_keys
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from api.db.models import OrgSettingModel, TeamSettingModel, UserSettingModel
 
@@ -63,14 +64,49 @@ async def load_org_config(
         return dict(record.config or {}), list(record.locked_keys or [])
 
 
-async def save_org_config(
-    db_mgr: Any, org_id: str, domain: str, config: dict[str, Any], locked_keys: list[str]
-) -> None:
+# What a save makes of the stored values and locked keys.
+OrgChange = Callable[[dict[str, Any], list[str]], tuple[dict[str, Any], list[str]]]
+TeamChange = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def merged_config(
+    stored: Mapping[str, Any], sent: Mapping[str, Any], base: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``stored`` with what the person changed from ``base`` (the values their page showed)
+    to ``sent``: what they did not touch keeps what someone else may have saved meanwhile."""
+    merged = dict(stored)
+    for key, value in sent.items():
+        if key not in base or base[key] != value:
+            merged[key] = value
+    for key in base:
+        if key not in sent:
+            merged.pop(key, None)
+    return merged
+
+
+def merged_locks(stored: list[str], sent: list[str], base: list[str]) -> list[str]:
+    kept = [key for key in stored if key not in base or key in sent]
+    return kept + [key for key in sent if key not in base and key not in kept]
+
+
+async def _serialize_saves(session: Any, key: str) -> None:
+    """One save of these settings at a time, on every replica, until the transaction ends."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+
+
+async def update_org_config(
+    db_mgr: Any, org_id: str, domain: str, change: OrgChange
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """Apply ``change`` to the stored settings atomically; gives (before, after, locked)."""
     if not _has_database(db_mgr):
-        _memory_org[(org_id, domain)] = (dict(config), list(locked_keys))
-        return
+        before, locked = _memory_org.get((org_id, domain), ({}, []))
+        config, locked = change(dict(before), list(locked))
+        _memory_org[(org_id, domain)] = (dict(config), list(locked))
+        return dict(before), config, locked
     now = int(time.time())
     async with db_mgr.session(tenant_org_id=org_id) as session:
+        await _serialize_saves(session, f"org_settings:{org_id}:{domain}")
         record = (
             await session.execute(
                 select(OrgSettingModel).where(
@@ -78,6 +114,10 @@ async def save_org_config(
                 )
             )
         ).scalar_one_or_none()
+        before = dict(record.config or {}) if record is not None else {}
+        config, locked = change(
+            dict(before), list(record.locked_keys or []) if record is not None else []
+        )
         if record is None:
             session.add(
                 OrgSettingModel(
@@ -85,15 +125,22 @@ async def save_org_config(
                     org_id=org_id,
                     domain=domain,
                     config=config,
-                    locked_keys=locked_keys,
+                    locked_keys=locked,
                     created_at=now,
                     updated_at=now,
                 )
             )
         else:
             record.config = config
-            record.locked_keys = locked_keys
+            record.locked_keys = locked
             record.updated_at = now
+    return before, config, locked
+
+
+async def save_org_config(
+    db_mgr: Any, org_id: str, domain: str, config: dict[str, Any], locked_keys: list[str]
+) -> None:
+    await update_org_config(db_mgr, org_id, domain, lambda *_: (config, locked_keys))
 
 
 async def load_team_config(db_mgr: Any, org_id: str, team_id: str, domain: str) -> dict[str, Any]:
@@ -113,14 +160,18 @@ async def load_team_config(db_mgr: Any, org_id: str, team_id: str, domain: str) 
         return dict(record.config or {}) if record is not None else {}
 
 
-async def save_team_config(
-    db_mgr: Any, org_id: str, team_id: str, domain: str, config: dict[str, Any]
-) -> None:
+async def update_team_config(
+    db_mgr: Any, org_id: str, team_id: str, domain: str, change: TeamChange
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply ``change`` to the team's settings atomically; gives (before, after)."""
     if not _has_database(db_mgr):
+        before = dict(_memory_team.get((org_id, team_id, domain), {}))
+        config = change(dict(before))
         _memory_team[(org_id, team_id, domain)] = dict(config)
-        return
+        return before, config
     now = int(time.time())
     async with db_mgr.session(tenant_org_id=org_id) as session:
+        await _serialize_saves(session, f"team_settings:{org_id}:{team_id}:{domain}")
         record = (
             await session.execute(
                 select(TeamSettingModel).where(
@@ -130,6 +181,8 @@ async def save_team_config(
                 )
             )
         ).scalar_one_or_none()
+        before = dict(record.config or {}) if record is not None else {}
+        config = change(dict(before))
         if record is None:
             session.add(
                 TeamSettingModel(
@@ -144,6 +197,34 @@ async def save_team_config(
         else:
             record.config = config
             record.updated_at = now
+    return before, config
+
+
+async def save_team_config(
+    db_mgr: Any, org_id: str, team_id: str, domain: str, config: dict[str, Any]
+) -> None:
+    await update_team_config(db_mgr, org_id, team_id, domain, lambda _: config)
+
+
+def audited_changes(
+    domain: str, before: Mapping[str, Any], after: Mapping[str, Any]
+) -> dict[str, list[Any]]:
+    """``{key: [old, new]}`` for the audit log; secret values are only said to have changed."""
+    secret = {key for key, spec in specs_for(domain).items() if spec.secret}
+
+    def shown(key: str, value: Any) -> Any:
+        if value is None:
+            return None
+        if key in secret:
+            return "(secret)"
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        return value if len(text) <= 200 else f"{text[:200]}…"
+
+    return {
+        key: [shown(key, before.get(key)), shown(key, after.get(key))]
+        for key in sorted({*before, *after})
+        if before.get(key) != after.get(key)
+    }
 
 
 async def load_user_config(db_mgr: Any, org_id: str, user_id: str, domain: str) -> dict[str, Any]:

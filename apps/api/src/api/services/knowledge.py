@@ -11,10 +11,11 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import KnowledgeBaseModel, KnowledgeChunkModel, KnowledgeDocumentModel
+from api.services.embeddings import EmbeddingError, organization_scope, provider_embedding
 from api.services.ownership import visible_clause
 from specifications.interfaces.llm import refuse_model_call_in_model_free_scope
 from specifications.interfaces.ownership import Viewer
@@ -59,25 +60,12 @@ def generate_deterministic_embedding(text: str, dim: int = 1536) -> list[float]:
 
 
 async def compute_embedding(text: str, model_name: str = "text-embedding-3-small") -> list[float]:
-    """Compute text embedding vector via LiteLLM or deterministic fallback."""
-    # Outside the try: the fallback below must not hide a refused call.
+    """The embedding of ``text``; a word-hash vector (keyword matching) when no provider is
+    configured. Raises ``EmbeddingError`` when the configured one cannot be used: a pseudo
+    vector stored in its place would stay wrong after the provider is fixed."""
     refuse_model_call_in_model_free_scope()
-    try:
-        import litellm
-
-        logger.debug("Requesting embedding from LiteLLM for text prefix: '%s...'", text[:40])
-        response = await litellm.aembedding(
-            model=model_name,
-            input=[text],
-        )
-        if response and hasattr(response, "data") and len(response.data) > 0:
-            raw_vec = response.data[0]["embedding"]
-            logger.debug("Successfully generated embedding of dimension %d", len(raw_vec))
-            return [float(x) for x in raw_vec]
-    except Exception as err:
-        logger.debug("LiteLLM embedding call unavailable (%s); using deterministic vector", err)
-
-    return generate_deterministic_embedding(text)
+    vector = await provider_embedding(text, model_name)
+    return vector if vector is not None else generate_deterministic_embedding(text)
 
 
 def chunk_text(content: str, max_chars: int = 1200, overlap_chars: int = 150) -> list[str]:
@@ -162,9 +150,11 @@ async def ingest_document(
     source_type: str = "text",
     metadata_json: dict[str, Any] | None = None,
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+    user_id: str | None = None,
 ) -> KnowledgeDocumentModel:
     """Chunk and vectorize a document into knowledge_documents and knowledge_chunks, with the
-    organization's embedding model (``memory.embedding_model``; queries use the same)."""
+    organization's embedding model (``memory.embedding_model``; queries use the same).
+    ``user_id`` is who the embeddings are booked to."""
     if len(content) > max_document_chars():
         raise IngestionLimitError(
             f"Document is {len(content):,} characters; the limit is {max_document_chars():,}."
@@ -177,7 +167,8 @@ async def ingest_document(
             f"{max_chunks_per_document():,}."
         )
     doc_id = f"doc-{uuid.uuid4().hex[:12]}"
-    vectors = await _embed_all(chunks_text, embedding_model)
+    with organization_scope(org_id, user_id):
+        vectors = await _embed_all(chunks_text, embedding_model)
 
     doc = KnowledgeDocumentModel(
         id=doc_id,
@@ -231,7 +222,12 @@ async def query_knowledge_base(
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
 ) -> list[dict[str, Any]]:
     """Execute cosine distance query against knowledge_chunks."""
-    query_vector = await compute_embedding(query_text, embedding_model)
+    try:
+        with organization_scope(org_id):
+            query_vector = await compute_embedding(query_text, embedding_model)
+    except EmbeddingError as err:
+        logger.warning("Searching %s by keyword: %s", kb_id, err)
+        return await _keyword_matches(session, kb_id, org_id, query_text, limit)
     logger.debug("Querying KB %s for '%s' with limit %d", kb_id, query_text, limit)
 
     # pgvector cosine distance: embedding.cosine_distance(query_vector)
@@ -270,6 +266,44 @@ async def query_knowledge_base(
 
     logger.debug("Query returned %d matching chunks", len(results))
     return results
+
+
+async def _keyword_matches(
+    session: AsyncSession, kb_id: str, org_id: str, query_text: str, limit: int
+) -> list[dict[str, Any]]:
+    """Chunks holding the query's words, when the query cannot be embedded: a word-hash vector
+    means nothing against a provider's vectors."""
+    words = list(dict.fromkeys(re.findall(r"\w{3,}", query_text.lower())))[:8]
+    if not words:
+        return []
+    matched = sum(
+        (case((KnowledgeChunkModel.content.ilike(f"%{word}%"), 1), else_=0) for word in words),
+        literal(0),
+    )
+    rows = await session.execute(
+        select(
+            KnowledgeChunkModel.id,
+            KnowledgeChunkModel.content,
+            KnowledgeChunkModel.chunk_index,
+            KnowledgeDocumentModel.title,
+            matched.label("matched"),
+        )
+        .join(KnowledgeDocumentModel, KnowledgeChunkModel.doc_id == KnowledgeDocumentModel.id)
+        .where(KnowledgeChunkModel.kb_id == kb_id, KnowledgeChunkModel.org_id == org_id)
+        .where(matched > 0)
+        .order_by(matched.desc(), KnowledgeChunkModel.chunk_index)
+        .limit(limit)
+    )
+    return [
+        {
+            "id": str(row.id),
+            "content": str(row.content),
+            "chunk_index": int(row.chunk_index),
+            "title": str(row.title),
+            "score": round(int(row.matched) / len(words), 4),
+        }
+        for row in rows.all()
+    ]
 
 
 # Searching more collections than this per call costs an embedding lookup each and rarely helps.

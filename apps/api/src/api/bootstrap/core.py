@@ -29,6 +29,7 @@ from api.services.attachments import AttachmentService
 from api.services.budgets import BudgetService
 from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.compaction import InMemoryCompactionStore, PostgresCompactionStore
+from api.services.embeddings import bind_embeddings
 from api.services.git_gateway import GitGateway
 from api.services.goals import InMemoryGoalStore, PostgresGoalStore
 from api.services.harness.runner_hub import RUNNER_HUB
@@ -43,6 +44,7 @@ from api.services.metrics import (
 from api.services.mission_delivery import register_deliver_tool
 from api.services.model_catalogue import default_catalogue
 from api.services.model_credentials import CredentialResolver, shared_credential_store
+from api.services.model_rules import ModelRulesResolver
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.settings import load_org_config
 from api.services.shutdown import begin_serving
@@ -178,6 +180,9 @@ def _bind_spend_tracking(
     llm_gateway.budget_guard = budget_service
     if isinstance(llm_gateway, LiteLLMGateway):
         llm_gateway.model_catalogue = default_catalogue
+    if isinstance(llm_gateway, LiteLLMGateway):
+        llm_gateway.rules_resolver = ModelRulesResolver(db_manager)
+    bind_embeddings(llm_gateway)
     llm_gateway.credential_resolver = CredentialResolver(
         db_manager,
         model_credentials,

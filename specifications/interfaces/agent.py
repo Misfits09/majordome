@@ -74,7 +74,8 @@ class SubagentConfig:
     max_turns: int = DEFAULT_SUBAGENT_STEPS
     whitelisted_tools: list[str] = field(default_factory=lambda: ["*"])
     disallowed_tools: list[str] = field(default_factory=list)
-    temperature: float = 0.2
+    # None: the provider's own.
+    temperature: float | None = None
     reasoning_effort: str | None = None
     max_cost_usd: float = DEFAULT_SUBAGENT_COST_USD
     max_wall_seconds: int = 0

@@ -15,6 +15,8 @@ from typing import Any, Literal
 
 from agent_core.tools.search_providers import configured_provider_name
 from config_engine.model_defaults import provider_of
+from llm_gateway.model_policy import model_refusal
+from llm_gateway.model_table import table_version, uses_shipped_table
 
 from api.auth.sso_policy import (
     domain_permitted,
@@ -25,6 +27,7 @@ from api.auth.sso_policy import (
 from api.services.github_installations import installations_for_org
 from api.services.memory import configured_embedding_model
 from api.services.model_defaults import organization_default_model, organization_providers
+from api.services.model_rules import model_rules
 from api.services.sandbox_catalogue import SandboxCatalogue
 from api.services.settings import effective_settings, load_org_config
 
@@ -76,6 +79,16 @@ async def _embedding_check(db_mgr: Any, org_id: str) -> HealthCheck:
     memory, _ = await load_org_config(db_mgr, org_id, "memory")
     model = configured_embedding_model(memory)
     if model:
+        rules = await model_rules(db_mgr, org_id)
+        if refusal := model_refusal(model, rules, chat=False):
+            return HealthCheck(
+                "embeddings",
+                "Semantic recall",
+                "warning",
+                f"{refusal} Knowledge imports fail and recall matches keywords only.",
+                "Review the data rules",
+                "/settings/org/models",
+            )
         return HealthCheck("embeddings", "Semantic recall", "ok", f"Embeddings from {model}.")
     return HealthCheck(
         "embeddings",
@@ -85,6 +98,20 @@ async def _embedding_check(db_mgr: Any, org_id: str) -> HealthCheck:
         "match keywords only.",
         "Add an OpenAI or Gemini key",
         "/settings/org/models",
+    )
+
+
+def _model_table_check() -> HealthCheck:
+    release = f"LiteLLM {table_version()}"
+    if uses_shipped_table():
+        detail = f"Prices and sizes come from the table shipped with this release ({release})."
+        return HealthCheck("model_table", "Model prices", "ok", detail)
+    return HealthCheck(
+        "model_table",
+        "Model prices",
+        "warning",
+        f"Prices and sizes are downloaded at each start ({release} otherwise), so they can change "
+        "without a release. Unset LITELLM_LOCAL_MODEL_COST_MAP to use the shipped table.",
     )
 
 
@@ -186,6 +213,7 @@ async def setup_health(
         await _guarded("models", _model_check(db_mgr, org_id, deployment_default)),
         await _guarded("embeddings", _embedding_check(db_mgr, org_id)),
         _search_check(),
+        _model_table_check(),
         await _guarded("sign_in", _sign_in_check(db_mgr, org_id)),
         await _guarded("github", _github_check(db_mgr, org_id)),
         await _guarded("sandbox_images", _images_check(db_mgr, org_id, driver)),

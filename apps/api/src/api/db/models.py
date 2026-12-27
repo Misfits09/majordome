@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
@@ -939,7 +940,8 @@ class SubagentConfigEntityModel(Base):
     whitelisted_tools: Mapped[list[str]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=lambda: ["*"]
     )
-    temperature: Mapped[float] = mapped_column(Float, default=0.2)
+    # NULL: the provider's own.
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     tier: Mapped[str] = mapped_column(String(16), default="default", nullable=False)
     disallowed_tools: Mapped[list[str] | None] = mapped_column(
@@ -2175,6 +2177,7 @@ class UsageEventModel(Base):
     subagent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     call_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     requester_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
 
 
 class SpendLimitModel(Base):

@@ -2,10 +2,12 @@
 # Declare variables to be passed into your templates.
 global:
   domain: "majordome.example.com"
-  # Air-gapped / offline mode: stops the backend fetching anything from the internet at
-  # startup (LiteLLM's model price list). Pair with a self-hosted model endpoint stored for
+  # Air-gapped / offline mode: the backend fetches nothing from the internet at startup. Pair with a self-hosted model endpoint stored for
   # the organization and an internal registry for images; see doc/install/air-gapped.md.
   airGapped: false
+  # Model prices and sizes come from the table shipped with the release. true downloads LiteLLM's
+  # current table from its public repository at each start instead (never when air-gapped).
+  downloadModelPrices: false
 
 # Enterprise Identity & Authentication Configuration
 auth:

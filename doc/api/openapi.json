@@ -11267,9 +11267,15 @@
             "type": "string"
           },
           "temperature": {
-            "default": 0.2,
-            "title": "Temperature",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
           },
           "tier": {
             "default": "default",
@@ -11859,6 +11865,19 @@
       },
       "TeamSettingsBody": {
         "properties": {
+          "base_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the defaults are replaced",
+            "title": "Base Config"
+          },
           "config": {
             "additionalProperties": true,
             "description": "The team's defaults; only organization defaults",
@@ -13120,6 +13139,34 @@
       "UpdateOrgSettingsRequest": {
         "description": "Payload to update organization defaults and locked keys for a domain.",
         "properties": {
+          "base_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the domain is replaced",
+            "title": "Base Config"
+          },
+          "base_locked_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The locks the form showed",
+            "title": "Base Locked Keys"
+          },
           "config": {
             "additionalProperties": true,
             "description": "Organization default settings",

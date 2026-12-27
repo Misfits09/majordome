@@ -6,10 +6,13 @@ import logging
 from contextlib import nullcontext
 
 from fastapi import APIRouter, HTTPException, Request
+from llm_gateway.errors import DataGovernanceError
 from pydantic import BaseModel
 
 from api.auth.access import session_for_caller
+from api.services.agent_access import AgentAccessDenied
 from api.services.metrics import SessionWriteLocks
+from api.turns.maintenance import session_model
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.session import GoalStatus
 
@@ -192,7 +195,7 @@ async def cancel_session_wait(session_id: str, wait_id: str, request: Request) -
 async def trigger_session_compaction(session_id: str, request: Request) -> CompactSessionResponse:
     """Manually compact a session's history into a durable summary checkpoint. Skipped while a
     turn runs, which compacts its own context as it fills up."""
-    record, _ = await session_for_caller(request, session_id, write=True)
+    record, caller = await session_for_caller(request, session_id, write=True)
     req_org = record.tenant_org_id
 
     orchestrator = getattr(request.app.state, "orchestrator", None)
@@ -207,7 +210,16 @@ async def trigger_session_compaction(session_id: str, request: Request) -> Compa
                 message="A turn is running, and compacts its context by itself when it fills up. "
                 "To compact it now, wait for the turn to end.",
             )
-        result = await orchestrator.compact_history(session_id, req_org)
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        try:
+            async with session_model(
+                db_mgr, orchestrator, record, caller, call_role="compaction"
+            ) as model:
+                result = await orchestrator.compact_history(session_id, req_org, model=model)
+        except AgentAccessDenied as err:
+            raise HTTPException(status_code=403, detail=str(err)) from err
+        except (DataGovernanceError, ValueError) as err:  # ValueError: a disabled agent
+            raise HTTPException(status_code=422, detail=str(err)) from err
     if not result:
         return CompactSessionResponse(
             status="skipped", message="Session history not eligible for compaction"

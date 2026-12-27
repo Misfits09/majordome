@@ -10,6 +10,7 @@ from fastapi import (
     Query,
     Request,
 )
+from llm_gateway.model_policy import model_refusal
 from pydantic import BaseModel, Field
 
 from api.auth.access import _get_request_identity, _require_admin
@@ -34,6 +35,7 @@ from api.services.default_agent import (
     DEFAULT_AGENT_KEY,
     resolve_default_agent,
 )
+from api.services.model_rules import model_rules
 from api.services.ownership import manageable, request_viewer
 from api.services.persona_lint import PersonaWarning, lint_persona
 from api.services.personas import (
@@ -389,7 +391,11 @@ async def update_subagent_config(
             status_code=422,
             detail="The role id must match the URL and be 1-32 chars of a-z, 0-9, '_' or '-'.",
         )
-    return await save_subagent_config(getattr(request.app.state, "db_manager", None), org_id, cfg)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    if (cfg.model or "").strip() and not (cfg.model or "").startswith("tier:"):
+        if reason := model_refusal(str(cfg.model), await model_rules(db_mgr, org_id)):
+            raise HTTPException(status_code=422, detail=reason)
+    return await save_subagent_config(db_mgr, org_id, cfg)
 
 
 @router.delete("/subagents/{subagent_id}")

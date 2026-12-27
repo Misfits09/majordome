@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import Any, ClassVar
 
 import pytest
+from api.services.settings import save_org_config
 from api.services.turn_service import TurnService, _resolve_model_generation
+from config_engine.registry import validate
 
 from specifications.interfaces.agent import AgentEvent, SystemPrompt
 
@@ -165,3 +167,32 @@ async def test_an_agent_listing_a_read_tool_gets_the_read_toolset_alone() -> Non
     assert toolsets_listed(["slack_read_thread", "slack_send_dm"]) == frozenset(
         {"slack", "slack_read"}
     )
+
+
+@pytest.mark.parametrize(
+    ("saved", "model", "sent"),
+    [
+        (None, "openai/gpt-4.1", None),  # the platform's default is not for every model
+        (None, "openai/o3-mini", "medium"),
+        (None, "hosted_vllm/our-own-model", None),
+        ("high", "openai/gpt-4.1", "high"),  # chosen: sent, the gateway drops what is not taken
+        ("", "openai/o3-mini", None),  # empty leaves it to the provider
+        ("banana", "openai/o3-mini", "medium"),  # stored before choices were checked
+    ],
+)
+async def test_the_reasoning_effort_of_a_turn_follows_what_the_organization_said(
+    saved: str | None, model: str, sent: str | None
+) -> None:
+    org = f"effort_{saved}_{model}"
+    if saved is not None:
+        await save_org_config(None, org, "models", {"default_reasoning_effort": saved}, [])
+
+    policy = await TurnService._resolve_policy(None, org, "u", None, model=model)
+
+    assert policy.generation.reasoning_effort == sent
+
+
+def test_an_effort_that_is_not_one_is_refused_at_the_save() -> None:
+    checked = validate("models", {"default_reasoning_effort": "banana"}, writer="org")
+    assert [error.key for error in checked.errors] == ["default_reasoning_effort"]
+    assert not validate("models", {"default_reasoning_effort": ""}, writer="org").errors

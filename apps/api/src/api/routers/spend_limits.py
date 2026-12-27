@@ -191,7 +191,7 @@ async def _create(
 ) -> SpendLimit:
     service = _service(request)
     now = int(time.time())
-    created = await service.store.create(
+    created = await service.add_limit(
         SpendLimit(
             id="",
             org_id=org_id,
@@ -209,7 +209,6 @@ async def _create(
             team_id=team_id,
         )
     )
-    service.forget(org_id)
     await _audit(request, org_id, actor, f"added a spend limit: {describe(created)}", created)
     return created
 

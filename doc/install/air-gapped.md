@@ -22,7 +22,7 @@ Governance flags still apply and are meaningful with a local model: `models.forb
 
 ## 2. Stop reaching for the internet
 
-Set `global.airGapped: true` (Helm) or `LITELLM_LOCAL_MODEL_COST_MAP=True` (any deployment). Without it LiteLLM downloads its model price list at startup. Everything else below is configuration:
+Nothing is fetched at startup by default: model prices and sizes come from the table shipped with the release. Set `global.airGapped: true` (Helm) to keep it that way whatever else is set. Everything else below is configuration:
 
 | Capability | Default | In an air-gapped install |
 | :--- | :--- | :--- |

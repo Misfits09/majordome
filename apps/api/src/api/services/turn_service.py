@@ -26,7 +26,7 @@ from config_engine.model_defaults import fallback_models_for
 from api.auth.capabilities import Capability, member_has
 from api.services.agent_access import AgentAccessDenied
 from api.services.github_installations import installations_for_org
-from api.services.model_catalogue import default_catalogue
+from api.services.model_catalogue import default_catalogue, may_reason
 from api.services.model_defaults import organization_providers
 from api.services.openrouter_efforts import ReasoningSupport, map_effort, openrouter_efforts
 from api.services.ownership import team_of
@@ -321,6 +321,7 @@ def _resolve_model_generation(
     models: dict[str, Any],
     fallbacks: tuple[str, ...],
     efforts: ReasoningSupport | None = None,
+    effort_chosen: bool = True,
 ) -> GenerationParams:
     """Resolve generation params with output budget ceiling and reasoning policy."""
     # ``models`` is already resolved with the agent as a preset (``temperature``,
@@ -332,7 +333,12 @@ def _resolve_model_generation(
     # One reasoning control: the effort. The thinking budget follows from it below.
     thinking_budget: int | None = None
     step_limit = int(models.get("reasoning_step_limit_tokens") or 0)
+    # Empty leaves reasoning to the provider; the platform's own default is only for the
+    # models it knows reason, never a parameter others are surprised with.
+    provider_own = models.get("default_reasoning_effort") == ""
     effort = str(models.get("default_reasoning_effort") or "") or None
+    if not effort_chosen and efforts is None and not may_reason(model or "", spec):
+        effort = None
     reasoning_off = effort == "none"
     if reasoning_off:
         # Only OpenRouter takes "none" as an effort; for any other provider, off is no effort
@@ -342,7 +348,7 @@ def _resolve_model_generation(
     elif effort is not None:
         effort = map_effort(effort, efforts)
     reasoning_policy: ReasoningPolicy | None = None
-    if spec and spec.supports_reasoning and not reasoning_off:
+    if spec and spec.supports_reasoning and not reasoning_off and not provider_own:
         if effort is None and thinking_budget is None:
             effort = "medium"
             if model and ("claude" in model.lower() or "anthropic" in model.lower()):
@@ -559,7 +565,8 @@ class TurnService:
         # not become reachable through a provider error.
         fallbacks = await _fallbacks(db_mgr, org_id, model, models, policy)
         support = await openrouter_efforts.support_for(model) if model else None
-        generation = _resolve_model_generation(model, agent, models, fallbacks, support)
+        chosen = models_resolved.provenance["default_reasoning_effort"].source != "platform"
+        generation = _resolve_model_generation(model, agent, models, fallbacks, support, chosen)
         general = await effective_settings(db_mgr, org_id, "general")
         budgets = await effective_settings(db_mgr, org_id, "budgets")
         max_cost = float(budgets["max_turn_cost_usd"]) if budgets.get("max_turn_cost_usd") else None

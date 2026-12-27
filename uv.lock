@@ -2041,6 +2041,7 @@ name = "llm-gateway"
 version = "0.18.0"
 source = { editable = "packages/llm-gateway" }
 dependencies = [
+    { name = "config-engine" },
     { name = "litellm" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
@@ -2048,6 +2049,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "config-engine", editable = "packages/config-engine" },
     { name = "litellm", specifier = ">=1.114.1" },
     { name = "opentelemetry-api", specifier = ">=1.45.0" },
     { name = "pydantic", specifier = ">=2.7.0" },

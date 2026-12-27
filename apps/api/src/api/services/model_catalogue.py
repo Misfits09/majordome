@@ -25,7 +25,8 @@ from agent_core.context import (
     family_context_limit,
 )
 from config_engine.cascading import model_is_allowed
-from llm_gateway.model_facts import facts_for
+from llm_gateway.model_facts import facts_for, table_names
+from llm_gateway.model_policy import SELF_HOSTED_PROVIDERS, provider_of
 
 from api.services.model_credentials import ModelCredentialStore
 from api.services.provider_catalogue import ProviderModel, provider_catalogue
@@ -51,17 +52,21 @@ DEFAULT_MAX_OUTPUT = 16_384
 
 
 def _lookup_litellm_info(model: str) -> dict[str, Any] | None:
-    """Look up model info from litellm, trying full name then base name."""
-    if model in litellm.model_cost:
-        return cast(dict[str, Any], litellm.model_cost[model])
-    base = model.split("/", 1)[-1]
-    if base in litellm.model_cost:
-        return cast(dict[str, Any], litellm.model_cost[base])
-    if "/" in model:
-        stripped = model.split("/")[-1]
-        if stripped in litellm.model_cost:
-            return cast(dict[str, Any], litellm.model_cost[stripped])
+    """Look up model info from litellm: the names the table may use, then the base name."""
+    for name in (*table_names(model), model.split("/", 1)[-1], model.split("/")[-1]):
+        if name in litellm.model_cost:
+            return cast(dict[str, Any], litellm.model_cost[name])
+        if "/" in name and name.startswith("anthropic/") and name[10:] in litellm.model_cost:
+            return cast(dict[str, Any], litellm.model_cost[name[10:]])
     return None
+
+
+def may_reason(model: str, spec: ModelSpec | None) -> bool:
+    """Whether the platform's own default effort goes to ``model``: not to one LiteLLM's table
+    lists without reasoning, nor to an unlisted self-hosted one, whose server may refuse it."""
+    if spec is not None and spec.supports_reasoning:
+        return True
+    return not (provider_of(model) in SELF_HOSTED_PROVIDERS or _lookup_litellm_info(model))
 
 
 def resolve_model_spec(model: str) -> ModelSpec:

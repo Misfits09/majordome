@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
 
+import litellm
 import pytest
-from api.db.models import KnowledgeBaseModel
+from api.db.models import KnowledgeBaseModel, UsageEventModel
 from api.db.session import DatabaseSessionManager
+from api.main import app
 from api.services.knowledge import ingest_document, search_knowledge
+from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 
@@ -128,3 +135,41 @@ def test_the_ingest_endpoint_works_under_row_level_security() -> None:
             headers=headers,
         )
         assert found.status_code == 200 and found.json()["results"]
+
+
+def test_an_import_counts_for_whoever_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def aembedding(**kwargs: Any) -> Any:
+        data = [{"embedding": [0.5] * 1536} for _ in kwargs["input"]]
+        return SimpleNamespace(data=data, usage={"prompt_tokens": 7, "total_tokens": 7})
+
+    monkeypatch.setattr(litellm, "aembedding", aembedding)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-invented")
+    importer = f"importer-{uuid.uuid4().hex[:6]}"
+    headers = {
+        "X-Tenant-Org-Id": "test_org",
+        "X-Tenant-User-Id": importer,
+        "X-User-Role": "developer",
+    }
+    with TestClient(app) as client:
+        base = client.post(
+            "/v1/knowledge/bases", json={"name": importer, "scope": "user"}, headers=headers
+        ).json()
+        done = client.post(
+            f"/v1/knowledge/bases/{base['id']}/documents",
+            json={"title": "t", "content": "restart the api"},
+            headers=headers,
+        )
+        assert done.status_code == 200, done.text
+
+        async def charged() -> list[str]:
+            manager = app.state.db_manager
+            async with manager.session(tenant_org_id="test_org") as s:
+                rows = await s.execute(
+                    select(UsageEventModel.user_id).where(
+                        UsageEventModel.call_role == "embedding",
+                        UsageEventModel.user_id.in_([importer, ""]),
+                    )
+                )
+                return list(rows.scalars())
+
+        assert client.portal.call(charged) == [importer]  # type: ignore[union-attr]

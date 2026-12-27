@@ -64,7 +64,7 @@ The agent can list the tools it has with `search_tools` (optionally with a keywo
 
 Upload documents (architecture notes, runbooks, API docs) and the agent searches them when relevant. This is also the best place to say where things are: "the billing service is `acme/billing-api`" lets the agent pick the right repository without asking.
 
-**Importing.** Besides pasting text, **Add** imports a web page (or a PDF link), a documentation site (the page and up to 25 pages under its address), a PDF file (its text; a scanned PDF needs OCR first), or the Markdown, reStructuredText and text files under a folder of a GitHub repository (200 at most, read with your organization's access). Documents are embedded with the organization's embedding model (`memory.embedding_model`); after changing that model, import the documents again.
+**Importing.** Besides pasting text, **Add** imports a web page (or a PDF link), a documentation site (the page and up to 25 pages under its address), a PDF file (its text; a scanned PDF needs OCR first), or the Markdown, reStructuredText and text files under a folder of a GitHub repository (200 at most, read with your organization's access). Documents are embedded with the organization's embedding model (`memory.embedding_model`), with the organization's keys, data rules and spend limits, and the calls count in usage; after changing that model, import the documents again. When the provider refuses or fails, the import fails and says why, and nothing of that document is indexed. Without any embedding key, recall matches keywords.
 
 **Code search.** The agent's `code_search` embeds the workspace's code with the same model; each chunk's embedding is kept by its content, so unchanged code is never embedded twice, in any session.
 

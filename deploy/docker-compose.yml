@@ -184,6 +184,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # "False" downloads LiteLLM's current model price table at each start.
+      LITELLM_LOCAL_MODEL_COST_MAP: ${LITELLM_LOCAL_MODEL_COST_MAP:-True}
     volumes:
       # Local Docker driver requires Docker socket access. In production Kubernetes driver (DEFAULT_SANDBOX_DRIVER=k8s), no host socket is mounted.
       - /var/run/docker.sock:/var/run/docker.sock

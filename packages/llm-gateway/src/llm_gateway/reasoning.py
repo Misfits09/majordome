@@ -167,6 +167,9 @@ def merge_reasoning_blocks(blocks: list[dict[str, Any]], pieces: list[dict[str, 
     for piece in pieces:
         kind = piece.get("type", "thinking")
         last = blocks[-1] if blocks else None
+        if str(kind).startswith("reasoning."):
+            _merge_reasoning_detail(blocks, piece, last)
+            continue
         open_thinking = (
             last is not None and last.get("type") == "thinking" and not last.get("signature")
         )
@@ -176,3 +179,22 @@ def merge_reasoning_blocks(blocks: list[dict[str, Any]], pieces: list[dict[str, 
                 last["signature"] = piece["signature"]
         else:
             blocks.append(dict(piece))
+
+
+def _merge_reasoning_detail(
+    blocks: list[dict[str, Any]], piece: dict[str, Any], last: dict[str, Any] | None
+) -> None:
+    """OpenRouter's ``reasoning_details``: the text of one entry streams in pieces, then its
+    signature; an encrypted entry arrives whole."""
+    field = {"reasoning.text": "text", "reasoning.summary": "summary"}.get(str(piece.get("type")))
+    if (
+        field is None
+        or last is None
+        or last.get("type") != piece.get("type")
+        or last.get("index") != piece.get("index")
+        or last.get("signature")
+    ):
+        blocks.append(dict(piece))
+        return
+    last[field] = str(last.get(field) or "") + str(piece.get(field) or "")
+    last.update({k: v for k, v in piece.items() if k != field and v is not None})

@@ -580,7 +580,7 @@ export interface SubagentConfig {
   max_turns: number;
   whitelisted_tools: string[];
   disallowed_tools?: string[];
-  temperature: number;
+  temperature?: number | null;
   enabled: boolean;
   /** Model tier when `model` is empty. */
   tier?: SubagentTier;

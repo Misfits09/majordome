@@ -2918,6 +2918,8 @@ Replace the organization's defaults and locked keys for a domain (admin only).
 | :--- | :--- | :--- | :--- |
 | config | object | yes | Organization default settings |
 | locked_keys | list of string | no | Keys that users are prohibited from overriding |
+| base_config | object | no | The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the domain is replaced |
+| base_locked_keys | list of string | no | The locks the form showed |
 
 **Responses:** `200`
 
@@ -4283,6 +4285,7 @@ organization locked).
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | config | object | no | The team's defaults; only organization defaults |
+| base_config | object | no | The values the form showed. With it, only what differs from them is saved, so two people saving at once keep both changes; without it the defaults are replaced |
 
 **Responses:** `200`
 

@@ -148,9 +148,7 @@ data:
   SLACK_DM_POLICY: {{ .Values.backend.slack.dmPolicy | default "paired" | quote }}
   SLACK_OUTBOUND_CHANNELS: {{ .Values.backend.slack.outboundChannels | default "" | quote }}
   {{- end }}
-  {{- if .Values.global.airGapped }}
-  LITELLM_LOCAL_MODEL_COST_MAP: "True"
-  {{- end }}
+  LITELLM_LOCAL_MODEL_COST_MAP: {{ ternary "False" "True" (and (.Values.global.downloadModelPrices | default false) (not .Values.global.airGapped)) | quote }}
   {{- if .Values.github }}
   {{- if .Values.github.appSlug }}
   GITHUB_APP_SLUG: {{ .Values.github.appSlug | quote }}
