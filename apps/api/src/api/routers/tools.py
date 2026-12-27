@@ -12,7 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from agent_core.permissions import SLACK_READ_TOOLSET, permission_class
-from agent_core.tool_loading import ALWAYS_LOADED, MCP_PREFIX, deferred_names, sent_count
+from agent_core.tool_loading import ALWAYS_LOADED, MCP_PREFIX, deferred_names
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -37,9 +37,7 @@ class ToolCatalogEntry(BaseModel):
     permission: str = Field(
         default="command", description="read, edit, command or publish (what approval it needs)"
     )
-    core: bool = Field(
-        default=False, description="A core tool: sent with every step whenever the agent may use it"
-    )
+    core: bool = Field(default=False, description="A core tool: one almost every task uses")
 
 
 class ToolCatalogResponse(BaseModel):
@@ -88,7 +86,8 @@ async def list_tools(request: Request) -> ToolCatalogResponse:
 
 class ToolLoadingPreviewRequest(BaseModel):
     active_tools: list[str] = Field(
-        default_factory=list, description="Tools kept active besides the core set, or patterns"
+        default_factory=list,
+        description="MCP tools kept active (sent with every step), or patterns",
     )
     tool_names: list[str] = Field(
         default_factory=list, max_length=5000, description="The tools the agent may use"
@@ -96,11 +95,19 @@ class ToolLoadingPreviewRequest(BaseModel):
 
 
 class ToolLoadingPreview(BaseModel):
-    core: list[str] = Field(..., description="The core tools, sent with every step when allowed")
-    sent: int = Field(..., description="Tools sent with every step: core, active and loading")
+    core: list[str] = Field(..., description="The core tools: the ones almost every task uses")
+    sent: int = Field(
+        ...,
+        description="Tools sent with every step: the platform's own and the MCP tools kept active",
+    )
+    kept_active: int = Field(..., description="MCP tools among those sent with every step")
     total: int = Field(..., description="Tools the agent may use")
-    deferred: list[str] = Field(..., description="Allowed tools listed by name, loaded on demand")
-    warning_at: int = Field(..., description="Above this many tools sent, the page warns")
+    deferred: list[str] = Field(
+        ..., description="Allowed MCP tools listed by name, loaded on demand"
+    )
+    warning_at: int = Field(
+        ..., description="Above this many MCP tools kept active, the page warns"
+    )
     reason: str = Field(..., description="What this means for the agent, in a sentence")
 
 
@@ -115,12 +122,14 @@ async def preview_tool_loading(
     names = list(dict.fromkeys([*body.tool_names, *ALWAYS_LOADED - {"load_guidance"}]))
     definitions = [ToolDefinition(name=n, description="", parameters_json_schema={}) for n in names]
     deferred = deferred_names(definitions, loading)
-    sent = sent_count(definitions, loading)
+    sent = len(names) - len(deferred)
+    kept_active = sum(n.startswith(MCP_PREFIX) and n not in deferred for n in names)
     return ToolLoadingPreview(
         core=list(CORE_TOOLS),
         sent=sent,
+        kept_active=kept_active,
         total=len(names),
         deferred=sorted(deferred),
         warning_at=ACTIVE_TOOLS_WARNING,
-        reason=describe_loading(sent, len(deferred)),
+        reason=describe_loading(sent, len(deferred), kept_active),
     )

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -13,14 +14,16 @@ from api.routers import goals
 from api.services.accepted_turns import AcceptedTurnStore, live_accepted
 from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.session_purge import purge_session
+from api.services.settings import save_org_config
 from api.turns import runner as runner_module
 from api.turns.failure import LAST_TURN_ERROR_KEY
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from llm_gateway.tokens import request_tokens
 
 from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.events import EventType
-from specifications.interfaces.llm import StreamChunk
+from specifications.interfaces.llm import ChatMessage, StreamChunk
 from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica, eventually
 
 PLAN = "The plan: first the tests, then the code. " * 8
@@ -87,11 +90,16 @@ async def test_a_stop_before_the_first_step_leaves_nothing_running(
         monkeypatch.setattr(runner_module, "build_system_prompt", blocked)
     elif moment == "working_memory":
         monkeypatch.setattr(replica.orchestrator, "_read_working_memory", blocked)
-    elif moment == "opening":
-        monkeypatch.setattr(replica.orchestrator, "_flush_transcript", blocked)
-    elif moment == "opened":
-        written = then_blocked(replica.orchestrator._flush_transcript)
-        monkeypatch.setattr(replica.orchestrator, "_flush_transcript", written)
+    elif moment in ("opening", "opened"):
+        flush = replica.orchestrator._flush_transcript
+        opening = blocked if moment == "opening" else then_blocked(flush)
+
+        async def held(*args: Any) -> Any:
+            # The opening write only: the stopped turn writes once more as it ends, and may do so
+            # before ``stop`` returns.
+            return await (flush if reached.is_set() else opening)(*args)
+
+        monkeypatch.setattr(replica.orchestrator, "_flush_transcript", held)
     elif moment == "started":
         monkeypatch.setattr(AcceptedTurnStore, "start", then_blocked(AcceptedTurnStore.start))
     with replica.acting():
@@ -297,11 +305,12 @@ async def test_a_stop_forgets_the_wake_that_waits_behind_the_turn(deployment: De
     assert not live_accepted, "a server that stops waits for these"
 
 
-async def test_compacting_while_a_command_runs_leaves_the_turn_alone(
-    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    deployment.model = Model(SLOW)
-    replica = Replica(deployment)
+@asynccontextmanager
+async def _compacting(
+    replica: Replica, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Callable[[], Awaitable[dict[str, Any]]]]:
+    """What the person's ``/compact`` answers, on this replica."""
+    deployment = replica.deployment
     app = FastAPI()
     app.include_router(goals.router)
     app.state = replica.state
@@ -317,6 +326,15 @@ async def test_compacting_while_a_command_runs_leaves_the_turn_alone(
             body: dict[str, Any] = answer.json()
             return body
 
+        yield compact
+
+
+async def test_compacting_while_a_command_runs_leaves_the_turn_alone(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment.model = Model(SLOW)
+    replica = Replica(deployment)
+    async with _compacting(replica, monkeypatch) as compact:
         with replica.acting():
             turn = await replica.send("Migrate")
             await asyncio.wait_for(deployment.driver.running.wait(), 5)
@@ -329,6 +347,61 @@ async def test_compacting_while_a_command_runs_leaves_the_turn_alone(
             for _ in range(3):
                 await asyncio.wait_for(await replica.send(PLAN), 10)
             assert (await compact())["status"] == "compacted"
+
+
+def _read(n: int, size: int) -> list[ChatMessage]:
+    call = {"id": f"r{n}", "type": "function",
+            "function": {"name": "file_read", "arguments": f'{{"path": "log{n}"}}'}}  # fmt: skip
+    return [
+        ChatMessage(role="assistant", tool_calls=[call]),
+        ChatMessage(role="tool", content="alpha beta, " * (size // 12), tool_call_id=f"r{n}"),
+    ]
+
+
+async def _with_window(deployment: Deployment, window: int, log: list[ChatMessage]) -> None:
+    with deployment.tenant():
+        await save_org_config(
+            deployment.db, deployment.org, "models", {"context_windows": {"*": window}}, []
+        )
+        await deployment.transcripts.append(deployment.session_id, deployment.org, log)
+
+
+async def test_compacting_too_few_steps_forgets_nothing(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads fill the window, and are all there is: nothing can be summarised yet."""
+    done = "Done: the bug was in billing.py"
+    log = [ChatMessage(role="user", content="Fix the bug, never touch prod")]
+    log += [*_read(1, 30_000), *_read(2, 30_000), ChatMessage(role="assistant", content=done)]
+    await _with_window(deployment, 16_000, log)
+    replica = Replica(deployment)
+    async with _compacting(replica, monkeypatch) as compact:
+        with replica.acting():
+            assert (await compact())["status"] == "skipped"
+            await asyncio.wait_for(await replica.send("Which file was it?"), 10)
+    said = "\n".join(m.content or "" for m in deployment.model.work[-1].messages)
+    assert "Fix the bug, never touch prod" in said and done in said
+
+
+async def test_compacting_on_request_fits_the_window_the_organization_set(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = 16_000
+    log = []
+    for n in range(8):
+        log += [ChatMessage(role="user", content=f"Point {n}. " + "in detail, " * 1_000)]
+        log += _read(n, 600)
+    await _with_window(deployment, window, log)
+    replica = Replica(deployment)
+    async with _compacting(replica, monkeypatch) as compact:
+        with replica.acting():
+            assert (await compact())["status"] == "compacted"
+    with deployment.tenant():
+        kept = await deployment.compactions.get_latest_compaction(
+            deployment.session_id, deployment.org
+        )
+    assert "Point 0." in "".join(m.content or "" for m in kept.compacted_messages)
+    assert request_tokens("m", kept.compacted_messages) < window * 0.6
 
 
 # -- the conversation, on several replicas ---------------------------------------------------

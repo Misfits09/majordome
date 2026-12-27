@@ -430,6 +430,20 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "Pinning a model to one provider keeps its prompt cache warm across requests.",
         ),
         _spec(
+            "prompt_cache_duration",
+            "enum",
+            "5m",
+            "org",
+            _TURN,
+            "How long Claude keeps a conversation in its prompt cache between two steps. 1h suits "
+            "sessions that often wait longer than five minutes (CI, an answer): what is written to "
+            "the cache costs 2 times the input price instead of 1.25, but a step after the wait "
+            "reads the conversation at a tenth of it instead of writing it again. Other models "
+            "manage their cache themselves.",
+            choices=("5m", "1h"),
+            label="Prompt cache duration",
+        ),
+        _spec(
             "fallback_models",
             "list",
             [],
@@ -544,7 +558,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "org",
             _TURN_ROUTING,
             "frontier = one model for all work, balanced = the fast model for auxiliary work "
-            "(titles, suggestions, summaries), economy = the economy model everywhere.",
+            "(titles, suggestions, memory), economy = the economy model everywhere.",
             choices=("frontier", "balanced", "economy"),
             label="Routing mode",
         ),
@@ -554,7 +568,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "",
             "org",
             _MODEL_DEFAULTS,
-            "Model for auxiliary work (titles, suggestions, summaries) in balanced mode. Empty "
+            "Model for auxiliary work (titles, suggestions, memory) in balanced mode. Empty "
             "uses the fast model of the turn model's provider (claude-haiku-5-5 for Anthropic), "
             "or the turn model itself for a provider the platform has no tiers for.",
         ),
@@ -1541,6 +1555,7 @@ _ADVANCED: dict[str, frozenset[str]] = {
             "context_windows",
             "context_target_tokens",
             "provider_preferences",
+            "prompt_cache_duration",
             "fallback_models",
             "automatic_fallbacks",
             "context_prune_percent",

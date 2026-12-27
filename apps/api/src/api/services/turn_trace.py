@@ -79,6 +79,9 @@ _TRUNCATION_MARKER = "\n… [reasoning truncated]"
 
 # Tools whose call publishes commits to a remote: each one starts a CI run the agent may wait on.
 _PUBLISHING_TOOLS = frozenset({"git_push", "git_open_pr"})
+# Providers cache no prompt much smaller than this.
+MIN_CACHED_PROMPT = 4_096
+LOW_CACHE_SHARE = 0.2
 
 
 @dataclass
@@ -98,6 +101,10 @@ class TurnMetrics:
     reasoning_chars: int = 0
     max_step_reasoning_chars: int = 0
     reasoning_limit_stops: int = 0
+    # Steps whose signed reasoning the provider refused: it answered without any.
+    reasoning_refusals: int = 0
+    # Steps read almost entirely at full price although the provider had cached the turn before.
+    uncached_steps: int = 0
     overhead_tokens: int = 0
     overhead_system_tokens: int = 0
     overhead_tool_tokens: int = 0
@@ -111,9 +118,16 @@ class TurnMetrics:
     compactions: int = 0
     compactions_without_model_summary: int = 0
 
-    def add_model_call(self, payload: Mapping[str, Any]) -> None:
+    def add_model_call(self, payload: Mapping[str, Any], cached_before: bool = False) -> None:
+        """``cached_before``: the provider reported caching an earlier call of the turn, without
+        which its silence says nothing."""
         if str(payload.get("role") or "") != "react":
             return
+        prompt = int(payload.get("prompt_tokens") or 0)
+        read = int(payload.get("cache_read_tokens") or 0)
+        if cached_before and prompt > MIN_CACHED_PROMPT and read < prompt * LOW_CACHE_SHARE:
+            self.uncached_steps += 1
+        self.reasoning_refusals += bool(payload.get("reasoning_refused"))
         self.steps += 1
         self.model_ms += int(payload.get("duration_ms") or 0)
         reasoning = int(payload.get("reasoning_chars") or 0)
@@ -308,12 +322,13 @@ class TurnTraceAccumulator:
                 "cache_creation_tokens": 0,
             },
         )
+        cached_before = bool(bucket["cache_read_tokens"] or bucket["cache_creation_tokens"])
+        self._metrics.add_model_call(payload, cached_before)
         bucket["prompt_tokens"] += prompt
         bucket["completion_tokens"] += completion
         bucket["cache_read_tokens"] += cache_read
         bucket["cache_creation_tokens"] += cache_creation
 
-        self._metrics.add_model_call(payload)
         self._model_calls.append(
             {
                 "model": model,

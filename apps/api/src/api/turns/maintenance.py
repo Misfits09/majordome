@@ -12,6 +12,7 @@ from llm_gateway.model_policy import require_allowed
 from api.services.model_rules import model_rules
 from api.turns.runner import _chosen_agent, _selection
 from api.turns.shared import _turn_service, platform_default_model
+from specifications.interfaces.agent import GenerationParams
 from specifications.interfaces.llm import current_model_scope
 from specifications.interfaces.session import SessionRecord
 
@@ -19,8 +20,9 @@ from specifications.interfaces.session import SessionRecord
 @asynccontextmanager
 async def session_model(
     db_mgr: Any, orchestrator: Any, session: SessionRecord, requester: str, *, call_role: str
-) -> AsyncIterator[str]:
-    """The model the session's next turn would use, with its keys, limits and data rules bound.
+) -> AsyncIterator[tuple[str, GenerationParams]]:
+    """The model the session's next turn would use and its settings, with its keys, limits and
+    data rules bound.
 
     Raises ``DataGovernanceError`` when the organization's rules exclude that model.
     """
@@ -51,6 +53,6 @@ async def session_model(
         )
     )
     try:
-        yield model
+        yield model, binding.policy.generation
     finally:
         current_model_scope.reset(token)

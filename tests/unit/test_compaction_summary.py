@@ -22,7 +22,7 @@ from agent_core.compaction_summary import (
     tool_history_digest,
     valid_summary,
 )
-from agent_core.context import EARLIER_REQUESTS_BUDGET_CHARS, ContextManager
+from agent_core.context import ContextManager
 from agent_core.summarizer import FLATTENED_SUMMARY_SYSTEM, model_summarizer
 
 from specifications.interfaces.llm import ChatMessage, ModelRequest, StreamChunk, ToolDefinition
@@ -152,39 +152,6 @@ async def test_every_message_of_the_person_outlives_the_compaction() -> None:
     text = "\n".join(m.content or "" for m in compacted)
     assert "> Implement SVC-21926; never re-consume an event twice" in text
     assert "also add a 15 minute default" in text
-
-
-async def test_earlier_messages_are_kept_newest_first_within_their_budget() -> None:
-    messages = [ChatMessage(role="system", content="S")]
-    big = "x" * (EARLIER_REQUESTS_BUDGET_CHARS // 2 + 1)
-    for n in range(3):
-        messages += [
-            ChatMessage(role="user", content=f"request {n} {big}"),
-            ChatMessage(role="assistant", tool_calls=[_call(f"c{n}", "bash_exec", command="ls")]),
-            ChatMessage(role="tool", content="ok", tool_call_id=f"c{n}"),
-        ]
-    messages += [
-        ChatMessage(role="user", content="now"),
-        *[
-            m
-            for n in range(3)
-            for m in (
-                ChatMessage(
-                    role="assistant", tool_calls=[_call(f"t{n}", "bash_exec", command="ls")]
-                ),
-                ChatMessage(role="tool", content="ok", tool_call_id=f"t{n}"),
-            )
-        ],
-    ]
-
-    async def summarize(request: list[ChatMessage]) -> str:
-        return GOOD
-
-    result = await ContextManager(recent_turns_to_preserve=2).compact_with_summary(
-        messages, summarize
-    )
-    text = "\n".join(m.content or "" for m in result)
-    assert "request 2" in text and "request 0" not in text
 
 
 class _Gateway:

@@ -75,7 +75,8 @@ def test_a_manual_compaction_obeys_the_data_rules(monkeypatch: pytest.MonkeyPatc
 
             async def seed() -> None:
                 conversation = await app.state.orchestrator._conversation_for(session_id, org)
-                conversation.extend(history)
+                for message in history:
+                    conversation.append(message)
 
             client.portal.call(seed)  # type: ignore[union-attr]
             compacted = client.post(f"/v1/sessions/{session_id}/compact")

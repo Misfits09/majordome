@@ -214,8 +214,10 @@ async def trigger_session_compaction(session_id: str, request: Request) -> Compa
         try:
             async with session_model(
                 db_mgr, orchestrator, record, caller, call_role="compaction"
-            ) as model:
-                result = await orchestrator.compact_history(session_id, req_org, model=model)
+            ) as (model, generation):
+                result = await orchestrator.compact_history(
+                    session_id, req_org, model=model, generation=generation
+                )
         except AgentAccessDenied as err:
             raise HTTPException(status_code=403, detail=str(err)) from err
         except (DataGovernanceError, ValueError) as err:  # ValueError: a disabled agent

@@ -111,9 +111,9 @@ class AgentPersonaModel(BaseModel):
     active_tools: list[str] = Field(
         default_factory=list,
         description=(
-            "Tools sent with every step besides the core set, by name or pattern "
-            "(mcp__signoz*__*search*); every other allowed tool is listed by name and loaded "
-            "when the agent needs it"
+            "MCP tools sent with every step, by name or pattern (mcp__signoz*__*search*); every "
+            "other allowed MCP tool is listed by name and loaded when the agent needs it. The "
+            "platform's own tools are always sent"
         ),
     )
     default_permission_mode: str | None = Field(

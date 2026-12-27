@@ -37,9 +37,9 @@ def is_skill_text(tool_name: str, content: str | None) -> bool:
     return text.startswith(SKILL_RESULT_PREFIX) or text.startswith(SKILL_CONTINUATION_PREFIX)
 
 
-def skill_blocks(texts: Sequence[str]) -> dict[str, str]:
+def skill_blocks(texts: Sequence[str], budget: int = SKILL_BUDGET_CHARS) -> dict[str, str]:
     """The ``<skill>`` blocks in ``texts``, by skill, the last occurrence of each winning, newest
-    first, within ``SKILL_BUDGET_CHARS``."""
+    first, within ``budget`` characters."""
     found: dict[str, str] = {}
     for text in texts:
         for match in _SKILL_BLOCK.finditer(text or ""):
@@ -48,7 +48,7 @@ def skill_blocks(texts: Sequence[str]) -> dict[str, str]:
     kept: dict[str, str] = {}
     used = 0
     for name, block in reversed(list(found.items())):
-        if used + len(block) > SKILL_BUDGET_CHARS:
+        if used + len(block) > budget:
             continue
         kept[name] = block
         used += len(block)

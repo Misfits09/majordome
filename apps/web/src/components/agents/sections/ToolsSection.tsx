@@ -8,7 +8,7 @@ import { CHECKBOX_CLASS } from "../../ui/checkbox";
 import { ToolLoadBadge, ToolLoadSummary } from "../../settings/ToolLoadState";
 import { useToolLoadingPreview } from "../../../lib/useToolLoadingPreview";
 import { buildToolGroups, matchesQuery, ToolGroupSection, type PickableTool } from "./ToolGroups";
-import { withoutMcpPrefix } from "../useAgentRegistries";
+import { isMcpTool, withoutMcpPrefix } from "../useAgentRegistries";
 import type { SectionProps } from "./types";
 
 const PERMISSION_LABELS: Record<string, { label: string; hint: string }> = {
@@ -94,7 +94,7 @@ export const ToolsSection: React.FC<SectionProps> = ({ draft, patch, canEdit, re
               </span>
             )}
             {checked && preview && <ToolLoadBadge deferred={deferred.has(name)} core={core.has(name)} />}
-            {checked && advanced && preview && !core.has(name) && (
+            {checked && advanced && isMcpTool(name) && (
               <button
                 type="button"
                 data-testid={`agent-pin-${name}`}
@@ -163,7 +163,7 @@ export const ToolsSection: React.FC<SectionProps> = ({ draft, patch, canEdit, re
           size="sm"
           data-testid="agent-add-core"
           disabled={!canEdit || missingCore.length === 0}
-          title={allowAll ? "Every tool is already allowed" : "The tools sent with every step of every agent"}
+          title={allowAll ? "Every tool is already allowed" : "The tools almost every task uses"}
           onClick={() => setTools(missingCore, true)}
         >
           <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -252,12 +252,12 @@ export const ToolsSection: React.FC<SectionProps> = ({ draft, patch, canEdit, re
         className="flex items-center gap-1 text-xs text-neutral-500 hover:text-foreground"
       >
         <ChevronRight className={`h-3.5 w-3.5 transition-transform ${advanced ? "rotate-90" : ""}`} aria-hidden="true" />
-        Advanced: tools kept active
+        Advanced: MCP tools kept active
       </button>
       {advanced && (
         <Field
           label="Kept active"
-          hint="Core tools go with every step; other allowed tools are listed by name and loaded on demand. Tools named here (or patterns such as mcp__signoz*__*search*) go with every step too."
+          hint="The platform's own tools go with every step; MCP tools are listed by name and loaded on demand. MCP tools named here (or patterns such as mcp__signoz*__*search*) go with every step too."
         >
           {(control) => (
             <Textarea

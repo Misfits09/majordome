@@ -732,16 +732,19 @@ class TurnCallbacks:
 
 @dataclass(frozen=True)
 class SystemPrompt:
-    """A system prompt split into a cacheable prefix and a volatile suffix.
+    """A system prompt split into a cacheable prefix and a per-turn part.
 
     Prompt caching only pays off when the request prefix is byte-stable across
     turns. ``stable`` MUST therefore be byte-identical for the whole session (no
     timestamps, UUIDs, or ordering-dependent rendering); ``dynamic`` may change
-    every turn — it is appended after the cache boundary and never cached.
+    every turn, and is given to the model as a note where the turn begins.
     """
 
     stable: str = ""
     dynamic: str = ""
+    # ``dynamic`` by named part, when the host composes it so: a part that has not changed since
+    # an earlier turn is not said again (``agent_core.turn_context``).
+    context: tuple[tuple[str, str], ...] = ()
 
     def render(self) -> str:
         """Render the full prompt with the stable prefix first."""
@@ -930,6 +933,8 @@ class GenerationParams:
     context_target_tokens: int = 0
     # Provider preferences per model pattern, applied by the gateway (see ``ModelScope``).
     provider_preferences: tuple[tuple[str, dict[str, object]], ...] = ()
+    # How long the prompt cache is asked to last (``models.prompt_cache_duration``: 5m or 1h).
+    prompt_cache_duration: str = "5m"
     # Shares of the working context at which old tool results are pruned and the conversation
     # compacted (``models.context_prune_percent`` / ``context_compact_percent``); 0 keeps the
     # context manager's own (70% / 85%).
@@ -1032,10 +1037,9 @@ def combine_step_limits(agent_limit: int | None, organization_limit: int) -> int
     return min(agent_limit, organization_limit)
 
 
-# The tools every request of every agent carries (when the agent may use them). Everything else
-# an agent may use is deferred: listed by name in the cached prompt and loaded on demand. Long
-# turns re-send every definition at every step, and a model choosing among eighty tools chooses
-# worse than among twenty (opencode sends fifteen, Codex about ten).
+# The tools almost every task uses: the set the agent editor adds in one click to a hand-picked
+# list. Every platform tool an agent may use is sent with every step, core or not, except to a
+# model with a small window, which gets these and loads the others.
 CORE_TOOLS: tuple[str, ...] = (
     "bash_exec",
     "file_read",
@@ -1057,7 +1061,8 @@ CORE_TOOLS: tuple[str, ...] = (
     "github_actions",
     "wait_for",
 )
-# Past this many tools sent with every step (core, ticked and plumbing), the agent settings warn.
+# Past this many MCP tools kept active (sent with every step), the agent settings warn: a model
+# chooses worse among many tools.
 ACTIVE_TOOLS_WARNING = 30
 
 
@@ -1065,18 +1070,21 @@ ACTIVE_TOOLS_WARNING = 30
 class ToolLoading:
     """Which of the agent's tools every request carries, and which it loads when it needs them.
 
-    Every request carries ``CORE_TOOLS``, the loading tools, and what the agent keeps ``active``
+    Every request carries the platform's own tools, and the MCP tools the agent keeps ``active``
     (names or shell-style patterns such as ``mcp__signoz*__*search*``), each only when the agent
-    may use it. Every other allowed tool is deferred: *listed by name*, its definition sent once
+    may use it. Every other MCP tool is deferred: *listed by name*, its definition sent once
     the agent loads it. ``send_all`` sends every allowed tool: the default for an orchestrator
     driven without the platform's policy, and for a turn with no agent (a model with every tool);
-    the platform builds every agent's policy with it off (``tool_loading_for``).
+    the platform builds every agent's policy with it off (``tool_loading_for``). ``core_only``
+    defers the platform's tools outside ``CORE_TOOLS`` too: the orchestrator sets it for a model
+    whose window they would fill.
     """
 
     active: tuple[str, ...] = ()
     # Deferred tools the session already loaded; they stay loaded for later turns.
     loaded: tuple[str, ...] = ()
     send_all: bool = True
+    core_only: bool = False
 
 
 @dataclass(frozen=True)

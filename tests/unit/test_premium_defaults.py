@@ -178,9 +178,9 @@ async def test_the_context_thresholds_follow_the_organization() -> None:
 
 
 def test_compaction_is_kept_above_pruning() -> None:
-    from api.services.turn_service import _context_ratios
+    from api.services.turn_service import context_ratios
 
-    ratios = _context_ratios({"context_prune_percent": 80, "context_compact_percent": 60})
+    ratios = context_ratios({"context_prune_percent": 80, "context_compact_percent": 60})
     assert ratios["context_compact_ratio"] > ratios["context_prune_ratio"]
 
 

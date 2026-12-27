@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from agent_core.notes import is_automatic_turn_prompt
-from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.llm import ChatMessage, is_reminder
 
 INTERRUPTED_TOOL_RESULT = (
     "The tool did not return a result because the turn was interrupted before it finished."
@@ -24,6 +23,8 @@ class RecordingList(list[ChatMessage]):
         super().__init__(items)
         self.pending: list[ChatMessage] = []
         self._written: list[ChatMessage] = []
+        # What the last request sent with it (model, system prompt, tools), as a digest.
+        self.sent_with: str | None = None
 
     def append(self, item: ChatMessage) -> None:
         super().append(item)
@@ -98,7 +99,7 @@ def turn_boundary(messages: Sequence[ChatMessage], user_turns: int) -> int:
             continue
         if message.turn is not None:
             turn = message.turn
-        elif not is_automatic_turn_prompt(message):
+        elif not is_reminder(message):
             turn += 1
         if turn > user_turns:
             return position

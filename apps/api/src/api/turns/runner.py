@@ -75,7 +75,7 @@ from api.services.turn_trace import (
 )
 from api.telemetry import traced_turn
 from api.turns.attention import update_attention
-from api.turns.callbacks import build_turn_callbacks
+from api.turns.callbacks import build_turn_callbacks, turn_session_files
 from api.turns.context import (
     TurnContext,
     TurnRequest,
@@ -300,7 +300,11 @@ class TurnRunner:
         if not (req.synthetic_prompt or req.resume_attempt):
             mark = TurnMark(trace.turn_index, len(rewinds_of(session.metadata))) if trace else None
             await req.orchestrator.record_unstarted_turn(
-                session.session_id, session.tenant_org_id, req.prompt, mark
+                session.session_id,
+                session.tenant_org_id,
+                req.prompt,
+                mark,
+                await turn_session_files(req.db_mgr, session.session_id, session.tenant_org_id),
             )
         await record_stop(req, self.state, session.tenant_org_id, ctx)
         await self._report_outcome(Outcome.CANCELLED, {"answer": ""})

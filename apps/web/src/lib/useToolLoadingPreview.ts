@@ -3,13 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 
 export interface ToolLoadingPreview {
-  /** The core tools: sent with every step whenever the agent may use them. */
+  /** The core tools: the ones almost every task uses. */
   core: string[];
-  /** Tools sent with every step: core, kept active, and the loading tools. */
+  /** Tools sent with every step: the platform's own and the MCP tools kept active. */
   sent: number;
+  /** The MCP tools among those sent. */
+  kept_active: number;
   total: number;
   deferred: string[];
-  /** Above this many tools sent, the page warns. */
+  /** Above this many MCP tools kept active, the page warns. */
   warning_at: number;
   reason: string;
 }

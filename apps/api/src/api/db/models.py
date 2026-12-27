@@ -1100,8 +1100,8 @@ class SessionMessageModel(Base):
 class SessionCompactionModel(Base):
     """Compaction checkpoints for crash-resilient session rehydration.
 
-    Preserves the compacted prefix (system prompt, anchor user request, summary bridge)
-    up to ``boundary_seq`` so that sessions with hundreds of steps can rehydrate instantly
+    Preserves the compacted conversation (the current request, the summary bridge, the latest
+    steps; older versions: without those steps) as of ``boundary_seq`` so that sessions with hundreds of steps can rehydrate instantly
     without losing history or recompacting from scratch. Full raw messages remain in
     ``session_messages``.
     """

@@ -4,15 +4,13 @@ import logging
 from typing import Any
 
 from agent_core.checklist import checklist_note
+from agent_core.context_parts import working_memory_parts
+from agent_core.turn_context import CHECKLIST
 
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
-
-# The same bound the engine puts on a working-memory file it reads from the sandbox.
-_FILE_CHARS = 12_000
-_FILES = (("plan_md", "Working Plan", "PLAN.md"), ("progress_md", "Progress", "PROGRESS.md"))
 
 
 async def sandbox_running(driver: Any, session_id: str) -> bool:
@@ -26,16 +24,14 @@ async def sandbox_running(driver: Any, session_id: str) -> bool:
         return False
 
 
-async def session_plan_note(session: SessionRecord, driver: Any) -> str:
+async def session_plan_parts(session: SessionRecord, driver: Any) -> dict[str, str]:
     """The checklist, and the agent's own plan files when no running sandbox can be read.
 
     The engine reads the files from a running sandbox itself; a stopped one is not started for
-    them, so the copy kept with the session stands in.
+    them, so the copy kept with the session stands in. By the names of ``turn_context``'s parts.
     """
-    sections = [checklist_note(session.checklist)]
+    parts = {CHECKLIST: checklist_note(session.checklist)}
     if driver is not None and not await sandbox_running(driver, session.session_id):
         meta = session.metadata if isinstance(session.metadata, dict) else {}
-        for key, title, name in _FILES:
-            if text := str(meta.get(key) or "").strip():
-                sections.append(f"{title} (.majordome/{name}):\n{text[:_FILE_CHARS]}")
-    return "\n\n".join(section for section in sections if section)
+        parts |= working_memory_parts((meta.get("plan_md"), meta.get("progress_md")))
+    return parts

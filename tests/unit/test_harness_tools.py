@@ -54,7 +54,7 @@ def test_the_seed_is_only_the_stable_prompt_marked_cacheable() -> None:
     seed = AsyncReActOrchestrator._build_seed_messages(
         SystemPrompt(stable="STABLE", dynamic="VOLATILE"), None
     )
-    # The volatile part goes after the conversation (``_TurnRun.context_note``).
+    # The per-turn part is a note of the conversation (``turn_context``).
     assert [(m.role, m.content, m.cacheable) for m in seed] == [("system", "STABLE", True)]
 
 
@@ -73,7 +73,7 @@ async def test_prepare_dispatch_messages_keeps_seed_out_of_conversation() -> Non
     conversation = [ChatMessage(role="user", content="hello")]
 
     messages = await orchestrator._prepare_dispatch_messages_async(
-        "gpt-4o", "gpt-4o", seed_messages, conversation
+        "gpt-4o", seed_messages, conversation
     )
 
     assert [m.role for m in messages] == ["system", "user"]

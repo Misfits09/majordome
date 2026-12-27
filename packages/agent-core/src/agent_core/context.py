@@ -23,10 +23,18 @@ from fnmatch import fnmatch
 from typing import Any
 
 import litellm
+from llm_gateway.reasoning import binds_reasoning
 from llm_gateway.tokens import request_tokens
 
+from agent_core.compaction_bridge import (
+    CHARS_PER_TOKEN,
+    build_bridge,
+    clip,
+    compacted_blocks,
+    is_decision,
+    without_compacted_blocks,
+)
 from agent_core.compaction_summary import (
-    CHECKPOINT_MARKER,
     RETRY_NOTE,
     SUMMARY_STATUS_DIGEST,
     SUMMARY_STATUS_MODEL,
@@ -35,13 +43,14 @@ from agent_core.compaction_summary import (
     tool_history_digest,
     valid_summary,
 )
-from agent_core.notes import REMINDER_CLOSE, REMINDER_OPEN, render_notes
 from agent_core.retry_policy import ProviderHealth
-from agent_core.skill_blocks import is_skill_result, skill_blocks
+from agent_core.skill_blocks import is_skill_result
 from agent_core.subagent_scope import SubagentFrame, TurnSpend
 from agent_core.transcript import repair_tool_pairs
+from agent_core.turn_context import is_context_note, last_said, without_superseded_parts
 from specifications.interfaces.agent import (
     AgentEvent,
+    GenerationParams,
     ServerGuidance,
     SubagentConfig,
     TurnCallbacks,
@@ -53,6 +62,8 @@ from specifications.interfaces.llm import (
     ChatMessage,
     ModelCatalogueProtocol,
     ToolDefinition,
+    is_reminder,
+    opens_turn,
 )
 
 # Sends a summary request (the conversation, then the summary prompt) and returns the text.
@@ -86,9 +97,15 @@ LIMIT_PROVIDER = "provider"
 LIMIT_LITELLM = "litellm"
 LIMIT_FAMILY = "family"
 LIMIT_DEFAULT = "default"
-# The person's earlier messages kept verbatim across a compaction (after Codex): about 20,000
-# tokens, newest first. A constraint they gave at the start must outlive the summary of it.
-EARLIER_REQUESTS_BUDGET_CHARS = 80_000
+# What a cached request is worth keeping whole for: an image in the conversation, in characters.
+IMAGE_CHARS = 6_400
+# The share of the window a pruning must free, to be worth the cache it costs.
+MIN_PRUNE_RATIO = 0.15
+# What the next requests may measure, of one a provider refused as too large.
+OBSERVED_WINDOW_RATIO = 0.95
+# A single item is never cut below this to make a request fit.
+MIN_ITEM_CHARS = 2_000
+_CUT_PASSES = 4
 
 
 @dataclass(frozen=True)
@@ -117,6 +134,12 @@ def threshold(limit: int, ratio: float, reserve: int = 0) -> int:
     if reserve <= 0:
         return by_share
     return max(min(by_share, limit - reserve), limit // 2)
+
+
+def reply_reserve(max_tokens: int, limit: int) -> int:
+    """The room kept for the reply: capped, so that a wildcard ``output_tokens`` setting (65K)
+    does not take 50K of the working context."""
+    return min(max(0, max_tokens), 16_384, limit // 4)
 
 
 _unknown_windows_reported: set[str] = set()
@@ -194,8 +217,6 @@ class ExecutionContext:
     # The prompt size the provider reported for the turn's latest request (0 until one did, and
     # again after a compaction): the floor for the next request's estimate.
     measured_prompt_tokens: int = 0
-    # Tracks consecutive model calls with < 20% prompt cache hit rate for alert detection (G4).
-    consecutive_low_cache_calls: int = 0
     # Turn index in session execution (used for offload outputs naming and traces)
     turn_index: int = 1
     # Set by ``wait_for`` when it registered a wait that will wake the session: only then does
@@ -249,8 +270,7 @@ class CompactionResult(list[ChatMessage]):
         summary: str | None = None,
         summary_status: str = "",
         compacted_count: int = 0,
-        compacted_prefix: Sequence[ChatMessage] = (),
-        tail_count: int = 0,
+        kept: Sequence[ChatMessage] = (),
     ) -> None:
         super().__init__(messages)
         self.compacted = compacted
@@ -259,18 +279,15 @@ class CompactionResult(list[ChatMessage]):
         self.summary = summary
         self.summary_status = summary_status
         self.compacted_count = compacted_count
-        self.compacted_prefix = list(compacted_prefix)
-        self.tail_count = tail_count
+        # What the checkpoint stores: the conversation as it is sent from now on.
+        self.kept = list(kept)
 
 
 @dataclass
 class _Compaction:
     """The pieces and the result of one Tier-3 compaction."""
 
-    head: list[ChatMessage]
     middle: list[ChatMessage]
-    tail: list[ChatMessage]
-    bridge: ChatMessage
     summary: str | None
     summary_status: str
     composed: list[ChatMessage]
@@ -350,14 +367,18 @@ class ContextManager:
         self, msg: ChatMessage, names: dict[str, str]
     ) -> tuple[ChatMessage, int]:
         """Prune one message if eligible, returning (new_msg, chars_freed)."""
-        if msg.role == "tool" and is_skill_result(
-            names.get(msg.tool_call_id or "", ""), msg.content
+        name = names.get(msg.tool_call_id or "", "")
+        if msg.role == "tool" and (
+            is_skill_result(name, msg.content) or is_decision(name, msg.content)
         ):
             return msg, 0
+        if msg.attachments and is_reminder(msg):
+            # An image the agent opened: its note names the file, which can be opened again.
+            return replace(msg, attachments=None), IMAGE_CHARS * len(msg.attachments)
         if msg.role == "tool" and msg.content:
             lines = msg.content.splitlines()
             if len(lines) > 5 or len(msg.content) > 300:
-                receipt = _result_receipt(msg.content, names.get(msg.tool_call_id or "", ""))
+                receipt = _result_receipt(msg.content, name)
                 return replace(msg, content=receipt), max(0, len(msg.content) - len(receipt))
             return msg, 0
         if msg.role == "assistant" and msg.tool_calls:
@@ -389,6 +410,7 @@ class ContextManager:
         if split_index is None:
             return list(messages)
         names = _tool_names(messages)
+        said = last_said(messages)
         pruned_messages: list[ChatMessage] = []
         freed_chars = 0
         stop_pruning = False
@@ -406,7 +428,11 @@ class ContextManager:
             if stop_pruning:
                 pruned_messages.append(msg)
                 continue
-            new_msg, freed = self._prune_single_message(msg, names)
+            if is_context_note(msg):
+                new_msg = without_superseded_parts(msg, said, idx)
+                freed = len(msg.content or "") - len(new_msg.content or "")
+            else:
+                new_msg, freed = self._prune_single_message(msg, names)
             freed_chars += freed
             pruned_messages.append(new_msg)
 
@@ -460,9 +486,9 @@ class ContextManager:
     ) -> tuple[list[ChatMessage], list[ChatMessage], list[ChatMessage]] | None:
         """Split into (anchors, compactable middle, preserved tail).
 
-        The anchors are the system prompt and the request the turn is working on (the latest
-        thing the person asked), never the session's first message: in a long session that is
-        an old question, and compacting the current one away would lose the goal.
+        The anchors are the system prompt and the message that opened the turn, whoever sent it,
+        never the session's first message: in a long session that is an old question, and
+        compacting the current one away would lose the goal.
         """
         if max_tail_tokens is not None and recent_turns_to_preserve is None:
             tail_start = self._recent_start_by_budget(messages, max_tail_tokens=max_tail_tokens)
@@ -487,13 +513,10 @@ class ContextManager:
         if anchored and current is not None:
             anchor = messages[current]
             content = anchor.content or ""
-            if REMINDER_OPEN in content and "[Compacted " in content:
-                pattern = _compacted_blocks()
-                earlier_bridge = [
-                    ChatMessage(role="user", content=block) for block in pattern.findall(content)
-                ]
-                anchor = replace(anchor, content=pattern.sub("", content).strip())
-            anchor_msgs.append(anchor)
+            if blocks := compacted_blocks(content):
+                earlier_bridge = [ChatMessage(role="user", content=block) for block in blocks]
+                anchor = replace(anchor, content=without_compacted_blocks(content).strip())
+            anchor_msgs.append(_with_file_excerpts(anchor))
         head = [*messages[:lead], *anchor_msgs]
         middle = earlier_bridge + [
             message
@@ -504,73 +527,13 @@ class ContextManager:
             return None
         return head, middle, messages[tail_start:]
 
-    @staticmethod
-    def _latest_checklist(middle: list[ChatMessage]) -> str | None:
-        for message in reversed(middle):
-            for call in message.tool_calls or []:
-                function = call.get("function", {})
-                if function.get("name") == "update_task_checklist":
-                    arguments = function.get("arguments")
-                    return str(arguments) if arguments else None
-        return None
-
-    def _bridge(
-        self,
-        middle: list[ChatMessage],
-        summary: str | None,
-        working_plan: str | None = None,
-        progress_md: str | None = None,
-    ) -> ChatMessage:
-        # A user-role reminder, not a system message: providers that hoist system messages into
-        # the system prompt would lose where the summary sits in the conversation.
-        parts: list[str] = [
-            f"[Compacted {len(middle)} intermediate conversational turns "
-            "to respect context window boundaries.]"
-        ]
-        earlier = _earlier_requests(middle)
-        if earlier:
-            parts.append(
-                f"{_EARLIER_HEADING}\n"
-                + "\n".join(f"> {' '.join(text.splitlines())}" for text in earlier)
-            )
-        skills = skill_blocks([m.content or "" for m in middle])
-        if skills:
-            parts.append(
-                "Skill instructions in effect (loaded earlier in this session):\n"
-                + "\n\n".join(reversed(list(skills.values())))
-            )
-        if summary:
-            parts.append(f"{CHECKPOINT_MARKER}\n{summary}")
-        plan = self._latest_checklist(middle)
-        if plan:
-            parts.append(f"Active Task Checklist State: {plan}")
-        if working_plan:
-            parts.append(f"Working Plan (.majordome/PLAN.md):\n{working_plan}")
-        if progress_md:
-            parts.append(f"Working Progress (.majordome/PROGRESS.md):\n{progress_md}")
-        steering = [
-            m.content.strip()
-            for m in middle
-            if m.role == "user"
-            and getattr(m, "name", None) == "user_steering"
-            and m.content
-            and m.content.strip()
-        ]
-        if steering:
-            parts.append(
-                "Active mid-turn steering from user:\n"
-                + "\n".join(f"- {text}" for text in steering)
-            )
-        return ChatMessage(role="user", content=render_notes(parts))
-
     async def _compact(
         self,
         messages: list[ChatMessage],
         summarize: Summarizer | None,
         recent_turns_to_preserve: int | None,
-        working_plan: str | None,
-        progress_md: str | None,
         max_tail_tokens: int | None = None,
+        window_tokens: int = FALLBACK_CONTEXT_LIMIT,
     ) -> _Compaction | None:
         """The one compaction both entry points use: anchors kept, the middle summarised."""
         parts = self._partition(
@@ -582,18 +545,15 @@ class ContextManager:
             return None
         head, middle, tail = parts
         summary, status = await _summarize(messages, middle, summarize)
-        bridge = self._bridge(middle, summary, working_plan, progress_md)
-        return _Compaction(
-            head, middle, tail, bridge, summary, status, _compose(head, bridge, tail)
-        )
+        bridge = build_bridge(middle, summary, window_tokens)
+        composed = repair_tool_pairs([*head, bridge, *tail])
+        return _Compaction(middle, summary, status, composed)
 
     async def compact_with_summary(
         self,
         messages: list[ChatMessage],
         summarize: Summarizer | None = None,
         recent_turns_to_preserve: int | None = None,
-        working_plan: str | None = None,
-        progress_md: str | None = None,
         max_tail_tokens: int | None = None,
     ) -> list[ChatMessage]:
         """Tier 3: anchors kept, the middle replaced by a bridge (with a model-written summary
@@ -602,8 +562,6 @@ class ContextManager:
             messages,
             summarize,
             recent_turns_to_preserve,
-            working_plan,
-            progress_md,
             max_tail_tokens=max_tail_tokens,
         )
         return list(messages) if compaction is None else compaction.composed
@@ -612,10 +570,29 @@ class ContextManager:
         """(prune, compact) shares of the window for the running turn: its organization's
         settings when the turn carries them, else this manager's own."""
         ctx = current_execution_ctx.get()
-        generation = ctx.policy.generation if ctx is not None else None
-        prune = generation.context_prune_ratio if generation else 0.0
-        compact = generation.context_compact_ratio if generation else 0.0
-        return (prune or self.tier2_threshold_ratio, compact or self.tier3_threshold_ratio)
+        return self._ratios_of(ctx.policy.generation if ctx is not None else GenerationParams())
+
+    def _ratios_of(self, generation: GenerationParams) -> tuple[float, float]:
+        return (
+            generation.context_prune_ratio or self.tier2_threshold_ratio,
+            generation.context_compact_ratio or self.tier3_threshold_ratio,
+        )
+
+    def figures(self, model: str, generation: GenerationParams) -> dict[str, Any]:
+        """The window and thresholds a turn on ``model`` works with, as its events carry them."""
+        window = self.resolve_context_limit(model, generation.context_windows)
+        target = generation.context_target_tokens
+        limit = min(window.tokens, target) if target > 0 else window.tokens
+        reserve = reply_reserve(generation.max_tokens or 0, limit)
+        prune, compact = self._ratios_of(generation)
+        return {
+            "context_limit": limit,
+            "context_model_limit": window.tokens,
+            "context_target_tokens": target,
+            "context_source": window.source,
+            "context_tier2_tokens": threshold(limit, prune, reserve),
+            "context_tier3_tokens": threshold(limit, compact, reserve),
+        }
 
     def should_compact_tier3(
         self,
@@ -626,15 +603,16 @@ class ContextManager:
         force_compaction: bool = False,
         reserve_tokens: int = 0,
     ) -> bool:
-        """Determines whether Tier 3 compaction should trigger, enforcing hysteresis."""
+        """Determines whether Tier 3 compaction should trigger, enforcing hysteresis.
+
+        Never sooner than some steps after the last one, however full the window: what a
+        compaction keeps can be too large by itself, and then another would only summarise the
+        summary. ``enforce_hygiene_async`` cuts the largest items instead.
+        """
         if force_compaction:
             return True
         if tokens < threshold(limit, self.ratios()[1], reserve_tokens):
             return False
-        # If tokens are above emergency threshold (> 90%), compact regardless of step frequency
-        if tokens >= threshold(limit, self.emergency_threshold_ratio, reserve_tokens):
-            return True
-        # Hysteresis: don't compact more than once per N steps
         if step is not None and last_compaction_step is not None:
             if step - last_compaction_step < self.min_steps_between_compactions:
                 return False
@@ -652,8 +630,6 @@ class ContextManager:
         step: int | None = None,
         last_compaction_step: int | None = None,
         force_compaction: bool = False,
-        working_plan: str | None = None,
-        progress_md: str | None = None,
         target_tokens: int = 0,
         reserve_tokens: int = 0,
     ) -> CompactionResult:
@@ -668,24 +644,36 @@ class ContextManager:
         limit = self.get_model_context_limit(model, overrides)
         if target_tokens > 0:
             limit = min(limit, target_tokens)
-        # Cap reserve_tokens so wildcard output_tokens settings (e.g. 65k) don't eat 50k of working context
-        reserve_tokens = min(max(0, reserve_tokens), 16_384, limit // 4)
+        reserve_tokens = reply_reserve(reserve_tokens, limit)
         counted = self.count_tokens(model, messages, tools)
-        tokens = max(counted, measured_tokens)
-        tokens_before = tokens
+        # What the provider measured beyond the count holds for what is left of the request too.
+        unseen = max(0, measured_tokens - counted)
+        tokens = tokens_before = counted + unseen
+        given = messages
 
         # Tier 2 check (> 70%): batch-prune oldest payloads down to target_prune_ratio (45%)
-        if tokens >= threshold(limit, self.ratios()[0], reserve_tokens):
-            target_after = int(limit * self.target_prune_ratio)
-            target_chars = max(0, (tokens - target_after) * 4)
-            messages = self.prune_tool_payloads(messages, target_chars_to_free=target_chars)
-            pruned = self.count_tokens(model, messages, tools)
-            tokens = max(pruned, measured_tokens - (counted - pruned))
-
-        # Tier 3 check (> 85% or forced)
-        if self.should_compact_tier3(
+        compacts = self.should_compact_tier3(
             tokens, limit, step, last_compaction_step, force_compaction, reserve_tokens
-        ):
+        )
+        if tokens >= threshold(limit, self.ratios()[0], reserve_tokens):
+            target_chars = max(0, tokens - int(limit * self.target_prune_ratio)) * CHARS_PER_TOKEN
+            pruned = _without_bound_reasoning(
+                self.prune_tool_payloads(messages, target_chars_to_free=target_chars), model
+            )
+            left = self.count_tokens(model, pruned, tools) + unseen
+            full = threshold(limit, self.emergency_threshold_ratio, reserve_tokens)
+            enough = left < threshold(limit, self.ratios()[1], reserve_tokens)
+            # Every rewrite costs the provider's cache of what follows it: one that frees a
+            # step's worth would be paid again at the next. A conversation about to be compacted
+            # is summarised as it stands, from that cache, unless it is too full for the summary.
+            worthwhile = tokens - left >= limit * MIN_PRUNE_RATIO
+            compacts = compacts and (force_compaction or not (worthwhile and enough))
+            if (worthwhile and not compacts) or tokens >= full:
+                messages, tokens = pruned, left
+
+        # Tier 3 (> 85% or forced), when pruning is not enough
+        compaction: _Compaction | None = None
+        if compacts:
             max_tail = (
                 None
                 if force_compaction
@@ -695,31 +683,36 @@ class ContextManager:
                 messages,
                 summarize,
                 self.recent_turns_to_preserve if force_compaction else None,
-                working_plan,
-                progress_md,
                 max_tail_tokens=max_tail,
+                window_tokens=limit,
             )
             if compaction is not None:
-                lead = 0
-                while lead < len(compaction.head) and compaction.head[lead].role == "system":
-                    lead += 1
-                return CompactionResult(
-                    compaction.composed,
-                    compacted=True,
-                    tokens_before=tokens_before,
-                    tokens_after=self.count_tokens(model, compaction.composed, tools),
-                    summary=compaction.summary,
-                    summary_status=compaction.summary_status,
-                    compacted_count=len(compaction.middle),
-                    compacted_prefix=_compose(compaction.head[lead:], compaction.bridge, []),
-                    tail_count=len(compaction.tail),
-                )
+                messages = compaction.composed
+                tokens = self.count_tokens(model, messages, tools) + unseen
 
+        # What is kept is itself too large for the window: its largest items are cut.
+        # In a few passes, since a character is only roughly a quarter of a token.
+        for _ in range(_CUT_PASSES):
+            if tokens < threshold(limit, self.emergency_threshold_ratio, reserve_tokens):
+                break
+            fits = int(threshold(limit, self.ratios()[1], reserve_tokens) * 0.9)
+            messages = _cut_largest(messages, (tokens - fits) * CHARS_PER_TOKEN)
+            tokens = self.count_tokens(model, messages, tools) + unseen
+
+        if messages != given:
+            messages = _without_bound_reasoning(messages, model)
+        if compaction is None:
+            return CompactionResult(messages, tokens_before=tokens_before, tokens_after=tokens)
         return CompactionResult(
             messages,
-            compacted=False,
+            compacted=True,
             tokens_before=tokens_before,
             tokens_after=tokens,
+            summary=compaction.summary,
+            summary_status=compaction.summary_status,
+            compacted_count=len(compaction.middle),
+            # Without the turn's files, whose bytes are never stored.
+            kept=[replace(m, attachments=None) for m in messages if m.role != "system"],
         )
 
 
@@ -811,86 +804,79 @@ async def _summarize(
     return tool_history_digest(middle), SUMMARY_STATUS_DIGEST
 
 
-_EARLIER_HEADING = "Earlier messages from the person, verbatim (oldest first):"
-
-
-def _compacted_blocks() -> re.Pattern[str]:
-    return re.compile(
-        rf"{re.escape(REMINDER_OPEN)}\s*\[Compacted[\s\S]*?{re.escape(REMINDER_CLOSE)}"
-    )
-
-
-def _quoted_requests(bridge: str) -> list[str]:
-    """The person's messages an earlier bridge kept verbatim (its ``> `` lines)."""
-    if _EARLIER_HEADING not in bridge:
-        return []
-    lines: list[str] = []
-    for line in bridge.split(_EARLIER_HEADING, 1)[1].strip().splitlines():
-        if not line.startswith("> "):
-            break
-        lines.append(line[2:].strip())
-    return lines
-
-
-def _earlier_requests(middle: list[ChatMessage]) -> list[str]:
-    """What the person wrote in ``middle``, oldest first, within the verbatim budget.
-
-    A bridge from an earlier compaction (alone, or merged into the message after it) carries the
-    messages it kept; they are kept again, and the bridge itself is never quoted.
-    """
-    pattern = _compacted_blocks()
-    texts: list[str] = []
-    for message in middle:
-        if message.role != "user":
-            continue
-        content = message.content or ""
-        for bridge in pattern.findall(content):
-            texts.extend(_quoted_requests(bridge))
-        own = pattern.sub("", content).strip()
-        if own and not own.startswith(REMINDER_OPEN):
-            texts.append(own)
-    kept: list[str] = []
-    used = 0
-    for text in reversed([t for t in texts if t]):
-        if used + len(text) > EARLIER_REQUESTS_BUDGET_CHARS:
-            break
-        kept.append(text)
-        used += len(text)
-    return list(reversed(kept))
-
-
-def _current_request(messages: list[ChatMessage]) -> int | None:
-    """Index of the turn-opening message the person wrote (engine reminders and steering notes are skipped)."""
+def _current_request(messages: Sequence[ChatMessage]) -> int | None:
+    """Index of the message that opened the turn: the person's (not one sent while it ran), or
+    the platform's own opener of an automatic turn."""
     for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if (
-            message.role == "user"
-            and not (message.content or "").startswith(REMINDER_OPEN)
-            and getattr(message, "name", None) != "user_steering"
-        ):
+        if opens_turn(messages[index]) and messages[index].name != "user_steering":
             return index
     return None
 
 
-def _compose(
-    head: list[ChatMessage], bridge: ChatMessage, tail: list[ChatMessage]
-) -> list[ChatMessage]:
-    """Head, bridge and tail as a valid transcript with no two user messages in a row."""
-    merged: list[ChatMessage] = []
-    for message in repair_tool_pairs([*head, bridge, *tail]):
-        previous = merged[-1] if merged else None
+def latest_person_request(messages: Sequence[ChatMessage]) -> str:
+    """The text of the person's latest request, which an automatic turn carries on from."""
+    for message in reversed(messages):
         if (
-            previous is not None
-            and previous.role == message.role == "user"
-            and not previous.attachments
-            and not message.attachments
+            message.role == "user"
+            and not is_reminder(message)
+            and message.name != "user_steering"
+            and message.content
         ):
-            merged[-1] = replace(
-                previous, content=f"{previous.content or ''}\n\n{message.content or ''}".strip()
-            )
-            continue
-        merged.append(message)
-    return merged
+            return message.content
+    return ""
+
+
+def _without_bound_reasoning(messages: list[ChatMessage], model: str) -> list[ChatMessage]:
+    """A rewritten conversation without its signed reasoning, for a model that takes a block back
+    only after the exact conversation that led to it: sent all the same, the request is refused."""
+    if not binds_reasoning(model):
+        return messages
+    return [replace(m, reasoning_blocks=None) if m.reasoning_blocks else m for m in messages]
+
+
+def _texts(message: ChatMessage) -> list[str]:
+    """What can be cut of a message: its text, then the text of each file attached to it."""
+    if message.role == "system":
+        return []
+    return [message.content or "", *(file.text or "" for file in message.attachments or [])]
+
+
+def _with_text(message: ChatMessage, part: int, text: str) -> ChatMessage:
+    """``message`` with one of its ``_texts`` replaced."""
+    if part == 0:
+        return replace(message, content=text)
+    files = list(message.attachments or [])
+    files[part - 1] = replace(files[part - 1], text=text)
+    return replace(message, attachments=files)
+
+
+def _with_file_excerpts(message: ChatMessage) -> ChatMessage:
+    """``message`` with its text files cut to an excerpt: the agent has their paths."""
+    for part, text in enumerate(_texts(message)):
+        if part > 0 and len(text) > MIN_ITEM_CHARS:
+            message = _with_text(message, part, clip(text, MIN_ITEM_CHARS))
+    return message
+
+
+def _cut_largest(messages: list[ChatMessage], excess_chars: int) -> list[ChatMessage]:
+    """``messages`` with the largest texts, attached files and call arguments cut until
+    ``excess_chars`` are gone (or nothing is left worth cutting), whatever their age: a request
+    that does not fit answers nobody. The transcript and the files stay whole."""
+    cut = list(messages)
+    while excess_chars > 0:
+        items = [(len(t), i, part) for i, m in enumerate(cut) for part, t in enumerate(_texts(m))]
+        size, index, part = max(items, default=(0, 0, 0))
+        if size <= MIN_ITEM_CHARS:
+            break
+        smaller = clip(_texts(cut[index])[part], max(MIN_ITEM_CHARS, size - excess_chars))
+        excess_chars -= size - len(smaller)
+        cut[index] = _with_text(cut[index], part, smaller)
+    if excess_chars > 0:
+        cut = [
+            replace(m, tool_calls=_prune_arguments(m.tool_calls)) if m.tool_calls else m
+            for m in cut
+        ]
+    return cut
 
 
 def _render_call(call: dict[str, Any]) -> str:
@@ -909,11 +895,13 @@ def render_transcript(messages: list[ChatMessage], max_chars: int = 120_000) -> 
     not its start: the first steps hold the decisions everything after builds on.
     """
     lines: list[str] = []
+    # Few messages leave room for more of each.
+    each = max(600, max_chars // max(1, 2 * len(messages)))
     for message in messages:
         if message.reasoning and message.role == "assistant":
             lines.append(f"assistant thought: {' '.join(message.reasoning.split())[:400]}")
         if message.content:
-            snippet = " ".join(message.content.split())[:600]
+            snippet = " ".join(message.content.split())[:each]
             lines.append(f"{message.role}: {snippet}")
         for call in message.tool_calls or []:
             lines.append(f"assistant called {_render_call(call)}")

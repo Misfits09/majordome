@@ -143,7 +143,7 @@
         "description": "Custom Agent Persona configuration.",
         "properties": {
           "active_tools": {
-            "description": "Tools sent with every step besides the core set, by name or pattern (mcp__signoz*__*search*); every other allowed tool is listed by name and loaded when the agent needs it",
+            "description": "MCP tools sent with every step, by name or pattern (mcp__signoz*__*search*); every other allowed MCP tool is listed by name and loaded when the agent needs it. The platform's own tools are always sent",
             "items": {
               "type": "string"
             },
@@ -12322,7 +12322,7 @@
           },
           "core": {
             "default": false,
-            "description": "A core tool: sent with every step whenever the agent may use it",
+            "description": "A core tool: one almost every task uses",
             "title": "Core",
             "type": "boolean"
           },
@@ -12387,7 +12387,7 @@
       "ToolLoadingPreview": {
         "properties": {
           "core": {
-            "description": "The core tools, sent with every step when allowed",
+            "description": "The core tools: the ones almost every task uses",
             "items": {
               "type": "string"
             },
@@ -12395,12 +12395,17 @@
             "type": "array"
           },
           "deferred": {
-            "description": "Allowed tools listed by name, loaded on demand",
+            "description": "Allowed MCP tools listed by name, loaded on demand",
             "items": {
               "type": "string"
             },
             "title": "Deferred",
             "type": "array"
+          },
+          "kept_active": {
+            "description": "MCP tools among those sent with every step",
+            "title": "Kept Active",
+            "type": "integer"
           },
           "reason": {
             "description": "What this means for the agent, in a sentence",
@@ -12408,7 +12413,7 @@
             "type": "string"
           },
           "sent": {
-            "description": "Tools sent with every step: core, active and loading",
+            "description": "Tools sent with every step: the platform's own and the MCP tools kept active",
             "title": "Sent",
             "type": "integer"
           },
@@ -12418,7 +12423,7 @@
             "type": "integer"
           },
           "warning_at": {
-            "description": "Above this many tools sent, the page warns",
+            "description": "Above this many MCP tools kept active, the page warns",
             "title": "Warning At",
             "type": "integer"
           }
@@ -12426,6 +12431,7 @@
         "required": [
           "core",
           "sent",
+          "kept_active",
           "total",
           "deferred",
           "warning_at",
@@ -12437,7 +12443,7 @@
       "ToolLoadingPreviewRequest": {
         "properties": {
           "active_tools": {
-            "description": "Tools kept active besides the core set, or patterns",
+            "description": "MCP tools kept active (sent with every step), or patterns",
             "items": {
               "type": "string"
             },
@@ -12817,6 +12823,12 @@
             "title": "Reasoning Limit Stops",
             "type": "integer"
           },
+          "reasoning_refusals": {
+            "default": 0,
+            "description": "Steps whose signed reasoning the provider refused",
+            "title": "Reasoning Refusals",
+            "type": "integer"
+          },
           "shell_file_operations": {
             "default": 0,
             "description": "Shell commands that searched, read, listed or edited files",
@@ -12845,6 +12857,12 @@
             "default": 0,
             "description": "Time tools spent running, ms",
             "title": "Tool Ms",
+            "type": "integer"
+          },
+          "uncached_steps": {
+            "default": 0,
+            "description": "Steps read at full price although the provider had cached the turn before",
+            "title": "Uncached Steps",
             "type": "integer"
           }
         },

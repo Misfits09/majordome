@@ -52,6 +52,8 @@ class ModelScope:
     # ``provider`` object: order, allow_fallbacks, ...). Pinning a model to one provider keeps
     # its prompt cache: a request served by another provider starts with nothing cached.
     provider_preferences: tuple[tuple[str, dict[str, object]], ...] = ()
+    # How long a provider that lets the caller choose keeps the prompt cached (5m or 1h).
+    prompt_cache_duration: str = "5m"
     # The person whose message started the turn. ``user_id`` stays the session's owner (the
     # tenant of record); member keys, member spend limits and agent access use the requester.
     requester_user_id: str | None = None
@@ -371,6 +373,32 @@ class ChatMessage:
     created_at: int = field(default_factory=lambda: int(time.time()))
 
 
+# The platform's own words in a conversation: a user-role message in this tag, which is never taken
+# for something the person wrote.
+REMINDER_OPEN = "<system-reminder>"
+REMINDER_CLOSE = "</system-reminder>"
+AUTOMATIC_TURN_LABEL = "[Automatic turn: no new message from the person]"
+AUTOMATIC_TURN_OPEN = f"{REMINDER_OPEN}\n{AUTOMATIC_TURN_LABEL}"
+# How an automatic turn begins that carries the person's answer to a question the agent asked
+# before a restart: the platform starts the turn, but the answer is theirs.
+STORED_ANSWER_OPEN = "My answer to your question "
+
+
+def is_reminder(message: ChatMessage) -> bool:
+    """Whether the platform wrote ``message`` (a note, a compaction, an automatic turn's opener)."""
+    return message.role == "user" and (message.content or "").startswith(REMINDER_OPEN)
+
+
+def is_automatic_opener(message: ChatMessage) -> bool:
+    """Whether ``message`` opens a turn the platform started (a wake, a resume)."""
+    return message.role == "user" and (message.content or "").startswith(AUTOMATIC_TURN_OPEN)
+
+
+def opens_turn(message: ChatMessage) -> bool:
+    """Whether ``message`` is a request to answer: the person's, or an automatic turn's opener."""
+    return message.role == "user" and (not is_reminder(message) or is_automatic_opener(message))
+
+
 @dataclass
 class ModelRequest:
     model: str  # e.g. "openrouter/anthropic/claude-3.7-sonnet"
@@ -442,6 +470,9 @@ class StreamChunk:
     cost_usd: float | None = None
     # Pieces of the provider's reasoning blocks (thinking text, then its signature).
     reasoning_blocks: list[dict[str, Any]] | None = None
+    # Set when the stream ends: the provider refused the signed reasoning sent back to it, and
+    # answered without it.
+    reasoning_refused: bool = False
     # Set (with `finish_reason="error"`) when the provider call failed; consumers must treat
     # it as a failure rather than as model output.
     error: str | None = None

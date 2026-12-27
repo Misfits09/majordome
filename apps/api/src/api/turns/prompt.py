@@ -31,8 +31,8 @@ from api.services.settings import effective_settings
 from api.services.skills_lookup import list_visible_skills
 from api.services.workspace_release import RELEASED_AT, released_notice
 from api.turns.context import TurnContext
-from api.turns.working_memory import session_plan_note
-from specifications.interfaces.agent import CORE_TOOLS, GitPolicy, SystemPrompt, TurnPolicy
+from api.turns.working_memory import session_plan_parts
+from specifications.interfaces.agent import GitPolicy, SystemPrompt, TurnPolicy
 from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
@@ -62,19 +62,8 @@ class PromptTools:
 
     allowed: frozenset[str] | None = None
     denied: frozenset[str] = frozenset()
-    # Tools the agent keeps active besides the core set (names or patterns); ``None`` sends all.
-    active: tuple[str, ...] | None = ()
     # False when the agent runs without a sandbox (its sandbox tools are already in ``denied``).
     sandbox: bool = True
-
-    def sends(self, name: str) -> bool:
-        """Whether every request carries ``name``: guidance about a deferred tool would describe
-        a tool the agent has not loaded, so it arrives with the tool's own description instead."""
-        if not self.can(name):
-            return False
-        if self.active is None or name in CORE_TOOLS:
-            return True
-        return any(fnmatchcase(name, pattern) for pattern in self.active)
 
     def can(self, name: str) -> bool:
         if name in self.denied:
@@ -104,9 +93,7 @@ def prompt_tools(ctx: TurnContext) -> PromptTools:
     if not sandbox:
         denied |= ctx.req.orchestrator.sandbox_tools()
     denied |= switched_off_tools(ctx.binding.policy)
-    loading = ctx.binding.policy.tool_loading
-    active = None if loading.send_all else tuple(loading.active)
-    return PromptTools(None if scope is None else frozenset(scope), denied, active, sandbox)
+    return PromptTools(None if scope is None else frozenset(scope), denied, sandbox)
 
 
 def _list_in_words(items: list[str]) -> str:
@@ -265,12 +252,6 @@ def working_style_guidance(tools: PromptTools) -> str:
         lines.append(
             "- Shell: `bash_exec` runs commands in bash (sh only in an image without bash)."
         )
-    if tools.sends("env_set"):
-        lines.append(
-            "- Environment variables every command needs (e.g. `GOPRIVATE`, `NODE_OPTIONS`): "
-            "set them once with `env_set`; they apply to every later command, in this turn and "
-            "later ones. Do not re-export them in each command."
-        )
     lines.append(
         "- Do not repeat a search that already failed with a similar query: change approach or "
         "say what you could not find."
@@ -284,13 +265,10 @@ def working_style_guidance(tools: PromptTools) -> str:
             "you never lose progress. Say you are nearly done only when the next step is the final "
             "answer."
         )
-    if tools.sends("create_artifact"):
+    if tools.can("create_artifact"):
         lines.append(
             "- Publish architecture designs, migration plans, investigation reports and diffs "
-            "meant for review with `create_artifact`. Artifacts are kept with the session, appear "
-            "in the cockpit's Artifacts drawer and in Slack, and keep long text out of your "
-            "context (a file you already wrote goes in with `content_path`; text you write "
-            "inline is still part of this request)."
+            "meant for review with `create_artifact`, not in your answer."
         )
     if tools.can("execute_skill"):
         lines.append(
@@ -321,7 +299,7 @@ def long_task_guidance(tools: PromptTools) -> str:
             "- Never leave a rebase, merge conflict, or detached HEAD open at the end of a turn. "
             "Resolve or abort (`git rebase --abort`, `git merge --abort`) before you answer."
         )
-    if tools.sends("git_checkpoint"):
+    if tools.can("git_checkpoint"):
         lines.append(
             "- The platform snapshots the workspace before your first change of a turn. Before a "
             "sweeping edit, refactor or migration, add a named snapshot with `git_checkpoint` so "
@@ -338,12 +316,10 @@ def long_task_guidance(tools: PromptTools) -> str:
 
 def showing_work_guidance(tools: PromptTools) -> str:
     lines: list[str] = []
-    if tools.sends("process_start"):
+    if tools.can("process_start"):
         lines.append(
-            "- Long-running commands: `bash_exec` waits for its command and kills it on timeout, "
-            "so start servers, watchers and slow builds with `process_start` (it returns at "
-            "once; read them with `process_output`, wait with `process_wait`, end them with "
-            "`process_stop`)."
+            "- Start servers, watchers and slow builds with `process_start`: `bash_exec` "
+            "kills its command on timeout."
         )
         check = (
             " Check the result yourself with `browser_inspect` on `http://localhost:<port>/` "
@@ -480,17 +456,14 @@ async def _skills_guidance(ctx: TurnContext) -> list[str]:
 
 
 async def _subagents_guidance(ctx: TurnContext, tools: PromptTools) -> list[str]:
-    """How to delegate, when the delegation tools are sent (their descriptions list the
-    roles: the index costs the fixed prompt nothing while delegation is deferred)."""
-    if not (tools.sends("delegate_subagent") or tools.sends("delegate_subagents_parallel")):
+    """How to delegate, when the agent may (the tools' own descriptions list the roles)."""
+    if not (tools.can("delegate_subagent") or tools.can("delegate_subagents_parallel")):
         return []
     return [
         "\n[Delegation]",
         "- Hand focused work to a subagent role when it saves you steps or context: finding "
-        "code, research, a review of the diff, a test run, an independent piece of a change. "
-        "`delegate_subagents_parallel` runs independent tasks at once; `background=true` lets "
-        "you continue and check later. Roles marked worktree work on a branch you merge with "
-        "`merge_subagent_branch`.",
+        "code, research, a review of the diff, a test run, an independent piece of a change "
+        "(several at once: `delegate_subagents_parallel`).",
     ]
 
 
@@ -527,40 +500,54 @@ async def build_system_prompt(
     env_details += await _subagents_guidance(ctx, tools)
     # The active repository's instructions change whenever the agent switches repository (in
     # multi-repository work, many times a session): in the cached prefix every switch made the
-    # next turn re-send the whole history uncached, so they ride with the per-turn context.
+    # next turn re-send the whole history uncached, so they are part of the turn's note.
     instructions = await _project_instructions(ctx)
 
     # Runtime facts (workspace, committer, repository) are session-stable, so they belong in
     # the cacheable prefix rather than the volatile suffix. The "why this model" notice is
-    # per-turn, so it goes in the dynamic suffix only - putting it in the prefix would
+    # per-turn, so it goes in the turn's note only - putting it in the prefix would
     # invalidate the provider cache every turn.
-    routing_notice = f"Active model: {ctx.effective_model} ({ctx.routing_reason})."
-    processes_note = await _processes_note(ctx)
-    github_note = await _github_activity_note(ctx)
-    sign_in_note = _mcp_sign_in_note(ctx.state.mcp_needs_sign_in)
-    unavailable_note = _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused)
-    env_note = _session_env_note(ctx.binding.policy)
-    released_note = await _released_workspace_note(ctx)
-    plan_note = await session_plan_note(ctx.session, ctx.req.driver)
+    overlay_parts = (
+        {"others_wrote": overlay.others_wrote, "thread": overlay.dynamic} if overlay else {}
+    )
+    parts: dict[str, str | None] = {
+        "routing": f"Active model: {ctx.effective_model} ({ctx.routing_reason}).",
+        "repository": instructions,
+        "workspace": await _released_workspace_note(ctx),
+        **await session_plan_parts(ctx.session, ctx.req.driver),
+        **await _live_state_parts(ctx),
+        **overlay_parts,
+    }
+    # No instructions (""), unlike instructions nobody could read (None), ends the earlier ones.
+    said = tuple(
+        (name, text or "")
+        for name, text in parts.items()
+        if text or (name, text) == ("repository", "")
+    )
     built = SystemPrompt(
         stable=base
         + "\n"
         + "\n".join(env_details)
         + (f"\n{overlay.stable_suffix}" if overlay and overlay.stable_suffix else ""),
-        dynamic=routing_notice
-        + (f"\n{instructions}" if instructions else "")
-        + (f"\n{released_note}" if released_note else "")
-        + (f"\n{plan_note}" if plan_note else "")
-        + (f"\n{processes_note}" if processes_note else "")
-        + (f"\n{github_note}" if github_note else "")
-        + (f"\n{sign_in_note}" if sign_in_note else "")
-        + (f"\n{unavailable_note}" if unavailable_note else "")
-        + (f"\n{env_note}" if env_note else "")
-        + (f"\n{overlay.others_wrote}" if overlay and overlay.others_wrote else "")
-        + (f"\n{overlay.dynamic}" if overlay and overlay.dynamic else ""),
+        dynamic="\n".join(text for _, text in said if text),
+        context=said,
     )
     ctx.state.system_prompt = built
     return built
+
+
+async def _live_state_parts(ctx: TurnContext) -> dict[str, str]:
+    """What runs, waits or is out of reach as the turn starts."""
+    connections = (
+        _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
+        _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused),
+    )
+    return {
+        "processes": await _processes_note(ctx) or "",
+        "github": await _github_activity_note(ctx) or "",
+        "connections": "\n".join(note for note in connections if note),
+        "environment": _session_env_note(ctx.binding.policy),
+    }
 
 
 async def _harness_prompt(
@@ -655,6 +642,7 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
 
     Read from the sandbox when it runs and remembered on the session, so a turn that finds
     the sandbox asleep sends the same stable prompt instead of breaking the prompt cache.
+    Empty when the repository has none, ``None`` when they cannot be known now.
     """
     req, session = ctx.req, ctx.session
     repository = active_repository_of(session)
@@ -662,7 +650,7 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
     remembered = metadata.get(PROJECT_INSTRUCTIONS_KEY) or {}
     if req.driver is None or session.sandbox_status != SandboxStatus.RUNNING:
         same = remembered.get("repository") == repository
-        return (str(remembered.get("text") or "") or None) if same else None
+        return str(remembered.get("text") or "") if same else None
     text = await load_project_instructions(req.driver, ctx.session_id, repository) or ""
     if remembered != {"repository": repository, "text": text}:
 
@@ -674,7 +662,7 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
             }
 
         await req.store.mutate_session(session.session_id, session.tenant_org_id, remember)
-    return text or None
+    return text
 
 
 async def _github_activity_note(ctx: TurnContext) -> str | None:

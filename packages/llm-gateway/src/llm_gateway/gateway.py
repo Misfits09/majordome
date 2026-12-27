@@ -25,6 +25,7 @@ import httpx
 import litellm
 from opentelemetry import trace
 
+from llm_gateway.cache_duration import HOUR_CACHE_SURCHARGE, cache_for_an_hour
 from llm_gateway.call_params import (
     CONNECT_SECONDS,
     IDLE_SECONDS,
@@ -44,14 +45,15 @@ from llm_gateway.model_policy import provider_of, require_allowed
 from llm_gateway.pricing import estimate_cost_usd
 from llm_gateway.reasoning import (
     _BLOCKS,
-    _CONTENT,
     ReasoningStreamFilter,
+    blocks_for,
     forget_reasoning_blocks,
     is_stale_reasoning,
     reasoning_replay,
-    sanitize_replayed_reasoning,
+    replayed_from,
+    replayed_text,
 )
-from llm_gateway.tokens import estimated_usage, request_tokens
+from llm_gateway.tokens import estimated_usage, file_text, request_tokens
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
     SILENT_TIMEOUT,
@@ -109,37 +111,13 @@ _VISION_MODEL_MARKERS = (
 logger = logging.getLogger(__name__)
 
 
-def _current_turn_start(messages: list[ChatMessage]) -> int:
-    """Index of the latest message the person wrote (the tool loop of the turn follows it)."""
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if message.role == "user" and not (message.content or "").startswith("<system-reminder>"):
-            return index
-    return 0
-
-
-def _attach_reasoning(
-    entry: dict[str, Any], message: ChatMessage, model: str, *, in_current_turn: bool
-) -> None:
-    replay = reasoning_replay(model)
-    # An earlier turn's request carried notes that are never stored, so its reasoning cannot be
-    # replayed: signed blocks are only valid after the exact conversation that produced them.
-    if not in_current_turn:
-        return
-    if replay == _BLOCKS and message.reasoning_blocks:
-        # Each route takes back only the form it gave: a fail-over must not mix them.
-        details = model.lower().startswith("openrouter/")
-        blocks = [
-            block
-            for block in message.reasoning_blocks
-            if str(block.get("type", "")).startswith("reasoning.") == details
-        ]
-        if blocks:
-            entry["reasoning_details" if details else "thinking_blocks"] = blocks
-    elif replay == _CONTENT and message.reasoning and message.tool_calls:
-        replayed = sanitize_replayed_reasoning(message.reasoning)
-        if replayed:
+def _attach_reasoning(entry: dict[str, Any], message: ChatMessage, model: str) -> None:
+    if reasoning_replay(model) != _BLOCKS:
+        if replayed := replayed_text(message, model):
             entry["reasoning_content"] = replayed
+    elif blocks := blocks_for(message, model):
+        details = model.lower().startswith("openrouter/")
+        entry["reasoning_details" if details else "thinking_blocks"] = blocks
 
 
 def _provider_preferences(
@@ -291,11 +269,11 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 model,
             )
         formatted: list[dict[str, Any]] = []
-        turn_start = _current_turn_start(messages)
+        reasoned_from = replayed_from(messages, model)
         for position, msg in enumerate(messages):
             entry: dict[str, Any] = {"role": msg.role}
-            if msg.role == "assistant":
-                _attach_reasoning(entry, msg, model, in_current_turn=position >= turn_start)
+            if msg.role == "assistant" and position >= reasoned_from:
+                _attach_reasoning(entry, msg, model)
             if msg.attachments:
                 entry["content"] = self._format_attachment_content(msg, model, explicit_cache)
             elif msg.content is not None:
@@ -351,18 +329,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             blocks.append(text_block)
 
         for att in attachments:
-            if att.is_image:
-                continue
-            if att.text:
-                blocks.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            f"[Attached file: {att.name} ({att.mime}, {att.size} bytes)]\n"
-                            f"{att.text}"
-                        ),
-                    }
-                )
+            if text := file_text(att):
+                blocks.append({"type": "text", "text": text})
 
         images = [att for att in attachments if att.is_image and att.data]
         if images and not self._supports_vision(model):
@@ -546,6 +514,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             if "openrouter" in model_lower:
                 kwargs.setdefault("extra_body", {})["session_id"] = scope.session_id
                 kwargs.setdefault("extra_headers", {})["x-session-id"] = scope.session_id
+        if explicit_cache and scope is not None and scope.prompt_cache_duration == "1h":
+            cache_for_an_hour(model, kwargs)
         if scope is not None and "openrouter" in model_lower:
             if preferences := _provider_preferences(model, scope.provider_preferences):
                 _merge_extra_body(kwargs, {"provider": preferences})
@@ -658,6 +628,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
             usage_dict["cache_read_tokens"] = int(cache_read)
         if cache_creation is not None:
             usage_dict["cache_creation_tokens"] = int(cache_creation)
+        by_duration = cls._get_val(details, "cache_creation_token_details")
+        if hour := cls._get_val(by_duration, "ephemeral_1h_input_tokens"):
+            usage_dict["cache_creation_1h_tokens"] = int(hour)
         return usage_dict
 
     @classmethod
@@ -758,6 +731,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
     ) -> AsyncIterator[StreamChunk]:
         reasoning_filter = ReasoningStreamFilter()
         first_output = _silence_limit(request, first_output_seconds(model, request))
+        signed = any(message.reasoning_blocks for message in request.messages)
         try:
             response = await asyncio.wait_for(
                 self._open_stream(model, request), timeout=first_output
@@ -825,6 +799,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
             finish_reason=last_finish_reason or "incomplete",
             token_usage=latest_usage,
             cost_usd=billed,
+            # ``_open_stream`` drops the blocks for good when the provider refuses them.
+            reasoning_refused=signed and not any(m.reasoning_blocks for m in request.messages),
         )
 
     async def chat_stream(
@@ -1065,13 +1041,16 @@ class LiteLLMGateway(LLMGatewayProtocol):
             self._last_calls.popitem(last=False)
 
     def _usage_cost(self, model: str, usage: dict[str, int]) -> float:
-        return self._cost_usd(
+        cost = self._cost_usd(
             model,
             int(usage.get("prompt_tokens", 0)),
             int(usage.get("completion_tokens", 0)),
             int(usage.get("cache_read_tokens", 0)),
             int(usage.get("cache_creation_tokens", 0)),
         )
+        if hour := int(usage.get("cache_creation_1h_tokens", 0)):
+            cost = round(cost + HOUR_CACHE_SURCHARGE * self._cost_usd(model, hour, 0), 6)
+        return cost
 
     async def _record_call(
         self,
@@ -1101,11 +1080,13 @@ class LiteLLMGateway(LLMGatewayProtocol):
             completion = completion if output_tokens is None else output_tokens
             cache_read = 0
             cache_creation = 0
-        cost = (
-            billed
-            if billed is not None
-            else self._cost_usd(request.model, prompt, completion, cache_read, cache_creation)
-        )
+        cost = billed
+        if cost is None:
+            cost = (
+                self._usage_cost(request.model, usage)
+                if usage
+                else self._cost_usd(request.model, prompt, completion)
+            )
         try:
             await self.usage_sink.record(
                 UsageEvent(

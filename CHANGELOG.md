@@ -20,8 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `settings`:
 - `git`:
 - `helm`:
+- Prompt cache duration (`models.prompt_cache_duration`): keep Claude's prompt cache for an hour
+  instead of five minutes, for sessions that often wait for CI or an answer.
 
 ### Changed
+- Compaction summaries are written by the session's own model, from the conversation it has already
+  read, instead of the fast model from a shortened copy. Routing to the fast model still covers
+  titles, suggestions and memory; `routing_mode: economy` still covers everything.
+- Agents: every step now carries all of the platform's own tools, read from the provider's cache, and
+  only MCP tools are loaded on demand. Loading a tool in the middle of a session made the provider
+  read the whole conversation again. "Kept active" is now about MCP tools only. A model with a small
+  context (under about 50,000 tokens) still gets the core tools and loads the others.
 - Model prices, context sizes and supported parameters come from the table shipped with the release,
   no longer from a copy downloaded at each start; Setup health says which. Set
   `LITELLM_LOCAL_MODEL_COST_MAP=False` (Helm: `global.downloadModelPrices: true`) to download it as
@@ -45,6 +54,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **dependencies are updated to their current releases**, among them LiteLLM 1.114, uvicorn 0.58, the Kubernetes client 37, Next.js 16, the terminals (xterm 6) and the cockpit's split pane. The inspector's saved width is kept, and double-clicking the divider now restores the default widths.
 
 ### Fixed
+- Long sessions cost less and answer faster: each step now sends exactly what the step before it
+  sent, plus what is new, so the provider reads the conversation from its cache. Checklist updates,
+  reminders, a skill or a repository's instructions no longer make it read everything again, and
+  Claude keeps its reasoning from one step to the next.
+- Compaction keeps what matters: your messages with their line breaks, your answers to the agent's
+  questions, the request of an automatic turn (a CI result, a schedule) and the files you attached.
+  A long message is shortened instead of pushing out the older ones, and the summary that replaces
+  the history has a fixed share of the model's context.
+- Compaction no longer repeats at every step on a small model, `/compact` is refused while a turn
+  runs instead of losing its steps, and a task finished after a compaction is no longer shown to the
+  agent as still open.
+- A message too large for the model (a pasted log) no longer fails every later turn: the agent gets
+  its start and end, and the whole text as a file of the session.
+- Attached images and files stay visible to the agent for the whole turn instead of its first step;
+  later turns are told where to open them again.
+- The agent is no longer told to change how it works when a provider's cache misses. The turn's
+  figures count those steps, and the reasoning a provider refused.
+- The reasoning budget of a model no longer changes from one step to the next.
+- Context gauge: it counts the whole request from the first step, and draws the pruning and
+  compaction thresholds your organization set instead of 70% and 85%.
 - Models that do not take a temperature or a reasoning effort (current Claude and GPT models among
   them) no longer refuse subagents, compaction summaries, titles and suggestions.
 - A provider outage costs one request per retry instead of several, and a model that sends nothing

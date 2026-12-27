@@ -1,8 +1,8 @@
 """Which of an agent's tools a turn sends with every step, and which it loads on demand.
 
-Every agent gets the core tools (``CORE_TOOLS``) and the ones it keeps active; the rest are
-loaded when needed. What a session already loaded is remembered on it, so the definitions stay
-in the cached prompt for its later turns.
+Every agent gets the platform's own tools it may use, and the MCP tools it keeps active; its other
+MCP tools are loaded when needed. What a session already loaded is remembered on it, so the
+definitions stay in the cached prompt for its later turns.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ SKILLS_READ_KEY = "skills_read"
 
 
 def tool_loading_for(agent: Any) -> ToolLoading:
-    """The agent's tool loading: the core set plus what it keeps active."""
+    """The agent's tool loading: the MCP tools it keeps active."""
     return ToolLoading(active=tuple(getattr(agent, "active_tools", None) or ()), send_all=False)
 
 
@@ -60,20 +60,24 @@ def remember_guidance_read(read: dict[str, str]) -> Any:
     return record
 
 
-def describe_loading(sent: int, deferred: int) -> str:
-    """In a sentence, what the tool loading does for an agent."""
+def describe_loading(sent: int, deferred: int, kept_active: int) -> str:
+    """In a sentence, what the tool loading does for an agent. ``kept_active`` of the tools sent
+    are MCP tools."""
     if not deferred:
-        return f"All {sent} allowed tools are sent with every step."
-    warning = (
-        f" That is more than {ACTIVE_TOOLS_WARNING}: every step pays for them, and models choose "
-        "worse among many tools; keep only the ones this agent uses on most tasks."
-        if sent > ACTIVE_TOOLS_WARNING
-        else ""
-    )
-    return (
-        f"{sent} tools are sent with every step (the core set and the ones kept active); the "
-        f"other {deferred} are listed by name and loaded when the agent needs them.{warning}"
-    )
+        text = f"All {sent} allowed tools are sent with every step."
+    else:
+        text = (
+            f"{sent} tools are sent with every step (the platform's own and the MCP tools kept "
+            f"active); the other {deferred} MCP tools are listed by name and loaded when the "
+            "agent needs them."
+        )
+    if kept_active > ACTIVE_TOOLS_WARNING:
+        text += (
+            f" More than {ACTIVE_TOOLS_WARNING} MCP tools are kept active: every step pays for "
+            "them, and models choose worse among many tools; keep only the ones this agent uses "
+            "on most tasks."
+        )
+    return text
 
 
 def skills_read_of(session: SessionRecord) -> dict[str, str]:

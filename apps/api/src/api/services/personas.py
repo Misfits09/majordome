@@ -102,7 +102,6 @@ DEFAULT_AGENT_PERSONAS: tuple[AgentPersonaModel, ...] = (
         max_turns=100,
         whitelisted_tools=["*"],
         # The core tools are always sent; these are the few more a backend task keeps using.
-        active_tools=["process_start", "process_output", "process_wait", "git_diff"],
         icon="server",
     ),
     AgentPersonaModel(

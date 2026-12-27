@@ -22,14 +22,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from llm_gateway.pricing import estimate_cost_usd
-from llm_gateway.reasoning import merge_reasoning_blocks
-from llm_gateway.tokens import estimated_usage
+from llm_gateway.reasoning import binds_reasoning, forget_reasoning_blocks, merge_reasoning_blocks
+from llm_gateway.tokens import estimated_usage, request_tokens
 from sandbox_driver.workspace import workspace_path
 
 from agent_core import subagent_worktree as isolation
 from agent_core.argument_redaction import redact_arguments
 from agent_core.call_order import run_in_order
-from agent_core.context import ContextManager, ExecutionContext, current_execution_ctx
+from agent_core.context import (
+    OBSERVED_WINDOW_RATIO,
+    ContextManager,
+    ExecutionContext,
+    current_execution_ctx,
+)
+from agent_core.context_policy import with_cache_breakpoints
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.leaked_calls import (
     LEAK_NOTICE,
@@ -37,7 +43,6 @@ from agent_core.leaked_calls import (
     contains_leaked_calls,
     strip_leaked_calls,
 )
-from agent_core.notes import with_cache_breakpoint
 from agent_core.progress import ProgressTracker
 from agent_core.repeats import repeat_note
 from agent_core.retry_policy import execute_stream_with_retry
@@ -86,6 +91,7 @@ from agent_core.truncation import (
     split_truncated,
     truncation_notice,
 )
+from agent_core.turn_context import image_note
 from specifications.interfaces.agent import (
     NO_STEP_LIMIT,
     SUBAGENT_RUN_ACTIVE,
@@ -668,6 +674,8 @@ class _SubagentExecution:
         self._parent_changed: list[str] = []
         # The last reply's prompt size, as the provider counted it (0 once the context changed).
         self._measured_tokens = 0
+        # The window as a provider's refusal showed it to be (0: none did).
+        self._observed_window = 0
         self._repository = ""
         self._branch: str | None = None
         # Why the child's work is not in the session's repository, and the sandbox that holds it.
@@ -801,6 +809,7 @@ class _SubagentExecution:
             guidance_in_effect={},
             guidance_pending=[],
             guidance_in_result=True,
+            turn_images=[],
             skills_in_effect={},
             skill_texts={},
             standing_pending=[],
@@ -1099,6 +1108,10 @@ class _SubagentExecution:
         try:
             return await self._generate(with_tools=with_tools)
         except ContextWindowExceededError:
+            refused_at = request_tokens(
+                self._model, self._messages, [*self._tools, self._report_tool]
+            )
+            self._observed_window = int(refused_at * OBSERVED_WINDOW_RATIO)
             await self._keep_context_small(force_compaction=True)
             return await self._generate(with_tools=with_tools)
 
@@ -1139,6 +1152,7 @@ class _SubagentExecution:
         ctx = current_execution_ctx.get()
         generation = ctx.policy.generation if ctx is not None else None
         tools = [*self._tools, self._report_tool]
+        targets = [generation.context_target_tokens if generation else 0, self._observed_window]
         before = list(self._messages)
         result = await self._runner.context_manager.enforce_hygiene_async(
             self._model,
@@ -1146,7 +1160,7 @@ class _SubagentExecution:
             summarize=model_summarizer(self._runner.gateway, self._model, tools),
             tools=tools,
             overrides=generation.context_windows if generation else (),
-            target_tokens=generation.context_target_tokens if generation else 0,
+            target_tokens=min((t for t in targets if t > 0), default=0),
             step=self._turns_taken,
             last_compaction_step=self._last_compaction_step,
             force_compaction=force_compaction,
@@ -1301,6 +1315,8 @@ class _SubagentExecution:
     # --- model calls ------------------------------------------------------------------------
 
     async def _generate(self, with_tools: bool = True) -> _Generation:
+        if not with_tools and binds_reasoning(self._model):
+            forget_reasoning_blocks(self._messages)  # each block is tied to the tools it came with
         turn_ctx = current_execution_ctx.get()
         gen = turn_ctx.policy.generation if turn_ctx else None
         reasoning_effort = self._config.reasoning_effort or (gen.reasoning_effort if gen else None)
@@ -1312,9 +1328,9 @@ class _SubagentExecution:
             )
         model_request = ModelRequest(
             model=self._model,
-            # A copy (the conversation keeps growing after the request is sent), with a
-            # prompt-cache breakpoint on its last message: the next step reads it all from cache.
-            messages=with_cache_breakpoint(list(self._messages)),
+            # A copy (the conversation keeps growing after the request is sent), with prompt-cache
+            # breakpoints: the next step reads it all from cache.
+            messages=with_cache_breakpoints(list(self._messages)),
             tools=[*self._tools, self._report_tool] if with_tools else None,
             temperature=self._config.temperature,
             max_tokens=gen.max_tokens if gen else None,
@@ -1492,6 +1508,12 @@ class _SubagentExecution:
             if note := repeat_note(prior, name, arguments, result):
                 result = f"{result}\n\n{note}"
             self._say(ChatMessage(role="tool", content=result, tool_call_id=call["id"]))
+        ctx = current_execution_ctx.get()
+        if ctx is not None and ctx.subagent is not None and ctx.turn_images:
+            shown = image_note(ctx.turn_images)
+            ctx.turn_images.clear()
+            self._messages.append(shown)
+            self._record.append(dataclasses.replace(shown, attachments=None))
         if detected := self._progress_tracker.record_step_signature(signatures, mutated=mutated):
             if detected.suggested_nudge:
                 self._say(ChatMessage(role="user", content=detected.suggested_nudge))

@@ -24,6 +24,7 @@ def turn_model_scope(
         zero_retention=zero_retention,
         region=region,
         provider_preferences=policy.generation.provider_preferences,
+        prompt_cache_duration=policy.generation.prompt_cache_duration,
         requester_user_id=attribution.requester_user_id,
         agent_id=attribution.agent_id,
         credential_bindings=attribution.credential_bindings,

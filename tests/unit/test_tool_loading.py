@@ -1,8 +1,8 @@
-"""Tools an agent loads when it needs them: the core set, what the agent keeps active, a turn.
+"""Tools an agent loads when it needs them: the MCP tools it does not keep active.
 
-Every request carries the core tools and the ones the agent keeps active. Any other allowed tool
-is deferred: its definition is not sent, its name is listed in the cacheable prompt, and
-``load_tools`` (or calling it) loads it for the rest of the session.
+Every request carries the platform's own tools and the MCP tools the agent keeps active. Any other
+allowed tool is deferred: its definition is not sent, its name is listed in the cacheable prompt,
+and ``load_tools`` (or calling it) loads it for the rest of the session.
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 from agent_core.tool_loading import catalogue, deferred_names, resolve_tool_name
 from api.services.mcp_turn import McpTurnTools
+from api.services.settings import save_org_config
 from api.services.tool_loading import LOADED_TOOLS_KEY, tool_loading_for
 from api.turns import runner
+from llm_gateway.tokens import request_tokens
 
 from specifications.interfaces.agent import (
     ACTIVE_TOOLS_WARNING,
@@ -73,22 +75,10 @@ def _rules(active: tuple[str, ...] = (), send_all: bool = False) -> frozenset[st
     return deferred_names(definitions, ToolLoading(active=active, send_all=send_all))
 
 
-def test_the_core_set_and_the_active_tools_are_sent_and_the_rest_waits() -> None:
-    assert _rules() == {"git_status", "process_start", *MCP}, (
-        "core tools (file_read, bash_exec) and the loading tools are always sent"
-    )
-    assert _rules(active=("mcp__signoz*__*search*", "process_start")) == {
-        "git_status",
-        AGGREGATE,
-        QUERY,
-    }, "an active tool, by name or pattern, is sent too"
+def test_only_mcp_tools_the_agent_does_not_keep_active_wait() -> None:
+    assert _rules() == set(MCP), "the platform's own tools are always sent"
+    assert _rules(active=("mcp__signoz*__*search*",)) == {AGGREGATE, QUERY}
     assert _rules(send_all=True) == frozenset(), "a turn with no agent sends everything"
-
-
-def test_the_core_set_is_the_reviewed_nineteen() -> None:
-    assert len(CORE_TOOLS) == 19 and len(set(CORE_TOOLS)) == 19
-    assert {"bash_exec", "clone_repository", "git_push", "wait_for"} <= set(CORE_TOOLS)
-    assert not {"process_start", "env_set", "workspace_status", "repo_foreach"} & set(CORE_TOOLS)
 
 
 def test_the_catalogue_lists_names_by_server() -> None:
@@ -142,17 +132,49 @@ async def test_deferred_tools_are_listed_then_loaded_for_the_rest_of_the_session
     assert after_call.messages[0].content == system, "the cached prefix does not change"
 
 
-async def test_the_core_tools_are_sent_and_the_rest_listed_in_a_real_turn(
+async def test_using_platform_tools_never_changes_the_tools_of_a_turn(mcp: _McpServers) -> None:
+    """The tools come first in a request: one more in the middle of a turn, and everything after
+    it is read again at full price."""
+    outcome = await run_turn(
+        "org_tools_platform",
+        script=[
+            ("git_status", {}),
+            ("process_list", {}),
+            ("env_set", {"name": "GOPRIVATE", "value": "example.test"}),
+        ],
+    )
+
+    first, *later = [r for r in outcome.model.requests if r.tools]
+    assert {"bash_exec", "git_status", "process_list", "env_set"} <= _names(first)
+    assert not _names(first) & set(MCP)
+    assert len(later) >= 3 and all(request.tools == first.tools for request in later)
+
+
+async def test_on_a_small_window_the_tools_leave_room_for_what_the_person_wrote(
     mcp: _McpServers,
 ) -> None:
-    outcome = await run_turn("org_tools_core")
+    """The platform's tools alone would take most of it: those few tasks use wait to be loaded."""
+    org = "org_tools_small_window"
+    await save_org_config(None, org, "models", {"context_windows": {"*": 16_000}}, [])
+    asked = "Rename the table. " + "Mind the views that read it. " * 180 + "End of the request."
 
-    first = next(r for r in outcome.model.requests if r.tools)
-    sent = _names(first)
-    assert {"bash_exec", "file_edit", "clone_repository", "wait_for"} <= sent
-    assert not sent & {"process_start", "env_set", "repo_foreach", *MCP}
-    system = first.messages[0].content
-    assert "[Tools to load before use]" in system and "process_start" in system and QUERY in system
+    outcome = await run_turn(
+        org,
+        prompt=asked,
+        script=[
+            ("bash_exec", {"command": "ls"}),
+            ("load_tools", {"names": ["process_list"]}),
+            ("process_list", {}),
+        ],
+    )
+
+    steps = [r for r in outcome.model.requests if r.tools]
+    assert all(any(m.content == asked for m in r.messages) for r in steps), "whole at every step"
+    assert not outcome.events_of("context_compacted")
+    assert "bash_exec" in _names(steps[0]) and "process_list" not in _names(steps[0])
+    assert "process_list" in (steps[0].messages[0].content or ""), "listed, to be loaded"
+    assert "process_list" in _names(steps[2])
+    assert request_tokens("m", steps[0].messages, steps[0].tools) < 16_000 * 0.7
 
 
 def test_an_agent_keeps_its_own_tools_active() -> None:
@@ -196,32 +218,29 @@ async def test_the_preview_counts_what_is_sent_and_lists_what_waits(preview_clie
         headers=_MEMBER,
     ).json()
 
-    assert reply["deferred"] == sorted([AGGREGATE, "git_status"])
-    assert reply["sent"] == 6, "file_read, bash_exec, two active, two loading tools"
+    assert reply["deferred"] == [AGGREGATE]
+    assert reply["sent"] == 7, "three platform tools, two kept active, two loading tools"
+    assert reply["kept_active"] == 2
     assert reply["total"] == len(_TOOLS) + 3 and reply["warning_at"] == ACTIVE_TOOLS_WARNING
-    assert "bash_exec" in reply["core"] and len(reply["core"]) == 19
-    assert "6 tools are sent with every step" in reply["reason"]
+    assert "bash_exec" in reply["core"] and reply["core"] == list(CORE_TOOLS)
+    assert "7 tools are sent with every step" in reply["reason"]
 
 
-async def test_the_preview_warns_past_the_active_limit(preview_client: Any) -> None:
-    many = [f"mcp__big__tool_{n}" for n in range(ACTIVE_TOOLS_WARNING + 5)]
+@pytest.mark.parametrize("kept", [ACTIVE_TOOLS_WARNING, ACTIVE_TOOLS_WARNING + 1])
+async def test_the_preview_warns_about_mcp_tools_kept_active(
+    preview_client: Any, kept: int
+) -> None:
+    """The platform's own tools do not count: the agent cannot choose to send fewer of them."""
+    mcp_tools = [f"mcp__big__tool_{n}" for n in range(kept)]
+    platform = [f"platform_tool_{n}" for n in range(ACTIVE_TOOLS_WARNING)]
     reply = preview_client.post(
         "/v1/tools/loading-preview",
-        json={"active_tools": ["mcp__big__*"], "tool_names": [*many, "git_status"]},
+        json={"active_tools": ["mcp__big__*"], "tool_names": [*mcp_tools, *platform]},
         headers=_MEMBER,
     ).json()
 
-    assert reply["sent"] > ACTIVE_TOOLS_WARNING
-    assert f"more than {ACTIVE_TOOLS_WARNING}" in reply["reason"]
-
-
-def test_the_built_in_developer_adds_only_a_few_tools_to_the_core() -> None:
-    from api.services.personas import DEFAULT_AGENT_PERSONAS
-
-    developer = next(p for p in DEFAULT_AGENT_PERSONAS if p.id == "persona-backend")
-
-    assert not set(developer.active_tools) & set(CORE_TOOLS), "core tools need no pin"
-    assert len(developer.active_tools) + len(CORE_TOOLS) <= ACTIVE_TOOLS_WARNING
+    warned = f"More than {ACTIVE_TOOLS_WARNING} MCP tools" in reply["reason"]
+    assert warned == (kept > ACTIVE_TOOLS_WARNING)
 
 
 def test_a_large_server_is_listed_under_its_prefix_and_loaded_by_its_short_names() -> None:

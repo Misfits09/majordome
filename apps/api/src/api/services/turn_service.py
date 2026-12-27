@@ -277,7 +277,7 @@ def toolsets_listed(tools: Sequence[str] | None) -> frozenset[str]:
     return frozenset(toolsets)
 
 
-def _context_ratios(models: Mapping[str, Any]) -> dict[str, float]:
+def context_ratios(models: Mapping[str, Any]) -> dict[str, float]:
     """``context_prune_percent`` / ``context_compact_percent`` as ratios, compaction kept above
     pruning (pruning first is what keeps most turns from needing a summary at all)."""
     prune = int(models.get("context_prune_percent") or 70) / 100
@@ -373,7 +373,8 @@ def _resolve_model_generation(
         context_windows=_context_windows(models.get("context_windows")),
         context_target_tokens=_context_target(models.get("context_target_tokens")),
         provider_preferences=_provider_preferences(models.get("provider_preferences")),
-        **_context_ratios(models),
+        prompt_cache_duration=str(models.get("prompt_cache_duration") or "5m"),
+        **context_ratios(models),
     )
 
 

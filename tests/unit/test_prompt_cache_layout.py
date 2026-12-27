@@ -1,9 +1,10 @@
 """Requests are laid out so a provider's prompt cache covers the conversation.
 
-Stable prompt first, then the history, then the turn's volatile context. Each step of a turn
-repeats the previous request byte for byte up to its last conversation message, which carries a
-rolling cache breakpoint for providers with explicit markers (Anthropic-style); providers that
-cache prefixes automatically (OpenAI, DeepSeek, Gemini) gain from the stable order alone.
+Stable prompt first, then the conversation, which the turn's own context is part of. Each step
+repeats the previous request byte for byte and adds to it; two rolling breakpoints mark where the
+previous request and this one end, for providers with explicit markers (Anthropic-style). Those
+that cache prefixes automatically (OpenAI, DeepSeek, Gemini) gain from the order alone. Whole
+sessions: ``tests/integration/test_append_only_conversation.py``.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ def _wire(message: ChatMessage) -> tuple[str, str | None, str | None]:
 
 
 @pytest.mark.asyncio
-async def test_each_step_extends_the_previous_request_up_to_its_breakpoint() -> None:
+async def test_each_step_extends_the_previous_request_and_marks_where_it_ended() -> None:
     gateway = _TwoToolsThenAnswer()
     registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s_cache")
     orchestrator = AsyncReActOrchestrator(gateway, registry)
@@ -82,12 +83,10 @@ async def test_each_step_extends_the_previous_request_up_to_its_breakpoint() -> 
             "VOLATILE-123" in (m.content or "") for i, m in enumerate(request.messages) if i != 2
         )
     for earlier, later in zip(gateway.requests, gateway.requests[1:], strict=False):
-        marked = [i for i, m in enumerate(earlier.messages) if m.cacheable and m.role != "system"]
-        assert len(marked) == 1, "one rolling breakpoint per request"
-        end = marked[0] + 1
-        assert [_wire(m) for m in later.messages[:end]] == [
-            _wire(m) for m in earlier.messages[:end]
-        ], "the later request repeats the cached prefix byte for byte"
+        end = len(earlier.messages)
+        assert [_wire(m) for m in later.messages[:end]] == [_wire(m) for m in earlier.messages]
+        marked = [i for i, m in enumerate(later.messages) if m.cacheable and m.role != "system"]
+        assert marked == [end - 1, len(later.messages) - 1]
 
 
 @pytest.mark.parametrize(
@@ -105,7 +104,7 @@ def test_explicit_markers_only_for_providers_that_take_them(model: str, explicit
     gateway = LiteLLMGateway()
     messages = [
         ChatMessage(role="system", content="S", cacheable=True),
-        ChatMessage(role="user", content="question"),
+        ChatMessage(role="user", content="question", cacheable=True),
         ChatMessage(role="assistant", tool_calls=[{"id": "c", "function": {"name": "t"}}]),
         ChatMessage(role="tool", content="result", tool_call_id="c", cacheable=True),
         ChatMessage(role="user", content="<system-reminder>ctx</system-reminder>"),
@@ -118,7 +117,7 @@ def test_explicit_markers_only_for_providers_that_take_them(model: str, explicit
     markers = rendered.count("cache_control")
 
     if explicit:
-        assert markers == 3, "stable prompt, tools, rolling breakpoint: within the limit of 4"
+        assert markers == 4, "stable prompt, tools, two rolling breakpoints: the limit"
         assert "cache_control" not in json.dumps(kwargs["messages"][-1])
     else:
         assert markers == 0

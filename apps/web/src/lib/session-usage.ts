@@ -19,6 +19,10 @@ export interface TurnMetrics {
   reasoning_chars: number;
   max_step_reasoning_chars: number;
   reasoning_limit_stops: number;
+  /** Steps whose signed reasoning the provider refused. */
+  reasoning_refusals?: number;
+  /** Steps read at full price although the provider had cached the turn before. */
+  uncached_steps?: number;
   overhead_tokens: number;
   overhead_system_tokens?: number;
   overhead_tool_tokens?: number;
@@ -142,6 +146,9 @@ export function describeTurnMetrics(metrics: TurnMetrics): string {
   }
   if (metrics.compactions_without_model_summary) {
     parts.push(`${metrics.compactions_without_model_summary} rebuilt from tool history`);
+  }
+  if (metrics.uncached_steps) {
+    parts.push(`${metrics.uncached_steps} read without the cache`);
   }
   return parts.join(" · ");
 }
