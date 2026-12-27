@@ -9,18 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCANNED = [
     ROOT / "apps" / "api" / "src",
     ROOT / "packages" / "slack-assistant" / "src",
-    *(
-        ROOT / "packages" / "agent-core" / "src" / "agent_core" / f"{module}.py"
-        for module in (
-            "orchestrator",
-            "react_loop",
-            "step_engine",
-            "turn_requests",
-            "progress_policy",
-            "human_gates",
-            "subagents",
-        )
-    ),
+    # The loops and what they use; the tools package holds the registry itself.
+    *sorted((ROOT / "packages" / "agent-core" / "src" / "agent_core").glob("*.py")),
 ]
 FORBIDDEN = {
     "bind_sandbox",

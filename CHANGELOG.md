@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool calls as text now ends as `partial` and says why, instead of "completed" without a result, and
   that markup no longer shows in its progress. Blank replies are asked again, and an answer it gave
   before failing is kept.
+- When a provider reports no usage, a subagent's estimated tokens and cost count everything it was
+  sent, so they rise a little and its budget is reached sooner.
+- A turn at its step limit whose final answer no longer fits the model's window compacts the
+  conversation and answers, instead of failing, and never answers with a tool call written as text.
 - A turn in which the agent asked a question, and got its answer, is resumed like any other when its
   server stops later. It stayed interrupted.
 - Long sessions cost less and answer faster: each step now sends exactly what the step before it

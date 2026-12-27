@@ -27,6 +27,7 @@ from agent_core.conversations import ConversationCache
 from agent_core.dispatcher import ToolDispatcher
 from agent_core.harness.engine import HarnessEngine
 from agent_core.human_gates import HumanGates
+from agent_core.leaked_calls import strip_leaked_calls
 from agent_core.model_scope import turn_model_scope
 from agent_core.notes import automatic_turn_prompt
 from agent_core.progress_policy import ProgressPolicy
@@ -695,7 +696,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
 
         async def _attempt() -> str:
             reply = await loop.engine.within_window(loop.ask_for_final_text)
-            text = reply.text.strip()
+            text = strip_leaked_calls(reply.text)
             if text and reply.finish_reason in CUT_REASONS:
                 return text + cut_answer_note(reply.finish_reason)
             return text

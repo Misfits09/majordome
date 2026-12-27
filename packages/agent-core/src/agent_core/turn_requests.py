@@ -167,7 +167,8 @@ class TurnRequests:
                 partial_reasoning=aborted.reasoning,
             )
             asked_with = replace(decisive.messages[-1], turn=run.number)
-            stream, model = await self._stream_once(run, decisive, 0)
+            request = decisive
+            stream, model = await self._stream_once(run, request, 0)
         cost = await self._usage.report(stream, model, request, run.exec_ctx, run.event_queue)
         run.exec_ctx.partial_reply = None
         return replace(stream.reply(cost_usd=cost), asked_with=asked_with)

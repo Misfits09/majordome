@@ -971,8 +971,6 @@ class _SubagentExecution:
             except Exception as err:
                 self._fail("generation", err)
                 return
-            if said := strip_leaked_calls(reply.text):
-                self._final_summary = said
             if await self._engine.act_on(reply):
                 return
 
@@ -1015,11 +1013,15 @@ class _SubagentExecution:
         return None if limit == NO_STEP_LIMIT else max(0, limit - self._turns_taken)
 
     async def run_calls(self, reply: ModelReply) -> bool:
+        # An answer it was only asked to report again is still its answer, whatever it says next.
+        if reply.text.strip() and not self._nudged_for_report:
+            self._final_summary = reply.text
         await self._run_tool_calls(reply)
         return self._report is not None
 
     async def take_answer(self, reply: ModelReply) -> bool:
         """An answer in plain text: ask once for it as a report, which is what the parent reads."""
+        self._final_summary = reply.text
         if not self._nudged_for_report and self.steps_left() != 0:
             self._nudged_for_report = True
             self._say(ChatMessage(role="assistant", content=reply.text))
@@ -1038,7 +1040,6 @@ class _SubagentExecution:
 
     async def give_up(self, said: str, explanation: str) -> bool:
         self._status = "partial"
-        # An answer it was only asked to report again is still its answer.
         answered = self._final_summary if self._nudged_for_report else said
         self._final_summary = f"{answered}\n\n{explanation}".strip()
         return True
@@ -1129,8 +1130,8 @@ class _SubagentExecution:
         except Exception as err:
             self._append_to_summary(f"Subagent error during its final report: {err}")
             return
-        if reply.text.strip():
-            self._final_summary = reply.text
+        if said := strip_leaked_calls(reply.text):
+            self._final_summary = said
 
     # --- results and events -------------------------------------------------------------------
 

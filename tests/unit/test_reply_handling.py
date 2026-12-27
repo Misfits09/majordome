@@ -23,6 +23,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import (
     AgentEvent,
+    GenerationParams,
     SubagentConfig,
     SubagentTaskRequest,
     SubagentTranscriptRecord,
@@ -70,6 +71,7 @@ def _call(*arguments: str, text: str = "", reason: str = "tool_calls", cost: flo
 
 PROBE = _call("{}")
 CUT_CALL = _call('{"path": "a", "conte', reason="length")
+CUT_REPORT = _call('{"path": "a", "conte', text="Reporting now.", reason="length")
 EMPTY = _say("")
 DONE = _say("The work is finished.")
 
@@ -329,6 +331,45 @@ async def test_what_was_answered_before_it_gives_up_is_kept(
     assert ended.answer.count("The cause is the lock.") == 1
 
 
+FAILS = [StreamChunk(is_finished=True, finish_reason="error", error="no such model")]
+
+
+@pytest.mark.parametrize(
+    "then", [_say(f"Reporting now. {LEAK}"), CUT_REPORT], ids=["leaked", "cut"]
+)
+@pytest.mark.parametrize(
+    ("ending", "status"), [(None, "partial"), (EMPTY, "completed"), (FAILS, "failed")]
+)
+async def test_a_subagents_answer_outlives_what_it_says_when_asked_to_report_it(
+    then: Reply, ending: Reply | None, status: str
+) -> None:
+    replies = [_say("The cause is the lock."), then, *([ending] if ending else [])]
+    ended = await _subagent(_Model(*replies))
+
+    assert ended.answer.startswith("The cause is the lock.") and ended.status == status
+    assert "Reporting now" not in ended.answer
+
+
+@both_loops
+async def test_the_last_answer_is_never_a_call_written_as_text(loop: Loop) -> None:
+    ended = await loop(_Model(PROBE, _say(f"The cause is the lock. {LEAK}")), steps=1)
+
+    assert ended.answer == "The cause is the lock."
+
+
+async def test_a_stop_as_the_cost_limit_is_told_keeps_what_the_person_read() -> None:
+    log = InMemoryTranscriptStore()
+    model = _Model(_call("{}", text="hello world", cost=2.0))
+    orchestrator = AsyncReActOrchestrator(model, _Registry(), "acme/model", transcript_store=log)
+    async for event in orchestrator.process_user_turn(
+        "s", "do it", policy=TurnPolicy(max_turn_cost_usd=1.0)
+    ):
+        if event.event_type == "thought" and "$1.00" in event.payload["delta"]:
+            await orchestrator.cancel_turn("s")
+
+    assert "hello world" in _whole(await log.load("s", "default_org"))
+
+
 def _probes(count: int) -> list[Reply]:
     return [_call("{}", text=f"Probe number {n}.") for n in range(count)]
 
@@ -368,3 +409,17 @@ async def test_a_call_whose_provider_counts_nothing_is_estimated_from_what_was_s
             request.model, list(request.messages), list(request.tools or []), ""
         )
         assert usage["prompt_tokens"] == prompt
+
+
+async def test_a_step_asked_again_to_decide_is_estimated_with_the_note_that_asked() -> None:
+    model = _Model([StreamChunk(reasoning_delta="Let me weigh this option. " * 60)], DONE)
+    orchestrator = AsyncReActOrchestrator(model, _Registry(), "acme/model")
+    policy = TurnPolicy(generation=GenerationParams(reasoning_step_limit_tokens=100))
+    usage = _usage([e async for e in orchestrator.process_user_turn("s", "do it", policy=policy)])
+
+    for request, counted in zip(model.requests, usage, strict=True):
+        prompt, _ = estimated_usage(
+            request.model, list(request.messages), list(request.tools or []), ""
+        )
+        assert counted["prompt_tokens"] == prompt
+    assert len(usage) == 2 and usage[1]["prompt_tokens"] > usage[0]["prompt_tokens"]

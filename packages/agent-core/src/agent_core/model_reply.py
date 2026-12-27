@@ -87,6 +87,7 @@ class ReplyCollector:
         if chunk.text_delta:
             self.text += chunk.text_delta
             await self._show_text(self._leak_filter.feed(chunk.text_delta))
+            await asyncio.sleep(0)  # shown now, and a Stop is heard, however fast the stream
         if chunk.tool_call_delta:
             self._add_tool_call_delta(chunk.tool_call_delta)
 

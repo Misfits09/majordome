@@ -98,7 +98,8 @@ class TurnRun:
         await asyncio.sleep(0)
 
     async def show_answer_text(self, text: str) -> None:
-        """Stream a piece of the answer to the client (nothing for an empty or withheld piece)."""
+        """Stream a piece of the answer to the client (nothing for an empty or withheld piece).
+
+        Never gives way: a Stop here would come before the conversation holds what was shown."""
         if text:
             await self.emit("thought", {"delta": text, "is_reasoning": False})
-        await asyncio.sleep(0)
