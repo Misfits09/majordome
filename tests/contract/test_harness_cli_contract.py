@@ -271,12 +271,16 @@ def _answer(outcome: TurnOutcome) -> str:
     return str(outcome.session.conversation_history[-1].content)
 
 
-def _steer(cli: Cli, text: str, tasks: list[asyncio.Task[None]]) -> Callable[..., None]:
+def _steer(
+    cli: Cli, text: str, tasks: list[asyncio.Task[None]], *, during: int = 1
+) -> Callable[..., None]:
+    """Send ``text`` while the model gives its answer number ``during`` of the turn."""
+
     async def later(orchestrator: AsyncReActOrchestrator) -> None:
         sid = f"session_{cli.org}"
         made = len(cli.requests())
         for _ in range(600):
-            if len(cli.requests()) > made and orchestrator.steer(
+            if len(cli.requests()) >= made + during and orchestrator.steer(
                 sid, SteeringMessage(content=text, message_id="steered-1")
             ):
                 return
@@ -528,7 +532,9 @@ async def test_codex_runs_commands_and_platform_tools_and_takes_a_late_message(
     )
     sending: list[asyncio.Task[None]] = []
 
-    outcome = await codex.turn(then=_steer(codex, "also the README", sending))
+    # Codex drops the answer it is receiving when a message comes in, and asks its model again: sent
+    # during an earlier one, the message would use up the scripted tool call.
+    outcome = await codex.turn(then=_steer(codex, "also the README", sending, during=3))
 
     await asyncio.gather(*sending)
     assert (WORKSPACE / "made").read_text().strip() == "from-codex"
