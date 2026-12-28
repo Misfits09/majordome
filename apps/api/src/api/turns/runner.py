@@ -128,6 +128,7 @@ from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableErr
 from specifications.interfaces.llm import ChatMessage, ModelScope
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import (
+    MISSION_RUN_KEY,
     SessionRecord,
     rewinds_of,
     session_reasoning_effort,
@@ -146,11 +147,13 @@ _PLACEHOLDER_TITLES = ("new session", "new chat", "mission", "")
 def _with_slack_access(
     binding: AgentBinding, session: SessionRecord, requester_id: str | None
 ) -> AgentBinding:
-    """Who the turn reads Slack as; a mission bound to channels reads them with the read tools."""
+    """Who the turn reads Slack as; a mission reads Slack only through its bound channels."""
     access = slack_access_for(session, requester_id or session.tenant_user_id)
     toolsets = binding.enabled_toolsets
     if access.bound_channels:
         toolsets = toolsets | {SLACK_READ_TOOLSET}
+    elif isinstance(session.metadata, dict) and session.metadata.get(MISSION_RUN_KEY):
+        toolsets = toolsets - {SLACK_READ_TOOLSET}
     return replace(binding, policy=replace(binding.policy, slack=access), enabled_toolsets=toolsets)
 
 
@@ -836,9 +839,6 @@ class TurnRunner:
             # regional routing for every request this turn (and its subagents) makes.
             zero_retention=ctx.governance.model_data.zero_retention,
             region=ctx.governance.model_data.region,
-            # Session-enabled toolsets (e.g. "slack") make their tools available for the whole
-            # session, on every turn - web included.
-            enabled_toolsets=self._toolsets(session),
             policy=self._turn_policy(ctx, git_bundle),
             denied_tools=overlay.denied_tools if overlay is not None else None,
             whitelisted_tools=(

@@ -97,6 +97,7 @@ async def test_stream_turn_forwards_the_plan_to_the_orchestrator() -> None:
     assert orchestrator.kwargs["max_turns"] == plan.max_turns
     assert orchestrator.kwargs["model_router"] == plan.model_router
     assert orchestrator.kwargs["whitelisted_tools"] == plan.whitelisted_tools
+    assert orchestrator.kwargs["enabled_toolsets"] == plan.enabled_toolsets
 
 
 def test_resolve_generation_params_aligns_claude_thinking_budget_with_step_limit() -> None:
