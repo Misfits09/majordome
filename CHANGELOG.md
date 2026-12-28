@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tightened SSO access, organization ownership rules, and provider data-governance checks.
 
 ### Upgrade notes
-- Set your own `ENCRYPTION_MASTER_KEY` and rotate credentials sealed with older keys.
+- Set your own `ENCRYPTION_MASTER_KEY`, keeping the old one (published trial key included) in `ENCRYPTION_PREVIOUS_KEYS` until `rotate_master_key.py` has run.
 - Update installed runners; review MCP runner organization isolation and Docker/Kubernetes sandbox network settings.
 - Copy uploaded files out of the backend container before upgrading from 0.18.0: that version kept them in no volume.
 - Helm with the bundled PostgreSQL, rendered without cluster access (Argo CD, `helm template`): delete the StatefulSet with `--cascade=orphan` before upgrading; its data volume is kept.
