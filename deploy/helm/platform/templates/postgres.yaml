@@ -111,9 +111,18 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        # Kubernetes refuses any later change to a claim template, so these carry no version,
+        # and an installed release keeps the ones it was created with.
+        {{- $installed := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-postgres" (include "majordome.fullname" .)) }}
+        {{- if and $installed $installed.spec.volumeClaimTemplates }}
         labels:
-          {{- include "majordome.labels" . | nindent 10 }}
+          {{- toYaml (index $installed.spec.volumeClaimTemplates 0).metadata.labels | nindent 10 }}
+        {{- else }}
+        labels:
+          app.kubernetes.io/name: {{ include "majordome.name" . }}
+          app.kubernetes.io/instance: {{ .Release.Name }}
           app.kubernetes.io/component: postgres
+        {{- end }}
       spec:
         accessModes:
           - ReadWriteOnce

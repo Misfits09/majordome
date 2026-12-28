@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed session, memory, spend-limit, credential, sandbox, runner, and workspace-recovery issues.
 - Fixed Claude Code and Codex integration, subagent worktree handling, and tool availability.
 - Fixed bound missions losing Slack read-tool access.
+- Fixed `helm upgrade` being rejected by the bundled PostgreSQL's StatefulSet.
 
 ### Security
 - Hardened token scoping, Slack and chat permissions, sandbox network isolation, SSRF protection, credential encryption, and approval enforcement.
@@ -48,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 - Set your own `ENCRYPTION_MASTER_KEY` and rotate credentials sealed with older keys.
 - Update installed runners; review MCP runner organization isolation and Docker/Kubernetes sandbox network settings.
+- Copy uploaded files out of the backend container before upgrading from 0.18.0: that version kept them in no volume.
+- Helm with the bundled PostgreSQL, rendered without cluster access (Argo CD, `helm template`): delete the StatefulSet with `--cascade=orphan` before upgrading; its data volume is kept.
 
 ## [0.18.0] - 2026-12-24
 
