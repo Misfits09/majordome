@@ -40,6 +40,7 @@ from slack_assistant.admission import (
     turn_limits,
 )
 from slack_assistant.block_kit import (
+    CUSTOM_ACTION_ID,
     QUESTION_CHECKBOXES_ACTION_ID,
     QUESTION_OTHER_ACTION_ID,
     QUESTION_OTHER_CALLBACK_ID,
@@ -669,7 +670,7 @@ class SlackAssistant(
         @self.app.action(
             re.compile(
                 rf"^({OPEN_SESSION_ACTION_ID}|open_pull_request|"
-                rf"{QUESTION_CHECKBOXES_ACTION_ID})$"
+                rf"{QUESTION_CHECKBOXES_ACTION_ID}|{CUSTOM_ACTION_ID}_\d+)$"
             )
         )
         async def handle_link_or_toggle(ack: AsyncAck) -> None:

@@ -284,6 +284,8 @@ _GITHUB_MARKDOWN = "GitHub-flavored Markdown."
 # posted and in which format. Keep them short, they are sent with every run.
 # Files a chat delivery may attach (each read from the run's workspace, at most 10 MB).
 MAX_CHAT_FILES = 10
+# Slack takes 50 blocks a message; the last one is the platform's own context line.
+MAX_CHAT_BLOCKS = 49
 NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
     "chat": {
         "type": "object",
@@ -302,6 +304,19 @@ NATIVE_SCHEMAS: dict[str, dict[str, Any]] = {
                 "items": {"type": "string", "maxLength": 1024},
                 "maxItems": MAX_CHAT_FILES,
                 "description": "Workspace paths of files attached under the message.",
+            },
+            "blocks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"type": {"type": "string", "minLength": 1}},
+                    "required": ["type"],
+                },
+                "minItems": 1,
+                "maxItems": MAX_CHAT_BLOCKS,
+                "description": "Slack Block Kit blocks (any type), shown as given instead of "
+                "`text`, which stays the notification and what is posted if Slack refuses them. "
+                "Only when the instructions ask for a layout. Buttons may only open a `url`.",
             },
         },
         "required": ["text"],
