@@ -604,7 +604,6 @@ class TurnService:
         attachments: list[Any] | None = None,
         zero_retention: bool = False,
         region: str = "",
-        enabled_toolsets: frozenset[str] | None = None,
         callbacks: TurnCallbacks | None = None,
         policy: TurnPolicy | None = None,
         whitelisted_tools: list[str] | EllipsisType | None = ...,
@@ -616,7 +615,6 @@ class TurnService:
         This is the single invocation contract every transport uses, so model/turn/toolset
         settings and governance flags are applied identically regardless of transport.
         """
-        toolsets = enabled_toolsets if enabled_toolsets is not None else plan.enabled_toolsets
         events = orchestrator.process_user_turn(
             session_id,
             prompt,
@@ -635,7 +633,7 @@ class TurnService:
             model_router=plan.model_router,
             zero_retention=zero_retention,
             region=region,
-            enabled_toolsets=toolsets,
+            enabled_toolsets=plan.enabled_toolsets,
             callbacks=callbacks,
             policy=policy if policy is not None else plan.policy,
             synthetic_prompt=synthetic_prompt,

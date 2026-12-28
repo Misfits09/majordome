@@ -200,3 +200,24 @@ def test_compose_lets_turn_coordination_be_switched_off(name: str) -> None:
     environment = compose["services"]["backend"]["environment"]
 
     assert environment["MAJORDOME_CLUSTER_COORDINATION"] == "${MAJORDOME_CLUSTER_COORDINATION:-on}"
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+def test_a_new_chart_version_leaves_the_database_claim_template_alone(tmp_path: Path) -> None:
+    """Kubernetes rejects ``helm upgrade`` when a StatefulSet's claim template changes."""
+
+    def claim_templates(version: str) -> list[dict[str, Any]]:
+        chart = tmp_path / version
+        shutil.copytree(REPO_ROOT / "deploy/helm/platform", chart)
+        manifest = yaml.safe_load((chart / "Chart.yaml").read_text())
+        manifest.update(version=version, appVersion=version)
+        (chart / "Chart.yaml").write_text(yaml.safe_dump(manifest))
+        command = ["helm", "template", "t", str(chart), "-f", str(chart / "ci/values.yaml")]
+        command += ["--set", "postgresql.enabled=true"]
+        command += ["--show-only", "templates/postgres.yaml"]
+        rendered = subprocess.run(command, capture_output=True, text=True, check=True)
+        documents = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+        (statefulset,) = [d for d in documents if d["kind"] == "StatefulSet"]
+        return statefulset["spec"]["volumeClaimTemplates"]
+
+    assert claim_templates("1.0.0") == claim_templates("2.0.0")

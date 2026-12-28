@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 from api.services.missions import service_member_id
 from api.services.slack_access import slack_access_for
+from api.turns.runner import _with_slack_access
 
+from specifications.interfaces.agent import AgentBinding
 from specifications.interfaces.session import SLACK_BINDINGS_KEY, SessionRecord, SessionSource
 
 BOUND = [
@@ -69,3 +71,44 @@ def test_a_slack_thread_keeps_the_threads_rules() -> None:
     record = _session()
     record.source = SessionSource.SLACK
     assert slack_access_for(record, "alice").mode == "thread"
+
+
+def test_a_bound_mission_enables_the_slack_read_toolset() -> None:
+    record = _session(mission_id="m1", **{SLACK_BINDINGS_KEY: BOUND})
+    binding = _with_slack_access(AgentBinding(id="persona-x"), record, "alice")
+    assert "slack_read" in binding.enabled_toolsets
+    assert binding.policy.slack is not None
+    assert binding.policy.slack.bound_channels == {"G_BOUND", "C_REPORTS"}
+
+
+def test_an_unbound_mission_never_gets_slack_read_tools() -> None:
+    record = _session(mission_id="m1")
+    binding = _with_slack_access(
+        AgentBinding(id="persona-x", enabled_toolsets=frozenset({"slack_read"})), record, "alice"
+    )
+    assert "slack_read" not in binding.enabled_toolsets
+
+
+def test_a_regular_session_keeps_the_slack_read_toolset_its_agent_enables() -> None:
+    binding = _with_slack_access(
+        AgentBinding(id="persona-x", enabled_toolsets=frozenset({"slack_read"})),
+        _session(),
+        "alice",
+    )
+    assert "slack_read" in binding.enabled_toolsets
+    assert binding.policy.slack is not None
+    assert binding.policy.slack.mode == "member"
+
+
+@pytest.mark.parametrize("is_dm", [False, True])
+def test_a_slack_triggered_session_keeps_its_read_tools(is_dm: bool) -> None:
+    record = _session(toolsets=["slack", "slack_read"], slack_is_dm=is_dm)
+    record.source = SessionSource.SLACK
+    binding = _with_slack_access(
+        AgentBinding(id="persona-x", enabled_toolsets=frozenset({"slack", "slack_read"})),
+        record,
+        "alice",
+    )
+    assert "slack_read" in binding.enabled_toolsets
+    assert binding.policy.slack is not None
+    assert binding.policy.slack.mode == "thread"
