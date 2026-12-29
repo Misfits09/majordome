@@ -17,6 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `settings`:
 - `git`:
 - `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.20.0] - 2026-12-29
+
+**Before you upgrade:**
+- Slack guests and people of other organizations are refused until you allow them (`external_people`), and existing Slack apps need `mpim:read`, `usergroups:read` and the `message.mpim` event, then a reinstall.
+- A multi-tenant Teams bot answers only linked members until `TEAMS_ALLOWED_TENANT_IDS` is set.
+- A mission has at most five runs at work at once and its finished runs are deleted after 90 days; both are settings.
+- Personal missions no longer report required checks, and may now run beside the built-in mission on the same label.
+- Repository setups match the whole path: write `group/sub/repo`, not `sub/repo`.
+
+### Added
 - Organization settings for Teams, Mattermost and Discord (Settings > Chat accounts): the agent that answers, the channels and group chats the bot answers in, and whether people who have not linked their account may ask.
 - Administrators can change, switch off, test and re-key an outbound webhook, see what became of its reports and send one again, in Settings and through the API.
 - `skills`: connecting a repository asks whether to stay up to date with a branch or to pin a commit; a pinned source changes only when its pin is moved.

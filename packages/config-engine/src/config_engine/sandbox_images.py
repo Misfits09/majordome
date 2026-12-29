@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 
-SANDBOX_IMAGE_TAG = "0.19.2"
+SANDBOX_IMAGE_TAG = "0.20.0"
 SANDBOX_REGISTRY = "ghcr.io/misfits09"
 
 
