@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from slack_assistant.policy import SlackOrgPolicy
+from slack_sdk.errors import SlackApiError
 from test_slack_live_experience import SESSION_ID, _live
 from test_slack_shared_pipeline import THREAD, ScriptedModel, Stack
 
@@ -196,3 +197,73 @@ async def test_the_read_toolset_offers_the_read_tools_and_never_the_outbound_one
         "slack_list_conversations",
     } <= offered
     assert not {"slack_send_message", "slack_send_dm", "slack_add_reaction"} & offered
+
+
+REPORT_BLOCKS: list[dict[str, Any]] = [
+    {"type": "header", "text": {"type": "plain_text", "text": "1 error found"}},
+    {
+        "type": "layout",
+        "label": "Figures",
+        "rows": [
+            {"items": [{"block": {"type": "section", "text": {"type": "mrkdwn", "text": "70"}}}]}
+        ],
+    },
+    {
+        "type": "actions",
+        "elements": [
+            {
+                "type": "button",
+                "action_id": "approve_action",
+                "text": {"type": "plain_text", "text": "Open"},
+                "url": "https://example.com/report",
+            }
+        ],
+    },
+]
+
+
+async def _send_blocks(*answers: Any, **arguments: Any) -> tuple[str, Any]:
+    """A whole turn that calls ``slack_send_message`` once per answer Slack gives; returns what
+    the agent was told and Slack's ``chat.postMessage``."""
+    call = {"channel": "C_REPORTS", "text": "Weekly report", "blocks": REPORT_BLOCKS, **arguments}
+    stack = Stack(
+        ScriptedModel(script=[("slack_send_message", call)] * max(len(answers), 1)),
+        _policy(outbound_channels=["C_REPORTS"], allowed_tools=["slack_send_message"]),
+    )
+    post = AsyncMock(side_effect=answers)
+    stack.assistant.app = SimpleNamespace(client=AsyncMock(chat_postMessage=post))  # type: ignore[assignment]
+    stack.assistant._slack_api_ready = True
+    await stack.send()
+    return stack.posted(), post
+
+
+async def test_the_agent_posts_block_kit_whose_buttons_only_open_links() -> None:
+    told, post = await _send_blocks({"ts": "7.7"})
+
+    assert "Message posted to C_REPORTS (ts=7.7)" in told
+    sent = post.call_args.kwargs
+    assert sent["text"] == "Weekly report", "the notification"
+    assert sent["blocks"][:2] == REPORT_BLOCKS[:2]
+    button = sent["blocks"][2]["elements"][0]
+    assert button["url"] == "https://example.com/report"
+    assert button["action_id"] != "approve_action", "a click must not answer an approval gate"
+
+
+async def test_the_agent_learns_which_block_slack_refused_and_can_send_again() -> None:
+    reason = "[ERROR] must provide a string [json-pointer:/blocks/1/label]"
+    refusal = SlackApiError(
+        "refused",
+        {"error": "invalid_blocks", "response_metadata": {"messages": [reason, "x" * 50_000]}},
+    )
+    told, post = await _send_blocks(refusal, {"ts": "7.8"})
+
+    assert "nothing was posted" in told and "/blocks/1/label" in told
+    assert "x" * 2000 not in told, "Slack's reasons are bounded"
+    assert "ts=7.8" in told and post.await_count == 2
+
+
+async def test_blocks_with_files_are_refused_rather_than_dropped() -> None:
+    told, post = await _send_blocks(files=["/workspace/chart.png"])
+
+    assert "no blocks with files" in told
+    post.assert_not_awaited()

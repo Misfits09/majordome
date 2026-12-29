@@ -44,7 +44,7 @@ Besides your workspace tools, the agent has Slack's own:
 | `slack_get_permalink` | Link to a message. |
 | `slack_search` | Search Slack as you, in a session only you see, once you connected your account. |
 | `slack_read_file` | Save a file someone shared (its id is listed under the message in what the agent reads) into the agent's workspace, from a conversation the session may read. Files you send with your message are saved for it already. |
-| `slack_send_message`, `slack_send_dm`, `slack_add_reaction` | Post (with files from the agent's workspace attached, for example a chart under its answer), message someone, react. These follow your organization's Slack policy and permission mode. |
+| `slack_send_message`, `slack_send_dm`, `slack_add_reaction` | Post (with files from the agent's workspace attached, for example a chart under its answer, or laid out with [Block Kit](https://docs.slack.dev/block-kit/) blocks when you give it the JSON or ask for a layout; their buttons only open links), message someone, react. These follow your organization's Slack policy and permission mode. |
 
 Reading never needs approval, even in *Plan* mode. A private channel or another person's direct messages are only readable from inside that conversation.
 

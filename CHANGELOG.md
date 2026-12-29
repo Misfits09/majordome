@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `slack`: The agent can post Block Kit blocks in any session, not only as a mission's delivery (`blocks` on `slack_send_message`). Their buttons only open links, and when Slack refuses them the agent is told which block and field is wrong. An approval request shows the channel and text before the blocks.
 - `orchestrator`:
 - `sandboxes`:
 - `api`:
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- `slack`: A workflow button in blocks the agent wrote can no longer start a Slack workflow.
 
 ### Security
 

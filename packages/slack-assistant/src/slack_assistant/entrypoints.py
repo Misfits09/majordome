@@ -13,6 +13,7 @@ from slack_sdk.errors import SlackApiError
 
 from slack_assistant.artifacts import head_of, upload_file
 from slack_assistant.block_kit import (
+    blocks_refusal,
     build_home_view,
     inert_blocks,
     markdown_to_slack_mrkdwn,
@@ -44,9 +45,6 @@ def help_text(command: str) -> str:
 
 SHORTCUT_CALLBACK_ID = "ask_majordome"
 MAX_STATUS_ROWS = 8
-INVALID_BLOCKS_ERRORS = frozenset(
-    {"invalid_blocks", "invalid_blocks_format", "invalid_arguments", "msg_blocks_too_long"}
-)
 
 
 def channel_type_of(channel_id: str) -> str:
@@ -372,11 +370,10 @@ class SlackEntrypointsMixin(SlackGatesMixin):
                 channel=channel_id, text=text, blocks=blocks
             )
         except SlackApiError as err:
-            if err.response.get("error") not in INVALID_BLOCKS_ERRORS:
+            refusal = blocks_refusal(err)
+            if refusal is None:
                 raise
-            # Slack names the faulty block and field here.
-            reasons = (err.response.get("response_metadata") or {}).get("messages")
-            logger.warning("Slack refused a mission's blocks in %s: %s", channel_id, reasons)
+            logger.warning("Slack refused a mission's blocks in %s: %s", channel_id, refusal)
             return None
 
     async def post_member_alert(self, *, slack_user_id: str, text: str, session_id: str) -> bool:

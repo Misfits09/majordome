@@ -7,8 +7,10 @@ from typing import Any
 
 from agent_core.context import current_execution_ctx
 from agent_core.permissions import SLACK_READ_TOOLS, SLACK_READ_TOOLSET
+from slack_sdk.errors import SlackApiError
 
 from slack_assistant.access import CONNECT_HINT
+from slack_assistant.block_kit import blocks_refusal, inert_blocks
 from slack_assistant.directory import MAX_MATCHES, SlackDirectoryMixin, _data, person_line
 from slack_assistant.files import SlackFilesMixin
 from slack_assistant.policy import INVITED_CHANNELS
@@ -282,6 +284,13 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
                             "type": "array",
                             "items": {"type": "string"},
                             "description": "Workspace paths of files to attach (at most 10).",
+                        },
+                        "blocks": {
+                            "type": "array",
+                            "items": {"type": "object"},
+                            "description": "Slack Block Kit blocks (any type), shown instead of "
+                            "`text`, which stays the notification. Only when a layout is asked "
+                            "for. Buttons may only open a `url`. Not with `files`.",
                         },
                     },
                     "required": ["channel", "text"],
@@ -608,9 +617,15 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
         text: str,
         thread_ts: str | None = None,
         files: list[str] | None = None,
+        blocks: list[dict[str, Any]] | None = None,
     ) -> str:
         if not text.strip():
             return "Error: text is required."
+        if files and blocks:
+            return (
+                "Error: Slack takes no blocks with files. Post the blocks, then the files with "
+                "that message's ts as thread_ts."
+            )
         if not await self._outbound_channel_allowed(channel):
             return (
                 f"Blocked: posting to channel {channel} is not permitted by the workspace "
@@ -624,11 +639,16 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
                 await self._audit("slack_send_message", {"channel": channel, "files": len(files)})
                 return posted
             resp = await self.app.client.chat_postMessage(
-                channel=channel, text=text, thread_ts=thread_ts
+                channel=channel,
+                text=text,
+                thread_ts=thread_ts,
+                blocks=inert_blocks(blocks) if blocks else None,
             )
             await self._audit("slack_send_message", {"channel": channel, "ts": resp.get("ts")})
             return f"Message posted to {channel} (ts={resp.get('ts')})."
         except Exception as err:
+            if blocks and isinstance(err, SlackApiError) and (refusal := blocks_refusal(err)):
+                return f"Error: nothing was posted, Slack refused the blocks ({refusal})."
             logger.warning("slack_send_message failed: %s", err)
             return f"Error: unable to post message ({err})."
 
