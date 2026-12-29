@@ -45,9 +45,33 @@ def _object_text(obj: Any) -> str:
     return ""
 
 
-def _blocks_text(blocks: Any) -> str:
-    """What a message's header, section and context blocks show, one line per block."""
-    if not isinstance(blocks, list):
+# Deeper than Slack lets layout and container blocks nest.
+_MAX_BLOCK_DEPTH = 5
+
+
+def _nested_text(block: dict[str, Any], depth: int) -> list[str]:
+    """What columns, a folded part, a carousel, a card or a markdown block shows."""
+    kind = block.get("type")
+    if kind == "markdown":
+        return [str(block.get("text") or "").strip()]
+    if kind == "layout":
+        rows = [row for row in block.get("rows") or [] if isinstance(row, dict)]
+        items = [item for row in rows for item in row.get("items") or []]
+        return [_blocks_text([i.get("block") for i in items if isinstance(i, dict)], depth + 1)]
+    if kind == "container":
+        title = _object_text(block.get("title"))
+        children = _blocks_text(block.get("child_blocks"), depth + 1)
+        return [f"*{title}*" if title else "", children]
+    if kind == "carousel":
+        return [_blocks_text(block.get("elements"), depth + 1)]
+    if kind == "card":
+        return [_object_text(block.get(k)) for k in ("title", "subtitle", "body", "subtext")]
+    return []
+
+
+def _blocks_text(blocks: Any, depth: int = 0) -> str:
+    """What a message's text blocks show, one line per block, nested ones included."""
+    if not isinstance(blocks, list) or depth > _MAX_BLOCK_DEPTH:
         return ""
     lines: list[str] = []
     for block in blocks:
@@ -64,6 +88,8 @@ def _blocks_text(blocks: Any) -> str:
             lines.append(" · ".join(t for t in map(_object_text, block.get("elements") or []) if t))
         elif kind == "divider":
             lines.append("---")
+        else:
+            lines.extend(_nested_text(block, depth))
     return "\n".join(line for line in lines if line)
 
 

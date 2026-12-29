@@ -1,3 +1,4 @@
+import itertools
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -420,6 +421,29 @@ def build_other_answer_modal(question_text: str, private_metadata: str) -> dict[
 def build_decision_blocks(text: str) -> list[dict[str, Any]]:
     """What a gate message becomes once answered: the decision, without its buttons."""
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}]
+
+
+CUSTOM_ACTION_ID = "mission_block"
+
+
+def inert_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Blocks an agent wrote, safe to post: their buttons open links and nothing else.
+
+    A click is routed by its ``action_id`` (``approve_action`` approves a gate) and finds its
+    session by its ``block_id``, so an agent must choose neither."""
+    counter = itertools.count()
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        kept = {k: clean(v) for k, v in value.items() if k not in ("action_id", "block_id")}
+        if "action_id" in value or value.get("type") == "button":
+            kept["action_id"] = f"{CUSTOM_ACTION_ID}_{next(counter)}"
+        return kept
+
+    return [clean(block) for block in blocks]
 
 
 _PULL_REQUEST = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")

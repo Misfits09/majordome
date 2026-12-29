@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from api.main import app
+from api.services.mission_delivery import schema_problem
 from api.services.missions import MissionStore
 from api.services.settings import save_org_config
 from fastapi.testclient import TestClient
 from slack_assistant.assistant import SlackAssistant
+from slack_assistant.block_kit import inert_blocks
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.policy import SlackOrgPolicy
+from slack_assistant.thread_context import message_text
+from slack_sdk.errors import SlackApiError
+
+from specifications.interfaces.automation import MAX_CHAT_BLOCKS, NATIVE_SCHEMAS
 
 HEADERS = {
     "X-Tenant-Org-Id": "test_org",
@@ -140,3 +147,125 @@ async def test_the_pull_requests_the_run_opened_are_linked_unless_the_message_do
     context = str(blocks[-1])
     assert "<https://github.com/acme/api/pull/12|acme/api#12>" in context
     assert "acme/web#7" not in context, "a pull request the message links is not repeated"
+
+
+def _section(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+_BLOCKS: list[dict[str, Any]] = [
+    {"type": "header", "text": {"type": "plain_text", "text": "Weekly digest"}},
+    {
+        "type": "layout",
+        "label": "Top",
+        "rows": [
+            {"items": [{"width": "narrow", "block": _section(name)} for name in ("A1", "B2", "C3")]}
+        ],
+    },
+    {
+        "type": "container",
+        "title": {"type": "plain_text", "text": "The rest"},
+        "child_blocks": [_section("D4")],
+    },
+    {"type": "carousel", "elements": [{"type": "card", "body": {"type": "mrkdwn", "text": "E5"}}]},
+    {"type": "markdown", "text": "F6"},
+]
+
+
+async def _post_blocks(assistant: SlackAssistant, blocks: Any, **kwargs: Any) -> bool:
+    return await assistant.post_mission_report(
+        org_id="o",
+        channel_id="C1",
+        mission_name="Digest",
+        session_id="session_abc",
+        answer="A calm week.",
+        succeeded=True,
+        custom_blocks=blocks,
+        **kwargs,
+    )
+
+
+async def test_the_blocks_a_mission_wrote_are_posted_as_given() -> None:
+    assistant = _assistant()
+    assert await _post_blocks(assistant, _BLOCKS)
+    sent = assistant.app.client.chat_postMessage.call_args.kwargs  # type: ignore[attr-defined]
+    assert sent["blocks"][:-1] == _BLOCKS
+    assert "https://majordome.example/chat/session_abc" in str(sent["blocks"][-1])
+    assert sent["text"] == "Digest: A calm week."
+
+
+async def test_a_pull_request_the_blocks_link_is_not_repeated() -> None:
+    assistant = _assistant()
+    url = "https://github.com/acme/api/pull/12"
+    await _post_blocks(assistant, [_section(f"<{url}|the change>")], pull_requests=[url])
+    sent = assistant.app.client.chat_postMessage.call_args.kwargs  # type: ignore[attr-defined]
+    assert "acme/api#12" not in str(sent["blocks"][-1])
+
+
+@pytest.mark.parametrize("error", ["invalid_blocks", "invalid_arguments", "msg_blocks_too_long"])
+async def test_the_text_is_posted_when_slack_refuses_the_blocks(error: str) -> None:
+    assistant = _assistant()
+    post = assistant.app.client.chat_postMessage  # type: ignore[attr-defined]
+    post.side_effect = [SlackApiError("refused", {"error": error}), {"ts": "5.5"}]
+    assert await _post_blocks(assistant, _BLOCKS)
+    blocks = post.call_args.kwargs["blocks"]
+    assert [b["type"] for b in blocks] == ["section", "context"]
+    assert "A calm week." in str(blocks)
+
+
+async def test_the_text_still_links_a_pull_request_only_the_refused_blocks_linked() -> None:
+    assistant = _assistant()
+    post = assistant.app.client.chat_postMessage  # type: ignore[attr-defined]
+    post.side_effect = [SlackApiError("refused", {"error": "invalid_blocks"}), {"ts": "5.5"}]
+    url = "https://github.com/acme/api/pull/12"
+    assert await _post_blocks(assistant, [_section(f"<{url}|the change>")], pull_requests=[url])
+    assert "acme/api#12" in str(post.call_args.kwargs["blocks"][-1])
+
+
+async def test_another_slack_error_does_not_post_a_second_message() -> None:
+    assistant = _assistant()
+    post = assistant.app.client.chat_postMessage  # type: ignore[attr-defined]
+    post.side_effect = SlackApiError("refused", {"error": "not_in_channel"})
+    assert await _post_blocks(assistant, _BLOCKS) is False
+    assert post.await_count == 1
+
+
+def test_a_button_a_mission_wrote_cannot_answer_a_gate() -> None:
+    forged = {
+        "type": "button",
+        "action_id": "approve_action",
+        "value": "act_1",
+        "url": "https://a.b",
+    }
+    menu = {"type": "overflow", "action_id": "question_submit"}
+    blocks = inert_blocks(
+        [
+            {"type": "actions", "block_id": "majordome-session:s1", "elements": [forged, menu]},
+            {
+                "type": "layout",
+                "rows": [{"items": [{"block": {"type": "card", "actions": [forged]}}]}],
+            },
+            {"type": "actions", "elements": [{"type": "button", "url": "https://a.b"}]},
+        ]
+    )
+    shown = str(blocks)
+    for refused in ("approve_action", "question_submit", "majordome-session"):
+        assert refused not in shown
+    ids = re.findall(r"'action_id': '(\w+)'", shown)
+    assert ids == [f"mission_block_{n}" for n in range(4)], "Slack wants them unique"
+    assert shown.count("https://a.b") == 3
+
+
+def test_the_agent_reads_back_what_the_blocks_show() -> None:
+    text = message_text({"text": "x", "blocks": _BLOCKS})
+    for shown in ("*Weekly digest*", "A1", "B2", "C3", "*The rest*", "D4", "E5", "F6"):
+        assert text.count(shown) == 1
+
+
+def test_blocks_of_any_type_are_accepted_up_to_slacks_limit() -> None:
+    schema = NATIVE_SCHEMAS["chat"]
+    any_type = [{"type": "some_future_block", "anything": [1, {"a": None}]}]
+    assert schema_problem({"text": "x", "blocks": any_type * MAX_CHAT_BLOCKS}, schema) is None
+    assert schema_problem({"text": "x", "blocks": any_type * (MAX_CHAT_BLOCKS + 1)}, schema)
+    assert schema_problem({"text": "x", "blocks": [{"text": "no type"}]}, schema)
+    assert schema_problem({"blocks": any_type}, schema), "the text stays required"

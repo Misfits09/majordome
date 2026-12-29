@@ -749,6 +749,7 @@ async def _send_chat(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None
         succeeded=True,
         pull_requests=[str(url) for url in payload.get("pull_requests") or []],
         files=await _chat_files(app, org_id, payload["output"].get("files")),
+        custom_blocks=payload["output"].get("blocks") or [],
     )
     if not posted:
         raise DeliveryError("Slack refused the message (channel not allowed, or bot not in it).")

@@ -9,10 +9,12 @@ from typing import Any
 from slack_bolt.context.ack.async_ack import AsyncAck
 from slack_bolt.context.respond.async_respond import AsyncRespond
 from slack_bolt.context.set_status.async_set_status import AsyncSetStatus
+from slack_sdk.errors import SlackApiError
 
 from slack_assistant.artifacts import head_of, upload_file
 from slack_assistant.block_kit import (
     build_home_view,
+    inert_blocks,
     markdown_to_slack_mrkdwn,
     open_in_majordome_context,
     pull_request_links,
@@ -42,6 +44,9 @@ def help_text(command: str) -> str:
 
 SHORTCUT_CALLBACK_ID = "ask_majordome"
 MAX_STATUS_ROWS = 8
+INVALID_BLOCKS_ERRORS = frozenset(
+    {"invalid_blocks", "invalid_blocks_format", "invalid_arguments", "msg_blocks_too_long"}
+)
 
 
 def channel_type_of(channel_id: str) -> str:
@@ -302,12 +307,14 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         succeeded: bool,
         pull_requests: Sequence[str] = (),
         files: Sequence[tuple[str, bytes]] = (),
+        custom_blocks: Sequence[dict[str, Any]] = (),
     ) -> bool:
         """Post a finished mission run to the channel its owner chose; False if it could not.
 
         ``pull_requests`` are the ones the run opened: those the message does not link already
         are linked under it, so the reader always reaches them. ``files`` (name, bytes) go in
-        the message's thread."""
+        the message's thread. ``custom_blocks`` are Block Kit blocks shown instead of
+        ``answer``, which is posted when Slack refuses them."""
         if not self._slack_api_ready:
             return False
         policy = await self._load_org_policy(org_id)
@@ -316,21 +323,28 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             return False
         verdict = ":white_check_mark: finished" if succeeded else ":warning: failed"
         body = markdown_to_slack_mrkdwn(head_of(answer.strip() or "(no output)", MAX_CHAT_CHARS))
-        blocks: list[dict[str, Any]] = [
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": f"*{mission_name}* {verdict}\n{body}"[:2900]},
-            }
-        ]
-        unlinked = [url for url in pull_requests if url not in answer]
-        if context := open_in_majordome_context(
-            self._session_link(policy, session_id), pull_request_links(unlinked)
-        ):
-            blocks.append(context)
+        section = {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"*{mission_name}* {verdict}\n{body}"[:2900]},
+        }
+        session_link = self._session_link(policy, session_id)
+
+        def under(blocks: list[dict[str, Any]], shown: str) -> list[dict[str, Any]]:
+            unlinked = [url for url in pull_requests if url not in shown]
+            context = open_in_majordome_context(session_link, pull_request_links(unlinked))
+            return [*blocks, context] if context else blocks
+
         try:
-            posted = await self.app.client.chat_postMessage(
-                channel=channel_id, text=f"{mission_name} {verdict}", blocks=blocks
-            )
+            posted = None
+            if custom_blocks:
+                laid_out = under(inert_blocks(custom_blocks), str(list(custom_blocks)))
+                posted = await self._post_custom(channel_id, f"{mission_name}: {body}", laid_out)
+            if posted is None:
+                posted = await self.app.client.chat_postMessage(
+                    channel=channel_id,
+                    text=f"{mission_name} {verdict}",
+                    blocks=under([section], answer),
+                )
             if len(answer) > policy.long_output_chars and policy.long_output_to_file:
                 await upload_file(
                     self.app.client,
@@ -350,6 +364,20 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             logger.warning("Mission report to %s failed: %s", channel_id, err)
             return False
         return True
+
+    async def _post_custom(self, channel_id: str, text: str, blocks: list[dict[str, Any]]) -> Any:
+        """Post blocks an agent wrote; ``None`` when Slack finds them invalid."""
+        try:
+            return await self.app.client.chat_postMessage(
+                channel=channel_id, text=text, blocks=blocks
+            )
+        except SlackApiError as err:
+            if err.response.get("error") not in INVALID_BLOCKS_ERRORS:
+                raise
+            # Slack names the faulty block and field here.
+            reasons = (err.response.get("response_metadata") or {}).get("messages")
+            logger.warning("Slack refused a mission's blocks in %s: %s", channel_id, reasons)
+            return None
 
     async def post_member_alert(self, *, slack_user_id: str, text: str, session_id: str) -> bool:
         """Tell one linked member, in a direct message, about something that needs them (a
