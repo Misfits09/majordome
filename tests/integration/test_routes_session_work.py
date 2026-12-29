@@ -323,8 +323,15 @@ def test_the_cockpit_commits_pushes_and_opens_the_pull_request(
             return httpx.Response(201, json=pulls[-1])
         if path.endswith("/pulls"):
             return httpx.Response(200, json=pulls)
-        if path.endswith("/check-runs"):
-            return httpx.Response(200, json={"check_runs": []})
+        nothing_ran = {
+            "/check-runs": "check_runs",
+            "/check-suites": "check_suites",
+            "/status": "statuses",
+            "/actions/runs": "workflow_runs",
+        }
+        for ending, listed in nothing_ran.items():
+            if path.endswith(ending):
+                return httpx.Response(200, json={listed: []})
         if path.endswith("/graphql") and b"reviewThreads" in request.content:
             threads = {"pullRequest": {"reviewThreads": {"nodes": []}}}
             return httpx.Response(200, json={"data": {"repository": threads}})

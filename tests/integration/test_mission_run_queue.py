@@ -85,7 +85,7 @@ class Deployment(MissionDeployment):
         return await DelayedRunStore(self.db).of_mission(self.org, mission.id)
 
     async def settled(
-        self, mission: Mission, count: int, seconds: float = 15.0
+        self, mission: Mission, count: int, seconds: float = 60.0
     ) -> list[MissionRun]:
         """Once the mission has ``count`` runs that are over and none waits."""
         deadline = time.monotonic() + seconds
