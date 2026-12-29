@@ -13,11 +13,32 @@ GitHub keeps its own, richer tools.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Protocol
+from urllib.parse import urlparse
 
 from specifications.interfaces.automation import HOST_KINDS, TriggerEvent
-from specifications.interfaces.git import RepoEvent
+from specifications.interfaces.git import PushEvent, RepoEvent
+
+GITHUB_COM = "https://github.com"
+GITHUB_COM_API = "https://api.github.com"
+
+
+def github_api_url() -> str:
+    """The GitHub API this deployment uses (``GITHUB_API_URL``; github.com without it)."""
+    return (os.getenv("GITHUB_API_URL") or GITHUB_COM_API).rstrip("/")
+
+
+def github_web_url(api_url: str | None = None) -> str:
+    """The web address of that GitHub: ``https://github.com``, or a GitHub Enterprise Server's."""
+    parsed = urlparse(api_url or github_api_url())
+    host = parsed.hostname or "github.com"
+    if host == "api.github.com":
+        return GITHUB_COM
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme or 'https'}://{host}{port}"
+
 
 # The forges reached through ``ForgeApiProtocol`` (every one but GitHub).
 FORGE_KINDS: tuple[str, ...] = tuple(kind for kind in HOST_KINDS if kind != "github")
@@ -147,6 +168,10 @@ class GitHostProtocol(Protocol):
 
     def repo_event(self, raw_body: bytes, headers: dict[str, str]) -> RepoEvent | None: ...
 
+    def pushed_branches(self, raw_body: bytes, headers: dict[str, str]) -> tuple[PushEvent, ...]:
+        """The branches a push webhook moved (the webhook already verified); () for another."""
+        ...
+
     async def open_change_request(
         self, repository: str, *, head: str, base: str, title: str, body: str, token: str
     ) -> ChangeRequest: ...
@@ -179,7 +204,16 @@ class ForgeApiProtocol(GitHostProtocol, Protocol):
 
     async def change(self, repository: str, number: int, token: str) -> ChangeDetails: ...
 
+    async def find_change(self, repository: str, branch: str, token: str) -> ChangeDetails | None:
+        """The open (else latest) change request of ``branch``."""
+        ...
+
     async def change_files(self, repository: str, number: int, token: str) -> list[FileChange]: ...
+
+    async def conflicted(self, repository: str, number: int, token: str) -> bool | None:
+        """Whether the change request conflicts with its base; ``None`` while the forge is
+        still working it out."""
+        ...
 
     async def threads(self, repository: str, number: int, token: str) -> list[ReviewThread]: ...
 

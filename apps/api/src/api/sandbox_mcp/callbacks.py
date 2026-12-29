@@ -21,7 +21,7 @@ from api.services.audit import GovernancePolicy
 from api.services.forge_access import forge_access_of
 from api.services.git_credentials import GitCredentialBundle
 from api.services.github_read_access import github_read_access
-from api.services.github_watches import remember_pushed_head
+from api.services.github_watches import record_publication
 from api.services.github_write_access import github_write_access
 from api.services.mission_checks import checks_refusal_of
 from api.services.opened_repositories import remember_opened
@@ -192,8 +192,9 @@ def _agent_env_changed(
 
 def _branch_published(scope: CallScope) -> Callable[[str, str, str, str], Awaitable[None]]:
     async def published(session_id: str, repo: str, branch: str, sha: str) -> None:
-        await scope.platform.store.mutate_session(
-            session_id, scope.org_id, remember_pushed_head(repo, branch, sha)
+        platform = scope.platform
+        await record_publication(
+            platform.db_mgr, platform.store, scope.org_id, session_id, repo, branch, sha
         )
 
     return published

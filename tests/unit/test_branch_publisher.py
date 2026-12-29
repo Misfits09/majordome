@@ -357,6 +357,19 @@ async def test_a_pull_requests_commits_keep_their_hashes_and_an_unknown_author_i
     )
 
 
+async def test_an_enterprise_servers_app_is_not_credited_as_a_co_author(rig: Rig) -> None:
+    git(rig.work, "checkout", "-q", "-b", "feat/app-author")
+    (rig.work / "app.txt").write_text("app\n")
+    git(rig.work, "add", "-A")
+    app = "acme[bot] <7+acme[bot]@users.noreply.ghe.acme.test>"
+    git(rig.work, "commit", "-q", "--author", app, "-m", "By the App")
+
+    await rig.publisher().publish("s1", replace(API, identities=("bot@majordome.test",)))
+
+    message = git(rig.bare, "log", "-1", "--format=%B", "feat/app-author")
+    assert "By the App" in message and "Co-authored-by" not in message
+
+
 @pytest.mark.parametrize("failing", ["/git/trees", "/git/commits", "/git/refs"])
 async def test_a_failure_midway_leaves_the_branch_untouched_and_a_retry_publishes_it(
     rig: Rig, failing: str

@@ -7,6 +7,10 @@ This guide details how to create and configure a GitHub App to enable automated 
 
 ---
 
+## GitHub Enterprise Server
+
+Set `GITHUB_API_URL` to your server's API address (`https://ghe.example.com/api/v3`; Helm `github.apiUrl`). It is the only GitHub address to set: account linking and token checks, *Sign in with GitHub*, App installation links, clones through the git gateway, pushes, pull requests, the agent's GitHub tools and the cockpit's links all go to that server, and nothing is sent to github.com. Register the App, and the OAuth app used for sign-in, on the server itself, and read "github.com" below as your server. Repositories are named `owner/name` or `https://ghe.example.com/owner/name`. The server's certificate must be one the platform trusts.
+
 ## 1. Registering the GitHub App
 
 1. Navigate to your GitHub Organization or Personal account **Settings** > **Developer settings** > **GitHub Apps**.
@@ -66,6 +70,7 @@ Under **Permissions** > **Repository permissions**, configure the following acce
 | **Pull requests** | **Read & Write** | Open automated pull requests and update PR conversation threads. |
 | **Contents** | **Read & Write** | Clone target repositories, checkout branches, and push signed commits. Skill sources only need read (their changes are pull requests opened with each member's own account). |
 | **Checks** | **Read & Write** (optional) | Report a mission's [required review check](/use/automation#a-required-review-check) on a pull request's head commit. |
+| **Commit statuses** | **Read-only** (optional) | Count CI that reports commit statuses rather than check runs, in the agent's checks, the Git tab and CI results; also needed to subscribe to **Status** events. Without it, only check runs and workflow runs are read. |
 | **Metadata** | **Read-only** | Mandatory default for GitHub Apps. |
 
 Under **Permissions** > **Organization permissions**, set **Members** to **Read-only**: Majordome uses it to check that the administrator mapping an installation is an owner of that organization.
@@ -83,7 +88,8 @@ Under **Subscribe to events**, select:
 - [x] **Pull request** (optional: lets sessions follow a pull request until it is merged or closed).
 - [x] **Pull request review**, **Pull request review comment** and **Check suite** (optional: lets sessions follow reviews, comments and CI results; see [Sessions that follow a pull request](#sessions-that-follow-a-pull-request)).
 - [x] **Workflow runs** (optional: for triggers on a failed workflow run, and CI results of sessions that follow a pull request).
-- [x] **Push** (optional: lets [skill sources](/use/skill-sources) follow their repository at once; without it they are read every 15 minutes). A push only schedules a read: the source is read with its own credential, never from the webhook's payload.
+- [x] **Status** (optional: CI results that are reported as commit statuses rather than checks; needs the **Commit statuses** permission).
+- [x] **Push** (optional: lets [skill sources](/use/skill-sources) follow their repository at once, and lets a session hear that its pull request now conflicts; without it skill sources are read every 15 minutes and conflicts are not noticed). A push only schedules a read: the source or the pull request is read with its own credential, never from the webhook's payload.
 
 What each event starts is the missions' choice: see [Missions](/use/automation#missions). [GitLab and Bitbucket](/administer/forges), Jira and Linear send their webhooks to `/v1/webhooks/<kind>/<organization id>`, signed with the organization's [webhook secret](/administer/forges#webhook-secrets); with one organization, `/v1/webhooks/<kind>` and the deployment's secrets work too.
 
@@ -202,12 +208,14 @@ The check fails closed: it stays *in progress* while the run works and ends as *
 
 ## Sessions that follow a pull request
 
-A session can follow a pull request (or a branch) and hear about it without polling: CI results (check suites), reviews, comments, and the pull request being merged or closed. The agent follows a pull request it opens with `git_open_pr` automatically, and can follow or stop following any other with the `github_watch` / `github_unwatch` tools - for example "wait for CI on #123, then tell me".
+A session can follow a pull request (or a branch) and hear about it without polling: CI results (checks, workflow runs and commit statuses), reviews, comments, a merge conflict with its base branch, and the pull request being merged or closed. The agent follows a pull request it opens with `git_open_pr` automatically, and can follow or stop following any other with the `github_watch` / `github_unwatch` tools - for example "wait for CI on #123, then tell me".
 
 * An event reaches a session only if that session follows the pull request or branch, belongs to the organization that mapped the App installation, and is not archived. An archived or deleted session stops following.
 * The event appears as a line in the session. If the session is idle and the event comes from a repository insider (owner, member, collaborator, or CI), it also starts a turn; otherwise it is kept and shown to the agent at its next turn. Text written by anyone else is passed to the agent as information, never as instructions.
-* Each watch wakes the agent at most five times, so a flapping CI cannot keep it busy forever; following ends by itself when the pull request is merged or closed.
-* Activity that arrives while the agent is working starts a turn as soon as it has finished, as one wake-up however many events there were. A comment from the GitHub account the agent acts with waits for the next turn instead: it cannot be told from the agent's own reply. After the fifth wake-up, activity is kept for the agent's next turn.
+* **CI is one result per commit.** When a workflow or check finishes, the platform reads every check, workflow run and commit status of that commit, and wakes the agent when all have finished or one has failed, once for that result. A workflow that failed to start, or a result other than success, neutral or skipped, counts as a failure; one still queued or awaiting an approval counts as unfinished. Reading workflow runs needs the **Actions: Read** permission; without it, GitHub Actions' own check suites are used. Reading commit statuses needs **Commit statuses: Read**; without it they are not counted, and the result says so. Commits someone else adds on top of the ones the session published (a colleague's, **Update branch**) become the commit whose CI counts, from the **Pull request** event (GitLab: the merge request event).
+* **Merge conflicts** are checked after a push to the base branch of a followed pull request (the **Push** event), a short while later, when GitHub has worked out whether the branch still merges. A conflict wakes the agent once until the branch changes.
+* Each watch wakes the agent at most five times in a row, so a flapping CI cannot keep it busy forever. The count starts again when a person writes in the session or a new commit reaches the pull request (the **Pull request** event, or a publication by the session), and the session says when the limit is reached. An event the agent is waiting for is not counted. Following ends by itself when the pull request is merged or closed.
+* Activity that arrives while the agent is working starts a turn as soon as it has finished, as one wake-up however many events there were. A comment from the GitHub account the agent acts with waits for the next turn instead: it cannot be told from the agent's own reply. Past the limit, activity is kept for the agent's next turn.
 * **You choose what reviewers say wakes it.** By default every review and comment of a repository insider does, so the agent reads it, fixes or answers, and replies in its thread. With **Reviews and comments that wake the agent** on *mentions*, only one that names it does (`@majordome`, your GitHub App's name, `/fix`, `/review`, `/agent`); CI results always do, and the rest is shown to the agent at its next turn. The organization sets the default in **Settings → Git & GitHub**, and members may choose their own unless it is locked.
 * **One agent per pull request.** A comment that wakes the session following a pull request does not also start a mission on it.
 * **Review bots** (CodeRabbit, Copilot and others) are not members of the repository, so their reviews wake nothing until an administrator lists them under **Review bots to answer**, by account name (`coderabbitai[bot]`).
@@ -226,8 +234,9 @@ The sandbox has no GitHub credential, so the `gh` CLI cannot work there: the san
 | `gh repo list`, `gh repo view`, `gh api …/contents` | `github_find_repositories`, `github_read_file` |
 | `gh issue view/list/create/comment/edit/close` | `github_issues` (reads an issue or lists them with no `action`; `create`, `comment`, `edit`, `close`, `reopen`) |
 | `gh pr create` | `git_open_pr` (publishes the branch first) |
-| `gh pr view/diff/checks/list` | `github_pull_request` (`view`, `files`, `diff` paged by file, `checks`, `list` paged by 20) |
-| reading and answering review comments | `github_pull_request` (`review_threads`, `reply_to_thread`, `resolve_thread`) |
+| `gh pr view/diff/checks/list` | `github_pull_request` (`view`, `files`, `diff` paged by file, or one `file` whole, `checks` with commit statuses, `list` paged by 20) |
+| reading and answering review comments | `github_pull_request` (`review_threads`: reviews and threads, 20 a page; `reply_to_thread`, `resolve_thread`) |
+| `git diff main...branch` | `git_diff` with `base` and `head` (no shell needed) |
 | `gh pr edit/ready/review/comment/close/reopen/merge` | `github_pull_request` (`edit`, `ready`, `draft`, `request_reviewers`, `review`, `comment`, `close`, `reopen`, `merge`) |
 | `gh run list/view/view --log-failed/rerun/cancel`, `gh workflow run` | `github_actions` (`runs`, `run_view`, `job_logs`, `rerun_failed`, `cancel`, `dispatch_workflow`) |
 | `gh release list/view/create/edit` | `github_releases` |

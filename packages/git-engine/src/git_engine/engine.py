@@ -634,9 +634,20 @@ def _push_event(payload: dict[str, Any], allowed_repos: Sequence[str]) -> PushEv
 
 
 def _pull_request_event(payload: dict[str, Any]) -> RepoEvent | None:
+    pr = payload.get("pull_request", {})
+    if payload.get("action") == "synchronize":
+        return _repo_event(
+            payload,
+            kind="pull_request.synchronized",
+            summary=f"New commits on pull request #{pr.get('number')}.",
+            pr_numbers=(int(pr.get("number", 0)),),
+            branch=pr.get("head", {}).get("ref"),
+            head_sha=str(pr.get("head", {}).get("sha") or ""),
+            before_sha=str(payload.get("before") or ""),
+            trusted=True,
+        )
     if payload.get("action") != "closed":
         return None
-    pr = payload.get("pull_request", {})
     merged = bool(pr.get("merged"))
     return _repo_event(
         payload,
@@ -666,6 +677,27 @@ def _check_suite_event(payload: dict[str, Any]) -> RepoEvent | None:
         outcome=conclusion,
         trusted=True,
         head_sha=str(suite.get("head_sha") or ""),
+    )
+
+
+def _status_event(payload: dict[str, Any]) -> RepoEvent | None:
+    """A commit status, how CI that predates checks reports."""
+    state = str(payload.get("state") or "")
+    sha = str(payload.get("sha") or "")
+    if state not in ("success", "failure", "error") or not sha:
+        return None
+    branches = payload.get("branches") or []
+    heads = [b for b in branches if (b.get("commit") or {}).get("sha") == sha]
+    context = str(payload.get("context") or "CI")[:200]
+    return _repo_event(
+        payload,
+        kind="status.completed",
+        summary=f"{context} status: {state} (commit {sha[:7]}).",
+        branch=str(heads[0].get("name") or "") if heads else None,
+        url=str(payload.get("target_url") or ""),
+        outcome="success" if state == "success" else "failure",
+        trusted=True,
+        head_sha=sha,
     )
 
 
@@ -716,17 +748,18 @@ def _workflow_run_event(payload: dict[str, Any]) -> RepoEvent | None:
         return None
     conclusion = str(run["conclusion"])
     name = run.get("name") or "Workflow"
-    head_sha = str(run.get("head_sha", ""))[:7]
+    head_sha = str(run.get("head_sha") or "")
     pr_numbers = tuple(int(pr["number"]) for pr in run.get("pull_requests", []) if "number" in pr)
     return _repo_event(
         payload,
         kind="workflow_run.completed",
-        summary=f"{name} workflow finished: {conclusion} (commit {head_sha}).",
+        summary=f"{name} workflow finished: {conclusion} (commit {head_sha[:7]}).",
         pr_numbers=pr_numbers,
         branch=run.get("head_branch"),
         url=run.get("html_url", ""),
         outcome=conclusion,
         trusted=True,
+        head_sha=head_sha,
     )
 
 
@@ -736,19 +769,20 @@ def _check_run_event(payload: dict[str, Any]) -> RepoEvent | None:
         return None
     conclusion = str(run["conclusion"])
     name = run.get("name") or "Check"
-    head_sha = str(run.get("head_sha", ""))[:7]
+    head_sha = str(run.get("head_sha") or "")
     prs = run.get("pull_requests") or (run.get("check_suite") or {}).get("pull_requests", [])
     pr_numbers = tuple(int(pr["number"]) for pr in prs if "number" in pr)
     branch = (run.get("check_suite") or {}).get("head_branch")
     return _repo_event(
         payload,
         kind="check_run.completed",
-        summary=f"{name} check finished: {conclusion} (commit {head_sha}).",
+        summary=f"{name} check finished: {conclusion} (commit {head_sha[:7]}).",
         pr_numbers=pr_numbers,
         branch=branch,
         url=run.get("html_url", ""),
         outcome=conclusion,
         trusted=True,
+        head_sha=head_sha,
     )
 
 
@@ -757,6 +791,7 @@ _EVENT_PARSERS = {
     "check_suite": _check_suite_event,
     "workflow_run": _workflow_run_event,
     "check_run": _check_run_event,
+    "status": _status_event,
     "pull_request_review": _review_event,
     "issue_comment": _comment_event,
     "pull_request_review_comment": _comment_event,

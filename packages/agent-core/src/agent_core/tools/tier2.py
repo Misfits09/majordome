@@ -541,6 +541,14 @@ async def git_status(
     return clamp_output(output) if output else "(clean working tree)"
 
 
+# A branch known only from the remote is named without "origin/".
+_REF_FUNCTION = (
+    'ref() { git rev-parse --verify --quiet "$1^{commit}" '
+    '|| git rev-parse --verify --quiet "origin/$1^{commit}" '
+    '|| { echo "Error: no branch or commit named $1 (git fetch it first)" >&2; return 1; }; }; '
+)
+
+
 async def git_diff(
     driver: SandboxDriverProtocol,
     session_id: str,
@@ -548,20 +556,33 @@ async def git_diff(
     staged: bool = False,
     stat_only: bool = False,
     workdir: str = "/workspace",
+    base: str | None = None,
+    head: str | None = None,
 ) -> str:
-    """Show the current unified git diff (optionally staged, scoped, or stat-only)."""
+    """The unified diff of the working tree (optionally staged), or of what ``head`` changed
+    since it left ``base``; scoped to a file or stat-only."""
     parts = ["git diff --stat"] if stat_only else ["git diff"]
     if staged:
         parts.append("--cached")
+    setup = ""
+    if base or head:
+        if any(ref.startswith("-") for ref in (base or "", head or "")):
+            return "Error: a branch or commit cannot start with '-'."
+        # Against the merge base: what the branch changed, not what its base gained meanwhile.
+        setup = (
+            f"{_REF_FUNCTION}base=$(ref {_sh_quote(base or 'origin/HEAD')}) || exit 1; "
+            f"head=$(ref {_sh_quote(head or 'HEAD')}) || exit 1; "
+        )
+        parts = [*parts[:1], '"$base...$head"']
     if path:
         parts += ["--", _sh_quote(path)]
     result = await driver.exec_command(
         session_id=session_id,
-        command=" ".join(parts) + " 2>&1",
+        command=setup + " ".join(parts) + " 2>&1",
         workdir=workdir,
         timeout_seconds=30,
     )
-    output = (result.stdout or "").strip()
+    output = (result.stdout or "").strip() or (result.stderr or "").strip()
     return clamp_output(output) if output else "(no differences)"
 
 
@@ -618,6 +639,7 @@ async def git_log(
     path: str | None = None,
     author: str | None = None,
     workdir: str = "/workspace",
+    ref: str | None = None,
 ) -> str:
     """Return structured commit history (author, date, subject, changed files)."""
     count = max(1, min(max_count, 100))
@@ -630,11 +652,20 @@ async def git_log(
     ]
     if author:
         parts.append(f"--author={_sh_quote(author)}")
+    setup = ""
+    if ref:
+        if ref.startswith("-"):
+            return "Error: a branch or commit cannot start with '-'."
+        setup = f"{_REF_FUNCTION}ref=$(ref {_sh_quote(ref)}) || exit 0; "
+        parts.append('"$ref"')
     if path:
         parts += ["--", _sh_quote(path)]
     command = (
         "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || "
-        "{ echo 'Error: workspace is not a git repository'; exit 0; }; " + " ".join(parts) + " 2>&1"
+        "{ echo 'Error: workspace is not a git repository'; exit 0; }; "
+        + setup
+        + " ".join(parts)
+        + " 2>&1"
     )
     result = await driver.exec_command(
         session_id=session_id, command=command, workdir=workdir, timeout_seconds=30
@@ -642,7 +673,7 @@ async def git_log(
     raw = result.stdout or ""
     # str.strip() treats \x1e as whitespace and would eat the first record separator,
     # so the emptiness/error guards run on a stripped copy while parsing sees the raw text.
-    stripped = raw.strip()
+    stripped = raw.strip() or (result.stderr or "").strip()
     if not stripped or stripped.startswith("Error:"):
         return stripped or "(no commits)"
     entries = parse_git_log(raw)

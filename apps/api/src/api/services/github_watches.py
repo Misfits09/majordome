@@ -6,15 +6,20 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
 from sqlalchemy import select
 
 from api.db.models import GithubWatchModel
+from specifications.interfaces.event_payloads import GithubEventPayload
+from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.git import is_ci_kind
 from specifications.interfaces.session import SessionRecord
 
+_T = TypeVar("_T")
+
 # A wake starts a turn on its own, so each watch can only do it a few times: a flapping CI must not
-# keep an agent working indefinitely.
+# keep an agent working indefinitely. A person writing or a new commit starts the count again.
 MAX_WAKES_PER_WATCH = 5
 MAX_PENDING_EVENTS = 20
 # On a kept event: it would have started a turn, had one not been running.
@@ -35,6 +40,12 @@ class GithubWatch:
     created_by: str = ""
     created_at: int = 0
     pending_events: list[dict[str, Any]] = field(default_factory=list)
+    # "<sha>:<passed|failed>" of the CI result the session was last told, so the other events
+    # that report the same result do not tell it again.
+    ci_reported: str = ""
+    # The head the pull request was last seen at, and the one a merge conflict was reported at.
+    head_seen: str = ""
+    conflict_reported: str = ""
 
     @property
     def target(self) -> str:
@@ -66,7 +77,26 @@ def _from_row(row: GithubWatchModel) -> GithubWatch:
         created_by=row.created_by,
         created_at=row.created_at,
         pending_events=list(row.pending_events or []),
+        ci_reported=row.ci_reported,
+        head_seen=row.head_seen,
+        conflict_reported=row.conflict_reported,
     )
+
+
+def _ci_stamp(sha: str, failed: bool) -> str:
+    return f"{sha}:{'failed' if failed else 'passed'}"
+
+
+def _new_commit(watch: GithubWatch) -> None:
+    """Something new to work on: the count starts again, and results about the commit before it
+    are no longer worth a turn."""
+    watch.wakes_used = 0
+    watch.pending_events = [
+        {key: value for key, value in event.items() if key != MISSED_KEY}
+        if is_ci_kind(str(event.get("kind") or ""))
+        else event
+        for event in watch.pending_events
+    ]
 
 
 class GithubWatchStore:
@@ -101,8 +131,12 @@ class GithubWatchStore:
             None,
         )
         if existing is not None:
+
+            def follow_again(current: GithubWatch) -> None:
+                current.active, current.wake = True, wake
+
+            await self._change(org_id, existing.id, follow_again)
             existing.active, existing.wake = True, wake
-            await self._save(existing)
             return existing
         created = GithubWatch(
             id=f"ghw_{uuid.uuid4().hex[:16]}",
@@ -115,7 +149,7 @@ class GithubWatchStore:
             created_by=user_id,
             created_at=int(time.time()),
         )
-        await self._save(created)
+        await self._insert(created)
         return created
 
     async def unwatch(
@@ -134,8 +168,7 @@ class GithubWatchStore:
                 continue
             if (pr_number or branch) and (watch.pr_number, watch.branch) != (pr_number, branch):
                 continue
-            watch.active = False
-            await self._save(watch)
+            await self._change(org_id, watch.id, _stop)
             stopped += 1
         return stopped
 
@@ -176,69 +209,216 @@ class GithubWatchStore:
     async def record_delivery(
         self, watch: GithubWatch, event: dict[str, Any], *, woke: bool, finished: bool
     ) -> None:
-        """Note an event: counted as a wake, or kept for the agent's next turn; end it if over."""
-        if woke:
-            watch.wakes_used += 1
-        else:
-            watch.pending_events = [*watch.pending_events, event][-MAX_PENDING_EVENTS:]
-        if finished:
-            watch.active = False
-        await self._save(watch)
+        """Note an event: kept for the agent's next turn unless it woke one; end the watch if
+        the pull request is over."""
 
-    async def claim_missed(self, org_id: str, session_id: str) -> int:
+        def note(current: GithubWatch) -> None:
+            if not woke:
+                current.pending_events = [*current.pending_events, event][-MAX_PENDING_EVENTS:]
+            if finished:
+                current.active = False
+
+        await self._change(watch.org_id, watch.id, note)
+
+    async def claim_wake(self, watch: GithubWatch) -> int | None:
+        """Count one more wake of ``watch``; the count, or ``None`` when none is left."""
+
+        def claim(current: GithubWatch) -> int | None:
+            if current.wakes_used >= MAX_WAKES_PER_WATCH:
+                return None
+            current.wakes_used += 1
+            return current.wakes_used
+
+        return await self._change(watch.org_id, watch.id, claim)
+
+    async def release_wake(self, watch: GithubWatch) -> None:
+        """Give back a wake that started no turn."""
+
+        def release(current: GithubWatch) -> None:
+            current.wakes_used = max(0, current.wakes_used - 1)
+
+        await self._change(watch.org_id, watch.id, release)
+
+    async def claim_ci(self, watch: GithubWatch, sha: str, *, failed: bool) -> bool:
+        """Record that the session is told this CI result; False when it was already."""
+        stamp = _ci_stamp(sha, failed)
+
+        def claim(current: GithubWatch) -> bool:
+            if current.ci_reported == stamp:
+                return False
+            current.ci_reported = stamp
+            return True
+
+        return bool(await self._change(watch.org_id, watch.id, claim))
+
+    async def note_ci(
+        self, org_id: str, session_id: str, repo: str, pr_number: int, sha: str, *, failed: bool
+    ) -> None:
+        """A wait told the session this result: a webhook about it has nothing to add."""
+        for watch in await self.for_session(org_id, session_id):
+            if watch.repo == repo.lower() and watch.pr_number == pr_number:
+                await self.claim_ci(watch, sha, failed=failed)
+
+    async def claim_conflict(self, watch: GithubWatch, head_sha: str) -> bool:
+        """Record that a conflict of this head is reported; False when it was already."""
+
+        def claim(current: GithubWatch) -> bool:
+            if current.conflict_reported == head_sha:
+                return False
+            current.conflict_reported = head_sha
+            return True
+
+        return bool(await self._change(watch.org_id, watch.id, claim))
+
+    async def clear_conflict(self, watch: GithubWatch) -> None:
+        def clear(current: GithubWatch) -> None:
+            current.conflict_reported = ""
+
+        await self._change(watch.org_id, watch.id, clear)
+
+    async def saw_head(self, watch: GithubWatch, head_sha: str) -> None:
+        """The pull request is at ``head_sha``: when that is new, so is the count."""
+
+        def see(current: GithubWatch) -> None:
+            if current.head_seen != head_sha:
+                current.head_seen = head_sha
+                _new_commit(current)
+
+        await self._change(watch.org_id, watch.id, see)
+
+    async def person_wrote(self, org_id: str, session_id: str) -> None:
+        def reset(current: GithubWatch) -> None:
+            current.wakes_used = 0
+
+        for watch in await self.for_session(org_id, session_id):
+            if watch.wakes_used:
+                await self._change(org_id, watch.id, reset)
+
+    async def pushed(self, org_id: str, session_id: str, repo: str) -> None:
+        """The session published a commit to ``repo``."""
+        for watch in await self.for_session(org_id, session_id):
+            if watch.repo == repo.lower():
+                await self._change(org_id, watch.id, _new_commit)
+
+    async def claim_missed(
+        self,
+        org_id: str,
+        session_id: str,
+        on_limit: Callable[[GithubWatch], Awaitable[None]] | None = None,
+    ) -> int:
         """Events that came while the agent worked and would have woken it: how many, counted as
         one wake of each watch they are on. They stay pending, for the turn to read; a second
-        call finds none."""
+        call finds none. ``on_limit`` hears of a watch that just used its last wake."""
+
+        def claim(current: GithubWatch) -> tuple[int, bool]:
+            due = sum(1 for event in current.pending_events if event.get(MISSED_KEY))
+            current.pending_events = [
+                {key: value for key, value in event.items() if key != MISSED_KEY}
+                for event in current.pending_events
+            ]
+            if not due or current.wakes_used >= MAX_WAKES_PER_WATCH:
+                return 0, False
+            current.wakes_used += 1
+            return due, current.wakes_used == MAX_WAKES_PER_WATCH
+
         missed = 0
         for watch in await self.for_session(org_id, session_id, active_only=False):
-            due = [event for event in watch.pending_events if event.get(MISSED_KEY)]
-            if not due:
+            if not any(event.get(MISSED_KEY) for event in watch.pending_events):
                 continue
-            watch.pending_events = [
-                {key: value for key, value in event.items() if key != MISSED_KEY}
-                for event in watch.pending_events
-            ]
-            if watch.wakes_used < MAX_WAKES_PER_WATCH:
-                watch.wakes_used += 1
-                missed += len(due)
-            await self._save(watch)
+            due, last = await self._change(org_id, watch.id, claim) or (0, False)
+            missed += due
+            if last and on_limit is not None:
+                await on_limit(watch)
         return missed
 
     async def take_pending(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
         """Events kept for the agent since its last turn (each is returned once)."""
+
+        def take(current: GithubWatch) -> list[dict[str, Any]]:
+            events, current.pending_events = current.pending_events, []
+            return events
+
         taken: list[dict[str, Any]] = []
         for watch in await self.for_session(org_id, session_id, active_only=False):
             if watch.pending_events:
-                taken.extend(watch.pending_events)
-                watch.pending_events = []
-                await self._save(watch)
+                taken.extend(await self._change(org_id, watch.id, take) or [])
         return sorted(taken, key=lambda event: event.get("at", 0))
 
-    async def _save(self, watch: GithubWatch) -> None:
+    async def _change(
+        self, org_id: str, watch_id: str, change: Callable[[GithubWatch], _T]
+    ) -> _T | None:
+        """Apply ``change`` to the stored watch with nothing else writing it in between: events
+        arrive in bursts, on any replica."""
+        if self._db is None:
+            watch = self._MEMORY.get(watch_id)
+            return change(watch) if watch is not None else None
+        async with self._db.session(tenant_org_id=org_id) as session:
+            row = await session.get(GithubWatchModel, watch_id, with_for_update=True)
+            if row is None:
+                return None
+            watch = _from_row(row)
+            result = change(watch)
+            _write(row, watch)
+            return result
+
+    async def _insert(self, watch: GithubWatch) -> None:
         if self._db is None:
             self._MEMORY[watch.id] = watch
             return
         async with self._db.session(tenant_org_id=watch.org_id) as session:
-            row = await session.get(GithubWatchModel, watch.id)
-            if row is None:
-                row = GithubWatchModel(
-                    id=watch.id, org_id=watch.org_id, created_by=watch.created_by
-                )
-                row.created_at = watch.created_at
-                session.add(row)
-            row.session_id = watch.session_id
-            row.repo = watch.repo
-            row.pr_number = watch.pr_number
-            row.branch = watch.branch
-            row.wake = watch.wake
-            row.wakes_used = watch.wakes_used
-            row.active = watch.active
-            row.pending_events = list(watch.pending_events)
+            row = GithubWatchModel(id=watch.id, org_id=watch.org_id, created_by=watch.created_by)
+            row.created_at = watch.created_at
+            _write(row, watch)
+            session.add(row)
+
+
+def _stop(watch: GithubWatch) -> None:
+    watch.active = False
+
+
+def _write(row: GithubWatchModel, watch: GithubWatch) -> None:
+    row.session_id = watch.session_id
+    row.repo = watch.repo
+    row.pr_number = watch.pr_number
+    row.branch = watch.branch
+    row.wake = watch.wake
+    row.wakes_used = watch.wakes_used
+    row.active = watch.active
+    row.pending_events = list(watch.pending_events)
+    row.ci_reported = watch.ci_reported
+    row.head_seen = watch.head_seen
+    row.conflict_reported = watch.conflict_reported
+
+
+async def announce_wake_limit(event_bus: Any, watch: GithubWatch, forge: str = "github") -> None:
+    """Say in the conversation that the pull request no longer wakes the session."""
+    payload = GithubEventPayload(
+        kind="watch.wake_limit",
+        repo=watch.repo,
+        pr_number=watch.pr_number,
+        summary=(
+            f"Woken {MAX_WAKES_PER_WATCH} times in a row: further activity waits for your next "
+            "message or a new commit."
+        ),
+        outcome="",
+        url="",
+        actor="",
+        at=int(time.time()),
+        woke=False,
+        forge=forge,
+    )
+    await event_bus.publish(
+        SessionEvent(
+            session_id=watch.session_id, event_type=EventType.GITHUB_EVENT, payload=dict(payload)
+        )
+    )
 
 
 def _forge_hint(kind: str, outcome: str, pr_number: int | None) -> str:
     about = "the repository's https URL" + (f" and number {pr_number}" if pr_number else "")
-    if kind.startswith("check") and outcome == "failure":
+    if kind == "pull_request.conflict":
+        return f"To resolve it: merge or rebase the base branch, then push ({about})."
+    if is_ci_kind(kind) and outcome == "failure":
         return f"To see why: forge_change_request checks, then forge_ci job_log (with {about})."
     if kind.startswith(("review", "comment")):
         return f"To answer: forge_change_request threads, then reply or comment (with {about})."
@@ -252,11 +432,13 @@ def next_step_hint(
     if forge != "github":
         return _forge_hint(kind, outcome, pr_number)
     where = f"repository {repo}" + (f", number {pr_number}" if pr_number else "")
-    if kind.startswith("check") and outcome in ("failure", "timed_out", "cancelled"):
+    if is_ci_kind(kind) and outcome not in ("", "success", "neutral", "skipped"):
         return (
             f"To see why: github_pull_request checks, then github_actions run_view / job_logs "
             f"({where})."
         )
+    if kind == "pull_request.conflict":
+        return f"To resolve it: merge or rebase the base branch, then push ({where})."
     if kind.startswith("review") or kind.startswith("comment"):
         return (
             f"To answer: github_pull_request review_threads, then reply_to_thread or comment "
@@ -332,12 +514,53 @@ def reset_memory_watches() -> None:
 PUSHED_HEADS_KEY = "pushed_heads"
 
 
+def is_other_commit(sha: str, expected: str) -> bool:
+    """Whether ``sha`` is not the commit ``expected``; either may be abbreviated."""
+    return bool(expected) and not (sha.startswith(expected) or expected.startswith(sha))
+
+
 def pushed_head(metadata: Mapping[str, Any] | None, repository: str, branch: str) -> str:
     """The sha the session last published ``branch`` of ``repository`` at, or ""."""
     heads = (metadata or {}).get(PUSHED_HEADS_KEY)
     if not isinstance(heads, dict) or not branch:
         return ""
     return str(heads.get(f"{repository.lower()}@{branch}") or "")
+
+
+async def record_publication(
+    db_mgr: Any,
+    store: Any,
+    org_id: str,
+    session_id: str,
+    repository: str,
+    branch: str,
+    sha: str,
+) -> None:
+    """The session published ``branch`` at ``sha``: what a CI wait is about, and new work for
+    the pull request it follows."""
+    await store.mutate_session(session_id, org_id, remember_pushed_head(repository, branch, sha))
+    await GithubWatchStore(db_mgr).pushed(org_id, session_id, repository)
+
+
+async def follow_new_head(
+    store: Any, watch: GithubWatch, branch: str | None, before: str, after: str
+) -> None:
+    """Someone added commits on top of what the session pushed (a colleague, "Update branch"):
+    the commit to follow is now ``after``. Only from the head expected, so that a late notice of
+    an older push moves nothing."""
+    if not (branch and before and after):
+        return
+
+    def built_on(record: SessionRecord | None) -> bool:
+        expected = pushed_head(record.metadata if record else None, watch.repo, branch)
+        return bool(expected) and not is_other_commit(before, expected)
+
+    def move(record: SessionRecord) -> None:
+        if built_on(record):
+            remember_pushed_head(watch.repo, branch, after)(record)
+
+    if built_on(await store.get_session(watch.session_id, include_history=False)):
+        await store.mutate_session(watch.session_id, watch.org_id, move)
 
 
 def remember_pushed_head(repository: str, branch: str, sha: str) -> Callable[[SessionRecord], None]:

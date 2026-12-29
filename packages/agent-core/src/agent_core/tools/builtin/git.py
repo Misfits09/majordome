@@ -73,13 +73,22 @@ def _register_git_inspection_tools(registry: "ToolRegistry") -> None:
             bool, Field(description="Return only a diffstat summary (default: false).")
         ] = False,
         path: RepositoryPath = None,
+        base: Annotated[
+            str | None,
+            Field(description="Diff what head changed since it left this branch or commit."),
+        ] = None,
+        head: Annotated[
+            str | None, Field(description="Branch or commit compared with base (default: HEAD).")
+        ] = None,
     ) -> str:
         resolved = await _repository(registry, "git_diff", path)
         if isinstance(resolved, str):
             return resolved
         session_id, folder = resolved
         assert registry._driver is not None
-        return await tier2.git_diff(registry._driver, session_id, file, staged, stat_only, folder)
+        return await tier2.git_diff(
+            registry._driver, session_id, file, staged, stat_only, folder, base, head
+        )
 
     @registry._tool(
         description=(
@@ -95,13 +104,16 @@ def _register_git_inspection_tools(registry: "ToolRegistry") -> None:
         ] = None,
         author: Annotated[str | None, Field(description="Optional author filter.")] = None,
         path: RepositoryPath = None,
+        ref: Annotated[str | None, Field(description="Branch or commit (default: HEAD).")] = None,
     ) -> str:
         resolved = await _repository(registry, "git_log", path)
         if isinstance(resolved, str):
             return resolved
         session_id, folder = resolved
         assert registry._driver is not None
-        return await tier2.git_log(registry._driver, session_id, max_count, file, author, folder)
+        return await tier2.git_log(
+            registry._driver, session_id, max_count, file, author, folder, ref
+        )
 
 
 def _register_git_change_tools(registry: "ToolRegistry") -> None:

@@ -293,7 +293,7 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal is closed. A terminal in which a command still runs stays open until the command has ended. |
 | `MAJORDOME_MAX_CACHED_SESSIONS` | int | `256` | Sessions whose conversation the orchestrator keeps in memory (least recently used evicted first). |
 | `ALEMBIC_CONFIG` | path | *(auto)* | Path of `alembic.ini` for migrations when it is not in the working directory. |
-| `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL (set it for GitHub Enterprise Server). |
+| `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL. For GitHub Enterprise Server, `https://ghe.example.com/api/v3`: every GitHub address follows it (see [GitHub Enterprise Server](/administer/github#github-enterprise-server)). Helm: `github.apiUrl`. |
 | `GITHUB_APP_DEFAULT_PERMISSIONS` | string | `contents:read,pull_requests:read` | Permissions the GitHub App token requests when the organization's *app_token_permissions* setting is empty. |
 
 ### Retired variable names

@@ -6,19 +6,19 @@ import os
 from collections.abc import Mapping
 from urllib.parse import urlparse
 
-from git_engine.config import github_web_url
 from git_engine.engine import GitEngine
+
+from specifications.interfaces.git_host import github_api_url, github_web_url
 
 ROUTE_PREFIX = "/v1/git"
 CAPABILITY_HEADER = "X-Majordome-Git-Capability"
 DEFAULT_GATEWAY_URL = "http://host.docker.internal:8000"
-DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
 def github_api_url_of(git_engine: object | None) -> str:
     """The GitHub API URL a git engine is configured for (github.com without one)."""
     settings = getattr(git_engine, "settings", None)
-    return str(getattr(settings, "github_api_url", "") or DEFAULT_GITHUB_API_URL)
+    return str(getattr(settings, "github_api_url", "") or github_api_url())
 
 
 def gateway_url() -> str:
@@ -48,24 +48,26 @@ def forge_web_urls(git_engine: GitEngine | None = None) -> dict[str, str]:
     return {kind: forge.web_url for kind, forge in forges.items()}
 
 
+def _rewritten_addresses(web_url: str) -> list[str]:
+    """The prefixes a repository of one forge can be written with. Git matches them literally,
+    so the https one carries the web address's port; SSH has its own."""
+    parsed = urlparse(web_url)
+    address = parsed.netloc.rsplit("@", 1)[-1]
+    host = parsed.hostname
+    return [f"{parsed.scheme}://{address}/", f"git@{host}:", f"ssh://git@{host}/"]
+
+
 def _gateway_entries(
     capability: str, api_url: str, forges: Mapping[str, str]
 ) -> list[tuple[str, str, str]]:
     base = f"{gateway_url()}{ROUTE_PREFIX}/"
-    host = urlparse(github_web_url(api_url)).hostname or "github.com"
+    sections = {f'url "{base}"': github_web_url(api_url)}
+    sections.update({f'url "{base}{kind}/"': web_url for kind, web_url in forges.items()})
     entries = [
-        (f'url "{base}"', "insteadOf", f"https://{host}/"),
-        (f'url "{base}"', "insteadOf", f"git@{host}:"),
-        (f'url "{base}"', "insteadOf", f"ssh://git@{host}/"),
+        (section, "insteadOf", address)
+        for section, web_url in sections.items()
+        for address in _rewritten_addresses(web_url)
     ]
-    for kind, web_url in forges.items():
-        forge_host = urlparse(web_url).hostname
-        section = f'url "{base}{kind}/"'
-        entries += [
-            (section, "insteadOf", f"https://{forge_host}/"),
-            (section, "insteadOf", f"git@{forge_host}:"),
-            (section, "insteadOf", f"ssh://git@{forge_host}/"),
-        ]
     entries.append((f'http "{base}"', "extraHeader", f"{CAPABILITY_HEADER}: {capability}"))
     return entries
 

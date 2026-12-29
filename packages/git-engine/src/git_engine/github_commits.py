@@ -26,6 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from git_engine.host_repo import FileChange, HostRepository
+from git_engine.redirects import follow_renames
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class GitHubCommits:
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "Majordome",
             },
+            **follow_renames(),
         )
         # Blobs created here, which later commits name instead of sending them again.
         self._uploaded: set[str] = set()

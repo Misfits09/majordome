@@ -131,7 +131,7 @@ The **Changes** tab lists every file the session changed in each repository, rea
 
 ## Git
 
-The **Git** tab shows the active repository's branch against its base (commits ahead and behind, files not committed yet), its commits, and its pull request: the checks on its latest commit and the review threads. **Commit**, **Push** and **Open pull request** publish exactly as the agent would for you (your organization's *Publish as* and signing settings apply); they wait while a turn runs. Changes need the sandbox to be running; while it sleeps, the tab shows what the agent reported during this visit.
+The **Git** tab shows the active repository's branch against its base (commits ahead and behind, files not committed yet), its commits, and its pull request: the checks on its latest commit and the review threads. The forge (GitHub, GitLab or Bitbucket) is the one the repository's `origin` remote names. **Commit**, **Push** and **Open pull request** publish exactly as the agent would for you (your organization's *Publish as* and signing settings apply); they wait while a turn runs. Changes need the sandbox to be running; while it sleeps, the tab shows what the agent reported during this visit.
 
 ## Images in answers
 

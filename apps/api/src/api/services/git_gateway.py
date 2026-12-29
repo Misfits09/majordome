@@ -22,19 +22,21 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
-from git_engine.config import github_web_url
 from git_engine.engine import GitEngine
 
 from api.auth.git_gateway_token import GitGatewayGrant
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.services.audit import AuditService
 from api.services.git_credentials import resolve_session_git_credentials
+from api.services.git_gateway_env import ROUTE_PREFIX, gateway_url
+from api.services.git_gateway_redirects import moved_path
 from api.services.git_submodules import is_submodule
-from api.services.opened_repositories import opened_repositories
+from api.services.opened_repositories import opened_repositories, remember_opened
 from api.services.settings import effective_settings
-from specifications.interfaces.git_host import ForgeError
+from specifications.interfaces.git_host import ForgeError, github_api_url, github_web_url
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
@@ -71,7 +73,17 @@ _FORWARDED_REQUEST_HEADERS = (
     "git-protocol",
     "user-agent",
 )
-_FORWARDED_RESPONSE_HEADERS = ("cache-control", "content-encoding", "content-type", "expires")
+# ``location`` is only ever one the gateway wrote itself: see ``_moved``.
+_FORWARDED_RESPONSE_HEADERS = (
+    "cache-control",
+    "content-encoding",
+    "content-type",
+    "expires",
+    "location",
+)
+MOVED_ELSEWHERE_MESSAGE = (
+    "{repository} has moved to an address outside its server, so it was not followed."
+)
 
 
 class GatewayRefusal(Exception):
@@ -119,9 +131,7 @@ class GitGateway:
 
     @property
     def api_url(self) -> str:
-        return (
-            self.git_engine.settings.github_api_url if self.git_engine else "https://api.github.com"
-        )
+        return self.git_engine.settings.github_api_url if self.git_engine else github_api_url()
 
     async def authorize(self, grant: GitGatewayGrant, *, expired: bool = False) -> SessionRecord:
         """The session the capability names must still exist in the organization it names.
@@ -265,6 +275,36 @@ class GitGateway:
             return f"{self.git_engine.forges[forge].web_url}/{repository}.git/{suffix}"
         return f"{github_web_url(self.api_url)}/{repository}.git/{suffix}"
 
+    async def _moved(
+        self,
+        grant: GitGatewayGrant,
+        repository: str,
+        forge: str,
+        url: str,
+        location: str,
+        suffix: str,
+        allowed: bool,
+    ) -> str:
+        """Where to send git for a renamed repository: its new name, through the gateway. A
+        session that had the old name open has the new one open too."""
+        web_url = self._web_urls().get(forge, "")
+        path = moved_path(url, web_url, location, suffix) if suffix == "info/refs" else None
+        if path is None:
+            raise GatewayRefusal(403, MOVED_ELSEWHERE_MESSAGE.format(repository=repository))
+        renamed = parse_repository_path(path, nested=forge == "gitlab")
+        if allowed:
+            entry = renamed if forge == "github" else f"{web_url.rstrip('/')}/{renamed}"
+            tenant = current_tenant_org_id.set(grant.org_id)
+            try:
+                opening = remember_opened(entry)
+                await self.store.mutate_session(grant.session_id, grant.org_id, opening)
+            finally:
+                current_tenant_org_id.reset(tenant)
+        kind = "" if forge == "github" else f"{forge}/"
+        query = urlsplit(url).query
+        address = f"{gateway_url()}{ROUTE_PREFIX}/{kind}{renamed}.git/{suffix}"
+        return f"{address}?{query}" if query else address
+
     def _limit(self, session_id: str) -> asyncio.Semaphore:
         limit = self._session_limits.get(session_id)
         if limit is None:
@@ -315,6 +355,12 @@ class GitGateway:
             self._process_limit.release()
             session_limit.release()
 
+        if response.has_redirect_location:
+            await release()
+            location = response.headers["location"]
+            moved = await self._moved(grant, repository, forge, url, location, suffix, allowed)
+            return httpx.Response(301, headers={"location": moved}), _nothing()
+
         async def stream() -> AsyncIterator[bytes]:
             try:
                 async for chunk in response.aiter_raw():
@@ -328,6 +374,11 @@ class GitGateway:
         if response.status_code == 200 and suffix == "info/refs":
             await self._audit(grant, repository, forge, credential=bool(token))
         return response, stream()
+
+
+async def _nothing() -> AsyncIterator[bytes]:
+    return
+    yield b""
 
 
 async def _capped(body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

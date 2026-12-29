@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.diff_pages import FileDiff, diff_page, file_diff
 from agent_core.tools.github_ci import plain_log
 from specifications.interfaces.git_host import (
     ChangeDetails,
@@ -29,8 +30,9 @@ ISSUE_READ_ACTIONS = frozenset({"list", "view"})
 _BODY_TEXT_ACTIONS = frozenset({"comment", "review", "reply"})
 REVIEW_EVENTS = ("comment", "approve", "request_changes")
 
-DIFF_FILES_PER_PAGE = 10
 MAX_FILES_LISTED = 200
+# The fewest items at which a forge's list may have been cut by the platform's page limit.
+LIST_CAP = 250
 MAX_THREADS = 50
 MAX_NOTES_PER_THREAD = 20
 MAX_JOBS = 100
@@ -118,22 +120,17 @@ async def view(target: ForgeTarget, number: int) -> str:
     )
 
 
-async def diff(target: ForgeTarget, number: int, page: int) -> str:
-    files = await target.forge.change_files(target.repository, number, target.token)
-    start = (page - 1) * DIFF_FILES_PER_PAGE
-    window = files[start : start + DIFF_FILES_PER_PAGE]
-    if not window:
-        return f"#{number} has {len(files)} changed files; page {page} is past the end."
-    # Each file gets its share, so one huge file cannot hide the others of the page.
-    share = max(1000, 16_000 // len(window))
-    parts = [
-        f"--- {f.path} ({f.status})\n"
-        + clamp_output(f.patch or "(binary or too large to show)", share)
-        for f in window
-    ]
-    more = f"; page={page + 1} for more" if start + len(window) < len(files) else ""
-    footer = f"[files {start + 1}-{start + len(window)} of {len(files)}{more}]"
-    return "\n".join([*parts, footer])
+async def diff(target: ForgeTarget, number: int, page: int, file: str | None = None) -> str:
+    changed = await target.forge.change_files(target.repository, number, target.token)
+    files = [FileDiff(f.path, f.status, f.patch or "") for f in changed]
+    if file:
+        return file_diff(number, files, file, page)
+    return diff_page(number, files, page) + _maybe_incomplete(len(files), "files")
+
+
+def _maybe_incomplete(listed: int, noun: str) -> str:
+    """Said when a forge's list reached the most the platform reads of one."""
+    return f"\n(The list of {noun} may be incomplete.)" if listed >= LIST_CAP else ""
 
 
 async def checks(target: ForgeTarget, number: int) -> str:
@@ -155,10 +152,12 @@ async def threads(target: ForgeTarget, number: int) -> str:
             f"  {note.author or '?'}: {_one_line(note.body, NOTE_CHARS)}"
             for note in thread.notes[-MAX_NOTES_PER_THREAD:]
         ]
+        if len(thread.notes) > MAX_NOTES_PER_THREAD:
+            notes.insert(0, f"  [{len(thread.notes) - MAX_NOTES_PER_THREAD} earlier not shown]")
         blocks.append("\n".join([head, *notes]))
     if len(found) > MAX_THREADS:
         blocks.append(f"... and {len(found) - MAX_THREADS} more")
-    return clamp_output("\n".join(blocks))
+    return clamp_output("\n".join(blocks)) + _maybe_incomplete(len(found), "discussions")
 
 
 async def change_write(

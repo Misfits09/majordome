@@ -334,7 +334,7 @@ async def turn_running(
     a turn ends, so one whose process died would hold every later message for a turn that does
     not exist. Without one (an in-memory deployment) the flag is all there is.
     """
-    if orchestrator.is_running(session_id):
+    if orchestrator is not None and orchestrator.is_running(session_id):
         return True
     if await AcceptedTurnStore(db_manager).is_expected(org_id, session_id):
         return True

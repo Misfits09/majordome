@@ -180,8 +180,8 @@ export const GitPanel: React.FC = () => {
           </p>
           {pull.checks.length > 0 && (
             <ul className="space-y-0.5 text-xs" aria-label="Checks">
-              {pull.checks.map((check) => (
-                <li key={check.name} className="flex items-center gap-1.5">
+              {pull.checks.map((check, index) => (
+                <li key={`${check.name}-${index}`} className="flex items-center gap-1.5">
                   <CheckIcon check={check} />
                   {check.url ? <a href={check.url} target="_blank" rel="noreferrer" className="hover:underline">{check.name}</a> : check.name}
                 </li>

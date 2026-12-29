@@ -20,7 +20,7 @@ from git_engine.gitlab_api import GitLabApi
 from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
-from specifications.interfaces.git import RepoEvent
+from specifications.interfaces.git import PushEvent, RepoEvent
 from specifications.interfaces.git_host import ChangeRequest
 
 _PIPELINE_STATES = {
@@ -113,6 +113,14 @@ class GitLabHost(GitLabApi):
             return None
         common = _with_common(event, payload, delivery)
         return replace(common, repository_url=f"{self.web_url}/{common.repository}")
+
+    def pushed_branches(self, raw_body: bytes, headers: dict[str, str]) -> tuple[PushEvent, ...]:
+        payload, kind, _ = _parsed(raw_body, headers)
+        ref = str(payload.get("ref") or "")
+        if kind != "Push Hook" or not ref.startswith("refs/heads/"):
+            return ()
+        branch = ref.removeprefix("refs/heads/")
+        return (PushEvent(_project(payload), branch, str(payload.get("after") or "")),)
 
     def repo_event(self, raw_body: bytes, headers: dict[str, str]) -> RepoEvent | None:
         self.verify_webhook(raw_body, headers)
@@ -257,6 +265,8 @@ def _pipeline(payload: dict[str, Any]) -> TriggerEvent | None:
 def _repo_merge_request(payload: dict[str, Any]) -> RepoEvent | None:
     attributes = payload.get("object_attributes") or {}
     action = attributes.get("action")
+    if action == "update" and attributes.get("oldrev"):
+        return _repo_new_commits(payload, attributes)
     if action not in ("merge", "close"):
         return None
     number = int(attributes.get("iid") or 0)
@@ -272,6 +282,21 @@ def _repo_merge_request(payload: dict[str, Any]) -> RepoEvent | None:
         url=str(attributes.get("url") or ""),
         outcome="merged" if merged else "closed",
         ends_watch=True,
+        trusted=True,
+    )
+
+
+def _repo_new_commits(payload: dict[str, Any], attributes: dict[str, Any]) -> RepoEvent:
+    number = int(attributes.get("iid") or 0)
+    return RepoEvent(
+        forge="gitlab",
+        kind="pull_request.synchronized",
+        repo_full_name=_project(payload),
+        summary=f"New commits on merge request !{number}.",
+        pr_numbers=(number,),
+        branch=str(attributes.get("source_branch") or ""),
+        head_sha=str((attributes.get("last_commit") or {}).get("id") or ""),
+        before_sha=str(attributes.get("oldrev") or ""),
         trusted=True,
     )
 

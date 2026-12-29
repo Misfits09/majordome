@@ -6673,6 +6673,11 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "github_url": {
+            "description": "The deployment's GitHub: github.com, or its GitHub Enterprise Server.",
+            "title": "Github Url",
+            "type": "string"
+          },
           "org_id": {
             "title": "Org Id",
             "type": "string"
@@ -6698,7 +6703,8 @@
           "org_name",
           "role",
           "roles",
-          "capabilities"
+          "capabilities",
+          "github_url"
         ],
         "title": "MyAccess",
         "type": "object"

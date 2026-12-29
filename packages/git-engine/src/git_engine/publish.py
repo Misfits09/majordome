@@ -30,7 +30,6 @@ from urllib.parse import urlparse
 from sandbox_driver.blobs import BlobTooLargeError, read_bytes
 from sandbox_driver.workspace import RepositoryNotFoundError, resolve_repository_dir
 
-from git_engine.config import github_web_url
 from git_engine.github_commits import GitHubCommits, NewCommit, PublishError
 from git_engine.host_repo import HostGitError, HostRepository
 from git_engine.trailers import format_commit_message
@@ -40,7 +39,7 @@ from specifications.interfaces.git import (
     SigningMode,
     is_valid_branch,
 )
-from specifications.interfaces.git_host import FORGE_LABELS
+from specifications.interfaces.git_host import FORGE_LABELS, github_web_url
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 __all__ = [
@@ -605,7 +604,8 @@ class _Publication:
         GitHub makes the App the author of what it signs."""
         credited = list(self.spec.co_authors)
         author = await self.host.author_of(sha)
-        is_app = author.email.endswith("[bot]@users.noreply.github.com")
+        # The host is github.com's or the Enterprise Server's.
+        is_app = "[bot]@users.noreply." in author.email
         if self.spec.identities and author.email.lower() not in self.spec.identities and not is_app:
             credited.append(author)
         message = await self.host.text("log", "-1", "--format=%B", sha)

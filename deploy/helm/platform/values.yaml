@@ -315,6 +315,9 @@ models:
 
 # GitHub App integration credentials
 github:
+  # GitHub Enterprise Server: its API address (https://ghe.example.com/api/v3). Sign-in, account
+  # linking, App installation, clones and pull requests all follow it. Empty means github.com.
+  apiUrl: ""
   appId: ""
   # The App's URL slug (github.com/apps/<slug>); enables the "Install on a GitHub account" link.
   appSlug: ""

@@ -19,6 +19,11 @@ MAX_PAGES = 5
 class GithubError(Exception):
     """A failure already phrased for the agent."""
 
+    def __init__(self, message: str, *, denied: bool = False) -> None:
+        super().__init__(message)
+        # The credential may not read this at all, as opposed to a failure that may pass.
+        self.denied = denied
+
 
 def headers(access: GithubAccess, accept: str = "application/vnd.github+json") -> dict[str, str]:
     result = {
@@ -54,6 +59,13 @@ def _explain(response: httpx.Response, access: GithubAccess) -> str:
     return f"GitHub answered HTTP {status}: {detail}"
 
 
+def _is_denial(response: httpx.Response) -> bool:
+    limited = (
+        "retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0"
+    )
+    return response.status_code in (403, 404) and not limited
+
+
 async def request(
     access: GithubAccess,
     method: str,
@@ -73,7 +85,7 @@ async def request(
     except httpx.HTTPError as err:
         raise GithubError(f"Could not reach GitHub ({type(err).__name__}).") from err
     if response.status_code >= 400:
-        raise GithubError(_explain(response, access))
+        raise GithubError(_explain(response, access), denied=_is_denial(response))
     if not response.content:
         return None
     if "json" in response.headers.get("content-type", ""):
@@ -96,6 +108,24 @@ async def paginate(
         if len(batch) < 100:
             break
     return items
+
+
+async def latest_comments(
+    access: GithubAccess, path: str, total: int | None, count: int = 5
+) -> tuple[list[Any], int]:
+    """The newest ``count`` comments of a discussion GitHub lists oldest first, and how many
+    there are: read from its last page, which ``total`` names."""
+    if total is None:
+        found = await paginate(access, path)
+        return found[-count:], len(found)
+    last = max(1, -(-total // 100))
+    found = []
+    for page in range(last, 0, -1):
+        params = {"per_page": 100, "page": page}
+        found = (await request(access, "GET", path, params=params) or []) + found
+        if len(found) >= count:
+            break
+    return found[-count:], max(total, len(found))
 
 
 def page_footer(noun: str, page: int, per_page: int, shown: int, total: int | None) -> str:

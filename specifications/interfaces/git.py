@@ -212,12 +212,27 @@ class RepoEvent:
     # The commit a CI event is about: a run for an older commit must not wake a session that
     # has pushed since.
     head_sha: str = ""
+    # The head a pull request had before new commits, where the forge says it.
+    before_sha: str = ""
     # A comment or review that speaks to the agent ("@majordome", "/fix", ...).
     mentions_agent: bool = False
     # What a comment or review says, whole: how the agent's own is told from a person's.
     text: str = ""
     # The forge it happened on: which tools the agent answers with.
     forge: str = "github"
+
+    @property
+    def is_ci(self) -> bool:
+        return is_ci_kind(self.kind)
+
+
+# The event families that report a CI result: check suites and runs, workflow runs (GitHub),
+# pipelines and build statuses (delivered as check suites), and commit statuses.
+_CI_EVENT_FAMILIES = frozenset({"check_suite", "check_run", "workflow_run", "status"})
+
+
+def is_ci_kind(kind: str) -> bool:
+    return kind.partition(".")[0] in _CI_EVENT_FAMILIES
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,6 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from git_engine.config import github_web_url
 from git_engine.engine import pick_installation
 from git_engine.source_reader import GitHubSourceReader, GitHubSourceWriter
 
@@ -28,6 +27,7 @@ from specifications.interfaces.external_sources import (
     SourceReadError,
     SourceWriterProtocol,
 )
+from specifications.interfaces.git_host import github_web_url
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP = re.compile(r"^git@[^:]+:(?P<path>.+)$")

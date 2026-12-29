@@ -151,6 +151,9 @@ data:
   {{- end }}
   LITELLM_LOCAL_MODEL_COST_MAP: {{ ternary "False" "True" (and (.Values.global.downloadModelPrices | default false) (not .Values.global.airGapped)) | quote }}
   {{- if .Values.github }}
+  {{- if .Values.github.apiUrl }}
+  GITHUB_API_URL: {{ .Values.github.apiUrl | quote }}
+  {{- end }}
   {{- if .Values.github.appSlug }}
   GITHUB_APP_SLUG: {{ .Values.github.appSlug | quote }}
   {{- end }}

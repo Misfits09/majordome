@@ -12,12 +12,11 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from git_engine.config import github_web_url
-
 from api.services.external_sources import external_source_store
 from api.services.git_gateway_env import github_api_url_of
 from api.services.skill_store import SkillContent
 from specifications.interfaces.external_sources import ExternalSource, LinkedFile, SourceLink
+from specifications.interfaces.git_host import github_web_url
 from specifications.interfaces.ownership import Owner
 
 SKILL_KIND = "skill"

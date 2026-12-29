@@ -72,6 +72,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Teams group chat is one continuing session instead of a new one per message, so `approve`, an answer or `stop` reaches the work that waits. A one-to-one chat that still runs or waits keeps its session past the quiet hour.
 - Mattermost: the bot keeps following its threads after a restart, answers what was posted while its connection was down, and no longer answers other bots or webhooks.
 - Teams, Mattermost and Discord say when a file cannot be read instead of ignoring it, and on Mattermost a mention in the middle of a thread gives the agent the messages before it.
+- A repository that was renamed or transferred is cloned and published under its new name (redirects are followed on the same server only), and the agent is told the new name.
+- A GitHub rate limit or single sign-on refusal no longer marks your linked account as revoked.
+- A self-hosted forge on a port of its own (GitLab, GitHub Enterprise Server) is cloned through the platform, with your credential.
+- GitHub Enterprise Server: account linking, token checks, sign-in, App installation, repository addresses and links now follow `GITHUB_API_URL` instead of github.com, and Helm (`github.apiUrl`) and both Compose files pass it on. If you set it, register the sign-in OAuth app on your server.
+- Git tab: the pull request of the active repository's branch is shown, with its checks and review threads, and works on GitLab and Bitbucket, where push and opening a merge request now use your token.
+- Pull request reading: every file of a large diff is named, a cut file can be read whole, and `git_diff` can compare a branch or commit with another.
+- Pull request reading: the latest comments are shown on long discussions, reviews are listed with their text, review threads are paged, cuts are marked, and commit statuses appear with the checks.
+- Listing repositories with the organization's GitHub App works.
+- Pull requests: CI wakes a session once per commit, when every check, workflow run and status has finished or one has failed, and no longer at the first workflow; a workflow event no longer ends a wait for a review. Commits someone else adds on top of the session's become the ones whose CI counts, and a GitHub App without the Commit statuses permission still reads check runs.
+- Pull requests: CI that failed to start, or is queued or awaiting an approval, is no longer reported as passed, and results past the first 100 are read.
+- Pull requests: a wait for a review ignores reviews given before it began, and reads every page of reviews.
+- Pull requests: the five automatic wake-ups start again when you write in the session or a commit is pushed, and the session says when they are used up.
+- Pull requests: events that arrive together, or on another replica while a turn runs, are all kept and start no extra turn.
+- Pull requests: commit statuses are events, and a followed pull request that now conflicts with its base branch wakes its session (subscribe to the push event).
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.

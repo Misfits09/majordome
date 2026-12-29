@@ -16,17 +16,21 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from agent_core.subagent_report import render_for_parent
 from agent_core.subagents import result_from_dict
+from agent_core.tools.github_checks import commit_checks
 from fastapi import FastAPI
 
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.services import waits as waits_service
+from api.services.ci_state import CiVerdict, forge_verdict, github_verdict
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from api.services.github_read_access import github_read_access
-from api.services.github_watches import pushed_head
+from api.services.github_watches import GithubWatchStore, is_other_commit, pushed_head
+from api.services.queued_messages import turn_running
 from api.services.settings import effective_settings
 from api.services.subagent_runs import get_subagent_run_store
 from api.services.waits import SessionWait, claim_unwatched_waits, get_wait_store, settle_waits
@@ -68,6 +72,8 @@ class _Target:
     repo: str = ""
     number: int | None = None
     sha: str = ""
+    # When the wait began: a review given before it is not what is waited for.
+    since: int = 0
 
 
 @dataclass(frozen=True)
@@ -240,8 +246,7 @@ async def _forge_result(
         wait = await store.get_wait(ctx.session_id, wait_id, org)
         if wait is None or wait.status != "waiting":
             return None
-        locks = ctx.req.session_locks
-        if target.number is None or (locks is not None and locks.is_locked(ctx.session_id)):
+        if target.number is None or await _is_busy(ctx):
             continue
         status, summary, settled = await _read_state(ctx, git_bundle, target)
         if settled:
@@ -255,6 +260,32 @@ async def _forge_result(
     return _Ended("timeout", summary, f"{summary} Resuming execution to verify status directly.")
 
 
+async def _is_busy(ctx: _Watching) -> bool:
+    """Whether a turn of the session runs, on this replica or another."""
+    locks = ctx.req.session_locks
+    if locks is not None and locks.is_locked(ctx.session_id):
+        return True
+    return await turn_running(
+        ctx.req.store,
+        ctx.req.orchestrator,
+        ctx.req.db_mgr,
+        ctx.session.tenant_org_id,
+        ctx.session_id,
+    )
+
+
+async def _told(ctx: _Watching, repo: str, number: int, sha: str, verdict: CiVerdict) -> None:
+    """Note that the session has this result, so that its webhooks do not wake it again."""
+    await GithubWatchStore(ctx.req.db_mgr).note_ci(
+        ctx.session.tenant_org_id,
+        ctx.session_id,
+        repo,
+        number,
+        sha,
+        failed=verdict.state == "failed",
+    )
+
+
 async def _read_state(
     ctx: _Watching, git_bundle: GitCredentialBundle | None, target: _Target
 ) -> tuple[str, str, bool]:
@@ -262,7 +293,9 @@ async def _read_state(
     if target.kind == "review":
         if target.forge != "github":
             return "pending", "", False  # reported by its webhook
-        return await _check_github_review_poll(ctx, git_bundle, target.repo, target.number)
+        return await _check_github_review_poll(
+            ctx, git_bundle, target.repo, target.number, target.since
+        )
     if target.forge != "github":
         return await _check_forge_ci(ctx, git_bundle, target)
     return await _check_github_ci_poll(ctx, git_bundle, target.repo, target.number, target.sha)
@@ -316,10 +349,6 @@ async def _expected_head(ctx: _Watching, repo: str, branch: str, sha: str | None
     return pushed_head(record.metadata if record is not None else None, repo, branch)
 
 
-def _is_other_commit(head_sha: str, expected: str) -> bool:
-    return bool(expected) and not (head_sha.startswith(expected) or expected.startswith(head_sha))
-
-
 async def _check_forge_ci(
     ctx: _Watching, git_bundle: GitCredentialBundle | None, target: _Target
 ) -> tuple[str, str, bool]:
@@ -331,19 +360,21 @@ async def _check_forge_ci(
     try:
         change = await forge.change(target.repo, target.number, secret)
         expected = await _expected_head(ctx, target.repo, change.source_branch, target.sha)
-        if _is_other_commit(change.head_sha, expected):
+        if is_other_commit(change.head_sha, expected):
             return "stale", f"{name} still points at {change.head_sha[:8]}", False
-        jobs = await forge.jobs(target.repo, change.head_sha, secret)
+        verdict = forge_verdict(await forge.jobs(target.repo, change.head_sha, secret))
     except ForgeError as err:
         logger.warning("Could not read the CI of %s: %s", name, err)
         return "", "", False
-    if failed := [job.name for job in jobs if job.state == "failure"]:
-        return "failed", f"CI failed on {name} ({', '.join(failed[:5])})", True
-    if any(job.state == "pending" for job in jobs):
+    if verdict.settled:
+        await _told(ctx, target.repo, target.number, change.head_sha, verdict)
+    if verdict.state == "failed":
+        return "failed", f"CI failed on {name} ({', '.join(verdict.failed[:5])})", True
+    if verdict.state == "pending":
         return "in_progress", "", False
-    if not jobs:
+    if verdict.state == "none":
         return "none", f"No CI ran on {name} (head {change.head_sha[:8]}).", False
-    return "completed", f"All {len(jobs)} CI job(s) passed on {name}.", True
+    return "completed", f"All {verdict.total} CI job(s) passed on {name}.", True
 
 
 async def _check_github_ci_poll(
@@ -374,39 +405,22 @@ async def _check_github_ci_poll(
         if not head_sha:
             return "", "", False
         expected = await _expected_head(ctx, repo, str(head.get("ref") or ""), expected_sha)
-        if _is_other_commit(head_sha, expected):
+        if is_other_commit(head_sha, expected):
             return (
                 "stale",
                 f"{repo}#{pr_num} still points at {head_sha[:8]}, not {expected[:8]}",
                 False,
             )
-        runs_data = await gh_request(
-            access, "GET", f"/repos/{repo}/commits/{head_sha}/check-runs", params={"per_page": 100}
-        )
-        check_runs = runs_data.get("check_runs", [])
-        status_data = await gh_request(access, "GET", f"/repos/{repo}/commits/{head_sha}/status")
-        statuses = status_data.get("statuses", [])
-
-        failed = [
-            r.get("name") or "unnamed"
-            for r in check_runs
-            if r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required")
-        ] + [
-            s.get("context") or "unnamed"
-            for s in statuses
-            if s.get("state") in ("failure", "error")
-        ]
-        if failed:
-            return "failed", f"CI failed on {repo}#{pr_num} ({', '.join(failed[:5])})", True
-
-        in_progress = any(
-            r.get("status") in ("in_progress", "queued", "pending") for r in check_runs
-        ) or any(s.get("state") == "pending" for s in statuses)
-
-        total = len(check_runs) + len(statuses)
-        if total > 0 and not in_progress:
-            return "completed", f"All {total} CI check(s) passed on {repo}#{pr_num}.", True
-        if total == 0:
+        verdict = github_verdict(await commit_checks(access, repo, head_sha))
+        if verdict.settled:
+            await _told(ctx, repo, pr_num, head_sha, verdict)
+        if verdict.state == "failed":
+            failed = ", ".join(verdict.failed[:5])
+            return "failed", f"CI failed on {repo}#{pr_num} ({failed})", True
+        if verdict.state == "passed":
+            passed = f"All {verdict.total} CI check(s) passed on {repo}#{pr_num}."
+            return "completed", passed + verdict.note, True
+        if verdict.state == "none":
             behind = pull.get("mergeable_state") == "behind"
             return (
                 "none",
@@ -416,7 +430,8 @@ async def _check_github_ci_poll(
                     "an up-to-date branch."
                     if behind
                     else ": CI may not run for this repository, branch or set of paths."
-                ),
+                )
+                + verdict.note,
                 False,
             )
 
@@ -426,11 +441,39 @@ async def _check_github_ci_poll(
         return "", "", False
 
 
+# How far GitHub's clock may be behind the platform's.
+_CLOCK_SKEW_SECONDS = 30
+_REVIEW_PAGES = 30
+
+
+def _submitted_at(review: dict[str, Any]) -> float:
+    try:
+        return datetime.fromisoformat(str(review.get("submitted_at"))).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _answering_review(
+    reviews: list[dict[str, Any]], since: int, head_sha: str
+) -> dict[str, Any] | None:
+    """The newest verdict given since the wait began, one on the current head first."""
+    new = [
+        review
+        for review in reviews
+        if review.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+        and _submitted_at(review) >= since - _CLOCK_SKEW_SECONDS
+    ]
+    on_head = [review for review in new if review.get("commit_id") == head_sha]
+    found = on_head or new
+    return found[-1] if found else None
+
+
 async def _check_github_review_poll(
     ctx: _Watching,
     git_bundle: GitCredentialBundle | None,
     repo: str,
     pr_num: int,
+    since: int = 0,
 ) -> tuple[str, str, bool]:
     if git_bundle is None:
         return "", "", False
@@ -442,10 +485,18 @@ async def _check_github_review_poll(
     try:
         from agent_core.tools.github_client import request as gh_request
 
-        reviews = await gh_request(access, "GET", f"/repos/{repo}/pulls/{pr_num}/reviews")
-        substantive = [r for r in reviews if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
-        if substantive:
-            latest = substantive[-1]
+        path = f"/repos/{repo}/pulls/{pr_num}"
+        reviews: list[dict[str, Any]] = []
+        for page in range(1, _REVIEW_PAGES + 1):
+            batch = await gh_request(
+                access, "GET", f"{path}/reviews", params={"per_page": 100, "page": page}
+            )
+            reviews.extend(batch or [])
+            if len(batch or []) < 100:
+                break
+        pull = await gh_request(access, "GET", path)
+        head_sha = str((pull.get("head") or {}).get("sha") or "")
+        if latest := _answering_review(reviews, since, head_sha):
             state = str(latest.get("state") or "")
             author = (latest.get("user") or {}).get("login") or "reviewer"
             return state, f"PR review submitted by {author}: {state}.", True
@@ -509,6 +560,7 @@ def _target_of(
             repo=repo,
             number=number,
             sha=sha or "",
+            since=int(time.time()),
         )
     if kind == "time":
         asked = float(identifier) if identifier.replace(".", "", 1).isdigit() else 30.0
@@ -535,6 +587,7 @@ async def _persist(ctx: TurnContext, wait_id: str, target: _Target) -> None:
             metadata={
                 "requester": ctx.req.author_user_id or "",
                 **({"sha": target.sha} if target.sha else {}),
+                **({"since": target.since} if target.since else {}),
                 **({"forge": target.forge} if target.kind in FORGE_TARGETS else {}),
             },
             watched_until=int(time.time()) + waits_service.WATCH_LEASE_SECONDS,
@@ -652,6 +705,7 @@ def _stored_target(ctx: _Watching, wait: SessionWait) -> _Target:
         repo=repo,
         number=number,
         sha=str(wait.metadata.get("sha") or ""),
+        since=int(wait.metadata.get("since") or wait.created_at),
     )
 
 

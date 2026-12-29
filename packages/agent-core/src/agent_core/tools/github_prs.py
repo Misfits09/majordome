@@ -10,10 +10,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.diff_pages import FileDiff, diff_page, file_diff
+from agent_core.tools.github_checks import STATUSES_UNREAD, Check, commit_checks
 from agent_core.tools.github_client import (
+    MAX_PAGES,
     GithubError,
     acted_as,
     graphql,
+    latest_comments,
     page_footer,
     paginate,
     request,
@@ -39,23 +43,31 @@ PR_WRITE_ACTIONS = frozenset(
 # Actions whose text is ``body``; "edit" takes the new description from ``body`` as well.
 BODY_TEXT_ACTIONS = frozenset({"comment", "review", "reply_to_thread"})
 ISSUE_WRITE_ACTIONS = frozenset({"create", "comment", "edit", "close", "reopen"})
-DIFF_FILES_PER_PAGE = 10
 PULLS_PER_PAGE = 20
 REVIEW_EVENTS = {"comment": "COMMENT", "request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}
 
 REVIEW_THREADS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(first: 50) {
+      reviews(last: 20) { totalCount nodes { author { login } state body } }
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved path line
-          comments(first: 20) { nodes { databaseId author { login } body } }
+          comments(last: 20) { totalCount nodes { databaseId author { login } body } }
         }
       }
     }
   }
 }"""
+MAX_THREAD_PAGES = 5
+THREADS_PER_PAGE = 20
+# What a page of review threads may hold, shared among them.
+THREADS_CHARS = 16_000
+COMMENT_CHARS = 600
+MAX_PATH_CHARS = 200
+MAX_CHECKS_LISTED = 100
 
 
 def _pr_line(pull: dict[str, Any]) -> str:
@@ -85,15 +97,17 @@ async def view(access: GithubAccess, slug: str, number: int) -> str:
         clamp_output((pull.get("body") or "(no description)").strip(), VIEW_BODY_CHARS),
     ]
     try:
-        comments = await request(
-            access, "GET", f"/repos/{slug}/issues/{number}/comments", params={"per_page": 30}
+        comments, total = await latest_comments(
+            access, f"/repos/{slug}/issues/{number}/comments", pull.get("comments")
         )
     except GithubError:
         lines.append("(Comments not shown: this credential may not read issues.)")
         return "\n".join(lines)
-    for comment in (comments or [])[-5:]:
+    if total > len(comments):
+        lines.append(f"Latest {len(comments)} of {total} comments:")
+    for comment in comments:
         who = (comment.get("user") or {}).get("login", "?")
-        body = clamp_output((comment.get("body") or "").strip(), VIEW_COMMENT_CHARS)
+        body = clamp_output((comment.get("body") or "").strip(), max_bytes=VIEW_COMMENT_CHARS)
         lines.append(f"--- {who}: {body}")
     return "\n".join(lines)
 
@@ -120,56 +134,134 @@ async def files(access: GithubAccess, slug: str, number: int) -> str:
     return f"{len(changed)} files changed in #{number}:\n" + "\n".join(lines)
 
 
-async def diff(access: GithubAccess, slug: str, number: int, page: int) -> str:
+async def diff(
+    access: GithubAccess, slug: str, number: int, page: int, file: str | None = None
+) -> str:
     changed = await paginate(access, f"/repos/{slug}/pulls/{number}/files")
-    start = max(0, page - 1) * DIFF_FILES_PER_PAGE
-    window = changed[start : start + DIFF_FILES_PER_PAGE]
-    if not window:
-        return f"#{number} has {len(changed)} changed files; page {page} is past the end."
-    parts = [
-        f"--- {f.get('filename')}\n{f.get('patch') or '(binary or too large to show)'}"
-        for f in window
+    files = [
+        FileDiff(str(f.get("filename")), str(f.get("status") or ""), str(f.get("patch") or ""))
+        for f in changed
     ]
-    footer = page_footer("files", page, DIFF_FILES_PER_PAGE, len(window), len(changed))
-    return clamp_output("\n".join(parts) + "\n" + footer)
+    if file:
+        return file_diff(number, files, file, page)
+    shown = diff_page(number, files, page)
+    if len(files) >= MAX_PAGES * 100:
+        shown += f"\nOnly the first {len(files)} changed files are listed here."
+    return shown
+
+
+def _check_line(check: Check) -> str:
+    where = f"  (check run {check.id})" if check.id else ""
+    return f"{check.detail}  {check.name[:200]}{where}"
 
 
 async def checks(access: GithubAccess, slug: str, number: int) -> str:
     pull = await request(access, "GET", f"/repos/{slug}/pulls/{number}")
     sha = pull["head"]["sha"]
-    runs = await request(
-        access, "GET", f"/repos/{slug}/commits/{sha}/check-runs", params={"per_page": 100}
-    )
-    lines = [
-        f"{r.get('conclusion') or r.get('status')}  {r.get('name')}  (check run {r.get('id')})"
-        for r in runs.get("check_runs", [])
-    ]
-    if not lines:
-        return f"No checks reported on {sha[:8]} yet."
-    failing = sum(1 for r in runs.get("check_runs", []) if r.get("conclusion") == "failure")
+    found = await commit_checks(access, slug, sha)
+    unread = "" if found.statuses_read else f"\n{STATUSES_UNREAD}"
+    if not found.checks:
+        return f"No checks reported on {sha[:8]} yet.{unread}"
+    failing, running = len(found.failed), sum(1 for c in found.checks if c.state == "pending")
     hint = " Use github_actions job_logs on a failing job to see why." if failing else ""
-    return f"Checks on {sha[:8]} ({failing} failing).{hint}\n" + "\n".join(lines)
+    # Failures first, then what still runs: they are what is left when the list is cut.
+    order = {"failed": 0, "pending": 1, "passed": 2}
+    listed = sorted(found.checks, key=lambda check: order[check.state])
+    lines = [_check_line(check) for check in listed[:MAX_CHECKS_LISTED]]
+    if len(listed) > MAX_CHECKS_LISTED:
+        lines.append(f"... and {len(listed) - MAX_CHECKS_LISTED} more, none failing first")
+    if not found.complete:
+        lines.append("GitHub holds more results than were read.")
+    head = f"Checks on {sha[:8]}: {len(listed)} results, {failing} failing, {running} unfinished."
+    return head + hint + "\n" + "\n".join(lines) + unread
 
 
-async def review_threads(access: GithubAccess, slug: str, number: int) -> str:
+def _cut(text: str | None, limit: int) -> str:
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else f"{flat[:limit]}… [cut]"
+
+
+def _thread_block(thread: dict[str, Any], budget: int) -> str:
+    state = "resolved" if thread["isResolved"] else "open"
+    path = str(thread.get("path"))
+    # A long path keeps its end, where the file's name is.
+    path = path if len(path) <= MAX_PATH_CHARS else f"…{path[-MAX_PATH_CHARS:]}"
+    head = f"thread {thread['id']} [{state}] {path}:{thread.get('line')}"
+    nodes = thread["comments"]["nodes"]
+    total = thread["comments"].get("totalCount") or len(nodes)
+    lines: list[str] = []
+    # Newest first: they are what is left to answer when the thread is cut.
+    for comment in reversed(nodes):
+        who = (comment.get("author") or {}).get("login")
+        line = f"  comment {comment['databaseId']} by {who}: "
+        line += _cut(comment.get("body"), min(COMMENT_CHARS, budget))
+        if lines and budget < len(line):
+            break
+        budget -= len(line)
+        lines.append(line)
+    if total > len(lines):
+        lines.append(f"  [{total - len(lines)} earlier comment(s) not shown]")
+    return "\n".join([head, *reversed(lines)])
+
+
+def _reviews_block(reviews: dict[str, Any]) -> str:
+    """What each submitted review concluded and wrote, the latest ones."""
+    nodes = [
+        r
+        for r in reviews.get("nodes") or []
+        if (r.get("body") or "").strip() or r.get("state") != "COMMENTED"
+    ]
+    if not nodes:
+        return ""
+    lines = [
+        f"review by {(r.get('author') or {}).get('login')}: {r.get('state')} "
+        f"{_cut(r.get('body'), COMMENT_CHARS)}".rstrip()
+        for r in nodes[-10:]
+    ]
+    total = reviews.get("totalCount") or len(nodes)
+    if total > len(reviews.get("nodes") or []) or len(nodes) > 10:
+        lines.insert(0, f"Latest of {total} reviews:")
+    return "\n".join(lines)
+
+
+async def _all_threads(
+    access: GithubAccess, slug: str, number: int
+) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
+    """The reviews, every review thread, and whether that is all of them."""
     owner, name = slug.split("/", 1)
-    data = await graphql(
-        access, REVIEW_THREADS_QUERY, {"owner": owner, "name": name, "number": number}
-    )
-    threads = data["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    variables: dict[str, Any] = {"owner": owner, "name": name, "number": number, "after": None}
+    threads: list[dict[str, Any]] = []
+    reviews: dict[str, Any] = {}
+    for _ in range(MAX_THREAD_PAGES):
+        data = await graphql(access, REVIEW_THREADS_QUERY, variables)
+        pull = data["repository"]["pullRequest"]
+        reviews = reviews or pull.get("reviews") or {}
+        threads.extend(pull["reviewThreads"]["nodes"])
+        info = pull["reviewThreads"].get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return reviews, threads, True
+        variables = {**variables, "after": info.get("endCursor")}
+    return reviews, threads, False
+
+
+async def review_threads(access: GithubAccess, slug: str, number: int, page: int = 1) -> str:
+    reviews, threads, complete = await _all_threads(access, slug, number)
+    blocks = [block] if (block := _reviews_block(reviews)) else []
     if not threads:
-        return f"No review threads on #{number}."
-    blocks = []
-    for thread in threads:
-        state = "resolved" if thread["isResolved"] else "open"
-        head = f"thread {thread['id']} [{state}] {thread.get('path')}:{thread.get('line')}"
-        comments = [
-            f"  comment {c['databaseId']} by {(c.get('author') or {}).get('login')}: "
-            + " ".join((c.get("body") or "").split())[:400]
-            for c in thread["comments"]["nodes"]
-        ]
-        blocks.append("\n".join([head, *comments]))
-    return clamp_output("\n".join(blocks))
+        return "\n".join([*blocks, f"No review threads on #{number}."])
+    ordered = sorted(threads, key=lambda thread: bool(thread["isResolved"]))
+    start = (page - 1) * THREADS_PER_PAGE
+    window = ordered[start : start + THREADS_PER_PAGE]
+    if not window:
+        return f"#{number} has {len(threads)} review threads; page {page} is past the end."
+    budget = max(300, THREADS_CHARS // len(window))
+    blocks += [_thread_block(thread, budget) for thread in window]
+    total = f"{len(threads)}" if complete else f"more than {len(threads)}"
+    more = f"; page={page + 1} for more" if start + len(window) < len(ordered) else ""
+    blocks.append(
+        f"[review threads {start + 1}-{start + len(window)} of {total}, open ones first{more}]"
+    )
+    return "\n".join(blocks)
 
 
 async def _node_id(access: GithubAccess, slug: str, number: int) -> str:

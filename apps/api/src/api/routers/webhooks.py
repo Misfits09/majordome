@@ -19,6 +19,7 @@ from git_engine.github_triggers import delivery_installation
 
 from api.services.github_events import Delivered, deliver_repo_event
 from api.services.github_installations import installation_org
+from api.services.merge_conflicts import check_after_push
 from api.services.mission_runs import RunOutcome
 from api.services.source_management import bring_forward
 from api.services.ticket_trackers import TrackerSignatureError, jira_event, linear_event
@@ -116,6 +117,8 @@ async def _github(request: Request, git_engine: GitEngine, org_id: str | None) -
 
     delivered = await _deliver_to_followers(request, git_engine, raw_body, headers, org_id)
     sources = await _bring_sources_forward(request, git_engine, raw_body, headers, org_id)
+    if push := git_engine.parse_push_event(raw_body, headers):
+        check_after_push(request.app, org_id, "github", push.repo_full_name, push.branch)
     outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is None or outcome.status == "ignored":
         if delivered.sessions:
@@ -155,6 +158,8 @@ async def _forge(request: Request, host: GitHostProtocol, org_id: str | None) ->
     delivered = (
         await deliver_repo_event(request.app, org_id, repo_event) if repo_event else Delivered()
     )
+    for push in host.pushed_branches(raw_body, headers):
+        check_after_push(request.app, org_id, host.kind, push.repo_full_name, push.branch)
     outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is not None and outcome.status not in ("ignored", "duplicate"):
         return {"status": outcome.status, "session_id": outcome.session_id}

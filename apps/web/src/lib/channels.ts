@@ -1,3 +1,4 @@
+import { githubWebUrl } from "./access";
 import { slackThreadLink } from "./slack";
 
 export type ThreadPlatform = "slack" | "teams" | "mattermost" | "github";
@@ -50,7 +51,7 @@ export function threadBindingOf(session: SessionLike | null | undefined): Thread
   const number = meta.github_issue;
   if (repo && (typeof number === "number" || typeof number === "string")) {
     // GitHub redirects an issue URL to the pull request of the same number.
-    return { platform: "github", label: LABELS.github, url: `https://github.com/${repo}/issues/${number}`, direct: false, private: false };
+    return { platform: "github", label: LABELS.github, url: `${githubWebUrl()}/${repo}/issues/${number}`, direct: false, private: false };
   }
   return null;
 }

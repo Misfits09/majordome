@@ -387,3 +387,55 @@ async def test_a_process_that_can_no_longer_be_read_is_reported_as_such(
 
     assert ended is not None and ended.status == "failed"
     assert "could not be read" in ended.prompt
+
+
+@pytest.mark.asyncio
+async def test_a_review_given_before_the_wait_does_not_end_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent pushed the requested changes, waited, and woke on the old "changes
+    requested"; past one page of reviews it was shown an old one for good."""
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    from agent_core.tools import github_client
+    from api.turns import waits
+
+    from tests.fake_github import ACCESS, FakeGithub
+
+    github = FakeGithub()
+    github.head = "new-head"
+
+    async def access(*_args: Any) -> Any:
+        return ACCESS
+
+    monkeypatch.setattr(waits, "github_read_access", access)
+    monkeypatch.setattr(github_client, "request", github.request)
+
+    def review(state: str, day: str, login: str, commit: str = "old-head") -> dict[str, Any]:
+        return {
+            "state": state,
+            "submitted_at": f"{day}T10:00:00Z",
+            "user": {"login": login},
+            "commit_id": commit,
+        }
+
+    since = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp())
+
+    async def poll() -> tuple[str, str, bool]:
+        return await waits._check_github_review_poll(_ctx(), MagicMock(), "acme/api", 7, since)
+
+    github.reviews = [review("CHANGES_REQUESTED", "2025-01-01", "early")]
+    assert await poll() == ("pending", "", False)
+
+    github.reviews += [review("COMMENTED", "2026-06-02", "chatty")] * 120
+    github.reviews.append(review("APPROVED", "2026-06-03", "late"))
+    status, summary, settled = await poll()
+    assert (status, settled) == ("APPROVED", True) and "late" in summary
+
+    # Of two new verdicts, the one about the commit now at the head is the answer.
+    github.reviews += [
+        review("CHANGES_REQUESTED", "2026-06-04", "on-head", "new-head"),
+        review("APPROVED", "2026-06-05", "on-old"),
+    ]
+    assert "on-head" in (await poll())[1]

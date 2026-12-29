@@ -11,21 +11,23 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from api.db.session import DatabaseSessionManager
 from api.services.credentials import UserCredentialData, store_user_credential
+from specifications.interfaces.git_host import github_api_url, github_web_url
 
 logger = logging.getLogger(__name__)
 
-GITHUB_API = "https://api.github.com"
 IDENTITY_TIMEOUT_SECONDS = 5.0
 DEFAULT_AUTHOR_NAME = "Majordome Developer"
 
 
-def noreply_email(github_id: int | str, login: str) -> str:
-    return f"{github_id}+{login}@users.noreply.github.com"
+def noreply_email(github_id: int | str, login: str, api_url: str | None = None) -> str:
+    host = urlparse(github_web_url(api_url)).hostname
+    return f"{github_id}+{login}@users.noreply.{host}"
 
 
 @dataclass(frozen=True)
@@ -63,8 +65,9 @@ def commit_identity(
     return CommitIdentity(name, email, name_source, email_source)
 
 
-async def fetch_github_identity(token: str, api_url: str = GITHUB_API) -> dict[str, Any]:
+async def fetch_github_identity(token: str, api_url: str | None = None) -> dict[str, Any]:
     """The account's id, login, name and best e-mail; empty when GitHub cannot be reached."""
+    api_url = api_url or github_api_url()
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -91,7 +94,7 @@ async def fetch_github_identity(token: str, api_url: str = GITHUB_API) -> dict[s
         "login": login,
         "name": profile.get("name") or login,
         "email": email.lower() if email else "",
-        "noreply_email": noreply_email(github_id, login),
+        "noreply_email": noreply_email(github_id, login, api_url),
     }
 
 

@@ -68,10 +68,6 @@ def test_anything_that_could_read_local_files_or_leak_credentials_is_refused(raw
         parse_repository(raw)
 
 
-def test_a_self_hosted_github_host_can_be_configured() -> None:
-    assert parse_repository("https://git.corp.example/a/b", host="git.corp.example").slug == "a/b"
-
-
 @pytest.mark.parametrize(
     "branch",
     [

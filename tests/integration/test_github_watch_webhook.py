@@ -54,6 +54,9 @@ async def wired(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     app.state.session_store = store
     app.state.event_bus = AsyncIOEventBus()
     app.state.session_write_locks = SessionWriteLocks(8)
+    # In memory, whatever an earlier test's application left behind.
+    monkeypatch.setattr(app.state, "db_manager", None, raising=False)
+    monkeypatch.setattr(app.state, "wait_store", None, raising=False)
     app.state.git_engine = GitEngine(settings=GitEngineSettings(github_webhook_secret=SECRET))
     monkeypatch.delenv("MAJORDOME_WEBHOOK_ORG_ID", raising=False)
     started: list[tuple[str, str]] = []

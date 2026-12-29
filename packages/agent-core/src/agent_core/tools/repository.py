@@ -25,7 +25,11 @@ from agent_core.tools.project_instructions import (
 )
 from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.git import is_valid_branch
-from specifications.interfaces.git_host import FORGE_LABELS, ForgeApiProtocol
+from specifications.interfaces.git_host import (
+    FORGE_LABELS,
+    ForgeApiProtocol,
+    github_web_url,
+)
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
 logger = logging.getLogger(__name__)
@@ -63,25 +67,26 @@ class RepoRef:
     forge: str = "github"
 
 
-def parse_repository(raw: str, *, host: str = "github.com") -> RepoRef:
-    """Accept ``owner/name`` or an ``https`` URL on ``host``; refuse everything else.
+def parse_repository(raw: str) -> RepoRef:
+    """Accept ``owner/name`` or an ``https`` URL on the deployment's GitHub; refuse the rest.
 
     The URL is passed to ``git clone`` inside the sandbox, so schemes that read the local
     filesystem (``file://``, plain paths) or carry credentials in the URL are refused here.
     """
+    web = github_web_url()
     text = raw.strip()
     if _SLUG.match(text):
         slug = text
     else:
-        parsed = urlparse(text)
-        if parsed.scheme != "https" or (parsed.hostname or "").lower() != host.lower():
-            raise InvalidRepositoryError(f"Use owner/name or an https://{host}/owner/name URL.")
+        parsed, github = urlparse(text), urlparse(web)
+        if parsed.scheme != "https" or (parsed.hostname or "") != github.hostname:
+            raise InvalidRepositoryError(f"Use owner/name or a {web}/owner/name URL.")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise InvalidRepositoryError("The repository URL must not carry credentials or query.")
         slug = parsed.path.strip("/").removesuffix(".git")
         if not _SLUG.match(slug):
-            raise InvalidRepositoryError(f"Use owner/name or an https://{host}/owner/name URL.")
-    return RepoRef(url=f"https://{host}/{slug}.git", slug=slug)
+            raise InvalidRepositoryError(f"Use owner/name or a {web}/owner/name URL.")
+    return RepoRef(url=f"{web}/{slug}.git", slug=slug)
 
 
 def parse_any_repository(
@@ -306,6 +311,8 @@ async def clone_into_workspace(
             f"Error: {repo.slug} was not cloned: {'; '.join(taken)}. Give another `directory`."
         )
     aside = f" ({taken[0]})" if taken else ""
+    output, renamed = renamed_note(output, repo)
+    aside += renamed
     message = (
         f"Cloned {repo.slug} into {target}{aside}\nbranch / last commit / top level:\n"
         f"{_described(output)}"
@@ -316,6 +323,27 @@ async def clone_into_workspace(
 
 
 _ALREADY_CLONED = "ALREADY_CLONED"
+
+
+# Git's warning when a forge answered a repository's old name with its new address; it says so
+# only when not ``--quiet``, so a clone's own chatter is dropped here instead.
+_REDIRECTED = re.compile(r"^warning: redirecting to (\S+?)/?$\n?", re.MULTILINE)
+_CHATTER = re.compile(r"^(Cloning into .*|done\.)$\n?", re.MULTILINE)
+
+
+def renamed_note(output: str, repo: RepoRef) -> tuple[str, str]:
+    """``output`` without git's redirect warning, and the sentence saying the new name."""
+    output = _CHATTER.sub("", output)
+    found = _REDIRECTED.search(output)
+    if found is None:
+        return output, ""
+    path = urlparse(found[1]).path
+    # Through the gateway the path is ``…/git/[<forge>/]<name>``.
+    path = path.split("/git/", 1)[-1].strip("/").removesuffix(".git")
+    if repo.forge != "github":
+        path = path.removeprefix(f"{repo.forge}/")
+    note = f"\nNote: {repo.slug} has been renamed to {path[:200]}: use the new name from now on."
+    return _REDIRECTED.sub("", output), note
 
 
 async def _clone_unless_there(
@@ -332,7 +360,7 @@ async def _clone_unless_there(
     command = (
         f"if [ -e {folder}/.git ]; then "
         f'echo "{_ALREADY_CLONED} $(git -C {folder} config --get remote.origin.url)"; '
-        f"else git clone --quiet --filter=blob:none --no-tags {shallow}{branch_option}"
+        f"else git clone --no-progress --filter=blob:none --no-tags {shallow}{branch_option}"
         f"{shlex.quote(repo.url)} {folder} 2>&1 "
         # Grouped: without the parentheses the summary's own `;` would run even after a failed clone.
         f"&& cd {folder} && ( {mark_session_base_command()}; {_SUMMARY} ); fi"

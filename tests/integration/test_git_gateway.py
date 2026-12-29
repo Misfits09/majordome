@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
+from agent_core.tools.repository import parse_repository, renamed_note
 from api.auth import git_gateway_token
 from api.routers.git_gateway import router
 from api.services import git_gateway as gateway_module
@@ -38,8 +39,8 @@ from api.services.opened_repositories import (
 from api.services.settings import save_org_config
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
-from git_engine.config import github_web_url
 
+from specifications.interfaces.git_host import github_web_url
 from specifications.interfaces.session import SessionRecord
 
 SESSION, ORG, USER = "s_gw", "org_gw", "u_gw"
@@ -68,6 +69,8 @@ class FakeGitHub:
     authorizations: list[str | None] = field(default_factory=list)
     private: set[str] = field(default_factory=set)
     gitmodules: dict[str, str] = field(default_factory=dict)
+    # Old name -> where its advertisement is redirected, as after a rename or a transfer.
+    moved: dict[str, str] = field(default_factory=dict)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/contents/.gitmodules"):
@@ -77,6 +80,9 @@ class FakeGitHub:
         self.authorizations.append(request.headers.get("authorization"))
         owner, name, *rest = request.url.path.strip("/").split("/")
         repository = f"{owner}/{name.removesuffix('.git')}"
+        if location := self.moved.get(repository):
+            address = f"{location}.git/{'/'.join(rest)}?{request.url.query.decode()}"
+            return httpx.Response(301, headers={"location": address})
         if repository in self.private and not request.headers.get("authorization"):
             return httpx.Response(401, stream=httpx.ByteStream(b"Authentication required"))
         bare = self.root / f"{repository}.git"
@@ -444,3 +450,29 @@ def test_a_capability_names_one_session_and_expires() -> None:
 
 def test_credentials_are_cached_per_member_and_repository() -> None:
     assert gateway_module.CREDENTIAL_CACHE_SECONDS < 60 * 60, "renewed before an App token expires"
+
+
+async def test_a_renamed_repository_is_cloned_under_its_new_name(rig: Rig) -> None:
+    rig.github.repository("acme/gadgets")
+    rig.github.private |= {"acme/gadgets"}
+    rig.github.moved["acme/widgets"] = "https://github.com/acme/gadgets"
+
+    done = await asyncio.to_thread(
+        rig.clone, "acme/widgets", rig.capability(), "--no-quiet", "--no-progress"
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert (rig.sandbox / "widgets" / "README.md").read_text() == "# acme/gadgets\n"
+    _, note = renamed_note(done.stderr, parse_repository("acme/widgets"))
+    assert "acme/widgets has been renamed to acme/gadgets:" in note
+    record = await rig.store.get_session(SESSION)
+    assert record and ["acme/gadgets", ""] in record.metadata[OPENED_REPOSITORIES_KEY]
+
+
+async def test_a_redirect_to_another_server_is_not_followed(rig: Rig) -> None:
+    rig.github.moved["acme/widgets"] = "https://elsewhere.acme.test/acme/widgets"
+
+    done = await asyncio.to_thread(rig.clone, "acme/widgets", rig.capability())
+
+    assert done.returncode != 0 and "outside its server" in done.stderr
+    assert len(rig.github.authorizations) == 1

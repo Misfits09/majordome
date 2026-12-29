@@ -2008,6 +2008,17 @@ class GithubWatchModel(Base):
     pending_events: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
+    # "<sha>:<passed|failed>" of the CI result the session was last told.
+    ci_reported: Mapped[str] = mapped_column(
+        String(96), nullable=False, default="", server_default=""
+    )
+    # The head the pull request was last seen at, and the one a conflict was reported at.
+    head_seen: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+    conflict_reported: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
 
 
 class GithubInstallationModel(Base):

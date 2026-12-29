@@ -60,6 +60,14 @@ DISCUSSIONS = [
 ]
 
 
+MERGE_REQUEST = {
+    "iid": 7, "title": "Round refunds", "state": "opened", "source_branch": "fix/refund",
+    "target_branch": "main", "author": {"username": "ada"}, "sha": "abc123",
+    "web_url": "https://127.0.0.1/acme/billing/-/merge_requests/7",
+    "diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": "abc123"},
+}  # fmt: skip
+
+
 @app.api_route("/api/v4/{path:path}", methods=["GET", "POST", "PUT"])
 async def gitlab(path: str, request: Request) -> Any:
     if request.headers.get("authorization") != f"Bearer {GITLAB_TOKEN}":
@@ -69,13 +77,11 @@ async def gitlab(path: str, request: Request) -> Any:
         return {"username": "ada"}
     if path.endswith("/discussions") and request.method == "GET":
         return DISCUSSIONS
+    if path.endswith("/merge_requests") and request.method == "GET":
+        found = request.query_params.get("source_branch") == "fix/refund"
+        return [MERGE_REQUEST] if found else []
     if path.endswith("/merge_requests/7"):
-        return {
-            "iid": 7, "title": "Round refunds", "state": "opened", "source_branch": "fix/refund",
-            "target_branch": "main", "author": {"username": "ada"}, "sha": "abc123",
-            "web_url": "https://127.0.0.1/acme/billing/-/merge_requests/7",
-            "diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": "abc123"},
-        }  # fmt: skip
+        return MERGE_REQUEST
     if path.endswith("/diffs"):
         return [{"new_path": "refund.py", "old_path": "refund.py", "diff": "@@ -1 +1 @@\n-a\n+b"}]
     if path.endswith("/pipelines"):

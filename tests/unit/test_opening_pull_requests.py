@@ -19,6 +19,7 @@ from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 
 from specifications.interfaces.agent import GitPolicy, TurnCallbacks, TurnPolicy
+from specifications.interfaces.git import PublishResult, PublishSpec, PullRequestSpec
 from tests.support.simulated_github import APP_TOKEN
 from tests.unit.test_branch_publisher import Rig, git
 from tests.unit.test_settings_wiring_runtime import _git_policy
@@ -34,6 +35,8 @@ MEMBER = GitPolicy(
     app_installations=((7, "acme"),),
 )
 BOT = replace(MEMBER, publish_as="bot")
+# Taken before a fixture swaps it for one that talks to the simulated GitHub.
+_CLIENT = httpx.AsyncClient
 
 
 class Session:
@@ -257,3 +260,38 @@ async def test_without_a_credential_or_a_commit_nothing_is_said_to_be_open(
     empty = await session.open(BOT)
     assert empty.startswith("Error: no pull request was opened") and "no commit" in empty
     assert session.rig.github.pulls == [] and session.heads == []
+
+
+@pytest.mark.parametrize(
+    ("location", "opened"),
+    [
+        ("https://api.github.com/repositories/77/pulls", True),
+        ("https://elsewhere.acme.test/pulls", False),
+    ],
+)
+async def test_a_renamed_repository_redirect_is_followed_on_its_server_only(
+    session: Session, monkeypatch: pytest.MonkeyPatch, location: str, opened: bool
+) -> None:
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if request.url.path == "/repos/acme/old/pulls":
+            return httpx.Response(307, headers={"location": location})
+        return httpx.Response(201, json={"html_url": "https://github.com/acme/new/pull/1"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: _CLIENT(transport=httpx.MockTransport(answer), **options),
+    )
+    published = PublishResult("acme/old", "feat/x", "abc", "git_push", commits=1)
+    spec = PublishSpec(token="ghu_invented")
+
+    opening = session.engine.open_pull_request(published, spec, PullRequestSpec("T", "B"))
+    if opened:
+        assert (await opening).url == "https://github.com/acme/new/pull/1"
+    else:
+        with pytest.raises(RuntimeError):
+            await opening
+    assert set(asked) == {"api.github.com"}

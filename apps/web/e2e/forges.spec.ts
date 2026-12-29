@@ -65,6 +65,29 @@ test("the agent reads a GitLab review and replies to it once the person approves
     ]);
 });
 
+test("the Git tab shows the merge request of the branch the session cloned", async ({ page }) => {
+  const config = '[remote "origin"]\n\turl = https://127.0.0.1/acme/billing.git\n';
+  await ask(page, call("file_write", { path: "/workspace/.git/config", content: config }), "auto");
+  await expect(page.getByTestId("ignite-button")).toBeVisible();
+  for (const [name, args] of [
+    ["file_write", { path: "/workspace/.git/HEAD", content: "ref: refs/heads/fix/refund\n" }],
+    ["set_active_repository", { path: "/workspace" }],
+  ] as const) {
+    await page.getByTestId("instruction-input").fill(call(name, args));
+    await page.getByTestId("ignite-button").click();
+    await expect(page.getByTestId("ignite-button")).toBeVisible();
+  }
+  await expect(page.getByText(/is now the active repository/).first()).toBeVisible();
+
+  await page.getByTestId("tab-git").click();
+  const panel = page.getByTestId("git-panel");
+  await expect(panel).toContainText("acme/billing");
+  const pull = page.getByTestId("git-pull-request");
+  await expect(pull).toContainText("#7 Round refunds");
+  await expect(pull.getByRole("list", { name: "Checks" })).toContainText("test/unit");
+  await expect(pull.getByRole("list", { name: "Review threads" })).toContainText("use half-even");
+});
+
 test("a Bitbucket discussion is read as one thread", async ({ page }) => {
   const repository = "https://bitbucket.org/acme/billing";
   await ask(page, call("forge_change_request", { repository, number: 3, actions: ["threads"] }), "auto");

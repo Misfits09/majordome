@@ -20,6 +20,8 @@ export interface Access {
   isAdmin: boolean;
   canWrite: boolean;
   loaded: boolean;
+  /** The deployment's GitHub: github.com, or a GitHub Enterprise Server. */
+  githubUrl: string;
 }
 
 const NONE: Access = {
@@ -31,6 +33,7 @@ const NONE: Access = {
   isAdmin: false,
   canWrite: false,
   loaded: false,
+  githubUrl: "https://github.com",
 };
 
 let cached: Access | null = null;
@@ -43,6 +46,7 @@ interface AccessResponse {
   role: string;
   roles: string[];
   capabilities: Capability[];
+  github_url?: string;
 }
 
 async function fetchAccess(): Promise<Access> {
@@ -60,10 +64,16 @@ async function fetchAccess(): Promise<Access> {
       isAdmin: roles.includes("admin") || roles.includes("owner"),
       canWrite: roles.some((r) => ["owner", "admin", "member", "guest"].includes(r)),
       loaded: true,
+      githubUrl: data.github_url ?? NONE.githubUrl,
     };
   } catch {
     return { ...NONE, loaded: true };
   }
+}
+
+/** The deployment's GitHub web address, for a link built where no hook can be used. */
+export function githubWebUrl(): string {
+  return (cached ?? NONE).githubUrl;
 }
 
 /** Forget the cached access (after switching organization or a role change). */

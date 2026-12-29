@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from git_engine.publish import AppTokenMinter, PublishError, github_write_credential
+from git_engine.redirects import follow_renames
 from specifications.interfaces.git import (
     OpenedPullRequest,
     PublishResult,
@@ -78,7 +79,9 @@ class _Opener:
             "User-Agent": "Majordome",
         }
         try:
-            async with httpx.AsyncClient(timeout=API_TIMEOUT_SECONDS, headers=headers) as client:
+            async with httpx.AsyncClient(
+                timeout=API_TIMEOUT_SECONDS, headers=headers, **follow_renames()
+            ) as client:
                 return await self._open(client)
         except httpx.HTTPError as err:
             raise RuntimeError(f"GitHub could not be reached ({type(err).__name__})") from err

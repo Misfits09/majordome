@@ -202,6 +202,26 @@ class BitbucketApi:
     async def change(self, repository: str, number: int, token: str) -> ChangeDetails:
         return _change(await self._request("GET", self._pr(repository, number), token))
 
+    async def find_change(self, repository: str, branch: str, token: str) -> ChangeDetails | None:
+        quoted = branch.replace("\\", "\\\\").replace('"', '\\"')
+        found = await self._request(
+            "GET",
+            f"/repositories/{repository}/pullrequests",
+            token,
+            params={
+                "q": f'source.branch.name="{quoted}"',
+                "state": [s for group in _CHANGE_STATES.values() for s in group],
+                "sort": "-updated_on",
+                "pagelen": LIST_SIZE,
+            },
+        )
+        changes = [_change(item) for item in (found or {}).get("values") or []]
+        return next((c for c in changes if c.state == "open"), changes[0] if changes else None)
+
+    async def conflicted(self, repository: str, number: int, token: str) -> bool | None:
+        files = await self._all(f"{self._pr(repository, number)}/diffstat", token)
+        return any(item.get("status") == "merge conflict" for item in files)
+
     async def change_files(self, repository: str, number: int, token: str) -> list[FileChange]:
         response = await self._call("GET", f"{self._pr(repository, number)}/diff", token)
         return files_of_diff(response.text)

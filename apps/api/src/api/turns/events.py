@@ -20,6 +20,7 @@ from agent_core.turn_end import ANSWER_KEPT, COST_LIMIT_STATUS
 
 from api.services import outbound_webhooks
 from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
+from api.services.github_watches import GithubWatchStore
 from api.services.metrics import record_tool_call
 from api.services.mission_records import RUN_ID_KEY, note_pull_request
 from api.services.queued_messages import QueuedMessageStore
@@ -786,6 +787,9 @@ class TurnEventHandlers:
             await QueuedMessageStore(ctx.req.db_mgr).mark_taken(
                 ctx.session.tenant_org_id, ctx.session_id, message_id
             )
+        await GithubWatchStore(ctx.req.db_mgr).person_wrote(
+            ctx.session.tenant_org_id, ctx.session_id
+        )
         state.earlier_reasoning.extend(state.reasoning_parts)
         state.reasoning_parts.clear()
         state.reasoning_attached = 0

@@ -9,6 +9,7 @@ live in their own modules.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from contextlib import aclosing
@@ -37,7 +38,7 @@ from api.services.git_signing import (
     effective_signing_policy,
     member_signing_for_turn,
 )
-from api.services.github_watches import GithubWatchStore
+from api.services.github_watches import GithubWatchStore, announce_wake_limit
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
@@ -620,6 +621,11 @@ class TurnRunner:
         ):
             return
         author = req.author_user_id or session.tenant_user_id
+        if req.author_user_id:
+            # A person wrote: pull requests the session follows may wake it again.
+            await GithubWatchStore(req.db_mgr).person_wrote(
+                session.tenant_org_id, session.session_id
+            )
         message = ChatMessage(role="user", content=req.prompt, author_user_id=author)
         saved = await req.store.mutate_session(
             session.session_id,
@@ -1309,7 +1315,8 @@ class TurnRunner:
         req, org, outcome = self.req, self._org_id, self.state.outcome
         if org is None or outcome is None or not ENDINGS[outcome].answered:
             return False
-        if not await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id):
+        limit = functools.partial(announce_wake_limit, req.event_bus)
+        if not await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id, limit):
             return False
         from api.turns.tasks import owner_overlay, spawn_follow_up
 

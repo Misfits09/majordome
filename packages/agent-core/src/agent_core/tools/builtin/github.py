@@ -110,13 +110,15 @@ def _register_pulls(registry: ToolRegistry) -> None:
         ] = None,
         state: Annotated[str, Field(description="open, closed or all (list).")] = "open",
         page: Annotated[
-            int, Field(description="Page: diff (10 files a page), list (20 pull requests).", ge=1)
+            int,
+            Field(description="Page: diff (10 files), review_threads, list (20 each).", ge=1),
         ] = 1,
+        file: Annotated[str | None, Field(description="diff: this file alone, in full.")] = None,
     ) -> str:
         fields = {
             "title": title, "body": body, "base": base, "reviewers": reviewers, "event": event,
             "comment_id": comment_id, "thread_id": thread_id, "merge_method": merge_method,
-            "review_comments": [c.model_dump() for c in review_comments or []],
+            "review_comments": [c.model_dump() for c in review_comments or []], "file": file,
         }  # fmt: skip
         return await _guarded(_pull(registry, repository, actions, number, fields, state, page))
 
@@ -156,11 +158,13 @@ async def _pull(
             elif act == "files":
                 results.append(await github_prs.files(read_access, slug, number))
             elif act == "diff":
-                results.append(await github_prs.diff(read_access, slug, number, page))
+                results.append(
+                    await github_prs.diff(read_access, slug, number, page, fields.get("file"))
+                )
             elif act == "checks":
                 results.append(await github_prs.checks(read_access, slug, number))
             elif act == "review_threads":
-                results.append(await github_prs.review_threads(read_access, slug, number))
+                results.append(await github_prs.review_threads(read_access, slug, number, page))
 
     return "\n\n".join(results)
 

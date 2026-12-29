@@ -16,6 +16,7 @@ from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
 from api.services.settings import effective_settings
 from specifications.interfaces.agent import GithubAccess
+from specifications.interfaces.git_host import github_web_url
 
 APP_ACTOR = "the organization's GitHub App"
 
@@ -24,7 +25,7 @@ def clean_repository(repository: str | None) -> str:
     return (
         (repository or "")
         .strip()
-        .removeprefix("https://github.com/")
+        .removeprefix(f"{github_web_url()}/")
         .removesuffix(".git")
         .strip("/")
     )
