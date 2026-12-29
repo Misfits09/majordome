@@ -13,7 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `orchestrator`:
 - `sandboxes`:
 - `api`:
-- `slack`: A mission can deliver any Block Kit blocks as JSON (`blocks`, next to `text`). Their buttons only open links, and the text is posted when Slack refuses the blocks. The agent also reads what columns, cards, carousels and folded parts of a message show.
 - `web`:
 - `settings`:
 - `git`:
@@ -24,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Security
+
+## [0.19.1] - 2026-12-29
+
+### Added
+- `slack`: A mission can deliver any Block Kit blocks as JSON (`blocks`, next to `text`). Their buttons only open links, and the text is posted when Slack refuses the blocks. The agent also reads what columns, cards, carousels, folded parts and markdown blocks of a message show.
 
 ## [0.19.0] - 2026-12-28
 
