@@ -100,6 +100,8 @@ async def test_replicas_racing_for_a_due_mission_start_it_once(
     assert reread is not None and reread.next_run_at is not None
     assert reread.next_run_at > time.time()
     assert not [m for m in await store.claim_due(admin_db) if m.id == mission.id]
+    # A claimed occurrence nobody started is started later: by the next test's own scheduler.
+    assert await store.delete(org, mission.id)
 
 
 async def test_the_last_run_is_recorded_under_the_tenant(
