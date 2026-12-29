@@ -36,6 +36,46 @@ class IncomingChatMessage:
     tenant_id: str = ""
     # A one-to-one conversation with the bot.
     direct: bool = False
+    # The conversation has no threads (a Teams chat, a Discord direct message): it is one
+    # continuing session, or an answer to a question would open a new one.
+    threadless: bool = False
+    # Attached files, which the bridges do not read.
+    files: int = 0
+    # A reply in a thread the bot works in that does not call it: it may be meant for others.
+    unprompted: bool = False
+
+
+def channel_of(conversation_id: str) -> str:
+    """The channel a conversation is in: a Teams channel thread's id is the channel's followed
+    by ``;messageid=…``."""
+    return conversation_id.partition(";")[0]
+
+
+@dataclass(frozen=True)
+class ChatPolicy:
+    """What the organization allows on the chat platforms."""
+
+    # The agent that answers in a session no agent was chosen for; "": the organization's default.
+    agent_id: str = ""
+    # Channels and group chats the bot answers in; empty: every one. Direct chats are not channels.
+    allowed_channels: frozenset[str] = frozenset()
+    # Whether people who have not linked their account may ask.
+    allow_guests: bool = True
+
+    def answers_in(self, conversation_id: str, *, direct: bool) -> bool:
+        return (
+            direct
+            or not self.allowed_channels
+            or channel_of(conversation_id) in self.allowed_channels
+        )
+
+
+@dataclass(frozen=True)
+class ThreadMessage:
+    """A message posted in a thread before the one addressed to the bot."""
+
+    speaker: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -51,9 +91,6 @@ class ChatPlatformProtocol(Protocol):
     name: str
     # The longest message the platform accepts; longer text is split.
     max_message_chars: int
-    # Direct chats have threads of their own. Without them a direct chat is one continuing
-    # session, or an answer to a question would open a new one.
-    threads_in_direct: bool
     # How to answer a question in a shared thread, when typing there is not enough.
     thread_note: str
 
@@ -82,6 +119,11 @@ class ChatPlatformProtocol(Protocol):
 
     def restore_address(self, conversation_id: str, address: str) -> None:
         """Take back what ``address_of`` gave, kept with the session meanwhile."""
+        ...
+
+    async def thread_before(self, message: IncomingChatMessage) -> list[ThreadMessage]:
+        """What people posted in the message's thread before it, oldest first; empty when the
+        message opens its thread, or the platform does not let the bot read it."""
         ...
 
     def permalink(self, message: IncomingChatMessage) -> str | None:

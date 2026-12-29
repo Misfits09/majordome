@@ -26,6 +26,7 @@ DOMAIN_TITLES = {
     "github": "Git & GitHub",
     "mcp": "MCP policy",
     "slack": "Slack",
+    "chat": "Teams, Mattermost and Discord",
     "governance": "Governance & data controls",
     "memory": "Long-term memory",
     "access": "Access (capabilities by role)",

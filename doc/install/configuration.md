@@ -233,7 +233,8 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `TEAMS_APP_ID` | string | `None` | The Azure Bot's Microsoft App ID. Its messaging endpoint is `https://<your address>/v1/chat/teams/messages`. |
-| `TEAMS_TENANT_ID` | string | `None` | The Microsoft Entra tenant of a single-tenant bot (its *App Tenant ID*), which is what Azure creates now. Leave empty only for an older multi-tenant bot. |
+| `TEAMS_TENANT_ID` | string | `None` | The Microsoft Entra tenant of a single-tenant bot (its *App Tenant ID*), which is what Azure creates now. Leave empty only for an older multi-tenant bot. A message of another tenant is refused: give the tenant's ID, not its domain name, or list it in `TEAMS_ALLOWED_TENANT_IDS`. |
+| `TEAMS_ALLOWED_TENANT_IDS` | string | `None` | Ids of the Microsoft Entra tenants whose people may write to the bot, comma separated; `*` accepts any tenant, as before. Empty: `TEAMS_TENANT_ID` alone. A multi-tenant bot with neither answers only people who linked their account. |
 | `TEAMS_APP_PASSWORD` | string | `None` | The Azure Bot's client secret (for replies through the Bot Connector). |
 | `MATTERMOST_URL` | string | `None` | The Mattermost server (`https://chat.example.com`). |
 | `MATTERMOST_BOT_TOKEN` | string | `None` | A Mattermost bot account's access token. |

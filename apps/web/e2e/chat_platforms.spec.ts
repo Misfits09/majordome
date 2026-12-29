@@ -72,6 +72,28 @@ test("a question asked in a direct chat without threads is answered by its numbe
   await expect.poll(() => botSaid(request, "discord", "dm1")).toMatch(/Stub answer[^]*US/);
 });
 
+test("an administrator closes a channel to the bot and opens it again", async ({ page, request }) => {
+  await page.goto("/settings/chat");
+  const channels = page.getByTestId("settings-field-chat-allowed_channels");
+  await channels.fill("elsewhere");
+  await page.getByTestId("settings-save-all").click();
+  await expect
+    .poll(async () => (await (await page.request.get("/v1/admin/settings/chat")).json()).config.allowed_channels)
+    .toEqual(["elsewhere"]);
+  const closed = await say(request, "mattermost", { user: "grace", channel: "town", text: "@majordome hello?" });
+  await expect.poll(() => botSaid(request, "mattermost", closed)).toContain("not enabled in this conversation");
+
+  await page.reload();
+  await expect(channels).toHaveValue("elsewhere");
+  await channels.fill("");
+  await page.getByTestId("settings-save-all").click();
+  await expect
+    .poll(async () => (await (await page.request.get("/v1/admin/settings/chat")).json()).config.allowed_channels)
+    .toEqual([]);
+  const open = await say(request, "mattermost", { user: "grace", channel: "town", text: "@majordome hello again" });
+  await expect.poll(() => botSaid(request, "mattermost", open)).toContain("Stub answer");
+});
+
 test("unlinking makes the person a guest again", async ({ page, request }) => {
   await page.goto("/settings/chat");
   const account = page.getByTestId("chat-account-discord");

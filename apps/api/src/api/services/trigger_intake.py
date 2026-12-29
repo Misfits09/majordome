@@ -50,6 +50,8 @@ _FORGE_PREFIX = {
 }
 # Deliveries are remembered this long: the forges retry a delivery for minutes, not days.
 DELIVERY_RETENTION_SECONDS = 24 * 3600
+# The delivery id under which ``chat_listening`` keeps when a platform was first listened to.
+FIRST_LISTENED = "first-listened"
 # A delivery still marked as starting after this long: its server stopped before its run started.
 STALE_START_SECONDS = 600
 # Without a database (development and tests): the claimed deliveries, when and whether started.
@@ -242,13 +244,17 @@ async def settle_delivery(
 
 async def forget_old_deliveries(admin_db: Any) -> int:
     """Retention: deliveries older than a day are not redelivered any more. Every
-    organization's, on the schema-owner connection."""
+    organization's, on the schema-owner connection. When a chat platform was first listened to
+    (``FIRST_LISTENED``) is no delivery, and stays."""
     if admin_db is None:
         return 0
     cutoff = int(time.time()) - DELIVERY_RETENTION_SECONDS
     async with admin_db.session() as session:
         result = await session.execute(
-            delete(WebhookDeliveryModel).where(WebhookDeliveryModel.created_at < cutoff)
+            delete(WebhookDeliveryModel).where(
+                WebhookDeliveryModel.created_at < cutoff,
+                WebhookDeliveryModel.delivery_id != FIRST_LISTENED,
+            )
         )
         return int(getattr(result, "rowcount", 0) or 0)
 

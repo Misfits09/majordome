@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `settings`:
 - `git`:
 - `helm`:
+- Organization settings for Teams, Mattermost and Discord (Settings > Chat accounts): the agent that answers, the channels and group chats the bot answers in, and whether people who have not linked their account may ask.
 
 ### Changed
 - `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
@@ -66,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slack`: What failed without a word is now said: a request that fails before its work starts, `new` and *Ask Majordome* where the bot is not invited, and every attached file that could not be read (the agent knows it too). Files shared from another organization are looked up instead of ignored, *Ask Majordome* reads the message's files, and a repeated delivery is acknowledged, so Slack stops repeating it.
 - `slack`: `status`, the App Home and `stop` find your threads however busy the organization is, and those still at work on another server. Recognizing who wrote a message no longer reads every member of the organization.
 - `slack`: When a restart or a deployment moves a bot's connection to another server in the middle of the work, the thread gets every question, document and answer, once. An answer could be posted twice or never, and a question asked at that moment was not shown.
+- Teams, Mattermost and Discord: an answer is no longer lost to a rate limit or a brief server error, a failed reply is logged, a message the platform delivers twice is taken once, and a rotated Teams signing key is picked up within minutes instead of a day.
+- Teams, Mattermost and Discord no longer say "Done." while a turn still waits for an approval or runs a long command, and they post its answer however long it takes. A spend limit or an agent you may not use is said in words instead of "Something went wrong".
+- A Teams group chat is one continuing session instead of a new one per message, so `approve`, an answer or `stop` reaches the work that waits. A one-to-one chat that still runs or waits keeps its session past the quiet hour.
+- Mattermost: the bot keeps following its threads after a restart, answers what was posted while its connection was down, and no longer answers other bots or webhooks.
+- Teams, Mattermost and Discord say when a file cannot be read instead of ignoring it, and on Mattermost a mention in the middle of a thread gives the agent the messages before it.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
@@ -77,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slack`: **Slack guest accounts and people of other organizations (Slack Connect) can no longer use the bots unless you allow it.** They were served like colleagues, on your budget. To let them in as before: **Settings → Slack** (`external_people` = `allow`), a bot's **Behaviour** tab, or `SLACK_EXTERNAL_PEOPLE=allow` for the whole deployment (Helm: `backend.slack.externalPeople`). Members who connected their Slack account are not concerned.
 - `slack`: Linking people by their verified e-mail now requires a full account of the bot's own workspace with an address Slack has confirmed: an outside profile showing a member's address stays a guest.
 - `slack`: When an organization's Slack rules cannot be read, the last ones read apply for a short time; without them, no turn starts and the person is told.
+- Teams, Mattermost and Discord guests are now treated as guests when an agent is chosen: they may only use agents explicitly granted to guests, like Slack and API-token guests.
+- A Microsoft Teams bot now refuses messages from a tenant it does not work for, and a token issued for another service address. A multi-tenant bot without `TEAMS_TENANT_ID` or `TEAMS_ALLOWED_TENANT_IDS` answers only linked members; set `TEAMS_ALLOWED_TENANT_IDS=*` (Helm: `integrations.teams.allowedTenantIds`) to accept any tenant as before. **Upgrade note:** `TEAMS_TENANT_ID` must be the tenant's ID, not its domain name (`contoso.onmicrosoft.com`): with a domain the bot still gets its token but now refuses every message.
 
 ## [0.19.2] - 2026-12-29
 

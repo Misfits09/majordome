@@ -27,6 +27,7 @@ from sqlalchemy import delete, select, update
 from api.auth.api_tokens import GUEST_ID_PREFIX
 from api.auth.roles import GUEST, can_write, canonical_role, is_admin, roles_for
 from api.db.models import AgentGrantModel, MissionModel
+from api.services.guest_ids import guest_platform
 from api.services.memberships import role_in
 from api.services.session_templates import SessionTemplate
 from api.services.teams import teams_of
@@ -97,7 +98,7 @@ class Principal:
     def is_guest(self) -> bool:
         return (
             GUEST in self.roles
-            or self.user_id.startswith(SLACK_GUEST_PREFIX)
+            or guest_platform(self.user_id) is not None
             or self.user_id.startswith(GUEST_ID_PREFIX)
         )
 
@@ -137,7 +138,7 @@ async def principal_for(
 ) -> Principal:
     """The person, with the roles a request already proved or their stored role, and their
     teams."""
-    if user_id.startswith((SLACK_GUEST_PREFIX, GUEST_ID_PREFIX)):
+    if guest_platform(user_id) is not None or user_id.startswith(GUEST_ID_PREFIX):
         return Principal(user_id, tuple(roles) if roles is not None else (GUEST,))
     teams = tuple(sorted((await teams_of(db_mgr, org_id, user_id)).items()))
     if roles is not None:

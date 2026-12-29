@@ -127,6 +127,7 @@ _CAPABILITIES = "apps/api/src/api/auth/capabilities.py"
 _MODEL_DEFAULTS = "apps/api/src/api/services/model_defaults.py"
 _MEMORY = "apps/api/src/api/services/memory.py"
 _DEFAULT_AGENT = "apps/api/src/api/services/default_agent.py"
+_CHAT_POLICY = "apps/api/src/api/services/chat_policy.py"
 
 # The roles a member can hold, highest first (``api.auth.capabilities``).
 ROLES = ("owner", "admin", "member", "viewer")
@@ -1199,6 +1200,37 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "openrouter/typesafe/jev-latest). Empty: the bot's router classifier model, else the "
             "organization's default model.",
             member_override=False,
+        ),
+    ),
+    "chat": (
+        _spec(
+            "agent",
+            "str",
+            "",
+            "org",
+            _CHAT_POLICY,
+            "The agent that answers on Microsoft Teams, Mattermost and Discord, in conversations "
+            "no agent was chosen for in the web app; empty: none in particular. Guests can use it "
+            "only if it is granted to guests.",
+            label="Chat agent",
+        ),
+        _spec(
+            "allowed_channels",
+            "list",
+            [],
+            "org",
+            _CHAT_POLICY,
+            "Ids of the Teams, Mattermost and Discord channels and group chats the bot answers "
+            "in; empty: every one it was added to. Direct messages are not affected.",
+        ),
+        _spec(
+            "allow_guests",
+            "bool",
+            True,
+            "org",
+            _CHAT_POLICY,
+            "Whether people who have not linked their account may ask on Teams, Mattermost and "
+            "Discord, as guests who publish nothing. Off: linked members only.",
         ),
     ),
     "governance": (

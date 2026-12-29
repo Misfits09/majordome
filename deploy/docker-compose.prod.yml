@@ -197,6 +197,12 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # "False" downloads LiteLLM's current model price table at each start.
       LITELLM_LOCAL_MODEL_COST_MAP: ${LITELLM_LOCAL_MODEL_COST_MAP:-True}
+      # Microsoft Teams (off without an app id). TEAMS_ALLOWED_TENANT_IDS: the tenants the bot
+      # works for, comma separated, "*" for any; empty means TEAMS_TENANT_ID only.
+      TEAMS_APP_ID: ${TEAMS_APP_ID:-}
+      TEAMS_APP_PASSWORD: ${TEAMS_APP_PASSWORD:-}
+      TEAMS_TENANT_ID: ${TEAMS_TENANT_ID:-}
+      TEAMS_ALLOWED_TENANT_IDS: ${TEAMS_ALLOWED_TENANT_IDS:-}
     volumes:
       # SECURITY: the Docker sandbox driver creates containers through the host's Docker
       # daemon, which is equivalent to root on this machine for anyone who controls the

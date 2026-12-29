@@ -229,7 +229,9 @@ async def overlay_after_restart(
     for link in links:
         if link.platform == platform:
             member = ChatMember(link.member_id, link.may_publish)
-            return turn_overlay(platform, member, record.tenant_user_id)
+            agent = kept.overlay.default_agent_id if kept is not None and kept.overlay else None
+            current = turn_overlay(platform, member, record.tenant_user_id)
+            return replace(current, default_agent_id=agent)
     guest = is_guest(author_user_id) and kept is not None
     return kept.overlay if kept is not None and guest else await strictest(db_mgr, record)
 

@@ -28,7 +28,7 @@ from chat_bridges import ChatBridge
 from chat_bridges.teams import TeamsPlatform
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
-from specifications.interfaces.chat import IncomingChatMessage
+from specifications.interfaces.chat import IncomingChatMessage, ThreadMessage
 from specifications.interfaces.events import EventType
 from tests.turn_harness import ScriptedModel
 
@@ -36,7 +36,6 @@ from tests.turn_harness import ScriptedModel
 class _Platform:
     name = "mattermost"
     max_message_chars = 4000
-    threads_in_direct = True
     thread_note = ""
 
     def __init__(self) -> None:
@@ -53,6 +52,9 @@ class _Platform:
 
     async def is_public(self, conversation_id: str) -> bool:
         return True
+
+    async def thread_before(self, message: IncomingChatMessage) -> list[ThreadMessage]:
+        return []
 
     def permalink(self, message: IncomingChatMessage) -> str | None:
         return None

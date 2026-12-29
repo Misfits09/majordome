@@ -362,6 +362,9 @@ integrations:
     appId: ""
     # The bot's Microsoft Entra tenant; empty only for an older multi-tenant bot.
     tenantId: ""
+    # Tenants whose people may write to the bot, comma separated; "*" for any. Empty: tenantId
+    # alone, and a multi-tenant bot then answers linked members only.
+    allowedTenantIds: ""
     appPassword: ""
   mattermost:
     url: ""

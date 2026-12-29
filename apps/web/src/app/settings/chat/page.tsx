@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, MessagesSquare } from "lucide-react";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { SchemaSettingsForm } from "../../../components/settings/SchemaSettingsForm";
+import { OrgScopeSection } from "../../../components/settings/ScopedSettingsSection";
 import { Button } from "../../../components/ui/Button";
+import { useAccess } from "../../../lib/access";
 
 interface ChatAccount {
   platform: string;
@@ -27,6 +30,8 @@ async function refusal(res: Response): Promise<string> {
 
 /** Who the person is on Microsoft Teams, Mattermost and Discord: linked, the bot works as them there. */
 export default function ChatAccountsPage() {
+  const { isAdmin } = useAccess();
+  const [agents, setAgents] = useState<{ value: string; label: string }[]>([]);
   const [accounts, setAccounts] = useState<ChatAccount[] | null>(null);
   const [code, setCode] = useState<LinkCode | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +54,14 @@ export default function ChatAccountsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    fetch("/v1/agents")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((found: { id: string; name: string }[]) => setAgents(found.map((a) => ({ value: a.id, label: a.name }))))
+      .catch(() => {});
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!code) return;
@@ -132,6 +145,14 @@ export default function ChatAccountsPage() {
               <Button onClick={makeCode}>Make a link code</Button>
             )}
           </section>
+        )}
+        {isAdmin && (
+          <OrgScopeSection
+            title="Chat platforms"
+            description="Which agent answers on Microsoft Teams, Mattermost and Discord, where, and for whom."
+          >
+            <SchemaSettingsForm domain="chat" mode="org" title="Organization policy" selectOptions={{ agent: agents }} />
+          </OrgScopeSection>
         )}
       </div>
     </SettingsPage>

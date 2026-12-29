@@ -10,14 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from api.services.guest_ids import guest_platform as guest_platform
 from api.services.slack_limits import slack_guest_overlay
 from specifications.interfaces.agent import TurnOverlay
-from specifications.interfaces.chat import CHAT_PLATFORMS
 from specifications.interfaces.session import TURN_LIMITS_KEY, SessionRecord, SessionSource
 
 # The people whose limits a session remembers; the longest silent are forgotten (then strictest).
 _REMEMBERED_AUTHORS = 20
-_GUEST_PREFIXES = ("slack", *CHAT_PLATFORMS)
 _SHARED_SLACK_GUEST = "slack_global"
 
 SOLE_REASON = (
@@ -39,12 +38,6 @@ class TurnLimits:
     # The one member the turn runs for, on their own runner or subscription: nobody else may put a
     # word in it. For a turn nobody asked for, its owner, whom ``author`` does not name.
     sole: str | None = None
-
-
-def guest_platform(user_id: str) -> str | None:
-    """The chat platform a guest's id names; None for a member's."""
-    prefix, separator, _ = user_id.partition(":")
-    return prefix if separator and prefix in _GUEST_PREFIXES else None
 
 
 def is_guest(user_id: str | None) -> bool:

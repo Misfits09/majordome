@@ -145,6 +145,14 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `thread_follow_ups` | Org default, Slack bot override | `mention` / `auto` / `classifier` | `mention` | How the bot takes a reply that does not mention it, in a channel thread where it already works: 'mention' ignores it (only a mention starts a turn), 'auto' answers a reply that reads like a request, 'classifier' asks a classifier model, with the thread's recent messages, whether the reply is for the bot. A private session is never continued from the public thread without a mention. |
 | `follow_up_classifier_model` | Org default, Slack bot override | str | empty | The model the 'classifier' mode of thread_follow_ups asks (for example openrouter/typesafe/jev-latest). Empty: the bot's router classifier model, else the organization's default model. |
 
+## Teams, Mattermost and Discord (`chat`)
+
+| Setting | Policy | Type / values | Default | Description |
+| :-- | :-- | :-- | :-- | :-- |
+| `agent` | Organization | str | empty | The agent that answers on Microsoft Teams, Mattermost and Discord, in conversations no agent was chosen for in the web app; empty: none in particular. Guests can use it only if it is granted to guests. |
+| `allowed_channels` | Organization | list | empty | Ids of the Teams, Mattermost and Discord channels and group chats the bot answers in; empty: every one it was added to. Direct messages are not affected. |
+| `allow_guests` | Organization | bool | `True` | Whether people who have not linked their account may ask on Teams, Mattermost and Discord, as guests who publish nothing. Off: linked members only. |
+
 ## Governance & data controls (`governance`)
 
 | Setting | Policy | Type / values | Default | Description |

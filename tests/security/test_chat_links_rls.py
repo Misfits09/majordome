@@ -56,7 +56,16 @@ async def test_links_codes_and_conversations_belong_to_one_organization() -> Non
     code, _ = await chat_links.issue_code(db, org, ada)
     await chat_links.link_with_code(db, org, "discord", "u1", "Ada", code)
     waiting, _ = await chat_links.issue_code(db, org, ada)
-    await chat_links.direct_session(db, org, "discord", "dm", "s1", restart=False)
+
+    async def idle(session_id: str) -> bool:
+        return False
+
+    async def session(fresh: str) -> str:
+        return await chat_links.continuing_session(
+            db, org, "discord", "dm", fresh, restart=False, busy=idle, shared=False
+        )
+
+    await session("s1")
 
     async with db.session(tenant_org_id=other) as s:
         for model in (ChatLinkModel, ChatLinkCodeModel, ChatConversationModel):
@@ -67,7 +76,7 @@ async def test_links_codes_and_conversations_belong_to_one_organization() -> Non
 
     link = await chat_links.link_of(db, org, "discord", "u1")
     assert link is not None and link.member_id == ada and link.may_publish
-    assert await chat_links.direct_session(db, org, "discord", "dm", "s2", restart=False) == "s1"
+    assert await session("s2") == "s1"
     await db.close()
 
 

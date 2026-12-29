@@ -123,6 +123,12 @@ async def mattermost_me(request: Request) -> Any:
     return {"id": "bot", "username": "majordome"}
 
 
+@app.get("/mattermost/api/v4/users/me/teams")
+async def mattermost_teams(request: Request) -> Any:
+    chat_auth(request, "Bearer")
+    return []  # Nothing to fetch after a reconnection.
+
+
 @app.post("/mattermost/api/v4/posts")
 async def mattermost_post(request: Request) -> Any:
     chat_auth(request, "Bearer")
