@@ -20,6 +20,12 @@ from api.turns.shared import _turn_service
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import TurnPolicy
+from specifications.interfaces.git import (
+    OpenedPullRequest,
+    PublishResult,
+    PublishSpec,
+    PullRequestSpec,
+)
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
 
@@ -235,19 +241,17 @@ class _PullRequests:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
 
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target: str | None = None,
-        token: str | None = None,
-        publish: Any = None,
-        **_: Any,
-    ) -> str:
-        # The base is the repository's own default branch; the setting is its fallback.
-        self.calls.append((target or publish.default_branch, token))
-        return "https://github.com/o/r/pull/1"
+    async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
+        return PublishResult(
+            "o/r", "feat/x", "abc123", "git_push", 1, default_branch=spec.default_branch
+        )
+
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest:
+        # The base is the repository's own default branch; the setting is only its fallback.
+        self.calls.append((request.base or published.default_branch, request.token))
+        return OpenedPullRequest("https://github.com/o/r/pull/1")
 
 
 @pytest.mark.setting("github.publish_as")

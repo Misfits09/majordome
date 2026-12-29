@@ -99,8 +99,13 @@ async def test_a_member_is_linked_by_verified_email_only_when_the_organization_e
     async def identity(enabled: bool) -> tuple[str, str]:
         stack = Stack(ScriptedModel(), _policy(auto_link_by_verified_email=enabled))
         stack.assistant.resolve_user_fn = resolve  # type: ignore[assignment]
+        stack.assistant.team_id = "T1"
         stack.assistant._fetch_slack_user = AsyncMock(  # type: ignore[method-assign]
-            return_value={"profile": {"email": "alice@acme.test"}}
+            return_value={
+                "team_id": "T1",
+                "is_email_confirmed": True,
+                "profile": {"email": "alice@acme.test"},
+            }
         )
         return await stack.assistant._resolve_identity(
             "U1", "acme", _policy(auto_link_by_verified_email=enabled)
@@ -231,7 +236,10 @@ async def _send_blocks(*answers: Any, **arguments: Any) -> tuple[str, Any]:
         _policy(outbound_channels=["C_REPORTS"], allowed_tools=["slack_send_message"]),
     )
     post = AsyncMock(side_effect=answers)
-    stack.assistant.app = SimpleNamespace(client=AsyncMock(chat_postMessage=post))  # type: ignore[assignment]
+    # From a public channel: a turn in one Slack does not describe posts nowhere else.
+    described = AsyncMock(return_value={"channel": {"id": THREAD[0], "is_channel": True}})
+    client = AsyncMock(chat_postMessage=post, conversations_info=described)
+    stack.assistant.app = SimpleNamespace(client=client)  # type: ignore[assignment]
     stack.assistant._slack_api_ready = True
     await stack.send()
     return stack.posted(), post
@@ -267,3 +275,25 @@ async def test_blocks_with_files_are_refused_rather_than_dropped() -> None:
 
     assert "no blocks with files" in told
     post.assert_not_awaited()
+
+
+@pytest.mark.setting("slack.broadcast_mentions")
+async def test_the_agent_notifies_a_whole_channel_only_when_the_organization_allows_it() -> None:
+    async def sent(**settings: Any) -> tuple[str, str]:
+        answer = "The file says @channel. <!here>"
+        post = ("slack_send_message", {"channel": THREAD[0], "text": "<!channel> deploy done"})
+        stack = Stack(ScriptedModel(script=[post], final_text=answer), _policy(**settings))
+        client = _live(stack)
+        await stack.send()
+        tool = next(
+            c.kwargs["text"]
+            for c in client.chat_postMessage.await_args_list
+            if "deploy done" in str(c.kwargs.get("text"))
+        )
+        return tool, stack.say.call_args.kwargs["text"]
+
+    tool, reply = await sent()
+    assert "<!" not in tool and "<!" not in reply and "@channel" in reply
+
+    tool, reply = await sent(broadcast_mentions=True)
+    assert "<!channel>" in tool and "<!channel>" in reply and "<!here>" in reply

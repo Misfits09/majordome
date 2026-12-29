@@ -146,6 +146,8 @@ export default function McpSettingsPage() {
                 last_probed: data.last_probed || "Just now",
                 tools_count: data.tools_count ?? s.tools_count,
                 tools: data.tools || s.tools,
+                tool_changes: data.tool_changes,
+                tools_truncated: data.tools_truncated,
               }
             : s
         )
@@ -197,6 +199,7 @@ export default function McpSettingsPage() {
       onAuthorize={handleOAuthAuthorize}
       runner={runner}
       onMemberEnvChanged={fetchServers}
+      onToolsAccepted={fetchServers}
     />
   ) : (
     <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground" data-testid="mcp-detail-empty">

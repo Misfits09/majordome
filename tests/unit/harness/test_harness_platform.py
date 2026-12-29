@@ -46,11 +46,13 @@ def test_the_seed_is_bounded_newest_first_and_skips_what_the_thread_saw() -> Non
         ChatMessage(role="assistant", content="x" * (MAX_SEED_TRANSCRIPT_CHARS * 2)),
         ChatMessage(role="user", content="the current prompt"),
     ]
-    seeded = seed_transcript(history, seen=2)
+    seeded = seed_transcript(history, 2, "the current prompt")
     assert "old question" not in seeded and "the current prompt" not in seeded
     assert len(seeded) <= MAX_SEED_TRANSCRIPT_CHARS
     assert seeded.startswith("Assistant: …")  # one huge message keeps its end
-    assert seed_transcript(history[:1], seen=0) == ""
+    assert seed_transcript(history[:1], 0, "old question") == ""
+    # A turn the platform started: the history ends with an answer, not with its prompt.
+    assert seed_transcript(history[:2], 0, "CI failed").endswith("Assistant: old answer")
 
 
 def test_threads_are_kept_per_harness_and_host() -> None:

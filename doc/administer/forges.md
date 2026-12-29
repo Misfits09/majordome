@@ -36,8 +36,8 @@ Bitbucket Data Center has a different API and is not supported, and neither is A
 
 Webhooks let sessions follow a pull request and start missions.
 
-* **GitLab:** `https://<your address>/v1/webhooks/gitlab/<organization id>`, with the organization's webhook secret as the secret token. Select *Issues*, *Comments*, *Merge request* and *Pipeline* events.
-* **Bitbucket:** `https://<your address>/v1/webhooks/bitbucket/<organization id>`, with the organization's webhook secret as the secret. Select the pull request triggers *Created*, *Updated*, *Approved*, *Changes request created*, *Merged*, *Declined* and *Comment created*, and the repository triggers *Build status created* and *Build status updated*.
+* **GitLab:** `https://<your address>/v1/webhooks/gitlab/<organization id>`, with the organization's webhook secret as the secret token. Select *Issues*, *Comments*, *Merge request*, *Pipeline* and *Push* events (pushes let a session hear that its merge request now conflicts).
+* **Bitbucket:** `https://<your address>/v1/webhooks/bitbucket/<organization id>`, with the organization's webhook secret as the secret. Select the pull request triggers *Created*, *Updated*, *Approved*, *Changes request created*, *Merged*, *Declined* and *Comment created*, and the repository triggers *Push* (merge conflicts), *Build status created* and *Build status updated*.
 
 ## Webhook secrets
 

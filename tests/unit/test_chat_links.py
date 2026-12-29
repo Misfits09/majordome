@@ -49,6 +49,10 @@ async def test_an_account_is_one_member_and_a_member_one_account() -> None:
     ]
 
 
+async def _idle(session_id: str) -> bool:
+    return False
+
+
 async def test_a_direct_chat_continues_until_it_goes_quiet_or_starts_over(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -56,7 +60,9 @@ async def test_a_direct_chat_continues_until_it_goes_quiet_or_starts_over(
     monkeypatch.setattr(chat_links.time, "time", lambda: now[0])
 
     async def session(fresh: str, restart: bool = False) -> str:
-        return await chat_links.direct_session(None, ORG, "teams", "dm", fresh, restart=restart)
+        return await chat_links.continuing_session(
+            None, ORG, "teams", "dm", fresh, restart=restart, busy=_idle, shared=False
+        )
 
     assert await session("a") == "a"
     now[0] += chat_links.DIRECT_SESSION_SECONDS - 1

@@ -1,7 +1,7 @@
 """In-memory session repository implementing SessionStoreProtocol."""
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from specifications.interfaces.session import (
@@ -94,6 +94,29 @@ class InMemorySessionStore(SessionStoreProtocol):
             for s in self._sessions.values()
             if s.tenant_org_id == tenant_org_id
             and (tenant_user_id is None or s.tenant_user_id == tenant_user_id)
+        ]
+        matching.sort(key=lambda s: s.updated_at, reverse=True)
+        return [replace(s, conversation_history=[]) for s in matching[:limit]]
+
+    async def find_sessions(
+        self,
+        tenant_org_id: str,
+        source: str,
+        metadata: Mapping[str, str],
+        *,
+        is_processing: bool | None = None,
+        updated_since: int = 0,
+        limit: int = 50,
+    ) -> list[SessionRecord]:
+        """The latest sessions of ``source`` whose metadata holds each of these texts."""
+        matching = [
+            s
+            for s in self._sessions.values()
+            if s.tenant_org_id == tenant_org_id
+            and s.source == source
+            and all((s.metadata or {}).get(key) == value for key, value in metadata.items())
+            and (is_processing is None or s.is_processing is is_processing)
+            and s.updated_at >= updated_since
         ]
         matching.sort(key=lambda s: s.updated_at, reverse=True)
         return [replace(s, conversation_history=[]) for s in matching[:limit]]

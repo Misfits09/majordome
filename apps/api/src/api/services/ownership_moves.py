@@ -91,6 +91,14 @@ def _wider(first: Owner, second: Owner) -> bool:
     return second.scope != "user" or second.user_id != first.user_id
 
 
+def widens(current: Owner, dest: Owner) -> bool:
+    """Whether moving from ``current`` to ``dest`` puts an object in more people's hands."""
+    # One person taking what a team or the organization holds adds nobody to it.
+    if dest.scope == "user" and current.scope != "user":
+        return False
+    return _wider(dest, current)
+
+
 def _credential_owner(item: StoredCredential) -> Owner:
     if item.owner_kind == "member":
         return Owner("user", user_id=item.owner_user_id)
@@ -304,6 +312,33 @@ async def _mission_problems(app: Any, org_id: str, mission: Any, dest: Owner) ->
     ]
 
 
+def _mcp_server_problems(
+    viewer: Viewer, object_id: str, record: Any, dest: Owner
+) -> list[MoveProblem]:
+    """What of its owner's an MCP server takes along to more people."""
+    current = owner_of(record)
+    if not widens(current, dest):
+        return []
+    stored = record if isinstance(record, dict) else vars(record)
+    auth = stored.get("encrypted_auth") or {}
+    notes = []
+    if auth.get("access_token_enc"):
+        yours = current.scope == "user" and current.user_id == viewer.user_id
+        whose = "your own account" if yours else "an account connected by its current owner"
+        notes.append(
+            f"It is signed in with {whose}. The move disconnects it, unless you keep it: "
+            "everyone who can use the server would then act as that account."
+        )
+    if auth.get("api_key") or any(h.get("is_secret") for h in auth.get("headers") or []):
+        notes.append(
+            "Its stored keys and secret values move with it: everyone who can use the "
+            "server will act with them."
+        )
+    return [
+        MoveProblem("mcp_server", object_id, str(stored.get("name")), note, False) for note in notes
+    ]
+
+
 async def _problems(
     app: Any, org_id: str, viewer: Viewer, kind: str, object_id: str, record: Any, dest: Owner
 ) -> list[MoveProblem]:
@@ -317,6 +352,8 @@ async def _problems(
         return await _referenced_problems(app, org_id, viewer, kind, object_id, dest)
     if kind == "mission":
         return await _mission_problems(app, org_id, record, dest)
+    if kind == "mcp_server":
+        return _mcp_server_problems(viewer, object_id, record, dest)
     return []
 
 

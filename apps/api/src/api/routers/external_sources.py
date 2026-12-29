@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from api.models import CustomSkillResponse
 from api.routers.skills import skill_responses
 from api.services.external_sources import external_source_store
-from api.services.ownership import request_viewer
+from api.services.ownership import request_viewer, writing_viewer
 from api.services.skill_sources import SKILL_KIND, repository_url
 from api.services.source_management import (
     SourceError,
@@ -24,7 +24,11 @@ from api.services.source_management import (
     visible_sources,
 )
 from api.services.source_sync import SourceImportError, import_entries, synchronise
-from specifications.interfaces.external_sources import ExternalSource, SourceReadError
+from specifications.interfaces.external_sources import (
+    ExternalSource,
+    SourceReadError,
+    is_commit,
+)
 from specifications.interfaces.ownership import Viewer
 
 router = APIRouter(prefix="/v1", tags=["External sources"])
@@ -33,7 +37,10 @@ router = APIRouter(prefix="/v1", tags=["External sources"])
 class ExternalSourceRequest(BaseModel):
     name: str = Field(default="", description="Display name; the repository when empty")
     repository: str = Field(..., description="GitHub repository: owner/name or its URL")
-    ref: str = Field(default="main", description="The branch to follow")
+    ref: str = Field(
+        default="main",
+        description="A branch, kept up to date, or a full commit SHA, which pins the source",
+    )
     auth: str = Field(
         default="app",
         description="'app' (the organization's GitHub App) or 'member' (your linked GitHub "
@@ -45,7 +52,7 @@ class ExternalSourceRequest(BaseModel):
 
 class ExternalSourceUpdate(BaseModel):
     name: str | None = Field(default=None, description="New display name")
-    ref: str | None = Field(default=None, description="New branch to follow")
+    ref: str | None = Field(default=None, description="New branch to follow or commit to pin")
 
 
 class ExternalSourceResponse(BaseModel):
@@ -53,6 +60,11 @@ class ExternalSourceResponse(BaseModel):
     name: str
     repository: str
     ref: str
+    pinned: bool = Field(default=False, description="``ref`` is a commit: nothing moves it")
+    attention: list[str] = Field(
+        default_factory=list,
+        description="Imported skills that left the repository or cannot be read, at most 20",
+    )
     auth: str
     scope: str
     user_id: str | None = None
@@ -141,11 +153,18 @@ def _http(err: SourceError) -> HTTPException:
 async def _response(state: Any, source: ExternalSource, viewer: Viewer) -> ExternalSourceResponse:
     store = external_source_store(getattr(state, "db_manager", None))
     catalogue = source.catalogue
+    links = await store.links_of_source(source.org_id, source.id)
     return ExternalSourceResponse(
         id=source.id,
         name=source.name,
         repository=source.repository,
         ref=source.ref,
+        pinned=is_commit(source.ref),
+        attention=[
+            f"{link.path}: {link.problem}"[:300]
+            for link in links
+            if link.status in ("missing", "invalid")
+        ][:20],
         auth=source.auth,
         scope=source.scope,
         user_id=source.user_id,
@@ -158,7 +177,7 @@ async def _response(state: Any, source: ExternalSource, viewer: Viewer) -> Exter
         has_manifest=bool(catalogue and catalogue.has_manifest),
         plugin_count=len(catalogue.plugins) if catalogue else 0,
         skill_count=len(catalogue.entries) if catalogue else 0,
-        imported_count=len(await store.links_of_source(source.org_id, source.id)),
+        imported_count=len(links),
         can_manage=may_manage(viewer, source),
         notes=list(catalogue.notes) if catalogue else [],
     )
@@ -179,7 +198,7 @@ async def connect_external_source(
 ) -> ExternalSourceResponse:
     """Connect a repository as a source and read it at once; a repository that cannot be read
     is still connected, with the reason in ``last_error``."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "connect sources")
     try:
         source, _ = await create_source(
             request.app.state,
@@ -202,7 +221,7 @@ async def update_external_source(
     source_id: str, req: ExternalSourceUpdate, request: Request
 ) -> ExternalSourceResponse:
     """Rename a source or change the branch it follows."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "change sources")
     try:
         source = await update_source(
             request.app.state, org_id, viewer, source_id, name=req.name, ref=req.ref
@@ -215,7 +234,7 @@ async def update_external_source(
 @router.delete("/external-sources/{source_id}")
 async def delete_external_source(source_id: str, request: Request) -> dict[str, bool]:
     """Disconnect a source. Its skills stay, no longer linked: they can then be edited here."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "disconnect sources")
     try:
         await delete_source(request.app.state, org_id, viewer, source_id)
     except SourceError as err:
@@ -226,7 +245,7 @@ async def delete_external_source(source_id: str, request: Request) -> dict[str, 
 @router.post("/external-sources/{source_id}/sync", response_model=SyncResponse)
 async def synchronise_external_source(source_id: str, request: Request) -> SyncResponse:
     """Read the source again now and bring its imported skills in step with it."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "synchronise sources")
     state = request.app.state
     db_mgr = getattr(state, "db_manager", None)
     try:
@@ -316,7 +335,7 @@ async def import_from_external_source(
     """Import skills of the source for one owner. A skill of that owner with the same name is
     reported as a conflict and nothing is imported, unless its folder is in ``merge``: the
     existing skill then takes the source's content and follows it."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "import skills")
     state = request.app.state
     db_mgr = getattr(state, "db_manager", None)
     try:

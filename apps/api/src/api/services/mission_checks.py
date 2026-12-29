@@ -9,14 +9,16 @@ run the platform opened when the run started (``CHECK_KEY``) and the pre-checks'
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from api.auth.origin import public_base_url
-from api.services.mission_records import SCHEMA_KEY
+from api.services.mission_records import PERSONAL_RUN_KEY, SCHEMA_KEY
 from specifications.interfaces.automation import (
     CHECK_CONCLUSIONS,
     MAX_CHECK_SUMMARY_CHARS,
     MAX_CHECK_TITLE_CHARS,
+    Mission,
     TriggerEvent,
 )
 
@@ -36,9 +38,19 @@ CHECKS_REFUSAL = (
 )
 
 
+PERSONAL_CHECKS_REFUSAL = (
+    "This session runs one person's own mission, which may not report a commit's check or "
+    "status: check runs and commit statuses cannot be written from here. Reading checks and "
+    "every other GitHub call work as usual."
+)
+
+
 def checks_refusal_of(metadata: Any) -> str:
     """Why the session's agent may not write checks or statuses; empty when it may (every
-    session but those of a mission with a ``github_check`` delivery)."""
+    session but those of a mission with a ``github_check`` delivery, and of a personal mission
+    unless the deployment lets those report checks)."""
+    if isinstance(metadata, dict) and metadata.get(PERSONAL_RUN_KEY) and not _personal_allowed():
+        return PERSONAL_CHECKS_REFUSAL
     schema = metadata.get(SCHEMA_KEY) if isinstance(metadata, dict) else None
     parts = schema.get("properties") if isinstance(schema, dict) else None
     return CHECKS_REFUSAL if isinstance(parts, dict) and "github_check" in parts else ""
@@ -52,6 +64,20 @@ def of_another_run(output: Any, run_id: str, schema: dict[str, Any]) -> bool:
     if not isinstance(part, dict) or "run" not in (asked.get("properties") or {}):
         return False
     return "run" in part and part["run"] != run_id
+
+
+PERSONAL_CHECKS_ENV = "MAJORDOME_PERSONAL_MISSION_CHECKS"
+
+
+def may_report_check(mission: Mission) -> bool:
+    """Whether the mission may report a check run. One person's own mission may not: a ruleset
+    can require a check by its name, and the organization's App would report it on their word.
+    ``MAJORDOME_PERSONAL_MISSION_CHECKS=allow`` gives it back to deployments that relied on it."""
+    return mission.scope != "user" or _personal_allowed()
+
+
+def _personal_allowed() -> bool:
+    return os.getenv(PERSONAL_CHECKS_ENV, "").strip().lower() == "allow"
 
 
 def checks_commit(event: TriggerEvent) -> bool:

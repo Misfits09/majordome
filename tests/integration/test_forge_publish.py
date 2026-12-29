@@ -18,7 +18,7 @@ from git_engine.engine import GitEngine
 from git_engine.gitlab import GitLabHost, GitLabSettings
 from git_engine.publish import PublishError
 
-from specifications.interfaces.git import PublishSpec
+from specifications.interfaces.git import PublishSpec, PullRequestSpec
 from specifications.interfaces.git_host import ForgeApiProtocol
 from tests.support.git_http_server import GitHttpServer
 from tests.support.local_git_driver import LocalGitDriver
@@ -117,12 +117,12 @@ async def test_a_branch_is_pushed_and_its_change_request_opened(
             await engine.publish_branch("s1", PublishSpec(forge_tokens={kind: "wrong"}))
         assert git(bare, "branch", "--list", "feat/x") == ""
 
-        url = await engine.push_and_open_pr(
-            "s1", "Change a", "Why", publish=PublishSpec(forge_tokens={kind: credential})
-        )
+        spec = PublishSpec(forge_tokens={kind: credential})
+        published = await engine.publish_branch("s1", spec)
+        pull = await engine.open_pull_request(published, spec, PullRequestSpec("Change a", "Why"))
     finally:
         server.close()
     assert git(bare, "show", "refs/heads/feat/x:a.txt") == "two"
-    assert "/4" in url and REPOSITORY in url
+    assert "/4" in pull.url and REPOSITORY in pull.url
     body = json.loads(sent[-1].content)
     assert "feat/x" in json.dumps(body) and "main" in json.dumps(body)

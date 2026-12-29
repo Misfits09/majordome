@@ -118,3 +118,54 @@ test("a member sees that Slack bots are managed by administrators", async ({ pag
   await expect(page.getByTestId("slack-workspace-binding")).toHaveCount(0);
   await expect(page.getByTestId("slack-connection-panel")).toBeVisible();
 });
+
+test("each bot says whether it is connected, and who from outside the organization may use it", async ({ page }) => {
+  // Creating a bot checks its tokens with Slack: the browser holds this one instead.
+  const bot = (id: string, name: string) => ({
+    id, name, enabled: true, handle: name.toLowerCase(), slash_command: `/${name.toLowerCase()}`, agent_id: null,
+    response_mode: "thread", respond_in_dms: true, listen_channels: [], private_reaction: "white_check_mark",
+    router: null, policy: {} as Record<string, unknown>, bot_token_fingerprint: "…1111", app_token_fingerprint: "…2222",
+    created_at: 0, updated_at: 0,
+  });
+  const bots = [bot("b-ok", "Helper"), bot("b-broken", "Oncall")];
+  await page.route("**/v1/admin/slack/bots**", async (route) => {
+    const edited = bots.find((b) => route.request().url().endsWith(`/bots/${b.id}`));
+    if (route.request().method() === "PUT" && edited) {
+      edited.policy = route.request().postDataJSON().policy;
+      return route.fulfill({ json: edited });
+    }
+    return route.fulfill({ json: edited ?? bots });
+  });
+  const reported = Math.floor(Date.now() / 1000);
+  await page.route("**/v1/slack/status", (route) =>
+    route.fulfill({
+      json: {
+        is_configured: true,
+        is_connected: false,
+        status_message: "1 of 2 bots is connected",
+        bots: [
+          { id: "b-ok", name: "Helper", state: "connected", error: "", reported_at: reported, quota_counters: {} },
+          { id: "b-broken", name: "Oncall", state: "error", error: "Slack refused the app token", reported_at: reported, quota_counters: {} },
+        ],
+      },
+    }),
+  );
+
+  await page.goto("/settings/slack");
+  await expect(page.getByTestId("slack-bot-state-b-ok")).toHaveText("Connected");
+  await expect(page.getByTestId("slack-bot-state-b-broken")).toContainText("Not connected");
+  await expect(page.getByTestId("slack-bot-state-b-broken")).toContainText("Slack refused the app token");
+  await expect(page.getByTestId("slack-connection-summary")).toContainText("1 of 2 bots is connected");
+
+  await page.getByTestId("edit-bot-b-ok").click();
+  await page.getByRole("tab", { name: "Behaviour" }).click();
+  await expect(page.getByTestId("bot-external-people")).toHaveValue("");
+  await page.getByTestId("bot-external-people").selectOption("allow");
+  await page.getByTestId("slack-bot-editor").getByRole("button", { name: /save/i }).click();
+  await expect(page.getByTestId("slack-bot-editor")).toHaveCount(0);
+
+  await page.reload();
+  await page.getByTestId("edit-bot-b-ok").click();
+  await page.getByRole("tab", { name: "Behaviour" }).click();
+  await expect(page.getByTestId("bot-external-people")).toHaveValue("allow");
+});

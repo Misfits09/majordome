@@ -87,6 +87,16 @@ async def test_the_primary_verified_email_is_preferred_over_the_public_profile_o
     assert found["noreply_email"] == "583231+octocat@users.noreply.github.com"
 
 
+async def test_the_noreply_address_is_on_the_enterprise_servers_own_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _github({"/api/v3/user": (200, {"login": "octocat", "id": 1})}, monkeypatch)
+
+    found = await fetch_github_identity("token", "https://ghe.acme.test/api/v3")
+
+    assert found["noreply_email"] == "1+octocat@users.noreply.ghe.acme.test"
+
+
 async def test_a_token_that_cannot_read_emails_falls_back_to_the_public_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

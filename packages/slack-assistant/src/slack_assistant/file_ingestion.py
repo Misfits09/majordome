@@ -31,6 +31,9 @@ __all__ = [
     "download_problem",
     "extract_uploaded_files",
     "ingest_slack_files",
+    "missing_files_note",
+    "needs_lookup",
+    "unreadable_files",
 ]
 
 # Text-like MIME types are inlined by the attachment service; images become vision blocks.
@@ -39,6 +42,7 @@ _IMAGE_MIME_PREFIX = "image/"
 SLACK_FILE_HOSTS = frozenset({"files.slack.com", "files.slack-gov.com"})
 # What one message attachment may download (the attachment service's own default cap).
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_NOTED_FILES = 10
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,46 @@ def extract_uploaded_files(event: Mapping[str, Any]) -> list[SlackUploadedFile]:
             continue
         extracted.append(uploaded_file(raw, file_id, name, str(url)))
     return extracted
+
+
+# How Slack marks a file it does not give: why, for the person and the agent.
+_WITHHELD_MODES = {
+    "tombstone": "it was deleted",
+    "hidden_by_limit": "Slack hides it (the workspace's plan)",
+}
+NO_ADDRESS = "Slack gave no address to read it from"
+
+
+def needs_lookup(raw: Mapping[str, Any]) -> bool:
+    """Whether the event only names the file (Slack Connect): ``files.info`` describes it."""
+    if raw.get("mode") in _WITHHELD_MODES or not raw.get("id"):
+        return False
+    has_address = raw.get("url_private") or raw.get("url_private_download")
+    return raw.get("file_access") == "check_file_info" or not has_address
+
+
+def unreadable_files(raw_files: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What ``extract_uploaded_files`` leaves out, each with the reason."""
+    missing = []
+    for raw in raw_files:
+        if extract_uploaded_files({"files": [raw]}):
+            continue
+        reason = _WITHHELD_MODES.get(str(raw.get("mode") or ""), NO_ADDRESS)
+        missing.append(f"{raw.get('name') or raw.get('title') or 'a file'}: {reason}")
+    return missing
+
+
+def missing_files_note(failures: Sequence[str], ignored: int, limit: int) -> str:
+    """What the agent is told of the files it does not have; bounded, whatever their names."""
+    lines = [f"- {' '.join(failure.split())[:200]}" for failure in failures[:MAX_NOTED_FILES]]
+    more = ignored + max(0, len(failures) - MAX_NOTED_FILES)
+    if more:
+        lines.append(f"- {more} more (at most {limit} per message are read)")
+    if not lines:
+        return ""
+    return "Files attached to this message that you do NOT have (say so if they matter):\n" + (
+        "\n".join(lines)
+    )
 
 
 def uploaded_file(

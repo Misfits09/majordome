@@ -154,10 +154,12 @@ async def test_a_slack_guests_work_cannot_publish_however_it_restarts(
 ) -> None:
     deployment = _Deployment(SessionSource.SLACK, "slack:T1")
     if entry == "missed":  # a reviewer wrote while the guest's turn worked
-        missed = iter([1])
+        missed = iter(
+            [[{"repo": "acme/api", "pr_number": 7, "summary": "review", "url": "", "woke": False}]]
+        )
 
-        async def claim_missed(*_: Any) -> int:
-            return next(missed, 0)
+        async def claim_missed(*_: Any) -> list[dict[str, Any]]:
+            return next(missed, [])
 
         monkeypatch.setattr(GithubWatchStore, "claim_missed", claim_missed)
         deployment.model.steps = [("text", "Looked at it."), PUSH]

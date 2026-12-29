@@ -8,6 +8,7 @@ from api.services.agent_access import (
     AgentAccessDenied,
     Principal,
     may_use,
+    principal_for,
     reset_memory_grants,
     set_grants,
 )
@@ -59,6 +60,23 @@ async def test_grants_narrow_access_and_admins_keep_it() -> None:
     await set_grants(None, "acc2", agent.id, [("everyone", ""), ("guests", "")], "root")
     assert await may_use(None, "acc2", MEMBER, agent)
     assert await may_use(None, "acc2", GUEST, agent)
+
+
+@pytest.mark.parametrize(
+    "guest_id", ["slack:T1:U1", "teams:t:ada", "mattermost:default:u1", "discord:g1:42"]
+)
+async def test_a_guest_of_any_chat_platform_is_a_guest_whatever_their_role_says(
+    guest_id: str,
+) -> None:
+    """Their member row is a ``viewer``, which the rules for members would let in."""
+    agent = _persona("accg", "Pro")
+    guest = await principal_for(None, "accg", guest_id, roles=["viewer"])
+    await set_grants(None, "accg", agent.id, [], "root")
+    assert not await may_use(None, "accg", guest, agent)
+    await set_grants(None, "accg", agent.id, [("everyone", ""), ("role", "viewer")], "root")
+    assert not await may_use(None, "accg", guest, agent)
+    await set_grants(None, "accg", agent.id, [("guests", "")], "root")
+    assert await may_use(None, "accg", guest, agent)
 
 
 async def test_personal_and_disabled_agents() -> None:

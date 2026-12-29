@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.routers.rewind import between_turns
 from api.services import workspace_changes as changes
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import SessionStoreProtocol
@@ -145,12 +146,14 @@ async def read_changed_file(
 async def revert_changed_file(
     session_id: str, body: RevertRequest, request: Request
 ) -> dict[str, str]:
-    """Put one file back as it was at the base (or delete it when it did not exist then)."""
+    """Put one file back as it was at the base (or delete it when it did not exist then).
+    Refused (409) while a turn runs."""
     driver = await _workspace(session_id, request, require_write=True)
     if driver is None:
         raise HTTPException(status_code=409, detail="The sandbox is not running")
     try:
-        await changes.revert_file(driver, session_id, body.repository, body.scope, body.path)
+        async with between_turns(request.app.state, session_id):
+            await changes.revert_file(driver, session_id, body.repository, body.scope, body.path)
     except changes.ChangesError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
     return {"status": "reverted", "path": body.path}
@@ -191,14 +194,16 @@ async def list_file_hunks(
 async def revert_changed_hunk(
     session_id: str, body: RevertHunkRequest, request: Request
 ) -> dict[str, str]:
-    """Undo one changed region of a file; the rest of the file is kept."""
+    """Undo one changed region of a file; the rest of the file is kept. Refused (409) while a
+    turn runs."""
     driver = await _workspace(session_id, request, require_write=True)
     if driver is None:
         raise HTTPException(status_code=409, detail="The sandbox is not running")
     try:
-        await changes.revert_hunk(
-            driver, session_id, body.repository, body.scope, body.path, body.index
-        )
+        async with between_turns(request.app.state, session_id):
+            await changes.revert_hunk(
+                driver, session_id, body.repository, body.scope, body.path, body.index
+            )
     except changes.ChangesError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
     return {"status": "reverted", "path": body.path}

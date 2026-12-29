@@ -66,10 +66,11 @@ from api.services.audit import AuditService
 from api.services.client_address import client_address
 from api.services.credentials import store_user_credential
 from api.services.git_credentials import expiring_token_metadata
-from api.services.github_identity import GITHUB_API, primary_verified_email
+from api.services.github_identity import primary_verified_email
 from api.services.memberships import ensure_membership, member_count, membership_row
 from api.services.missions import SERVICE_MEMBER_PREFIX
 from api.services.settings import load_org_config
+from specifications.interfaces.git_host import GITHUB_COM, github_api_url, github_web_url
 
 logger = logging.getLogger(__name__)
 
@@ -558,7 +559,7 @@ async def oauth_login(
             "scope": scope,
             "state": state_str,
         }
-        auth_url = f"https://github.com/login/oauth/authorize?{urllib.parse.urlencode(params)}"
+        auth_url = f"{github_web_url()}/login/oauth/authorize?{urllib.parse.urlencode(params)}"
 
     elif provider == "oidc":
         oidc_config = OidcConfig.from_env()
@@ -805,7 +806,7 @@ def _github_headers(access_token: str) -> dict[str, str]:
 
 async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) -> _GithubProfile:
     token_res = await client.post(
-        "https://github.com/login/oauth/access_token",
+        f"{github_web_url()}/login/oauth/access_token",
         headers={"Accept": "application/json"},
         data={
             "client_id": os.getenv("GITHUB_CLIENT_ID"),
@@ -821,7 +822,7 @@ async def _fetch_github_profile(flow: _CallbackFlow, client: httpx.AsyncClient) 
     if not access_token:
         raise ValueError(token_data.get("error_description", "No access token"))
 
-    user_res = await client.get(f"{GITHUB_API}/user", headers=_github_headers(access_token))
+    user_res = await client.get(f"{github_api_url()}/user", headers=_github_headers(access_token))
     if user_res.status_code != 200:
         raise ValueError("Failed fetching GitHub user profile")
     gh_user = user_res.json()
@@ -847,11 +848,16 @@ async def _complete_github(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
 
     # Never the profile's address: it is often empty, and nothing there says it was verified.
     verified = (
-        await primary_verified_email(client, GITHUB_API, _github_headers(profile.access_token))
+        await primary_verified_email(
+            client, github_api_url(), _github_headers(profile.access_token)
+        )
     ).lower()
-    subject_id = f"{ID_PREFIX}gh_{profile.subject}"
+    web = github_web_url()
+    # Account numbers are per instance: github.com's 12 and a company server's are two people.
+    prefix = "gh" if web == GITHUB_COM else "ghe"
+    subject_id = f"{ID_PREFIX}{prefix}_{profile.subject}"
     user_id = id_from_address(verified) if verified else subject_id
-    idp = IdpIdentity("https://github.com", profile.subject, subject_id)
+    idp = IdpIdentity(web, profile.subject, subject_id)
     admission = await _admit_public_account(flow, user_id=user_id, email=verified, idp=idp)
     if admission is None:
         return flow.login_error("AccessDenied" if verified else "EmailNotVerified")

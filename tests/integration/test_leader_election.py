@@ -114,3 +114,40 @@ async def test_a_dropped_connection_stops_the_workload_before_the_next_leader_st
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+async def test_a_workload_that_fails_is_tried_again_later_and_later_and_says_why(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr("api.services.cluster.asyncio.sleep", sleep)
+    tries = 0
+    connected = asyncio.Event()
+
+    async def workload() -> None:
+        nonlocal tries
+        tries += 1
+        if tries < 4:
+            raise RuntimeError("token revoked at wss://slack.test/?ticket=not-a-secret")
+        connected.set()
+        await asyncio.Event().wait()
+
+    async def stop() -> None:
+        return None
+
+    election = LeaderElection(asyncpg_dsn(TEST_DB_URL), f"test-role-{uuid.uuid4().hex}")
+    task = asyncio.create_task(election.run(workload, stop))
+    async with asyncio.timeout(5):
+        await connected.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert waits == [5.0, 10.0, 20.0]
+    assert "token revoked" in caplog.text and "ticket" not in caplog.text

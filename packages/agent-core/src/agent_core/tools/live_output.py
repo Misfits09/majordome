@@ -79,6 +79,13 @@ class LiveOutput:
                 self._partial = ""
             self._flush_locked()
 
+    def announce(self, line: str) -> None:
+        """A line of the platform's own, sent at once."""
+        self.feed(f"{line}\n")
+        with self._lock:
+            if not self._stopped:
+                self._flush_locked()
+
     def _flush_locked(self) -> None:
         self._last_flush = self._clock()
         if not self._ready:

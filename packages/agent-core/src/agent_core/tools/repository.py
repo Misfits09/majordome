@@ -24,13 +24,17 @@ from agent_core.tools.project_instructions import (
     read_instructions,
 )
 from specifications.interfaces.agent import TurnPolicy
-from specifications.interfaces.git_host import FORGE_LABELS, ForgeApiProtocol
+from specifications.interfaces.git import is_valid_branch
+from specifications.interfaces.git_host import (
+    FORGE_LABELS,
+    ForgeApiProtocol,
+    github_web_url,
+)
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 
 logger = logging.getLogger(__name__)
 
 _SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}$")
-_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/_.-]{0,199}$")
 _FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 CLONE_TIMEOUT_SECONDS = 900
 INSTALL_TIMEOUT_SECONDS = 300
@@ -63,25 +67,26 @@ class RepoRef:
     forge: str = "github"
 
 
-def parse_repository(raw: str, *, host: str = "github.com") -> RepoRef:
-    """Accept ``owner/name`` or an ``https`` URL on ``host``; refuse everything else.
+def parse_repository(raw: str) -> RepoRef:
+    """Accept ``owner/name`` or an ``https`` URL on the deployment's GitHub; refuse the rest.
 
     The URL is passed to ``git clone`` inside the sandbox, so schemes that read the local
     filesystem (``file://``, plain paths) or carry credentials in the URL are refused here.
     """
+    web = github_web_url()
     text = raw.strip()
     if _SLUG.match(text):
         slug = text
     else:
-        parsed = urlparse(text)
-        if parsed.scheme != "https" or (parsed.hostname or "").lower() != host.lower():
-            raise InvalidRepositoryError(f"Use owner/name or an https://{host}/owner/name URL.")
+        parsed, github = urlparse(text), urlparse(web)
+        if parsed.scheme != "https" or (parsed.hostname or "") != github.hostname:
+            raise InvalidRepositoryError(f"Use owner/name or a {web}/owner/name URL.")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise InvalidRepositoryError("The repository URL must not carry credentials or query.")
         slug = parsed.path.strip("/").removesuffix(".git")
         if not _SLUG.match(slug):
-            raise InvalidRepositoryError(f"Use owner/name or an https://{host}/owner/name URL.")
-    return RepoRef(url=f"https://{host}/{slug}.git", slug=slug)
+            raise InvalidRepositoryError(f"Use owner/name or a {web}/owner/name URL.")
+    return RepoRef(url=f"{web}/{slug}.git", slug=slug)
 
 
 def parse_any_repository(
@@ -104,10 +109,6 @@ def parse_any_repository(
     return RepoRef(url=f"{forge.web_url}/{slug}.git", slug=slug, forge=forge.kind)
 
 
-def is_valid_branch(name: str) -> bool:
-    return bool(_BRANCH.match(name)) and ".." not in name and not name.endswith((".lock", "/", "."))
-
-
 def validate_branch(name: str) -> str:
     cleaned = name.strip()
     if not is_valid_branch(cleaned):
@@ -128,19 +129,43 @@ async def ensure_git_available(driver: SandboxDriverProtocol, session_id: str) -
     )
 
 
-def _folder_for(repo: RepoRef, directory: str | None) -> str:
-    folder = (directory or repo.slug.rsplit("/", 1)[-1]).strip()
-    if not _FOLDER.match(folder) or ".." in folder:
+def _folders_for(repo: RepoRef, directory: str | None) -> list[str]:
+    """Where the clone may go, the first choice first: ``<name>``, then ``<owner>-<name>`` when
+    another repository has that name. A folder that was asked for has no second choice."""
+    names = [directory.strip()] if directory else [repo.slug.rsplit("/", 1)[-1]]
+    if not _FOLDER.match(names[0]) or ".." in names[0]:
         raise InvalidRepositoryError(
-            f"'{folder}' is not a usable folder name; use a single plain name like 'my-app'."
+            f"'{names[0]}' is not a usable folder name; use a single plain name like 'my-app'."
         )
-    return f"{WORKSPACE}/{folder}"
+    if not directory:
+        names.append(repo.slug.lower().replace("/", "-")[:100])
+    return [f"{WORKSPACE}/{name}" for name in names]
 
 
+_LFS_MARKER = "--- git lfs"
+_MAX_LFS_PATTERNS = 5
 _SUMMARY = (
     "git rev-parse --abbrev-ref HEAD; git log -1 --format='%h %s (%cr)'; echo '--- top level'; "
-    "ls -1A | head -40"
+    "ls -1A | head -40; "
+    f"echo '{_LFS_MARKER}'; git grep -h -e '^[^#]*filter=lfs' -- '*.gitattributes' "
+    f"| sed 's/[[:space:]].*//' | sort -u | head -n {_MAX_LFS_PATTERNS}"
 )
+
+_LFS_NOTICE = (
+    "Git LFS is not available here, and this repository keeps files in it ({patterns}). They are "
+    "small text pointers instead of their content: do not edit them, and do not add or replace "
+    "files with these names (their content would be committed as ordinary files). If the task "
+    "needs them, tell the person."
+)
+
+
+def _described(output: str) -> str:
+    """What ``_SUMMARY`` printed, with a warning when some files are only LFS pointers."""
+    summary, _, patterns = output.partition(_LFS_MARKER)
+    if found := patterns.split():
+        return f"{summary.strip()}\n{_LFS_NOTICE.format(patterns=', '.join(found)[:200])}"
+    return summary.strip()
+
 
 _NO_ACCESS = (
     "GitHub refused access to {slug}. Either the name is wrong or no credential with access "
@@ -164,8 +189,18 @@ _NO_FORGE_ACCESS = (
 # matched here and never returned to the model.
 _LIST_CLONES = (
     'for d in /workspace/*/; do [ -d "${d}.git" ] || continue; '
-    'echo "$d $(git -C "$d" remote get-url origin 2>/dev/null)"; done'
+    # As configured: ``remote get-url`` would answer the git gateway's address.
+    'echo "$d $(git -C "$d" config --get remote.origin.url 2>/dev/null)"; done'
 )
+
+
+def _place_of(remote_url: str) -> str:
+    """``host/owner/name`` of a remote, to compare two spellings of one repository."""
+    text = remote_url.strip()
+    scp = re.match(r"^[^@/\s]+@([^:/]+):(.+)$", text)
+    parsed = urlparse(text)
+    host, path = (scp[1], scp[2]) if scp else (parsed.hostname or "", parsed.path)
+    return f"{host}/{path.strip('/').removesuffix('.git')}".lower()
 
 
 async def local_clone_of(
@@ -176,7 +211,7 @@ async def local_clone_of(
     Only looks while the sandbox is already running: asking must never start one.
     """
     try:
-        slug = parse_repository(repository).slug.lower()
+        wanted = _place_of(parse_repository(repository).url)
     except InvalidRepositoryError:
         return None
     if await driver.get_status(session_id) != SandboxStatus.RUNNING:
@@ -184,7 +219,7 @@ async def local_clone_of(
     result = await driver.exec_command(session_id, _LIST_CLONES, timeout_seconds=15)
     for line in (result.stdout or "").splitlines():
         folder, _, origin = line.partition(" ")
-        if origin and f"github.com/{slug}" in origin.lower().removesuffix(".git"):
+        if _place_of(origin) == wanted:
             return folder.rstrip("/")
     return None
 
@@ -237,8 +272,9 @@ async def clone_into_workspace(
     """Clone ``repository`` into ``/workspace/<name>`` and describe what is there.
 
     Idempotent: an existing clone is refreshed with ``git fetch`` instead of failing, so the
-    agent can call this whenever it is unsure the code is present. Returns a plain-language
-    result (errors included) because the agent, not a person, reads it.
+    agent can call this whenever it is unsure the code is present. Another repository of the same
+    name goes to ``/workspace/<owner>-<name>``. Returns a plain-language result (errors included)
+    because the agent, not a person, reads it.
 
     A blobless partial clone of one branch: the whole history (so ``git log`` and ``git blame``
     work) with file contents fetched when first needed, which costs about what a shallow clone
@@ -247,7 +283,7 @@ async def clone_into_workspace(
     try:
         repo = parse_any_repository(repository, forge_of)
         branch_name = validate_branch(branch) if branch else None
-        target = _folder_for(repo, directory)
+        targets = _folders_for(repo, directory)
     except InvalidRepositoryError as err:
         return CloneOutcome(f"Error: {err}")
     if (missing := await ensure_git_available(driver, session_id)) is not None:
@@ -255,36 +291,129 @@ async def clone_into_workspace(
     if opening is not None:
         await opening(repo.slug if repo.forge == "github" else repo.url, branch_name)
 
-    branch_option = f"--branch {shlex.quote(branch_name)} " if branch_name else ""
     shallow = f"--depth {max(1, int(depth))} " if depth else ""
-    folder = shlex.quote(target)
-    command = (
-        f"if git -C {folder} rev-parse --is-inside-work-tree >/dev/null 2>&1; then "
-        f"echo ALREADY_CLONED; "
-        f"git -C {folder} config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null; "
-        f"git -C {folder} fetch {shallow}origin 2>&1 | tail -3; "
-        f"else git clone --quiet --filter=blob:none --no-tags {shallow}{branch_option}"
-        f"{shlex.quote(repo.url)} {folder} 2>&1; fi "
-        # Grouped: without the parentheses the summary's own `;` would run even after a failed clone.
-        f"&& cd {folder} && ( {mark_session_base_command()}; {_SUMMARY} )"
-    )
-    result = await driver.exec_command(session_id, command, timeout_seconds=CLONE_TIMEOUT_SECONDS)
-    output = (result.stdout or "") + (result.stderr or "")
-    if result.exit_code != 0:
-        logger.warning("Agent clone of %s in %s failed: %s", repo.slug, session_id, output[-300:])
-        if _ACCESS_DENIED.search(output):
-            if repo.forge != "github":
-                label = FORGE_LABELS[repo.forge]
-                return CloneOutcome(_NO_FORGE_ACCESS.format(slug=repo.slug, label=label))
-            return CloneOutcome(_NO_ACCESS.format(slug=repo.slug))
-        return CloneOutcome(
-            f"Error: could not clone {repo.slug}.\n{clamp_output(output.strip(), 1500)}"
+    taken: list[str] = []
+    for target in targets:
+        exit_code, output = await _clone_unless_there(
+            driver, session_id, repo, target, branch_name, shallow
         )
-    already = output.startswith("ALREADY_CLONED")
-    body = output.removeprefix("ALREADY_CLONED").strip()
-    head = "Already cloned (fetched the latest)" if already else "Cloned"
-    message = f"{head} {repo.slug} into {target}\nbranch / last commit / top level:\n{body}"
+        if exit_code != 0:
+            return _refused(repo, session_id, output)
+        found, _, origin = output.partition("\n")[0].partition(" ")
+        if found != _ALREADY_CLONED:
+            break
+        if _place_of(origin) == _place_of(repo.url):
+            refreshed = await _refresh(driver, session_id, target, branch_name, shallow)
+            return CloneOutcome(f"Already cloned {repo.slug} in {target}{refreshed}", target)
+        taken.append(f"{target} holds {_place_of(origin).strip('/') or 'another repository'}")
+    else:
+        return CloneOutcome(
+            f"Error: {repo.slug} was not cloned: {'; '.join(taken)}. Give another `directory`."
+        )
+    aside = f" ({taken[0]})" if taken else ""
+    output, renamed = renamed_note(output, repo)
+    aside += renamed
+    message = (
+        f"Cloned {repo.slug} into {target}{aside}\nbranch / last commit / top level:\n"
+        f"{_described(output)}"
+    )
     # The repository's own instructions come with a fresh clone, once: a repeat call would only
     # repeat what the agent already has in its context.
-    instructions = None if already else await root_instructions(driver, session_id, target)
-    return CloneOutcome(message, target, instructions)
+    return CloneOutcome(message, target, await root_instructions(driver, session_id, target))
+
+
+_ALREADY_CLONED = "ALREADY_CLONED"
+
+
+# Git's warning when a forge answered a repository's old name with its new address; it says so
+# only when not ``--quiet``, so a clone's own chatter is dropped here instead.
+_REDIRECTED = re.compile(r"^warning: redirecting to (\S+?)/?$\n?", re.MULTILINE)
+_CHATTER = re.compile(r"^(Cloning into .*|done\.)$\n?", re.MULTILINE)
+
+
+def renamed_note(output: str, repo: RepoRef) -> tuple[str, str]:
+    """``output`` without git's redirect warning, and the sentence saying the new name."""
+    output = _CHATTER.sub("", output)
+    found = _REDIRECTED.search(output)
+    if found is None:
+        return output, ""
+    path = urlparse(found[1]).path
+    # Through the gateway the path is ``…/git/[<forge>/]<name>``.
+    path = path.split("/git/", 1)[-1].strip("/").removesuffix(".git")
+    if repo.forge != "github":
+        path = path.removeprefix(f"{repo.forge}/")
+    note = f"\nNote: {repo.slug} has been renamed to {path[:200]}: use the new name from now on."
+    return _REDIRECTED.sub("", output), note
+
+
+async def _clone_unless_there(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    repo: RepoRef,
+    target: str,
+    branch: str | None,
+    shallow: str,
+) -> tuple[int, str]:
+    """Clone into ``target``; when it is a repository already, only say so and name its origin."""
+    folder = shlex.quote(target)
+    branch_option = f"--branch {shlex.quote(branch)} " if branch else ""
+    command = (
+        f"if [ -e {folder}/.git ]; then "
+        f'echo "{_ALREADY_CLONED} $(git -C {folder} config --get remote.origin.url)"; '
+        f"else git clone --no-progress --filter=blob:none --no-tags {shallow}{branch_option}"
+        f"{shlex.quote(repo.url)} {folder} 2>&1 "
+        # Grouped: without the parentheses the summary's own `;` would run even after a failed clone.
+        f"&& cd {folder} && ( {mark_session_base_command()}; {_SUMMARY} ); fi"
+    )
+    result = await driver.exec_command(session_id, command, timeout_seconds=CLONE_TIMEOUT_SECONDS)
+    return result.exit_code, (result.stdout or "") + (result.stderr or "")
+
+
+def _refused(repo: RepoRef, session_id: str, output: str) -> CloneOutcome:
+    logger.warning("Agent clone of %s in %s failed: %s", repo.slug, session_id, output[-300:])
+    if _ACCESS_DENIED.search(output):
+        if repo.forge != "github":
+            label = FORGE_LABELS[repo.forge]
+            return CloneOutcome(_NO_FORGE_ACCESS.format(slug=repo.slug, label=label))
+        return CloneOutcome(_NO_ACCESS.format(slug=repo.slug))
+    return CloneOutcome(
+        f"Error: could not clone {repo.slug}.\n{clamp_output(output.strip(), 1500)}"
+    )
+
+
+# What the refresh could not do, one line each before the summary.
+_NOTE = "NOTE "
+
+
+async def _refresh(
+    driver: SandboxDriverProtocol, session_id: str, target: str, branch: str | None, shallow: str
+) -> str:
+    """Fetch an existing clone and check out ``branch`` when nothing uncommitted is in the way;
+    what it is at now, and what was not done."""
+    steps = [
+        "git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'",
+        f'said=$(git fetch {shallow}origin 2>&1) || echo "{_NOTE}The fetch failed, so this may '
+        'be out of date: $(echo "$said" | tail -n 3 | tr "\\n" " ")"',
+    ]
+    if branch:
+        name = shlex.quote(branch)
+        kept = f"{_NOTE}The branch asked for was not checked out:"
+        steps.append(
+            f'if [ "$(git branch --show-current)" = {name} ]; then :; '
+            'elif [ -n "$(git status --porcelain --untracked-files=no)" ]; then '
+            f'echo "{kept} there are uncommitted changes."; '
+            f"else said=$(git checkout -q {name} -- 2>&1) "
+            f'|| echo "{kept} $(echo "$said" | tail -n 3 | tr "\\n" " ")"; fi'
+        )
+    steps.append(
+        "behind=$(git rev-list --count 'HEAD..@{upstream}' 2>/dev/null || echo 0); "
+        f'[ "$behind" = 0 ] || echo "{_NOTE}The checked-out branch is $behind commit(s) behind '
+        'its remote: git merge --ff-only @{upstream} brings them."'
+    )
+    command = f"cd {shlex.quote(target)} && {{ {'; '.join([*steps, mark_session_base_command()])}; {_SUMMARY}; }}"
+    result = await driver.exec_command(session_id, command, timeout_seconds=CLONE_TIMEOUT_SECONDS)
+    lines = ((result.stdout or "") + (result.stderr or "")).splitlines()
+    notes = [line.removeprefix(_NOTE)[:500] for line in lines if line.startswith(_NOTE)]
+    summary = "\n".join(line for line in lines if not line.startswith(_NOTE))
+    fetched = "" if any("fetch failed" in note for note in notes) else " (fetched the latest)"
+    return "\n".join([fetched, *notes, "branch / last commit / top level:", _described(summary)])

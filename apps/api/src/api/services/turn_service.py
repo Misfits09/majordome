@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from fnmatch import fnmatch
+from functools import partial
 from types import EllipsisType
 from typing import Any
 
@@ -25,6 +26,7 @@ from config_engine.model_defaults import fallback_models_for
 
 from api.auth.capabilities import Capability, member_has
 from api.services.agent_access import AgentAccessDenied
+from api.services.git_credentials import app_may_act_on
 from api.services.github_installations import installations_for_org
 from api.services.model_catalogue import default_catalogue, may_reason
 from api.services.model_defaults import organization_providers
@@ -527,6 +529,7 @@ class TurnService:
                 (i.installation_id, i.account_login)
                 for i in await installations_for_org(db_mgr, org_id)
             ),
+            app_may_act_on=partial(app_may_act_on, github),
         )
 
     @staticmethod

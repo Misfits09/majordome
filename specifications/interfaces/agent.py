@@ -520,10 +520,12 @@ class GithubAccess:
 @dataclass(frozen=True)
 class FolderSetupOutcome:
     """What preparing a folder before a command did: a note for the agent, and whether the
-    command may run (a failed setup stops it, so the agent fixes the setup first)."""
+    command may run (only a setup that requires success stops it). ``pending`` says a setup has
+    not succeeded, so the next command there is told again."""
 
     note: str
     ok: bool
+    pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -622,6 +624,12 @@ class TurnCallbacks:
     # a skill in effect, so later turns carry it too.
     skills_read: Callable[[str, dict[str, str]], Awaitable[None]] | None = None
     question: Callable[[str, list[str], bool, str | None], Awaitable[str]] | None = None
+    # The same card for a question that is not the agent's (an MCP server's): what was chosen
+    # and typed, or ``None`` when the turn was stopped first.
+    ask_person: (
+        Callable[[str, list[str], bool, str | None], Awaitable[tuple[list[str], str | None] | None]]
+        | None
+    ) = None
     approval: ApprovalCallback | None = None
     # The approvals the person remembered that apply to this session (read before every gated
     # call, so a rule saved or revoked during the turn applies at once).
@@ -981,6 +989,8 @@ class GitPolicy:
     # (installation id, account login) pairs the organization mapped; the only GitHub App
     # installations a bot-authored push or pull request may use.
     app_installations: tuple[tuple[int, str], ...] = ()
+    # Whether the organization lets the App act on ``owner/name`` (``None``: on any repository).
+    app_may_act_on: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
     # ``False``: the turn reads the forge but may not change it (push, open a pull request,
     # write through the GitHub tools), whatever credential it could get. A mission run without
     # ``github_write`` is one.

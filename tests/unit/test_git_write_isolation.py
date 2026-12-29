@@ -141,7 +141,7 @@ def _remote_and_work(tmp: pathlib.Path) -> pathlib.Path:
     return work
 
 
-async def test_a_raw_git_push_is_refused_with_the_way_forward_and_the_publisher_may_push(
+async def test_the_sandbox_is_prepared_without_the_token_it_reads_with(
     tmp_path: pathlib.Path,
 ) -> None:
     work = _remote_and_work(tmp_path)
@@ -165,13 +165,8 @@ async def test_a_raw_git_push_is_refused_with_the_way_forward_and_the_publisher_
         api_url="https://api.github.com",
     )
 
-    refused = await driver.exec_command("s1", "git push origin HEAD:refs/heads/x")
-    assert refused.exit_code != 0 and "git_push tool" in refused.stderr
-    # No variable the agent can set lifts the refusal (publishing happens on the platform).
-    still = await driver.exec_command(
-        "s1", "git push origin HEAD:refs/heads/x", env={"MAJORDOME_PUBLISH": "1"}
-    )
-    assert still.exit_code != 0
+    everything = await driver.exec_command("s1", "env; cat ~/.gitconfig; git config --list")
+    assert "ghs_app_readonly" not in everything.stdout
     assert "ghs_app_readonly" not in str(driver.session_env), "the sandbox holds no token"
 
 

@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { McpMemberEnv } from "./McpMemberEnv";
+import { McpToolChangesPanel } from "./McpToolChangesPanel";
 import { MarkdownRenderer } from "../../MarkdownRenderer";
 import { Disclosure } from "../../ui/Disclosure";
 import { triggerOf } from "../../../lib/mcp-guidance";
@@ -64,6 +65,8 @@ interface McpServerCardProps {
   runner: McpRunnerStatus | null;
   /** The member's own environment values changed. */
   onMemberEnvChanged: () => void;
+  /** Changed tools were accepted. */
+  onToolsAccepted: () => void;
 }
 
 /** One connected MCP server, in the right pane of Settings → MCP servers: its status, tools and
@@ -78,6 +81,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
   onAuthorize,
   runner,
   onMemberEnvChanged,
+  onToolsAccepted,
 }) => {
   const isOAuth = server.auth_type === "oauth2";
 
@@ -213,6 +217,21 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 <MarkdownRenderer content={server.guidance} />
               </div>
             </Disclosure>
+          )}
+
+          {server.tool_changes && (
+            <McpToolChangesPanel
+              serverId={server.id}
+              changes={server.tool_changes}
+              canManage={canManage}
+              shared={server.scope === "org" || server.scope === "team"}
+              onAccepted={onToolsAccepted}
+            />
+          )}
+          {server.tools_truncated && (
+            <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+              This server offers more tools than are read: only the first ones reach the agent.
+            </p>
           )}
 
           <div>

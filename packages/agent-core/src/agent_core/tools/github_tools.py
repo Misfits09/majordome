@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from agent_core.tools.clamp import clamp_output
+from agent_core.tools.github_client import GithubError, latest_comments
 from agent_core.tools.repository import InvalidRepositoryError, parse_repository
 from specifications.interfaces.agent import GithubAccess
 
@@ -88,6 +89,33 @@ def _repo_line(repo: dict[str, Any]) -> str:
     )
 
 
+async def _latest_comments(
+    access: GithubAccess, path: str, total: int | None, count: int = 5
+) -> tuple[list[Any], int]:
+    """``github_client.latest_comments`` with these tools' own refusals."""
+    try:
+        return await latest_comments(access, path, total, count)
+    except GithubError as err:
+        raise _GithubError(str(err)) from err
+
+
+async def _visible_repositories(access: GithubAccess) -> list[Any]:
+    params = {"sort": "pushed", "per_page": MAX_LIST}
+    try:
+        repos: list[Any] = await _get(access, "/user/repos", params)
+    except _GithubNotFound:
+        raise
+    except _GithubError:
+        # An App installation's token has no user: it lists what was granted to it.
+        granted = await _get(access, "/installation/repositories", {"per_page": 100})
+        repos = sorted(
+            granted.get("repositories", []),
+            key=lambda repo: str(repo.get("pushed_at") or ""),
+            reverse=True,
+        )
+    return repos
+
+
 async def find_repositories(
     access: GithubAccess, query: str | None = None, owner: str | None = None
 ) -> str:
@@ -111,7 +139,7 @@ async def find_repositories(
             )
             repos = found.get("items", [])
         else:
-            repos = await _get(access, "/user/repos", {"sort": "pushed", "per_page": MAX_LIST})
+            repos = await _visible_repositories(access)
     except _GithubError as err:
         return f"Error: {err}"
     if not repos:
@@ -205,8 +233,8 @@ async def issues(
     try:
         if number is not None:
             issue = await _get(access, f"/repos/{repo.slug}/issues/{number}")
-            comments = await _get(
-                access, f"/repos/{repo.slug}/issues/{number}/comments", {"per_page": 30}
+            comments, total = await _latest_comments(
+                access, f"/repos/{repo.slug}/issues/{number}/comments", issue.get("comments")
             )
             lines = [
                 _issue_line(issue),
@@ -220,7 +248,9 @@ async def issues(
                     f"{pull.get('changed_files', '?')} files, +{pull.get('additions', '?')} "
                     f"-{pull.get('deletions', '?')}",
                 )
-            for comment in comments[-5:]:
+            if total > len(comments):
+                lines.append(f"Latest {len(comments)} of {total} comments:")
+            for comment in comments:
                 who = (comment.get("user") or {}).get("login", "?")
                 lines.append(
                     f"--- {who}: {clamp_output((comment.get('body') or '').strip(), COMMENT_CHARS)}"

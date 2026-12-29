@@ -426,7 +426,7 @@ async def test_a_review_that_came_during_a_turn_starts_the_next_one(
     store = GithubWatchStore(None)
     (watch,) = await store.for_session("org_missed", "session_org_missed")
     assert watch.wakes_used == 1 and len(watch.pending_events) == 1
-    assert await store.claim_missed("org_missed", "session_org_missed") == 0, "only once"
+    assert await store.claim_missed("org_missed", "session_org_missed") == [], "only once"
 
 
 async def test_the_agents_own_reply_does_not_wake_it(monkeypatch: pytest.MonkeyPatch) -> None:

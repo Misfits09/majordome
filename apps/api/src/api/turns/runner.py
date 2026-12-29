@@ -9,6 +9,7 @@ live in their own modules.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from contextlib import aclosing
@@ -37,7 +38,12 @@ from api.services.git_signing import (
     effective_signing_policy,
     member_signing_for_turn,
 )
-from api.services.github_watches import GithubWatchStore
+from api.services.github_watches import (
+    GithubWatchStore,
+    announce_wake_limit,
+    event_line,
+    keep_event_lines,
+)
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
@@ -90,7 +96,6 @@ from api.turns.continuation import check_and_schedule_continuation
 from api.turns.events import TurnEventHandlers
 from api.turns.failure import (
     FAILED_ANSWER_PREFIX,
-    LAST_TURN_ERROR_KEY,
     classify_turn_error,
     refusal_of,
 )
@@ -132,6 +137,11 @@ from specifications.interfaces.session import (
     SessionRecord,
     rewinds_of,
     session_reasoning_effort,
+)
+from specifications.interfaces.turn_marks import (
+    LAST_TURN_ERROR_KEY,
+    mark_turn_begun,
+    mark_turn_ended,
 )
 
 logger = logging.getLogger(__name__)
@@ -616,6 +626,11 @@ class TurnRunner:
         ):
             return
         author = req.author_user_id or session.tenant_user_id
+        if req.author_user_id:
+            # A person wrote: pull requests the session follows may wake it again.
+            await GithubWatchStore(req.db_mgr).person_wrote(
+                session.tenant_org_id, session.session_id
+            )
         message = ChatMessage(role="user", content=req.prompt, author_user_id=author)
         saved = await req.store.mutate_session(
             session.session_id,
@@ -775,6 +790,7 @@ class TurnRunner:
         def _mark_processing(record: SessionRecord) -> None:
             record.is_processing = True
             remember_limits(record, limits)
+            mark_turn_begun(record, ctx.trace.trace_id, req.message_id)
             if harness is not None:
                 record.metadata[RUNNING_KEY] = running_marker(requester_of(ctx), harness)
 
@@ -806,6 +822,7 @@ class TurnRunner:
         self.state.mcp_tools = mcp.provider
         self.state.mcp_needs_sign_in = mcp.needs_sign_in
         self.state.mcp_unavailable = mcp.unavailable
+        self.state.mcp_notices = mcp.notices
         self.state.skill_texts = await skill_texts_for(
             req.db_mgr, session, ctx.binding.skill_ids, agent_team
         )
@@ -1076,6 +1093,7 @@ class TurnRunner:
                 "status": "running",
                 **extra,
                 "turn_start": True,
+                **({"turn_id": self.state.trace.trace_id} if self.state.trace else {}),
                 **({"message_id": self.req.message_id} if self.req.message_id else {}),
             },
         )
@@ -1115,6 +1133,14 @@ class TurnRunner:
                 metadata = dict(record.metadata) if isinstance(record.metadata, dict) else {}
                 metadata[LAST_TURN_ERROR_KEY] = noted
                 record.metadata = metadata
+                if state.trace is not None:
+                    mark_turn_ended(
+                        record,
+                        state.trace.trace_id,
+                        req.message_id,
+                        Outcome.FAILED.value,
+                        answered=True,
+                    )
 
             if self._org_id is not None:
                 await req.store.mutate_session(req.session_id, self._org_id, record_failure)
@@ -1298,18 +1324,20 @@ class TurnRunner:
         req, org, outcome = self.req, self._org_id, self.state.outcome
         if org is None or outcome is None or not ENDINGS[outcome].answered:
             return False
-        if not await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id):
+        limit = functools.partial(announce_wake_limit, req.event_bus)
+        missed = await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id, limit)
+        if not missed:
             return False
         from api.turns.tasks import owner_overlay, spawn_follow_up
 
         record = await req.store.get_session(req.session_id, include_history=False)
         if record is None:
             return False
+        await keep_event_lines(req.store, record, [event_line(event) for event in missed])
         # Nobody asked for this one: it is the owner's, under the owner's limits.
         started = await spawn_follow_up(
             req,
             MISSED_EVENTS_PROMPT,
-            synthetic_prompt=False,
             author_user_id=None,
             overlay=await owner_overlay(req.db_mgr, record),
         )

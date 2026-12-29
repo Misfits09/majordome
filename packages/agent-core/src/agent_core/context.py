@@ -167,6 +167,8 @@ class ExecutionContext:
     # a subagent working in its parent's tree: they share one snapshot.
     checkpoint_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     checkpoint_owner: ExecutionContext | None = None
+    # Folders whose snapshot failed, which the person was told once in the turn.
+    checkpoint_failures: set[str] = field(default_factory=set)
     # Which models failed during the turn, shared with its subagents' contexts.
     provider_health: ProviderHealth = field(default_factory=ProviderHealth)
     # Shell commands this turn that a dedicated tool covers (see ``tools/shell_intent.py``).
@@ -239,6 +241,8 @@ class ExecutionContext:
     # Folders whose setups were checked this turn (``prepare_folder``): checked once, not before
     # every command.
     prepared_folders: set[str] = field(default_factory=set)
+    # Setups that failed this turn (folder -> their fingerprint): not run again before it ends.
+    failed_setups: dict[str, str] = field(default_factory=dict)
     # folder -> ``owner/name`` of its clone ("" for none), looked up when a gated call raised the
     # question of which repository a remembered approval applies to.
     repository_slugs: dict[str, str] = field(default_factory=dict)

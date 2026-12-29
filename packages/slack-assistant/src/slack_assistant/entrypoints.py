@@ -21,8 +21,10 @@ from slack_assistant.block_kit import (
     pull_request_links,
 )
 from slack_assistant.bot import DEFAULT_COMMAND
+from slack_assistant.failures import ABSENT, SlackFailuresMixin, slack_error_code
 from slack_assistant.gates import SlackGatesMixin
 from slack_assistant.policy import INVITED_CHANNELS
+from slack_assistant.text_limits import without_broadcasts
 from specifications.interfaces.automation import MAX_CHAT_CHARS, SlackBinding
 from specifications.interfaces.session import SessionRecord, SessionSource
 
@@ -45,18 +47,16 @@ def help_text(command: str) -> str:
 
 SHORTCUT_CALLBACK_ID = "ask_majordome"
 MAX_STATUS_ROWS = 8
+THREAD_NOT_OPENED = "⚠️ Slack did not let me post here, so I did not start. Please try again."
 
 
-def channel_type_of(channel_id: str) -> str:
-    """Slack's channel kind from its id prefix (a slash command does not say)."""
-    if channel_id.startswith("D"):
-        return "im"
-    if channel_id.startswith("G"):
-        return "group"
-    return "channel"
+def channel_type_of(channel_id: str) -> str | None:
+    """Slack's channel kind where the id says it (a slash command does not). A private channel
+    or a group DM has the same prefixes as others: Slack is asked."""
+    return "im" if channel_id.startswith("D") else None
 
 
-class SlackEntrypointsMixin(SlackGatesMixin):
+class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
     @property
     def command(self) -> str:
         """This bot's slash command (``/majordome`` for apps set up before bots had their own)."""
@@ -88,9 +88,11 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             self.app.command(command)(handle_majordome)
 
         @self.app.shortcut(SHORTCUT_CALLBACK_ID)
-        async def handle_ask_majordome(ack: AsyncAck, shortcut: dict[str, Any]) -> None:
+        async def handle_ask_majordome(
+            ack: AsyncAck, shortcut: dict[str, Any], respond: AsyncRespond
+        ) -> None:
             await ack()
-            await self._ask_about_message(shortcut)
+            await self._ask_about_message(shortcut, respond)
 
         @self.app.event("app_home_opened")
         async def handle_home(event: dict[str, Any], context: dict[str, Any]) -> None:
@@ -125,9 +127,21 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             return
         channel_id = str(body.get("channel_id", ""))
         user_id = str(body.get("user_id", ""))
-        posted = await self.app.client.chat_postMessage(
-            channel=channel_id, text=f"<@{user_id}> asked {self.bot_name}: {task}"
-        )
+        # Before the request is shown to the channel.
+        if refusal := await self._request_refusal(user_id, str(body.get("team_id", ""))):
+            await respond(text=refusal, response_type="ephemeral")
+            return
+        try:
+            posted = await self.app.client.chat_postMessage(
+                channel=channel_id,
+                text=f"<@{user_id}> asked {self.bot_name}: {without_broadcasts(task)}",
+            )
+        except Exception as err:
+            code = slack_error_code(err)
+            logger.warning("Could not open a thread in %s: %s", channel_id, code or err)
+            text = self._invite_first() if code in ABSENT else THREAD_NOT_OPENED
+            await respond(text=text, response_type="ephemeral")
+            return
         thread_ts = str(posted.get("ts", ""))
         await self._run_in_thread(
             channel_id=channel_id,
@@ -146,6 +160,8 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         user_id: str,
         team_id: str | None,
         message_ts: str | None = None,
+        files: list[dict[str, Any]] | None = None,
+        delivery: str = "",
     ) -> None:
         """Run a request that did not arrive as a thread message, replying in ``thread_ts``."""
         client = self.app.client
@@ -163,6 +179,8 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             channel_type=channel_type_of(channel_id),
             team_id=team_id,
             message_ts=message_ts or thread_ts,
+            files=files,
+            delivery=delivery,
         )
 
     async def _my_sessions(self, body: dict[str, Any]) -> list[SessionRecord]:
@@ -171,15 +189,9 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         user_id = str(body.get("user_id", ""))
         org = await self._workspace_org(str(body.get("team_id", "")) or self.team_id or "")
         self._bind_tenant(org)
-        records = await self.session_store.list_sessions(org, None, limit=200)
-        mine = [
-            r
-            for r in records
-            if r.source == SessionSource.SLACK
-            and isinstance(r.metadata, dict)
-            and r.metadata.get("slack_user_id") == user_id
-        ]
-        return mine[:MAX_STATUS_ROWS]
+        return await self.session_store.find_sessions(
+            org, SessionSource.SLACK, {"slack_user_id": user_id}, limit=MAX_STATUS_ROWS
+        )
 
     async def _status_text(self, body: dict[str, Any]) -> str:
         sessions = await self._my_sessions(body)
@@ -191,28 +203,45 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         base = await self._web_base_of(str(body.get("team_id", "")))
         lines = []
         for record in sessions:
-            state = "running" if record.session_id in self._active_turns else "idle"
+            state = "running" if self._is_running(record) else "idle"
             title = f"<{base}/chat/{record.session_id}|{record.title}>" if base else record.title
             lines.append(f"• {title} — _{state}_")
         return "*Your recent threads*\n" + "\n".join(lines)
 
+    def _is_running(self, record: SessionRecord) -> bool:
+        return record.is_processing or record.session_id in self._active_turns
+
+    async def _running_in(self, org_id: str, channel_id: str) -> list[str]:
+        """The sessions at work in a channel: those this server started, and those the stored
+        sessions name (a turn begun before the bot moved to this server)."""
+        known = [
+            session_id
+            for session_id in self._active_turns
+            if self._session_meta.get(session_id, ("", ""))[0] == channel_id
+        ]
+        if self.session_store is None:
+            return known
+        records = await self.session_store.find_sessions(
+            org_id, SessionSource.SLACK, {"slack_channel_id": channel_id}, is_processing=True
+        )
+        return list(dict.fromkeys([*known, *(record.session_id for record in records)]))
+
     async def _stop_text(self, body: dict[str, Any]) -> str:
         channel_id = str(body.get("channel_id", ""))
         user_id = str(body.get("user_id", ""))
-        self._bind_tenant(
-            await self._workspace_org(str(body.get("team_id", "")) or self.team_id or "")
-        )
-        stopped = 0
-        for session_id in list(self._active_turns):
-            if self._session_meta.get(session_id, ("", ""))[0] != channel_id:
-                continue
+        org_id = await self._workspace_org(str(body.get("team_id", "")) or self.team_id or "")
+        self._bind_tenant(org_id)
+        stopped: list[str] = []
+        for session_id in await self._running_in(org_id, channel_id):
             if not await self._may_stop(session_id, user_id):
                 continue
             await self._stop_session(session_id, user_id)
-            stopped += 1
+            stopped.append(session_id)
         if not stopped:
             return "You have nothing running in this channel."
-        return f":stop_button: Stopped {stopped} running thread{'s' if stopped != 1 else ''}."
+        count = f"{len(stopped)} running thread{'s' if len(stopped) != 1 else ''}"
+        note = await self._left_running_note(*stopped)
+        return "\n".join(filter(None, [f":stop_button: Stopped {count}.", note]))
 
     async def _connect_text(self, body: dict[str, Any]) -> str:
         """Where to connect the caller's Slack account: Majordome, signed in, through Slack's own
@@ -265,11 +294,15 @@ class SlackEntrypointsMixin(SlackGatesMixin):
 
     # -- message shortcut --------------------------------------------------------------------
 
-    async def _ask_about_message(self, shortcut: dict[str, Any]) -> None:
+    async def _ask_about_message(self, shortcut: dict[str, Any], respond: AsyncRespond) -> None:
         message = shortcut.get("message") or {}
         channel_id = str((shortcut.get("channel") or {}).get("id", ""))
         thread_ts = str(message.get("thread_ts") or message.get("ts") or "")
         if not (channel_id and thread_ts):
+            return
+        # Before any work: its answer could not be posted.
+        if not await self._may_answer_in(channel_id):
+            await respond(text=self._invite_first(), response_type="ephemeral")
             return
         quoted = str(message.get("text", "")).strip().replace("\n", "\n> ")
         prompt = (
@@ -283,6 +316,8 @@ class SlackEntrypointsMixin(SlackGatesMixin):
             user_id=str((shortcut.get("user") or {}).get("id", "")),
             team_id=str((shortcut.get("team") or {}).get("id", "")) or None,
             message_ts=str(message.get("ts") or "") or None,
+            files=message.get("files"),
+            delivery=str(shortcut.get("trigger_id") or shortcut.get("action_ts") or ""),
         )
 
     # -- scheduled missions ------------------------------------------------------------------
@@ -316,11 +351,17 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         if not self._slack_api_ready:
             return False
         policy = await self._load_org_policy(org_id)
+        if not policy.readable:
+            logger.warning("Mission report to %s refused: no policy could be read", channel_id)
+            return False
         if not await self._mission_channel_allowed(policy.outbound_channels, channel_id):
             logger.warning("Mission report to %s refused by the outbound allowlist", channel_id)
             return False
         verdict = ":white_check_mark: finished" if succeeded else ":warning: failed"
-        body = markdown_to_slack_mrkdwn(head_of(answer.strip() or "(no output)", MAX_CHAT_CHARS))
+        body = markdown_to_slack_mrkdwn(
+            head_of(answer.strip() or "(no output)", MAX_CHAT_CHARS),
+            broadcasts=policy.broadcast_mentions,
+        )
         section = {
             "type": "section",
             "text": {"type": "mrkdwn", "text": f"*{mission_name}* {verdict}\n{body}"[:2900]},
@@ -335,7 +376,8 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         try:
             posted = None
             if custom_blocks:
-                laid_out = under(inert_blocks(custom_blocks), str(list(custom_blocks)))
+                safe = inert_blocks(custom_blocks, broadcasts=policy.broadcast_mentions)
+                laid_out = under(safe, str(list(custom_blocks)))
                 posted = await self._post_custom(channel_id, f"{mission_name}: {body}", laid_out)
             if posted is None:
                 posted = await self.app.client.chat_postMessage(
@@ -383,6 +425,7 @@ class SlackEntrypointsMixin(SlackGatesMixin):
         if not self._slack_api_ready or not slack_user_id:
             return False
         policy = await self._load_org_policy(self.bot.org_id if self.bot is not None else "")
+        text = without_broadcasts(text)
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
         ]

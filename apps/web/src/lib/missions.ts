@@ -116,6 +116,8 @@ export interface Mission extends MissionBody {
   created_at: number;
   updated_at: number;
   can_manage: boolean;
+  /** Made by the platform: it can be changed and switched off, not deleted. */
+  built_in: boolean;
   /** The mission's own inbound webhook, for a `webhook` trigger. */
   inbound_path: string | null;
   /** Where a live run is opened, for a `live` trigger. */
@@ -138,9 +140,10 @@ export interface MissionRun {
   session_id: string;
   source: string;
   title: string;
-  /** `scheduled`: waiting for its trigger's delay; `started_at` is then when it starts. */
-  /** `postponed`: a harness usage limit kept it from starting; it starts again (see `error`). */
-  status: "scheduled" | "running" | "completed" | "failed" | "postponed" | "delivered" | "delivery_failed" | "cancelled" | "paused";
+  /** `scheduled`: waiting for its trigger's delay; `started_at` is then when it starts.
+   * `queued`: waiting for another run to end. `skipped`: the schedule's previous run still worked.
+   * `postponed`: it could not start; the run that tries again is listed on its own (see `error`). */
+  status: "scheduled" | "queued" | "skipped" | "running" | "completed" | "failed" | "postponed" | "delivered" | "delivery_failed" | "cancelled" | "paused";
   deliveries: { kind: string; status: string; error?: string; url?: string }[];
   started_at: number;
   finished_at: number | null;
@@ -158,8 +161,21 @@ export interface MissionPreset {
 
 /** A run still in progress or waiting: it can be cancelled, not repeated. */
 export function runIsOpen(run: MissionRun): boolean {
-  return ["scheduled", "running", "paused", "postponed"].includes(run.status);
+  return IN_PROGRESS.includes(run.status);
 }
+
+const IN_PROGRESS: MissionRun["status"][] = ["scheduled", "queued", "running", "paused"];
+
+/** How many runs one page of the API holds. */
+export const RUNS_PER_PAGE = 50;
+
+/** What the runs list can be narrowed to. */
+export const RUN_FILTERS: { value: string; label: string; statuses: MissionRun["status"][] }[] = [
+  { value: "", label: "All runs", statuses: [] },
+  { value: "open", label: "In progress", statuses: IN_PROGRESS },
+  { value: "problems", label: "With a problem", statuses: ["failed", "delivery_failed", "postponed", "skipped"] },
+  { value: "done", label: "Finished well", statuses: ["completed", "delivered"] },
+];
 
 export const MAX_TRIGGERS = 3;
 export const MAX_OUTPUT_SCHEMA_CHARS = 4000;

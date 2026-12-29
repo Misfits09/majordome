@@ -52,6 +52,17 @@ async def leads_outside(driver: SandboxDriverProtocol, session_id: str, path: st
     return result.exit_code != 0
 
 
+def switch_branch_command(branch: str) -> str:
+    """Shell that puts the work on ``branch``: created here when it is new, checked out when it
+    exists. Never ``checkout -B``, which drops the commits an existing branch had of its own."""
+    name = shlex.quote(branch)
+    return (
+        f'[ "$(git branch --show-current)" = {name} ] || '
+        f"if git show-ref --verify --quiet refs/heads/{name}; then git checkout -q {name} --; "
+        f"else git checkout -q -b {name}; fi"
+    )
+
+
 async def _is_repository(driver: SandboxDriverProtocol, session_id: str, folder: str) -> bool:
     result = await driver.exec_command(
         session_id,

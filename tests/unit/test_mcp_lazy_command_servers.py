@@ -51,7 +51,7 @@ class _Runner:
             tools=[SimpleNamespace(name="run_sql", description="Run SQL", input_schema=SCHEMA)]
         )
 
-    async def _call(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def _call(self, name: str, arguments: dict[str, Any], **_: Any) -> Any:
         return SimpleNamespace(
             content=[SimpleNamespace(text=f"rows for {arguments}")], is_error=False
         )

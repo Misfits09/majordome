@@ -81,6 +81,11 @@ async def stop_turn(state: Any, org_id: str, session_id: str) -> None:
     )
 
 
+async def subagents_left_running(db_mgr: Any, org_id: str, session_id: str) -> list[str]:
+    """What a Stop from a chat platform names: the role of each."""
+    return [run["role"] for run in await _left_running(db_mgr, org_id, session_id)]
+
+
 async def _left_running(db_mgr: Any, org_id: str, session_id: str) -> list[dict[str, str]]:
     """The background subagents a Stop leaves running, for its notice to name."""
     try:

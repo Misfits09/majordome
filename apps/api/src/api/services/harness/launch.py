@@ -92,15 +92,17 @@ def messages_of(history: Sequence[ChatMessage], author: str, owner: str) -> list
     return kept
 
 
-def seed_transcript(history: Sequence[ChatMessage], seen: int) -> str:
-    """The messages a thread has not seen (before the current one), bounded, oldest first.
+def seed_transcript(history: Sequence[ChatMessage], seen: int, prompt: str) -> str:
+    """The messages a thread has not seen, bounded, oldest first, without the current one
+    (``prompt``): the history ends with it, unless the platform started the turn.
 
     The newest are kept when it is too long: they matter most to the next answer. A single
     message longer than the budget keeps its end.
     """
-    unseen = [
-        m for m in history[seen:-1] if m.role in ("user", "assistant") and (m.content or "").strip()
-    ]
+    earlier = list(history[seen:])
+    if earlier and earlier[-1].role == "user" and earlier[-1].content == prompt:
+        earlier.pop()
+    unseen = [m for m in earlier if m.role in ("user", "assistant") and (m.content or "").strip()]
     lines: list[str] = []
     used = 0
     for message in reversed(unseen):
@@ -234,8 +236,8 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
         context_note="\n\n".join(
             part.strip() for part in (system.dynamic, memories) if part and part.strip()
         ),
-        seed_transcript=seed_transcript(unseen, 0),
-        transcript=seed_transcript(history, 0),
+        seed_transcript=seed_transcript(unseen, 0, ctx.req.prompt),
+        transcript=seed_transcript(history, 0, ctx.req.prompt),
         checklist=tuple(dict(task) for task in checklist if isinstance(task, dict)),
         gate_every_call=gate_every_call,
         thread_id=thread_id,

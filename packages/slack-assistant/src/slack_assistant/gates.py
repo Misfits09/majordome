@@ -9,6 +9,7 @@ from slack_bolt.context.respond.async_respond import AsyncRespond
 from slack_bolt.context.say.async_say import AsyncSay
 
 from slack_assistant.block_kit import (
+    OPTION_INDEX_MARK,
     QUESTION_CHECKBOXES_ACTION_ID,
     SESSION_BLOCK_PREFIX,
     build_decision_blocks,
@@ -17,7 +18,9 @@ from slack_assistant.block_kit import (
 )
 from slack_assistant.shortcuts import is_stop_request
 from slack_assistant.state import SlackAssistantState
+from slack_assistant.text_limits import without_broadcasts
 from specifications.interfaces.agent import AnswerNotTakenError
+from specifications.interfaces.chat import left_running_note
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import (
     SessionRecord,
@@ -25,8 +28,11 @@ from specifications.interfaces.session import (
     turn_author,
     who_may_stop,
 )
+from specifications.interfaces.turn_marks import open_gates
 
 logger = logging.getLogger(__name__)
+
+STOPPED_FOR_GOOD = "⏹️ Stopped: I will not resume this on my own."
 
 
 class SlackGatesMixin(SlackAssistantState):
@@ -185,8 +191,10 @@ class SlackGatesMixin(SlackAssistantState):
     ) -> None:
         session_id, value, _, _ = self._gate_context(body)
         question_id, _, option = value.partition(":")
+        action = (body.get("actions") or [{}])[0]
+        label = str((action.get("text") or {}).get("text") or "")
         await self._answer_from_click(
-            body, respond, say, session_id, question_id, [option] if option else []
+            body, respond, say, session_id, question_id, [(option, label)] if option else []
         )
 
     async def _submit_checked_options(
@@ -204,16 +212,18 @@ class SlackGatesMixin(SlackAssistantState):
         say: AsyncSay,
         session_id: str,
         question_id: str,
-        options: list[str],
+        picked: list[tuple[str, str]],
     ) -> None:
+        """``picked`` are the chosen options as their message carries them: (value, label)."""
         await self._bind_click_tenant(body)
         clicker = str((body.get("user") or {}).get("id", ""))
-        if not options:
+        if not picked:
             await _tell(respond, "Pick at least one option, or answer with *Other…*.")
             return
         if not (session_id and await self._may_answer(question_id, session_id, clicker)):
             await _tell(respond, "Only the person who asked can answer this question.")
             return
+        options = await self._option_texts(session_id, question_id, picked)
         chosen = ", ".join(f"*{option}*" for option in options)
         try:
             if await self._answer_question(session_id, question_id, options, None, body):
@@ -234,6 +244,27 @@ class SlackGatesMixin(SlackAssistantState):
                 await _decided(respond, "This question has already been answered or expired.")
         except AnswerNotTakenError as err:
             await _tell(respond, str(err))  # the card stays, to be answered again
+
+    async def _option_texts(
+        self, session_id: str, question_id: str, picked: list[tuple[str, str]]
+    ) -> list[str]:
+        """The options a click chose, in full: they travel as their index."""
+        options = self._question_options.get(question_id)
+        if options is None:
+            record = await self._session_record(session_id)
+            gate = open_gates(record).get(question_id) if record is not None else None
+            options = ((gate or {}).get("payload") or {}).get("options") or []
+        chosen = []
+        for value, label in picked:
+            if not value.startswith(OPTION_INDEX_MARK):
+                chosen.append(value)  # a message posted by an earlier version
+                continue
+            index = int(value.removeprefix(OPTION_INDEX_MARK))
+            # No record of the question left: what the message shows of the option.
+            chosen.append(
+                str(options[index]) if index < len(options) else label.removeprefix("⭐ ")
+            )
+        return chosen
 
     async def _answer_question(
         self,
@@ -380,7 +411,7 @@ class SlackGatesMixin(SlackAssistantState):
                 raw_text=prompt,
                 say_fn=say,
                 user_id=user_id,
-                channel_type="im" if channel_id.startswith("D") else "channel",
+                channel_type="im" if channel_id.startswith("D") else None,
                 team_id=team_id or None,
             )
         )
@@ -407,12 +438,15 @@ class SlackGatesMixin(SlackAssistantState):
             self.get_session_id(channel, thread_ts, private_for=clicker),
             self.get_session_id(channel, thread_ts),
         ):
-            if session_id not in self._active_turns:
-                continue
-            running = True
-            if await self._may_stop(session_id, clicker):
-                await self._stop_session(session_id, clicker)
+            waited_on = session_id in self._active_turns
+            if await self._stop_theirs(session_id, clicker):
+                if not waited_on:
+                    await self._set_session_status(channel, thread_ts, "active")
+                    if await self._left_running_note(session_id):
+                        note = await self._stopped_for_good(session_id)
+                        await self._tell_in_thread(channel, clicker, thread_ts, note)
                 return
+            running = running or await self._is_working(session_id)
         await self._set_session_status(channel, thread_ts, "processing" if running else "active")
 
     async def _stop_from_message(self, event: dict[str, Any], *, addressed: bool) -> bool:
@@ -428,21 +462,50 @@ class SlackGatesMixin(SlackAssistantState):
         thread_ts = str(event.get("thread_ts") or event.get("ts") or "")
         if not (user and channel and thread_ts and is_stop_request(str(event.get("text", "")))):
             return False
-        self._bind_tenant(await self._workspace_org(str(event.get("team") or self.team_id or "")))
-        for session_id in self._stoppable_sessions(event, channel, thread_ts, user):
-            if session_id in self._active_turns and await self._may_stop(session_id, user):
-                await self._stop_session(session_id, user)
-                return True
-            if await self._stop_waiting(session_id, user):
-                await self._tell_in_thread(
-                    channel, user, thread_ts, "⏹️ Stopped: I will not resume this on my own."
-                )
+        org_id = await self._workspace_org(str(event.get("team") or self.team_id or ""))
+        self._bind_tenant(org_id)
+        for session_id in await self._stoppable_sessions(event, org_id, channel, thread_ts, user):
+            waited_on = session_id in self._active_turns
+            if await self._stop_theirs(session_id, user):
+                if not waited_on:
+                    note = await self._stopped_for_good(session_id)
+                    await self._tell_in_thread(channel, user, thread_ts, note)
                 return True
         if addressed:
             await self._tell_in_thread(
                 channel, user, thread_ts, "Nothing of yours is running here."
             )
         return addressed
+
+    async def _is_working(self, session_id: str) -> bool:
+        """Whether a turn runs on the session: one a request here waits on, or one the record
+        says runs (started before a restart, by the platform, or on another replica)."""
+        if session_id in self._active_turns:
+            return True
+        record = await self._session_record(session_id)
+        return record is not None and record.is_processing
+
+    async def _stop_theirs(self, session_id: str, user: str) -> bool:
+        """Stop what ``user`` may stop on the session: the turn, however it was started, and
+        what would resume it. Whether there was anything."""
+        if session_id not in self._active_turns:
+            return await self._stop_waiting(session_id, user)
+        if not await self._may_stop(session_id, user):
+            return False
+        await self._stop_session(session_id, user)
+        return True
+
+    async def _left_running_note(self, *session_ids: str) -> str:
+        if self._left_running_fn is None:
+            return ""
+        names = [n for sid in session_ids for n in await self._left_running_fn(sid)]
+        return without_broadcasts(left_running_note(names))
+
+    async def _stopped_for_good(self, session_id: str) -> str:
+        """What is said of a stop that no turn's message will report."""
+        return "\n".join(
+            filter(None, [STOPPED_FOR_GOOD, await self._left_running_note(session_id)])
+        )
 
     async def _stop_waiting(self, session_id: str, user: str) -> bool:
         """Stop work no Slack request waits on, for the person who asked: a turn the platform
@@ -457,6 +520,10 @@ class SlackGatesMixin(SlackAssistantState):
             # First, as the ending turn starts whatever is still queued.
             withdrawn = await self._stop_session_fn(session_id)
             if record is not None and record.is_processing:
+                # Named at the turn's end where this replica shows it; left for a turn nobody
+                # watches, the name would be given to the next one.
+                if session_id in self._watchers:
+                    self._stopped_by[session_id] = user
                 await self.orchestrator.cancel_turn(session_id)
                 return True
             return bool(withdrawn)
@@ -464,8 +531,8 @@ class SlackGatesMixin(SlackAssistantState):
             logger.warning("Could not cancel the waits of %s: %s", session_id, err)
             return False
 
-    def _stoppable_sessions(
-        self, event: dict[str, Any], channel: str, thread_ts: str, user: str
+    async def _stoppable_sessions(
+        self, event: dict[str, Any], org_id: str, channel: str, thread_ts: str, user: str
     ) -> list[str]:
         """The sessions a stop in this thread may mean: the sender's private one, the shared
         one, and for a top-level direct message every session of that conversation (it
@@ -475,9 +542,7 @@ class SlackGatesMixin(SlackAssistantState):
             self.get_session_id(channel, thread_ts),
         ]
         if event.get("channel_type") == "im" and not event.get("thread_ts"):
-            found += [
-                s for s in self._active_turns if self._session_meta.get(s, ("",))[0] == channel
-            ]
+            found += await self._running_in(org_id, channel)
         return found
 
     async def _stop_session(self, session_id: str, stopped_by: str) -> None:
@@ -535,14 +600,16 @@ def _gate_title(body: dict[str, Any]) -> str:
     return "the requested action"
 
 
-def _checked_options(body: dict[str, Any]) -> list[str]:
-    """The options ticked in the message's checkboxes when **Submit** was clicked."""
+def _checked_options(body: dict[str, Any]) -> list[tuple[str, str]]:
+    """The options ticked in the message's checkbox groups when **Submit** was clicked."""
     values = ((body.get("state") or {}).get("values") or {}).values()
-    for block in values:
-        for action_id, element in (block or {}).items():
-            if action_id == QUESTION_CHECKBOXES_ACTION_ID:
-                return [str(o.get("value")) for o in element.get("selected_options") or []]
-    return []
+    return [
+        (str(option.get("value")), str((option.get("text") or {}).get("text") or ""))
+        for block in values
+        for action_id, element in sorted((block or {}).items())
+        if action_id.startswith(QUESTION_CHECKBOXES_ACTION_ID)
+        for option in element.get("selected_options") or []
+    ]
 
 
 def _team_of(body: dict[str, Any]) -> str:

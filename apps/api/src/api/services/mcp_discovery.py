@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import httpx2
 from agent_core.tools.safe_http import pin_public, resolve_public_target
@@ -45,6 +46,9 @@ class Discovered:
     resource: str | None = None
     # The authorization server accepts a client ID that is a URL to the client's metadata.
     client_metadata_supported: bool = False
+    revocation_url: str | None = None
+    # The server names itself in its answer to a sign-in (RFC 9207), so one without is forged.
+    iss_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +113,13 @@ async def _discover(http: httpx2.AsyncClient, server_url: str) -> Discovered:
             break
     if metadata is None or not metadata.authorization_endpoint or not metadata.token_endpoint:
         raise DiscoveryError("The server does not advertise an OAuth authorization server.")
+    # RFC 8414 section 3.3: metadata that names another issuer belongs to another server.
+    expected = auth_server or "{0.scheme}://{0.netloc}".format(urlsplit(server_url))
+    if not sdk.issuers_match(str(metadata.issuer), expected):
+        raise DiscoveryError(
+            "The authorization server names another issuer than the one this server points to. "
+            "If that is expected, enter the client ID and endpoints by hand."
+        )
     if metadata.code_challenge_methods_supported is not None and (
         "S256" not in metadata.code_challenge_methods_supported
     ):
@@ -124,6 +135,10 @@ async def _discover(http: httpx2.AsyncClient, server_url: str) -> Discovered:
         pkce_s256=True,
         resource=_resource_for(server_url, resource),
         client_metadata_supported=metadata.client_id_metadata_document_supported is True,
+        revocation_url=(
+            str(metadata.revocation_endpoint) if metadata.revocation_endpoint else None
+        ),
+        iss_required=metadata.authorization_response_iss_parameter_supported is True,
     )
 
 

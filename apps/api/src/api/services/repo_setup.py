@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import json5
+from agent_core.tool_slot import uncounted
+from agent_core.tools.live_output import live_chunk
 
 from api.services.git_gateway_config import HIDE, renew_gateway_config
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -131,13 +133,15 @@ async def run_setup(
         return True, "already done"
     trusted = trusted_env is not None
     try:
-        result = await driver.exec_command(
-            session_id,
-            plan.command if trusted else f"{HIDE}; {plan.command}",
-            workdir=directory,
-            timeout_seconds=timeout_seconds,
-            env=dict(trusted_env) if trusted_env is not None else dict(_NO_CREDENTIALS),
-        )
+        async with uncounted(timeout_seconds):
+            result = await driver.exec_command(
+                session_id,
+                plan.command if trusted else f"{HIDE}; {plan.command}",
+                workdir=directory,
+                timeout_seconds=timeout_seconds,
+                env=dict(trusted_env) if trusted_env is not None else dict(_NO_CREDENTIALS),
+                on_stdout_chunk=live_chunk(),
+            )
     finally:
         if not trusted:
             await renew_gateway_config(driver, session_id, force=True)

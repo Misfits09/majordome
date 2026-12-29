@@ -16,9 +16,10 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from api.auth.roles import can_write
 from api.db.models import SessionModel, SlackWorkspaceModel, UserModel
 from api.services.memberships import belongs_to, role_in
 
@@ -79,6 +80,16 @@ async def unbind_workspace(db_mgr: Any, team_id: str, org_id: str) -> bool:
     return True
 
 
+async def member_may_write(db_mgr: Any, org_id: str, member_id: str) -> bool:
+    """Whether the member's role lets them change anything (a viewer only reads). Without a
+    database there are no roles."""
+    if not _has_database(db_mgr):
+        return True
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        role = await role_in(session, member_id, org_id)
+    return role is not None and can_write([role])
+
+
 async def find_member(
     db_mgr: Any, slack_user_id: str, org_id: str, email: str | None = None
 ) -> tuple[str, str] | None:
@@ -90,15 +101,18 @@ async def find_member(
     if not _has_database(db_mgr):
         return None
     async with db_mgr.session(tenant_org_id=org_id) as session:
-        members = (
-            (await session.execute(select(UserModel).where(belongs_to(org_id)))).scalars().all()
-        )
-        for member in members:
-            settings = member.settings if isinstance(member.settings, dict) else {}
-            if settings.get("slack_user_id") == slack_user_id:
-                return member.id, org_id
-            if email and member.email.lower() == email.lower():
-                return member.id, org_id
+        # Written out, not bound: the index ``ix_users_slack_user`` is on this key.
+        linked = UserModel.settings.op("->>")(literal("slack_user_id", literal_execute=True))
+        # The account they connected comes before an address that happens to match.
+        rules = [linked == slack_user_id]
+        if email:
+            rules.append(func.lower(UserModel.email) == email.lower())
+        for rule in rules:
+            member = await session.scalar(
+                select(UserModel.id).where(rule, belongs_to(org_id)).order_by(UserModel.id).limit(1)
+            )
+            if member is not None:
+                return str(member), org_id
     return None
 
 

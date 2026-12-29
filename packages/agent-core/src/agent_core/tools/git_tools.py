@@ -10,18 +10,24 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
+from sandbox_driver.workspace import switch_branch_command
+
+from agent_core.context import current_execution_ctx
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.globbing import sh_quote as _sh_quote
-from specifications.interfaces.agent import GitPolicy, TurnMark
+from specifications.interfaces.agent import AgentEvent, GitPolicy, TurnMark
 from specifications.interfaces.git import (
     CoAuthor,
     CommitSpec,
+    NothingToCommitError,
+    OpenedPullRequest,
     PublishResult,
     PublishSpec,
+    PullRequestSpec,
     SigningMode,
 )
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
@@ -68,16 +74,9 @@ class CommitCapable(Protocol):
 
     async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult: ...
 
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target_branch: str | None = None,
-        token: str | None = None,
-        installations: Sequence[tuple[int, str]] = (),
-        publish: PublishSpec | None = None,
-    ) -> str: ...
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest: ...
 
 
 async def _exec(
@@ -112,7 +111,7 @@ def commit_spec_for_policy(
     otherwise the bot commits and the member is credited with a ``Co-authored-by`` trailer.
     """
     as_member = policy.commits_as_member
-    co_authors = [CoAuthor(name=a, email="") for a in (extra_co_authors or [])]
+    co_authors = [_co_author(named) for named in (extra_co_authors or [])]
     if not as_member:
         co_authors.extend(_credited(policy))
     return CommitSpec(
@@ -124,6 +123,20 @@ def commit_spec_for_policy(
         committer_name=policy.user_name if as_member else policy.bot_name,
         committer_email=policy.user_email if as_member else policy.bot_email,
     )
+
+
+_CO_AUTHOR = re.compile(r"([^<>\r\n]+?)\s*<([^<>\s]+@[^<>\s]+)>")
+
+
+def _co_author(named: str) -> CoAuthor:
+    """``Name <email>``: git credits nobody without an address."""
+    match = _CO_AUTHOR.fullmatch(named.strip())
+    if match is None:
+        raise ValueError(
+            f"nothing was committed: the co-author '{named[:100]}' has no e-mail address. Write "
+            "each as 'Name <email>', or leave out the ones you have no address for."
+        )
+    return CoAuthor(name=match[1], email=match[2])
 
 
 def publish_spec_for_policy(
@@ -139,6 +152,7 @@ def publish_spec_for_policy(
     """
     signing = ENGINE_SIGNING.get(policy.signing, SigningMode.NONE)
     signed_by_github = signing == SigningMode.GITHUB_APP
+    own = tuple(e.lower() for e in (policy.bot_email, policy.user_email) if e)
     return PublishSpec(
         branch=branch or "",
         signing_mode=signing,
@@ -146,6 +160,8 @@ def publish_spec_for_policy(
         fallback_token=policy.user_token,
         path=path or "",
         installations=policy.app_installations,
+        app_may_act_on=policy.app_may_act_on,
+        identities=(*own, SUBAGENT_EMAIL) if own else (),
         default_branch=policy.default_branch,
         force_with_lease=force_with_lease,
         signing_key=policy.signing_key if signing == SigningMode.GPG_KEY else None,
@@ -173,7 +189,10 @@ async def git_commit(
     amend: bool = False,
 ) -> str:
     """Create (or amend) a commit that follows the organization's authorship and signing policy."""
-    spec = commit_spec_for_policy(message, branch, co_authors, policy or GitPolicy())
+    try:
+        spec = commit_spec_for_policy(message, branch, co_authors, policy or GitPolicy())
+    except ValueError as err:
+        return f"Error: {err}"
     spec.path = workdir
     spec.amend = amend
     publish_hint = " Publish it with `git_push` and `force_with_lease: true`." if amend else ""
@@ -185,21 +204,33 @@ async def git_commit(
                 f"{verb} via GitEngine ({spec.signing_mode.value} signing). SHA: {sha}."
                 + publish_hint
             )
+        except NothingToCommitError as err:
+            return _nothing_to_commit(str(err))
         except Exception as err:
-            return f"Error: git commit failed via GitEngine: {err}"
+            return clamp_output(f"Error: git commit failed via GitEngine: {err}")
 
     if branch:
-        await _exec(driver, session_id, f"git checkout -B {_sh_quote(branch)}", workdir)
+        switched = await _exec(driver, session_id, switch_branch_command(branch), workdir)
+        if switched.exit_code != 0:
+            return _format_result(switched, "")
     await _exec(driver, session_id, "git add -A", workdir)
     flag = " --amend" if amend else ""
     result = await _exec(driver, session_id, f"git commit{flag} -m {_sh_quote(message)}", workdir)
     combined = f"{result.stdout or ''}{result.stderr or ''}"
     if result.exit_code != 0 and "nothing to commit" in combined:
         rev = await _exec(driver, session_id, "git rev-parse HEAD", workdir)
-        return f"Nothing to commit. HEAD: {(rev.stdout or '').strip()}"
+        return _nothing_to_commit((rev.stdout or "").strip())
     rev = await _exec(driver, session_id, "git rev-parse HEAD", workdir)
     verb = "Amended" if amend else "Committed"
     return _format_result(result, f"{verb}. SHA: {(rev.stdout or '').strip()}.{publish_hint}")
+
+
+def _nothing_to_commit(head: str) -> str:
+    return (
+        "Nothing to commit: no commit was made. The files are as in the last commit"
+        f"{f' ({head[:12]})' if head else ''}; a change you expected here is in another folder, "
+        "or .gitignore excludes it."
+    )
 
 
 async def git_branch(
@@ -220,6 +251,8 @@ RestoreMode = Literal["files", "exact", "hard"]
 _CHECKPOINT_NAME = re.compile(rf"{CHECKPOINT_TAG_PREFIX}(\d{{1,9}})(?:-(.*))?")
 _CHECKPOINT_TURN = re.compile(r"\(turn (\d+)\.(\d+)\)$")
 _CHECKPOINT_EMAIL = "checkpoint@majordome.fly"
+# Who commits an isolated subagent's work: the session's own commits once merged.
+SUBAGENT_EMAIL = "subagent@majordome.invalid"
 # Stands where a message's snapshot could not be taken. No person can give this label
 # (``_safe_label``): it holds no files, and is neither listed nor restored.
 MISSED_LABEL = "+missed"
@@ -244,6 +277,7 @@ _SAVE_STATE = (
     r"""
 set -e
 cd "$(git rev-parse --show-toplevel)"
+own_index=$(git rev-parse --git-path index)
 index=$(mktemp)
 trap 'rm -f "$index" "$index.lock"' EXIT
 export GIT_INDEX_FILE="$index"
@@ -263,9 +297,20 @@ add_what_blocks_target() {
       elif [ -d "$name" ]; then find "./$name" \( -type f -o -type l \) -print0; fi
     done' sh | LC_ALL=C sort -zu | git update-index -z --add --stdin
 }
+# HEAD's files, with what the repository's own index knows of the ones that did not change since
+# git last read them: an index made from HEAD alone has git read every file again. The copy keeps
+# its date, which git compares with the files'. An index told to assume that files are unchanged
+# (a lower-case letter) would leave their changes out of the snapshot: it is not used.
+start_from_head() {
+  if cp -p "$own_index" "$index" 2>/dev/null \
+    && ! git ls-files -v | grep -q '^[a-z]' && git read-tree --reset HEAD 2>/dev/null; then
+    return
+  fi
+  git read-tree HEAD
+}
 save_state() {
   parent=$(git rev-parse -q --verify HEAD || true)
-  if [ -n "$parent" ]; then git read-tree HEAD; else git read-tree --empty; fi
+  if [ -n "$parent" ]; then start_from_head; else git read-tree --empty; fi
   git add -A
   tree=$(git write-tree)
   if [ -n "$target" ]; then
@@ -427,11 +472,28 @@ async def checkpoint_message(
     if not said.startswith("Error:"):
         return True
     logger.warning("No checkpoint of %s in %s: %s", workdir, session_id, said)
+    announce_no_checkpoint(workdir, said)
     script = _script(
         _MISSED_SCRIPT, suffix=f"-{MISSED_LABEL}", subject=_subject(MISSED_LABEL, turn)
     )
     await _exec(driver, session_id, script, workdir)
     return False
+
+
+MAX_REASON_CHARS = 200
+
+
+def announce_no_checkpoint(path: str, reason: str) -> None:
+    """Tell the person, once a turn, that what is about to change in ``path`` cannot be undone."""
+    ctx = current_execution_ctx.get()
+    ctx = ctx and (ctx.checkpoint_owner or ctx)
+    if ctx is not None and ctx.event_queue is not None and path not in ctx.checkpoint_failures:
+        ctx.checkpoint_failures.add(path)
+        said = reason.removeprefix("Error:").strip()[:MAX_REASON_CHARS]
+        payload = {"path": path, "reason": said}
+        ctx.event_queue.put_nowait(
+            AgentEvent(event_type="checkpoint_failed", session_id=ctx.session_id, payload=payload)
+        )
 
 
 def _subject(label: str, turn: TurnMark | None) -> str:
@@ -570,25 +632,39 @@ async def git_push(
         result = await git_engine.publish_branch(session_id, spec)
     except Exception as err:
         return f"Error: could not publish the branch: {err}"
-    if published is not None and result.head_sha:
-        await published(session_id, result.repository, result.branch, result.head_sha)
+    await _report_head(published, session_id, result)
     return describe_publication(result)
 
 
+async def _report_head(
+    published: Callable[[str, str, str, str], Awaitable[None]] | None,
+    session_id: str,
+    result: PublishResult,
+) -> None:
+    """The commit the remote branch is at, which the session's CI events are then about."""
+    if published is not None and result.head_sha:
+        await published(session_id, result.repository, result.branch, result.head_sha)
+
+
+MAX_LISTED_COMMITS = 20
+MAX_NOTICE_CHARS = 400
+
+
 def describe_publication(result: PublishResult) -> str:
-    if result.via == "github_api":
-        how = "created through GitHub's API, so GitHub signed them"
-        if result.commits == 0:
-            return (
-                f"Nothing to publish: {result.branch} is already up to date on {result.repository}."
-            )
+    where = f"{result.repository}@{result.branch}"
+    if not result.moved:
+        if not result.head_sha:
+            return f"Nothing to publish: {result.branch} has no commit of its own."
+        return f"Nothing to publish: {result.branch} is already up to date on {result.repository}."
+    if result.via == "github_api" and result.rewritten:
+        signed = "" if result.unsigned else ", so GitHub signed them"
+        how = f"created through GitHub's API{signed}"
         lines = [
-            f"Published {result.commits} commit(s) to {result.repository}@{result.branch} ({how})."
-            f" Head: {result.head_sha[:12]}."
+            f"Published {result.commits} commit(s) to {where} ({how}). Head: {result.head_sha[:12]}."
         ]
     else:
-        lines = [f"Pushed {result.repository}@{result.branch}. Head: {result.head_sha[:12]}."]
-    lines.extend(result.notices)
+        lines = [f"Pushed {where}. Head: {result.head_sha[:12]}."]
+    lines.extend(notice[:MAX_NOTICE_CHARS] for notice in result.notices)
     if result.rewritten:
         # The agent must not keep using hashes that no longer exist (in a message, a revert,
         # a later rebase): it is told which commit became which.
@@ -596,8 +672,15 @@ def describe_publication(result: PublishResult) -> str:
             f"The commits were re-created on publication, so their hashes changed; your local "
             f"branch {result.branch} now points at the published history:"
         )
-        lines.extend(f"  {old[:12]} -> {new[:12]}" for old, new in result.rewritten)
+        listed = result.rewritten[-MAX_LISTED_COMMITS:]
+        if len(listed) < len(result.rewritten):
+            lines.append(f"  ({len(result.rewritten) - len(listed)} earlier ones: see git_log)")
+        lines.extend(f"  {old[:12]} -> {new[:12]}" for old, new in listed)
     return "\n".join(lines)
+
+
+# How the result of ``git_open_pr`` starts when the commits are online and nothing asks for review.
+PUBLISHED_WITHOUT_PULL_REQUEST = "Error: the branch is published, but no pull request was opened"
 
 
 async def git_open_pr(
@@ -609,6 +692,8 @@ async def git_open_pr(
     git_engine: CommitCapable | None = None,
     policy: GitPolicy | None = None,
     path: str | None = None,
+    target_repository: str | None = None,
+    published: Callable[[str, str, str, str], Awaitable[None]] | None = None,
 ) -> str:
     """Push the working branch and open a pull request per the organization's PR policy."""
     if git_engine is None:
@@ -616,20 +701,36 @@ async def git_open_pr(
     if refusal := await _branch_is_the_base(driver, session_id, target_branch, path):
         return refusal
     effective = policy or GitPolicy()
-    token = effective.user_token if effective.publishes_as_member else None
+    spec = publish_spec_for_policy(effective, path=path)
     try:
-        url = await git_engine.push_and_open_pr(
-            session_id,
-            title,
-            body,
-            target_branch,
-            token=token,
-            installations=effective.app_installations,
-            publish=publish_spec_for_policy(effective, path=path),
-        )
-        return f"Pull request opened: {url}"
+        result = await git_engine.publish_branch(session_id, spec)
     except Exception as err:
-        return f"Error: failed to open pull request: {err}"
+        return f"Error: could not publish the branch: {err}"
+    await _report_head(published, session_id, result)
+    if not result.head_sha:
+        return f"Error: no pull request was opened. {describe_publication(result)}"
+    request = PullRequestSpec(
+        title=title,
+        body=body,
+        base=target_branch or "",
+        repository=target_repository or "",
+        token=effective.user_token if effective.publishes_as_member else None,
+    )
+    try:
+        opened = await git_engine.open_pull_request(result, spec, request)
+    except Exception as err:
+        return (
+            f"{PUBLISHED_WITHOUT_PULL_REQUEST}: {str(err)[:MAX_NOTICE_CHARS]}\n"
+            f"{describe_publication(result)}\nDo not publish it again or on another branch: once "
+            "the cause is settled, git_open_pr opens it from what is online."
+        )
+    head = f"Pull request opened: {opened.url}"
+    if not opened.created:
+        head = (
+            f"Pull request opened earlier: {opened.url} (this branch already had it; its title and "
+            "description were left as they are)"
+        )
+    return "\n".join([head, *opened.notices, describe_publication(result)])
 
 
 async def current_branch(driver: SandboxDriverProtocol, session_id: str, path: str | None) -> str:
@@ -671,15 +772,26 @@ _MERGE_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+(?:/[\w.-]+)+)/-/merge
 _BITBUCKET_URL = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull-requests/(\d+)")
 
 
-def parse_pull_request_url(text: str) -> tuple[str, int] | None:
-    """``(owner/name, number)`` of the pull request a ``git_open_pr`` result links to."""
-    if not text.startswith("Pull request opened") or not (
-        match := _PULL_REQUEST_URL.search(text)
+def _pull_request_in(text: str) -> re.Match[str] | None:
+    if not text.startswith("Pull request opened"):
+        return None
+    return (
+        _PULL_REQUEST_URL.search(text)
         or _MERGE_REQUEST_URL.search(text)
         or _BITBUCKET_URL.search(text)
-    ):
-        return None
-    return match.group(1), int(match.group(2))
+    )
+
+
+def parse_pull_request_url(text: str) -> tuple[str, int] | None:
+    """``(owner/name, number)`` of the pull request a ``git_open_pr`` result links to."""
+    match = _pull_request_in(text)
+    return (match.group(1), int(match.group(2))) if match else None
+
+
+def pull_request_url(text: str) -> str:
+    """The address of the pull request a ``git_open_pr`` result links to, or ""."""
+    match = _pull_request_in(text)
+    return match.group(0) if match else ""
 
 
 _RISKY_GIT_OPERATIONS = (

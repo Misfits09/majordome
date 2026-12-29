@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -290,3 +292,59 @@ async def test_an_exact_restore_keeps_a_file_that_was_ignored_when_the_snapshot_
         ".env": "TOKEN=not-a-real-token\n",
     }
     assert (repo.path / "deps" / "lib").read_text() == "installed\n"
+
+
+async def test_a_checkpoint_reads_only_the_files_that_changed(repo: Repo) -> None:
+    """A large repository is not read again for every turn, and nothing that changed is missed."""
+    read = repo.path.parent / "read"
+    repo.git("config", "filter.seen.clean", f"echo %f >> '{read}'; cat")
+    repo.write(**{f"f{n}": f"{n}\n" for n in range(50)})
+    repo.write(**{".gitattributes": "f* filter=seen\n", "frozen": "as committed\n"})
+    repo.commit("many files")
+    long_ago = time.time() - 100
+    for file in repo.path.glob("f*"):
+        os.utime(file, (long_ago, long_ago))
+    repo.git("status")  # records the files' dates, as a clone does
+    read.unlink()
+    repo.write(kept="made\n", f7="x\n", new="untracked\n")  # f7 keeps its size
+
+    tag = await repo.checkpoint()
+
+    assert sorted(set(read.read_text().split())) == ["f7"]
+    saved = {name: repo.git("show", f"{tag}:{name}") for name in ("kept", "f7", "new", "f8")}
+    assert saved == {"kept": "made", "f7": "x", "new": "untracked", "f8": "8"}
+
+    # Where git was told to assume a file is unchanged, the checkpoint still saves its change.
+    repo.git("update-index", "--assume-unchanged", "frozen")
+    repo.write(frozen="edited\n")
+    assert repo.git("show", f"{await repo.checkpoint()}:frozen") == "edited"
+    assert repo.git("ls-files", "-v", "frozen") == "h frozen", "the person's own index is left"
+
+
+async def test_a_checkpoint_holds_the_files_and_leaves_the_persons_index(repo: Repo) -> None:
+    repo.write(kept="staged\n")
+    repo.git("add", "kept")
+    repo.write(kept="edited after\n", other="not staged\n")
+    before = repo.git("status", "--porcelain")
+
+    tag = await repo.checkpoint()
+
+    assert repo.git("show", f"{tag}:kept") == "edited after"
+    assert repo.git("show", f"{tag}:other") == "not staged"
+    assert repo.git("status", "--porcelain") == before
+
+
+async def test_a_checkpoint_of_a_conflicted_merge_holds_the_files_as_they_are(repo: Repo) -> None:
+    repo.git("checkout", "-q", "-b", "side")
+    repo.write(kept="theirs\n")
+    repo.commit("theirs")
+    repo.git("checkout", "-q", "main")
+    repo.write(kept="ours\n")
+    repo.commit("ours")
+    with pytest.raises(subprocess.CalledProcessError):
+        repo.git("merge", "side")
+
+    tag = await repo.checkpoint()
+
+    assert "<<<<<<<" in repo.git("show", f"{tag}:kept")
+    assert repo.git("status", "--porcelain") == "UU kept"

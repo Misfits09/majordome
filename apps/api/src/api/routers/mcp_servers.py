@@ -12,19 +12,22 @@ from fastapi import (
     Request,
 )
 from mcp_runner.protocol import is_valid_env_name
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from api.auth.access import _get_request_identity
 from api.auth.capabilities import Capability, has_capability
 from api.auth.origin import mcp_oauth_callback_url, public_origin
+from api.auth.roles import can_write
 from api.db.models import (
     McpServerEntityModel,
 )
 from api.models import (
+    AcceptMcpToolChanges,
     CreateMcpServerRequest,
     McpAuthInput,
     McpRunnerStatus,
     McpServerResponseModel,
+    McpToolChanges,
     McpToolItem,
     MemberEnvUpdate,
     MemberEnvVariable,
@@ -44,8 +47,12 @@ from api.services.mcp_member_env import (
     overridable_names,
     save_member_values,
 )
+from api.services.mcp_member_tokens import is_member_mode
 from api.services.mcp_oauth_setup import MANUAL_CLIENT, needs_settling, settle_oauth
+from api.services.mcp_review import accepted, changes_view, reviewed
+from api.services.mcp_revocation import revoke
 from api.services.mcp_runner import runner_status
+from api.services.mcp_runtime import ProbedTools, stored_listing
 from api.services.mcp_runtime import auth_headers as mcp_auth_headers
 from api.services.mcp_turn import (
     AWAITS_CALLER,
@@ -68,6 +75,7 @@ from api.services.ownership import (
     visible,
     visible_clause,
 )
+from api.services.ownership_moves import widens
 from api.services.run_credentials import caller_value_names
 from api.services.settings import (
     effective_settings,
@@ -111,6 +119,7 @@ def _format_mcp_response(s: Any) -> McpServerResponseModel:
         s_scope = s.scope
         s_user_id = s.user_id
         s_team_id = s.team_id
+        review = s.tool_review or {}
     else:
         tools_data = s.get("tools", [])
         encrypted_auth = s.get("encrypted_auth", {})
@@ -140,6 +149,7 @@ def _format_mcp_response(s: Any) -> McpServerResponseModel:
         s_scope = s.get("scope", "org")
         s_user_id = s.get("user_id")
         s_team_id = s.get("team_id")
+        review = s.get("tool_review") or {}
 
     tool_items = [
         McpToolItem(
@@ -177,7 +187,10 @@ def _format_mcp_response(s: Any) -> McpServerResponseModel:
         except Exception:
             api_key_fp = "***"
 
+    changes = changes_view(review)
     return McpServerResponseModel(
+        tool_changes=McpToolChanges.model_validate(changes) if changes else None,
+        tools_truncated=bool(review.get("truncated")),
         id=s_id,
         name=s_name,
         description=s_desc,
@@ -667,6 +680,8 @@ _SETTLED_OAUTH_KEYS = (
     "oauth_registered_redirect_uri",
     "oauth_resource",
 )
+# What is known of the authorization server itself: gone once its addresses change.
+_PROVIDER_KEYS = ("oauth_issuer", "oauth_iss_required", "oauth_revocation_url")
 
 
 def _carry_oauth_setup(
@@ -676,7 +691,11 @@ def _carry_oauth_setup(
     previous = (stored or {}).get("encrypted_auth") or {}
     entered = req.auth.oauth_client_id
     if entered and entered == previous.get("oauth_client_id"):
-        for key in _SETTLED_OAUTH_KEYS:
+        moved = any(
+            _differs(getattr(req.auth, key), previous.get(key))
+            for key in ("oauth_authorization_url", "oauth_token_url")
+        )
+        for key in _SETTLED_OAUTH_KEYS + (() if moved else _PROVIDER_KEYS):
             if key in previous:
                 auth_dict[key] = previous[key]
     elif entered:
@@ -731,7 +750,7 @@ async def _tools_and_status(
         org_id=org_id,
         install_command=req.auth.install_command,
     )
-    return fetched_tools or [], status
+    return fetched_tools if fetched_tools else [], status
 
 
 def _awaits_sign_in(
@@ -768,6 +787,27 @@ def _connection_changed(req: CreateMcpServerRequest, stored: dict[str, Any] | No
     )
 
 
+def _leaves_account_behind(
+    req: CreateMcpServerRequest, stored: dict[str, Any] | None, owner: Owner
+) -> bool:
+    """Whether sharing the server more widely disconnects the account it is signed in with."""
+    if stored is None or req.keep_account or not widens(owner_of(stored), owner):
+        return False
+    return bool((stored.get("encrypted_auth") or {}).get("access_token_enc"))
+
+
+def _with_carried_account(
+    auth_dict: dict[str, Any], stored: dict[str, Any] | None, keep: bool
+) -> dict[str, Any]:
+    """``auth_dict`` with the connected account kept: re-saving the form must not log it out."""
+    carried = {
+        key: value
+        for key, value in (stored or {}).items()
+        if keep and key in OAUTH_TOKEN_KEYS and key not in auth_dict
+    }
+    return {**carried, **auth_dict}
+
+
 def _differs(supplied: str | None, stored: str | None) -> bool:
     """A value the edit leaves out is unchanged; only one it sets differently counts."""
     return bool(supplied) and supplied != stored
@@ -776,6 +816,31 @@ def _differs(supplied: str | None, stored: str | None) -> bool:
 def _assert_may_modify(server: McpServerEntityModel | dict[str, Any], viewer: Viewer) -> None:
     if not manageable(server, viewer):
         raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _reviewed_after(
+    review: dict[str, Any] | None, tools: list[dict[str, Any]], auth: dict[str, Any]
+) -> dict[str, Any]:
+    """The server's tool review once it was probed; unchanged when the probe listed nothing."""
+    current = dict(review or {})
+    listing = stored_listing(tools)
+    # Tools typed in the request, not listed by the server, have nothing to compare.
+    if not listing or not isinstance(tools, ProbedTools):
+        return current
+    complete = not tools.truncated and not is_member_mode(auth)
+    after, _ = reviewed(current, listing, complete=complete, features=tools.features)
+    after["truncated"] = tools.truncated
+    return after
+
+
+def _points_elsewhere(req: CreateMcpServerRequest, stored: dict[str, Any] | None) -> bool:
+    """Whether the edit puts another server behind this entry, whose tools are to be accepted
+    anew. A command server's new command is not: an upgrade's changes are shown to accept."""
+    if stored is None:
+        return False
+    if req.transport != stored.get("transport"):
+        return True
+    return req.transport != "stdio" and req.endpoint_or_command != stored.get("endpoint_or_command")
 
 
 def _update_entity(
@@ -793,13 +858,9 @@ def _update_entity(
     entity.endpoint_or_command = req.endpoint_or_command
     entity.guidance = req.guidance
     entity.auth_type = req.auth.auth_type
-    # Re-saving the form must not log the connected account out.
-    carried = {
-        key: value
-        for key, value in (entity.encrypted_auth or {}).items()
-        if keep_oauth_tokens and key in OAUTH_TOKEN_KEYS and key not in auth_dict
-    }
-    entity.encrypted_auth = {**carried, **auth_dict}
+    entity.encrypted_auth = _with_carried_account(
+        auth_dict, entity.encrypted_auth, keep_oauth_tokens
+    )
     entity.tools = tools
     entity.status = status
     entity.last_probed = _probe_timestamp()
@@ -873,7 +934,8 @@ async def register_or_update_mcp_server(
     except OwnershipError as err:
         raise err.as_http() from err
     req.scope, req.team_id = owner.scope, owner.team_id
-    reconnected = _connection_changed(req, stored)
+    dropped = _leaves_account_behind(req, stored, owner)
+    reconnected = dropped or _connection_changed(req, stored)
     for header in req.auth.headers:
         header.value = header.value or ""
     _check_stdio_environment(req.transport, req.auth)
@@ -891,23 +953,63 @@ async def register_or_update_mcp_server(
     if not reconnected and previous_auth.get("access_token_enc"):
         account = {k: previous_auth[k] for k in OAUTH_TOKEN_KEYS if k in previous_auth}
     tools, status = await _tools_and_status(req, org_id, account)
-    if _awaits_sign_in(req, auth_dict, stored, reconnected, status):
+    if dropped or _awaits_sign_in(req, auth_dict, stored, reconnected, status):
         status = NEEDS_SIGN_IN
     elif status != "connected" and caller_value_names(auth_dict):
         status = AWAITS_CALLER
 
+    response = await _persist(
+        request,
+        viewer,
+        server_id,
+        org_id,
+        req,
+        auth_dict,
+        tools,
+        status,
+        owner,
+        reconnected=reconnected,
+        moved=_points_elsewhere(req, stored),
+    )
+    if reconnected:
+        await _forget_accounts(request, org_id, server_id, previous_auth)
+    await _audit_command_server(request, org_id, user_id, req.transport, "registered", server_id)
+    return response
+
+
+async def _forget_accounts(
+    request: Request, org_id: str, server_id: str, auth: dict[str, Any]
+) -> None:
+    """Forget every account of a server that had ``auth``, and revoke them at its provider."""
+    members = _member_token_store(request)
+    accounts = [auth, *await members.all_for_server(org_id, server_id)]
+    await members.delete_for_server(org_id, server_id)
+    await revoke(auth, accounts, _cipher)
+
+
+async def _persist(
+    request: Request,
+    viewer: Viewer,
+    server_id: str,
+    org_id: str,
+    req: CreateMcpServerRequest,
+    auth_dict: dict[str, Any],
+    tools: list[dict[str, Any]],
+    status: str,
+    owner: Owner,
+    *,
+    reconnected: bool,
+    moved: bool,
+) -> McpServerResponseModel:
+    """Write the server, keeping what was accepted of its tools unless it ``moved``."""
     db_mgr = getattr(request.app.state, "db_manager", None)
     if not db_mgr:
-        response = _format_mcp_response(
-            _store_in_memory(server_id, org_id, req, auth_dict, tools, status, owner)
-        )
-        if reconnected:
-            await _member_token_store(request).delete_for_server(org_id, server_id)
-        await _audit_command_server(
-            request, org_id, user_id, req.transport, "registered", server_id
-        )
-        return response
-
+        held = _mcp_servers_store.get(server_id) or {}
+        previous = None if moved else held.get("tool_review")
+        auth = _with_carried_account(auth_dict, held.get("encrypted_auth"), not reconnected)
+        record = _store_in_memory(server_id, org_id, req, auth, tools, status, owner)
+        record["tool_review"] = _reviewed_after(previous, tools, auth_dict)
+        return _format_mcp_response(record)
     async with db_mgr.session() as session:
         result = await session.execute(
             select(McpServerEntityModel).where(
@@ -918,6 +1020,9 @@ async def register_or_update_mcp_server(
         entity = result.scalar_one_or_none()
         if entity:
             _assert_may_modify(entity, viewer)
+            await session.refresh(entity, with_for_update=True)
+            previous = None if moved else entity.tool_review
+            entity.tool_review = _reviewed_after(previous, tools, auth_dict)
             _update_entity(
                 entity,
                 req,
@@ -929,13 +1034,10 @@ async def register_or_update_mcp_server(
             )
         else:
             entity = _new_entity(server_id, org_id, req, auth_dict, tools, status, owner)
+            entity.tool_review = _reviewed_after(None, tools, auth_dict)
             session.add(entity)
         await session.commit()
-        response = _format_mcp_response(entity)
-    if reconnected:
-        await _member_token_store(request).delete_for_server(org_id, server_id)
-    await _audit_command_server(request, org_id, user_id, req.transport, "registered", server_id)
-    return response
+        return _format_mcp_response(entity)
 
 
 def _store_in_memory(
@@ -992,11 +1094,18 @@ async def delete_mcp_server(server_id: str, request: Request) -> dict[str, bool]
             if entity.is_builtin:
                 raise HTTPException(status_code=400, detail="Cannot delete built-in MCP server")
             _assert_may_modify(entity, viewer)
-
-            await session.delete(entity)
+            auth = dict(entity.encrypted_auth or {})
+        # Read before the server goes: its members' accounts go with it.
+        await _forget_accounts(request, org_id, server_id, auth)
+        async with db_mgr.session() as session:
+            await session.execute(
+                delete(McpServerEntityModel).where(
+                    McpServerEntityModel.id == server_id, McpServerEntityModel.org_id == org_id
+                )
+            )
             await session.commit()
-            _mcp_servers_store.pop(server_id, None)
-            return {"deleted": True}
+        _mcp_servers_store.pop(server_id, None)
+        return {"deleted": True}
 
     record = _mcp_servers_store.get(server_id)
     if record is not None and record.get("org_id") == org_id:
@@ -1004,16 +1113,18 @@ async def delete_mcp_server(server_id: str, request: Request) -> dict[str, bool]
         if record.get("team_id"):
             note_memory_owned(org_id, record["team_id"], "mcp_servers", -1)
         del _mcp_servers_store[server_id]
+        await _forget_accounts(request, org_id, server_id, dict(record.get("encrypted_auth") or {}))
         return {"deleted": True}
     raise HTTPException(status_code=404, detail="MCP server not found")
 
 
 async def _probe_held_server(
-    request: Request, server_id: str, org_id: str, user_id: str
+    request: Request, server_id: str, org_id: str, viewer: Viewer
 ) -> McpServerResponseModel:
     """Probe a server of the organization that this process holds in memory."""
+    user_id = viewer.user_id
     record = _mcp_servers_store.get(server_id)
-    if record is None or record.get("org_id") != org_id:
+    if record is None or record.get("org_id") != org_id or not visible(record, viewer):
         raise HTTPException(status_code=404, detail="MCP server not found")
     auth_data = await _with_member_account(
         request, org_id, server_id, user_id, dict(record.get("encrypted_auth") or {})
@@ -1030,6 +1141,7 @@ async def _probe_held_server(
     record["last_probed"] = _probe_timestamp()
     if tools:
         record["tools"] = tools
+        record["tool_review"] = _reviewed_after(record.get("tool_review"), tools, auth_data)
     return _format_mcp_response(record)
 
 
@@ -1037,9 +1149,15 @@ async def _probe_held_server(
 async def probe_mcp_server(server_id: str, request: Request) -> McpServerResponseModel:
     """Probe an MCP server and refresh its discovered tools.
 
-    A server where every member signs in is probed with the caller's own account.
+    Only for a server the caller sees, and a caller who may write: probing connects with the
+    server's stored credentials, and starts a command server. A server where every member signs
+    in is probed with the caller's own account.
     """
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, viewer = await request_viewer(request)
+    user_id = viewer.user_id
+    _, _, roles = _get_request_identity(request)
+    if not can_write(roles):
+        raise HTTPException(status_code=403, detail="Forbidden: your role is read-only")
     db_mgr = getattr(request.app.state, "db_manager", None)
 
     if db_mgr:
@@ -1047,11 +1165,12 @@ async def probe_mcp_server(server_id: str, request: Request) -> McpServerRespons
             stmt = select(McpServerEntityModel).where(
                 McpServerEntityModel.id == server_id,
                 McpServerEntityModel.org_id == org_id,
+                visible_clause(McpServerEntityModel, viewer),
             )
             res = await session.execute(stmt)
             entity = res.scalar_one_or_none()
             if not entity:
-                return await _probe_held_server(request, server_id, org_id, user_id)
+                return await _probe_held_server(request, server_id, org_id, viewer)
 
             auth_data = await _with_member_account(
                 request, org_id, server_id, user_id, dict(entity.encrypted_auth or {})
@@ -1066,11 +1185,62 @@ async def probe_mcp_server(server_id: str, request: Request) -> McpServerRespons
                 org_id=org_id,
                 install_command=auth_data.get("install_command"),
             )
-            entity.status = _probed_status(status, error, entity.auth_type, auth_data)
+            probed = _probed_status(status, error, entity.auth_type, auth_data)
+            # A turn may have noted a listing while the server was being probed.
+            await session.refresh(entity, with_for_update=True)
+            entity.status = probed
             entity.last_probed = _probe_timestamp()
             if tools:
                 entity.tools = tools
+                entity.tool_review = _reviewed_after(entity.tool_review, tools, auth_data)
             await session.commit()
             return _format_mcp_response(entity)
 
-    return await _probe_held_server(request, server_id, org_id, user_id)
+    return await _probe_held_server(request, server_id, org_id, viewer)
+
+
+@router.post("/mcp/servers/{server_id}/tools/accept", response_model=McpServerResponseModel)
+async def accept_mcp_tool_changes(
+    server_id: str, body: AcceptMcpToolChanges, request: Request
+) -> McpServerResponseModel:
+    """Accept what changed tools say now, as seen (whoever may manage the server).
+
+    A tool that changed again since is left to be looked at again. The tools added and removed
+    are acknowledged.
+    """
+    org_id, viewer = await request_viewer(request)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    if db_mgr:
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            entity = (
+                await session.execute(
+                    select(McpServerEntityModel)
+                    .where(
+                        McpServerEntityModel.id == server_id,
+                        McpServerEntityModel.org_id == org_id,
+                        visible_clause(McpServerEntityModel, viewer),
+                    )
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if entity is None:
+                raise HTTPException(status_code=404, detail="MCP server not found")
+            _assert_may_modify(entity, viewer)
+            entity.tool_review = accepted(entity.tool_review or {}, body.changed)
+            await session.commit()
+            response = _format_mcp_response(entity)
+    else:
+        record = _mcp_servers_store.get(server_id)
+        if record is None or record.get("org_id") != org_id or not visible(record, viewer):
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        _assert_may_modify(record, viewer)
+        record["tool_review"] = accepted(record.get("tool_review") or {}, body.changed)
+        response = _format_mcp_response(record)
+    await AuditService(db_mgr).record(
+        "settings_change",
+        org_id=org_id,
+        actor_user_id=viewer.user_id,
+        result_summary="MCP tool changes accepted",
+        metadata={"domain": "mcp_tools", "server_id": server_id, "tools": sorted(body.changed)},
+    )
+    return response

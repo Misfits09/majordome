@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -244,13 +245,23 @@ async def _audit(
     )
 
 
-async def direct_session(
-    db_mgr: Any, org_id: str, platform: str, conversation_id: str, fresh: str, *, restart: bool
+async def continuing_session(
+    db_mgr: Any,
+    org_id: str,
+    platform: str,
+    conversation_id: str,
+    fresh: str,
+    *,
+    restart: bool,
+    busy: Callable[[str], Awaitable[bool]],
+    shared: bool,
 ) -> str:
-    """The session a direct chat continues, else ``fresh``, which it continues from now on.
+    """The session a chat without threads continues, else ``fresh``, which it continues from now
+    on.
 
-    For platforms whose direct chats have no threads: an answer to a question arrives as just
-    another message, so it has to find the session that asked.
+    An answer to a question arrives there as just another message, so it has to find the session
+    that asked: one that still runs or waits (``busy``) stays however long the chat was quiet,
+    and in a chat others share, nobody starts over beside it.
     """
     now = int(time.time())
     key = (org_id, platform, conversation_id[:255])
@@ -260,7 +271,10 @@ async def direct_session(
         async with db_mgr.session(tenant_org_id=org_id) as session:
             row = await session.get(ChatConversationModel, key)
             kept = (row.session_id, row.last_at) if row is not None else None
-    current = kept is not None and not restart and now - kept[1] <= DIRECT_SESSION_SECONDS
+    quiet = kept is not None and now - kept[1] > DIRECT_SESSION_SECONDS
+    current = kept is not None and not restart and not quiet
+    if kept is not None and not current and (shared or not restart) and await busy(kept[0]):
+        current = True
     session_id = kept[0] if kept is not None and current else fresh
     if not _has_database(db_mgr):
         _memory.conversations[key] = (session_id, now)

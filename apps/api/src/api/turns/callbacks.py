@@ -22,7 +22,7 @@ from api.services.github_read_access import github_read_access
 from api.services.github_watches import (
     AUTO_FIX_KEY,
     GithubWatchStore,
-    remember_pushed_head,
+    record_publication,
     watch_callbacks,
 )
 from api.services.github_write_access import github_write_access
@@ -547,7 +547,7 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
         await remember_agent_env(store, target_session_id, org, env)
 
     async def branch_published(target_session_id: str, repo: str, branch: str, sha: str) -> None:
-        await store.mutate_session(target_session_id, org, remember_pushed_head(repo, branch, sha))
+        await record_publication(req.db_mgr, store, org, target_session_id, repo, branch, sha)
 
     async def prepare_folder(target_session_id: str, folder: str) -> FolderSetupOutcome | None:
         assert driver is not None

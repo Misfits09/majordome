@@ -110,7 +110,7 @@ The Slack bot is intentionally reachable by **anyone in the workspace**, with no
 * **Per-workspace quotas** (`slack_workspace_quotas`, migration `007`, RLS-scoped by `org_id`) cap turns per rolling hour and concurrent sessions, and the organization's *Slack workspace* spend limits cap what the workspace's guests spend. The check runs **before** any orchestrator call, so an over-limit request costs zero model tokens and never creates a session.
 * **Token-bucket rate limits** per `(team, user)` and `(team, channel)` bound bursts; the buckets live in a bounded in-process LRU so they cannot grow without bound. Rejection counters are exposed on `GET /v1/slack/status`.
 * **Server-side tool enforcement:** the Slack tool allowlist and destructive-tool blocklist (`git_revert`, `git_open_pr`, `git_push` by default) are enforced in `ToolRegistry.call_tool`, the same gate that enforces plan mode. The model is never asked to police itself.
-* **Abuse guardrails:** a per-turn attachment cap and a consecutive-failure circuit breaker stop a failing or abusive workspace from burning budget on retries.
+* **Abuse guardrails:** a per-turn attachment cap and a pause after several failed requests in a row stop one person's retries from burning budget.
 * **Observable denials:** every rejection produces an ephemeral reply to the caller (ephemeral messages are used where Slack supports them) and a status-endpoint counter, so a limit is never an invisible empty response.
 
 Verification: unit tests cover quota/rate-limit allow/deny/expire on an injected fake clock and guardrail decisions; an integration test proves an over-limit turn is rejected with an ephemeral reply and **no** orchestrator call.
@@ -261,7 +261,9 @@ terminal log, and to any value written through the memory service:
 Per-org windows for sessions, traces, memories, attachments and audit rows are configured
 in the `governance` settings domain (`session_retention_days`, `trace_retention_days`,
 `memory_retention_days`, `attachment_retention_days`, `audit_retention_days`). An unset
-window means "keep indefinitely". The reconciliation loop invokes the retention sweep, which
+window means "keep indefinitely". Finished mission runs, with the events they received and their
+deliveries, go after `mission_run_retention_days` (90 by default) or with the sessions, whichever
+comes first; 0 keeps them as long as sessions. The reconciliation loop invokes the retention sweep, which
 runs on the schema-owner connection (RLS is forced) and purges only rows older than the
 configured cutoff. With an expired attachment, or an expired session, the uploaded files go too,
 from the volume or the S3 bucket, unless another conversation holds the same file. While the

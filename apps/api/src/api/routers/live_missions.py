@@ -16,9 +16,17 @@ from api.routers.mission_runs import (
     called_mission,
     sealed_credentials,
 )
-from api.services.live.lifecycle import TICKET_SECONDS, LiveError, open_run
-from api.services.mission_calls import Call, authorise, claim
+from api.services.inbound_body import bounded_body
+from api.services.live.lifecycle import (
+    TICKET_SECONDS,
+    LiveError,
+    never_started,
+    open_run,
+    renew_ticket,
+)
+from api.services.mission_calls import Call, authorise, claim, settle_claim
 from api.services.mission_delayed import new_run_id
+from api.services.outside_text import as_input
 from api.sockets.live_socket import LiveSocket
 from specifications.interfaces.automation import LIVE_SOURCE, TriggerEvent
 from specifications.interfaces.live import (
@@ -99,10 +107,9 @@ async def open_live_run(
     mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
     caller runs for the agent) and ``credentials``. The run starts when the caller connects the
     WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-    is refused with ``409``."""
-    raw = await request.body()
-    if len(raw) > MAX_INBOUND_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="The body is over 64 KB.")
+    is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+    new ticket for it."""
+    raw = await bounded_body(request, MAX_INBOUND_BODY_BYTES)
     call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
     token = current_tenant_org_id.set(org_id)
     try:
@@ -113,24 +120,38 @@ async def open_live_run(
         body = _read(raw)
         tools = _declared(body.tools)
         sealed = await sealed_credentials(request, mission, body.credentials)
-        taken = await claim(getattr(request.app.state, "db_manager", None), mission, access, call)
-        if not taken.first:
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        taken = await claim(db_mgr, mission, access, call, caller)
+        if taken.again and (ticket := await renew_ticket(request.app, org_id, taken.run_id)):
+            return _opened(taken.run_id, ticket)
+        reopened = taken.again and await never_started(request.app, org_id, taken.run_id)
+        if not (taken.first or reopened):
             raise HTTPException(status_code=409, detail="This call was already taken.")
         event = TriggerEvent(
             source=LIVE_SOURCE,
             title=mission.name,
-            body=_about(body, tools),
+            body=as_input(body.input),
+            caller_tools=tuple(f"{CALLER_TOOL_PREFIX}{tool.name}" for tool in tools),
             actor=caller.actor,
             caller_user_id=caller.user_id,
             trusted=True,
         )
         run_id = taken.run_id or new_run_id()
         options = next(t.live for t in mission.triggers if t.source == LIVE_SOURCE)
-        ticket = await open_run(request.app, mission, options, event, tools, sealed, run_id)
+        kept = False
+        try:
+            ticket = await open_run(request.app, mission, options, event, tools, sealed, run_id)
+            kept = True
+        finally:
+            await settle_claim(db_mgr, mission, taken, kept)
     except LiveError as err:
         raise HTTPException(status_code=429, detail=str(err)) from err
     finally:
         current_tenant_org_id.reset(token)
+    return _opened(run_id, ticket)
+
+
+def _opened(run_id: str, ticket: str) -> OpenedRun:
     return OpenedRun(
         run_id=run_id, ticket=ticket, connect_path=CONNECT_PATH, expires_in=TICKET_SECONDS
     )
@@ -173,15 +194,6 @@ def _check_schema(body: CallerToolBody) -> None:
         raise HTTPException(
             status_code=422, detail=f"{body.name}: not a valid JSON Schema: {err.message}"
         ) from err
-
-
-def _about(body: LiveCallBody, tools: tuple[CallerTool, ...]) -> str:
-    text = json.dumps(body.input, indent=2)[:8000]
-    about = f"A program started this run and stays connected to it. It said:\n```json\n{text}\n```"
-    if not tools:
-        return about
-    names = ", ".join(f"`{CALLER_TOOL_PREFIX}{tool.name}`" for tool in tools)
-    return f"{about}\nIt runs these tools for you: {names}."
 
 
 @router.websocket("/connect")

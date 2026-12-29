@@ -15,11 +15,12 @@ from agent_core.argument_redaction import redact_arguments, redact_value
 from agent_core.decisions import GATE_SETTLED
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
-from agent_core.tools.git_tools import parse_pull_request_url
+from agent_core.tools.git_tools import PUBLISHED_WITHOUT_PULL_REQUEST, parse_pull_request_url
 from agent_core.turn_end import ANSWER_KEPT, COST_LIMIT_STATUS
 
 from api.services import outbound_webhooks
 from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
+from api.services.github_watches import GithubWatchStore
 from api.services.metrics import record_tool_call
 from api.services.mission_records import RUN_ID_KEY, note_pull_request
 from api.services.queued_messages import QueuedMessageStore
@@ -35,6 +36,7 @@ from specifications.interfaces.agent import AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import drop_gate, keep_gate
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +100,9 @@ async def _pull_request_opened(ctx: TurnContext, pull: tuple[str, int], result: 
 def published_result(result: object) -> bool:
     """Whether a publishing tool's result says a branch or pull request left the sandbox."""
     text = str(result or "")
-    return text.startswith(("Published ", "Pushed ", "Pull request opened"))
+    return text.startswith(
+        ("Published ", "Pushed ", "Pull request opened", PUBLISHED_WITHOUT_PULL_REQUEST)
+    )
 
 
 class TokenCoalescer:
@@ -223,6 +227,7 @@ class TurnEventHandlers:
             "tool_completed": self._tool_completed,
             "file_diff": self._file_diff,
             "instructions_cut": self._instructions_cut,
+            "checkpoint_failed": self._checkpoint_failed,
             "command_output": self._command_output,
             "interactive_question": self._interactive_question,
             GATE_SETTLED: self._gate_settled,
@@ -268,6 +273,16 @@ class TurnEventHandlers:
             clear_awaiting=kind is None,
         )
 
+    async def _keep_gate(self, gate_id: str, kind: str, payload: dict[str, Any]) -> None:
+        """On the record before it is published: a server that starts showing the session
+        elsewhere (a Slack thread) finds it there, or hears its event."""
+        if gate_id:
+            await self.ctx.req.store.mutate_session(
+                self.ctx.session_id,
+                self.ctx.session.tenant_org_id,
+                lambda record: keep_gate(record, gate_id, kind, payload),
+            )
+
     async def _open_gate(self, gate_id: str, kind: str) -> None:
         self._open_gates[gate_id] = kind
         await self._mark_awaiting(kind)
@@ -280,6 +295,11 @@ class TurnEventHandlers:
             if state.open_decision.get("question_id") == gate_id:
                 state.open_decision = None
         if self._open_gates.pop(gate_id, None) is not None:
+            await self.ctx.req.store.mutate_session(
+                self.ctx.session_id,
+                self.ctx.session.tenant_org_id,
+                lambda record: drop_gate(record, gate_id),
+            )
             await self._mark_awaiting(next(reversed(self._open_gates.values()), None))
 
     def _take_step_reasoning(self, call_id: str) -> None:
@@ -520,6 +540,9 @@ class TurnEventHandlers:
         self.ctx.trace.record_file_diff(payload)
         await self._publish(EventType.FILE_DIFF, payload)
 
+    async def _checkpoint_failed(self, event: AgentEvent) -> None:
+        await self._publish(EventType.CHECKPOINT_FAILED, event.payload)
+
     async def _instructions_cut(self, event: AgentEvent) -> None:
         await self._publish(EventType.INSTRUCTIONS_CUT, event.payload)
 
@@ -531,10 +554,9 @@ class TurnEventHandlers:
             await _remember_pending_decision(ctx.req.db_mgr, ctx.trace, ctx.state.open_decision)
         # Not kept with the stored copy: once the turn is gone, whoever answers starts their own.
         sole = sole_member(ctx)
-        await self._publish(
-            EventType.DECISION_REQUIRED,
-            {**question, **({"answerer_user_id": sole} if sole else {})},
-        )
+        shown = {**question, **({"answerer_user_id": sole} if sole else {})}
+        await self._keep_gate(str(question.get("question_id") or ""), "question", shown)
+        await self._publish(EventType.DECISION_REQUIRED, shown)
         await self._open_gate(str(question.get("question_id") or ""), "question")
         timeout = ctx.governance.question_timeout_seconds
         if timeout and event.payload.get("question_id"):
@@ -628,15 +650,15 @@ class TurnEventHandlers:
             # A rule saved from a redacted command would never match the real one.
             remember = [scope for scope in remember if scope != REPOSITORY]
         approver = approver_of(ctx, event.payload)
-        await self._publish(
-            EventType.APPROVAL_REQUIRED,
-            {
-                **shown,
-                "policy_decision": decision,
-                "remember_options": remember,
-                **({"approver_user_id": approver} if approver else {}),
-            },
-        )
+        request = {
+            **shown,
+            "policy_decision": decision,
+            "remember_options": remember,
+            **({"approver_user_id": approver} if approver else {}),
+        }
+        if decision not in ("auto_approve", "deny"):
+            await self._keep_gate(str(event.payload.get("action_id") or ""), "approval", request)
+        await self._publish(EventType.APPROVAL_REQUIRED, request)
         if decision in ("auto_approve", "deny"):
             await self._answer_by_policy(event, decision, risk_level, action_type)
         else:
@@ -765,6 +787,9 @@ class TurnEventHandlers:
             await QueuedMessageStore(ctx.req.db_mgr).mark_taken(
                 ctx.session.tenant_org_id, ctx.session_id, message_id
             )
+        await GithubWatchStore(ctx.req.db_mgr).person_wrote(
+            ctx.session.tenant_org_id, ctx.session_id
+        )
         state.earlier_reasoning.extend(state.reasoning_parts)
         state.reasoning_parts.clear()
         state.reasoning_attached = 0

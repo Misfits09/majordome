@@ -30,13 +30,15 @@ async def teams_messages(request: Request) -> dict[str, Any]:
     if bridge is None or not isinstance(bridge.platform, TeamsPlatform):
         raise HTTPException(status_code=404, detail="Microsoft Teams is not configured")
     try:
-        await bridge.platform.verify(request.headers.get("authorization"))
+        claims = await bridge.platform.verify(request.headers.get("authorization"))
+        activity = await request.json()
+        bridge.platform.check_origin(claims, activity)
     except TeamsAuthError as err:
         raise HTTPException(status_code=401, detail=str(err)) from err
-    message = bridge.platform.message_of(await request.json())
+    message = bridge.platform.message_of(activity)
     if message is None:
         return {"status": "ignored"}
-    task = asyncio.create_task(bridge.handle(message))
+    task = asyncio.create_task(bridge.deliver(message))
     _background.add(task)
     task.add_done_callback(_background.discard)
     return {"status": "accepted"}

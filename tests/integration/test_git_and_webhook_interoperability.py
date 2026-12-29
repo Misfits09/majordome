@@ -7,23 +7,33 @@ import json
 import pathlib
 import shutil
 import subprocess
+import time
 import uuid
 
+import httpx
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.repository import ensure_git_available
 from api.events import AsyncIOEventBus
 from api.main import app
+from api.services.mission_records import RunStore
+from api.services.waits import get_wait_store
 from api.store import InMemorySessionStore
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 from httpx import ASGITransport, AsyncClient
-from llm_gateway.gateway import LiteLLMGateway
 from sandbox_driver.docker_driver import DockerSandboxDriver
 
-from specifications.interfaces.git import CoAuthor, CommitSpec, SigningMode
+from specifications.interfaces.git import (
+    CoAuthor,
+    CommitSpec,
+    PublishSpec,
+    PullRequestSpec,
+    SigningMode,
+)
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
+from tests.turn_harness import ScriptedModel
 
 
 def _sandbox_image() -> str:
@@ -54,7 +64,8 @@ async def test_git_and_webhook_interoperability(
 
     # 1. Prepare environment and drivers
     driver = DockerSandboxDriver(default_image=image)
-    llm_gateway = LiteLLMGateway()
+    # Scripted: the runs must end on their own, without a provider or the network.
+    llm_gateway = ScriptedModel()
     tool_registry = ToolRegistry(driver=driver)
     orchestrator = AsyncReActOrchestrator(gateway=llm_gateway, registry=tool_registry)
     event_bus = AsyncIOEventBus()
@@ -69,6 +80,9 @@ async def test_git_and_webhook_interoperability(
     )
     git_engine = GitEngine(driver=driver, settings=git_settings)
 
+    # The application is shared by the whole suite: no database or wait store another test left.
+    monkeypatch.setattr(app.state, "db_manager", None, raising=False)
+    monkeypatch.setattr(app.state, "wait_store", get_wait_store(None), raising=False)
     app.state.sandbox_driver = driver
     app.state.llm_gateway = llm_gateway
     app.state.tool_registry = tool_registry
@@ -80,7 +94,8 @@ async def test_git_and_webhook_interoperability(
     issue_number = abs(hash(uuid.uuid4().hex)) % 9000 + 1000
     repo_name = f"acme/test-math-{uuid.uuid4().hex[:6]}"
     repo_sanitized = repo_name.replace("/", "_").replace("-", "_").lower()
-    expected_session_id = f"gh_{repo_sanitized}_{issue_number}"
+    expected_session = f"gh_{repo_sanitized}_{issue_number}_"
+    expected_session_id = ""
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -116,7 +131,8 @@ async def test_git_and_webhook_interoperability(
             assert resp.status_code == 200
             data = resp.json()
             assert data["status"] == "created"
-            assert data["session_id"] == expected_session_id
+            expected_session_id = data["session_id"]
+            assert expected_session_id.startswith(expected_session)
 
             # -------------------------------------------------------------
             # Step 2: Verify Docker Sandbox spawned & Git workspace initialized
@@ -189,26 +205,12 @@ async def test_git_and_webhook_interoperability(
             )
             assert setup.exit_code == 0, setup.stderr
 
-            class _PullResponse:
-                status_code = 201
-                text = "{}"
-
-                def json(self) -> dict[str, str]:
-                    return {"html_url": f"https://github.com/{repo_name}/pull/7"}
-
-            class _StubClient:
-                def __init__(self, **_: object) -> None: ...
-
-                async def __aenter__(self) -> "_StubClient":
-                    return self
-
-                async def __aexit__(self, *exc: object) -> None:
-                    return None
-
-                async def post(self, *_: object, **__: object) -> _PullResponse:
-                    return _PullResponse()
-
-            monkeypatch.setattr("git_engine.engine.httpx.AsyncClient", _StubClient)
+            real_client = httpx.AsyncClient
+            pull = {"html_url": f"https://github.com/{repo_name}/pull/7"}
+            github_api = httpx.MockTransport(lambda _: httpx.Response(201, json=pull))
+            monkeypatch.setattr(
+                httpx, "AsyncClient", lambda **kwargs: real_client(transport=github_api, **kwargs)
+            )
             # The platform pushes from its own side: "GitHub" for it is an empty repository on
             # this host, as for a repository just created on GitHub.
             github = tmp_path / "github"
@@ -218,14 +220,19 @@ async def test_git_and_webhook_interoperability(
                 subprocess.run, ["git", "init", "-q", "--bare", str(hosted)], check=True
             )
             git_engine.settings.git_base_url = f"file://{github}"
-            pr_url = await git_engine.push_and_open_pr(
-                session_id=expected_session_id,
-                title=f"Fix division bug (#{issue_number})",
-                body="Automated PR resolving ZeroDivisionError.",
-                target_branch="main",
-                token="member-token",
+            member = PublishSpec(token="member-token")
+            on_github = await git_engine.publish_branch(expected_session_id, member)
+            opened = await git_engine.open_pull_request(
+                on_github,
+                member,
+                PullRequestSpec(
+                    title=f"Fix division bug (#{issue_number})",
+                    body="Automated PR resolving ZeroDivisionError.",
+                    base="main",
+                    token="member-token",
+                ),
             )
-            assert pr_url == f"https://github.com/{repo_name}/pull/7"
+            assert opened.url == f"https://github.com/{repo_name}/pull/7"
             branch = f"agent/issue-{issue_number}-fix"
             published = await asyncio.to_thread(
                 subprocess.run,
@@ -248,6 +255,13 @@ async def test_git_and_webhook_interoperability(
             assert session_rec is not None
             session_rec.sandbox_status = SandboxStatus.HIBERNATED
             await session_store.update_session(session_rec)
+
+            # A follow-up waits in line while its item's run works: that run is over first.
+            runs = RunStore(None)
+            deadline = time.monotonic() + 60
+            while await runs.open_of("default_org", data["mission_id"]):
+                assert time.monotonic() < deadline, "the first run never ended"
+                await asyncio.sleep(0.1)
 
             # Send follow-up issue comment
             comment_payload = json.dumps(

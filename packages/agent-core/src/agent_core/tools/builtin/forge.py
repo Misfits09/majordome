@@ -86,11 +86,12 @@ def _register_change_requests(registry: ToolRegistry) -> None:
         merge_method: Annotated[str | None, Field(description="squash (default) or merge.")] = None,
         state: Annotated[str, Field(description="open, merged or closed (list).")] = "open",
         page: Annotated[int, Field(description="Page of list or diff.", ge=1)] = 1,
+        file: Annotated[str | None, Field(description="diff: this file alone, in full.")] = None,
     ) -> str:  # fmt: skip
         fields = {
             "body": body, "thread_id": thread_id, "event": event, "title": title, "base": base,
             "merge_method": merge_method,
-            "review_comments": [c.model_dump() for c in review_comments or []],
+            "review_comments": [c.model_dump() for c in review_comments or []], "file": file,
         }  # fmt: skip
         return await _guarded(
             _change_request(registry, repository, list(actions), number, fields, state, page)
@@ -115,7 +116,7 @@ async def _change_request(
         elif number is None:
             raise ForgeError("Give the pull or merge request number.")
         elif action == "diff":
-            results.append(await forge.diff(target, number, page))
+            results.append(await forge.diff(target, number, page, fields.get("file")))
         elif action in _READS:
             results.append(await _READS[action](target, number))
         else:

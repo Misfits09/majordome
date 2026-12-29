@@ -357,7 +357,7 @@ def test_build_question_blocks_action_ids_are_unique() -> None:
     assert len(action_ids) == 7  # six options and "Other…"
     assert len(set(action_ids)) == 7
     # Values still encode the question/option pair for the regex-matched handler.
-    assert blocks[1]["elements"][0]["value"] == "q1:Staging"
+    assert blocks[1]["elements"][0]["value"] == "q1:\x1f0"
 
 
 def test_markdown_table_with_inline_code_does_not_leak_placeholders() -> None:

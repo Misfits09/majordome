@@ -16,12 +16,17 @@ from typing import Any
 
 import pytest
 from slack_assistant.bot import SlackBot
+from slack_assistant.policy import SlackOrgPolicy
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.authorization import AuthorizeResult
 from slack_bolt.request.async_request import AsyncBoltRequest
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from test_slack_shared_pipeline import ScriptedModel, Stack, _wait_for
+
+from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.session import TURN_LIMITS_KEY
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "slack"
 
@@ -41,6 +46,11 @@ class SlackApi:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # What ``users.info`` says of someone, and the error a method answers with.
+        self.people: dict[str, dict[str, Any]] = {}
+        self.errors: dict[str, str] = {}
+        self.files: dict[str, dict[str, Any]] = {}
+        self.channels: dict[str, dict[str, Any]] = {}
 
     async def api_call(
         self, client: AsyncWebClient, api_method: str, **kwargs: Any
@@ -50,7 +60,16 @@ class SlackApi:
         channel = str(sent.get("channel") or "C1")
         # A message sent to a person lands in the bot's direct messages with them.
         channel = f"D{channel[1:]}" if channel.startswith("U") else channel
-        data = {"ok": True, "ts": f"9{len(self.calls)}.0", "channel": channel}
+        if error := self.errors.get(api_method):
+            raise SlackApiError(error, {"ok": False, "error": error})
+        data: dict[str, Any] = {"ok": True, "ts": f"9{len(self.calls)}.0", "channel": channel}
+        if api_method == "users.info":
+            person = {"id": sent.get("user"), "team_id": "T1"}
+            data["user"] = person | self.people.get(str(sent.get("user")), {})
+        if api_method == "conversations.info" and channel in self.channels:
+            data["channel"] = {"id": channel, **self.channels[channel]}
+        if api_method == "files.info":
+            data["file"] = self.files.get(str(sent.get("file")), {})
         return AsyncSlackResponse(
             client=client,
             http_verb="POST",
@@ -150,9 +169,10 @@ async def test_a_redelivered_event_is_handled_once(bolt: BoltStack) -> None:
     await bolt.settle()
     first = len(bolt.client.calls)
 
-    await bolt.dispatch(body)
+    answer = await bolt.dispatch(body)
     await bolt.settle()
 
+    assert answer.status == 200, "acknowledged, so that Slack stops sending it"
     assert len(bolt.client.calls) == first
     assert bolt.assistant._health.redelivered_events == 1
     assert bolt.assistant.quota_counters()["redelivered_events_dropped"] == 1
@@ -533,3 +553,235 @@ async def test_connect_and_the_old_pair_reply_privately_with_where_to_connect(
         assert reply["response_type"] == "ephemeral"
         assert "<https://majordome.example/settings/slack|" in reply["text"]
         assert "Connect Slack" in reply["text"]
+
+
+def _dm_change(subtype: str, event_id: str, **message: Any) -> dict[str, Any]:
+    """An edit or deletion in a direct message thread, as Slack delivers it."""
+    body = payload("event_app_mention", event_id=event_id)
+    asked = {"type": "message", "user": "U1", "ts": _ROOT, "thread_ts": _ROOT}
+    before = {**asked, "text": "fix the build"}
+    body["event"] = {
+        "type": "message",
+        "subtype": subtype,
+        "channel": "D1",
+        "channel_type": "im",
+        "event_ts": "1700000600.0",
+        "ts": "1700000600.0",
+        "previous_message": before,
+        **(
+            {"message": {**before, **message, "edited": {"ts": "1700000600.0"}}}
+            if subtype == "message_changed"
+            else {"deleted_ts": _ROOT}
+        ),
+    }
+    return body
+
+
+async def test_an_edited_request_in_a_dm_thread_runs_again(bolt: BoltStack) -> None:
+    """Bolt's assistant acknowledges these in its threads without telling anyone."""
+    await bolt.dispatch(_direct_message(text="fix the build", ts=_ROOT, thread_ts=_ROOT))
+    await bolt.settle()
+
+    await bolt.dispatch(_dm_change("message_changed", "Ev_EDIT", text="fix the lint too"))
+    await bolt.settle()
+
+    requests = bolt.stack.model.agent_requests()
+    assert len(requests) == 2 and "fix the lint too" in str(requests[-1].messages[-1].content)
+
+
+async def test_deleting_the_request_in_a_dm_thread_stops_its_turn(bolt: BoltStack) -> None:
+    model = bolt.stack.model
+    model.gate = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def cancel_turn(session_id: str) -> None:
+        cancelled.append(session_id)
+
+    bolt.assistant.orchestrator.cancel_turn = cancel_turn  # type: ignore[method-assign]
+    turn = asyncio.create_task(
+        bolt.dispatch(_direct_message(text="fix the build", ts=_ROOT, thread_ts=_ROOT))
+    )
+    await asyncio.wait_for(model.started.wait(), 5)
+    try:
+        await bolt.dispatch(_dm_change("message_deleted", "Ev_DEL"))
+        await _wait_for(lambda: bool(cancelled))
+    finally:
+        model.gate.set()
+        await asyncio.wait_for(turn, 10)
+
+
+async def test_slacks_stop_button_stops_a_turn_this_replica_only_knows_from_the_record(
+    bolt: BoltStack,
+) -> None:
+    """After a restart, or for work the platform started: no Slack request waits on it."""
+    await bolt.dispatch(payload("event_app_mention"))
+    await bolt.settle()
+    store, cancelled, cleared = bolt.stack.store, [], []
+    record = await store.get_session(_SESSION)
+    assert record is not None
+    record.is_processing = True
+    await store.update_session(record)
+
+    async def cancel_turn(session_id: str) -> None:
+        cancelled.append(session_id)
+
+    async def stop_session(session_id: str) -> int:
+        cleared.append(session_id)
+        return 0
+
+    bolt.assistant.orchestrator.cancel_turn = cancel_turn  # type: ignore[method-assign]
+    bolt.assistant._stop_session_fn = stop_session
+
+    await bolt.dispatch(_stop_click("U2", "Ev_STOP_STRANGER"))
+    statuses = bolt.client.sent("agents.sessions.setStatus")
+    assert cancelled == [] and statuses[-1]["status"] == "processing"
+
+    await bolt.dispatch(_stop_click("U1", "Ev_STOP_OWNER"))
+    statuses = bolt.client.sent("agents.sessions.setStatus")
+    assert cancelled == cleared == [_SESSION] and statuses[-1]["status"] == "active"
+
+
+@pytest.mark.setting("slack.allowed_channel_types")
+@pytest.mark.parametrize(
+    ("slack_says", "runs"),
+    [
+        ({"is_channel": True, "is_private": False}, True),
+        ({"is_channel": True, "is_private": True}, False),
+        ({"is_group": True, "is_mpim": True, "is_private": True}, False),
+        (None, False),
+    ],
+)
+async def test_a_mention_is_held_to_the_allowed_kinds_of_conversation(
+    bolt: BoltStack, slack_says: dict[str, Any] | None, runs: bool
+) -> None:
+    """A mention does not say what kind of channel it is in: Slack is asked."""
+
+    async def policy(_org: str) -> SlackOrgPolicy:
+        return SlackOrgPolicy(allowed_channel_types=["public", "im"])
+
+    bolt.assistant._resolve_slack_policy_fn = policy
+    if slack_says is not None:
+        bolt.client.channels["C1"] = slack_says
+
+    await bolt.dispatch(payload("event_app_mention"))
+    await bolt.settle()
+
+    assert bool(bolt.stack.model.agent_requests()) is runs
+    notes = [str(note["text"]) for note in bolt.client.sent("chat.postEphemeral")]
+    assert any("what kind of conversation" in note for note in notes) is (slack_says is None)
+
+
+@pytest.mark.parametrize("writes", [True, False])
+@pytest.mark.parametrize("direct", [True, False])
+async def test_a_linked_viewer_gets_no_way_to_publish(
+    bolt: BoltStack, direct: bool, writes: bool
+) -> None:
+    async def resolve_user(slack_user_id: str, email: str | None, org_id: str) -> tuple[str, str]:
+        return "member-ada", org_id
+
+    async def member_writes(org_id: str, member_id: str) -> bool:
+        return writes
+
+    bolt.assistant.resolve_user_fn = resolve_user
+    bolt.assistant._member_writes_fn = member_writes
+
+    await bolt.dispatch(_direct_message(text="push it") if direct else payload("event_app_mention"))
+    await bolt.settle()
+
+    offered = {tool.name for tool in bolt.stack.model.agent_requests()[0].tools}
+    assert ("git_push" in offered) is writes
+
+
+@pytest.mark.parametrize(
+    ("author", "stops"),
+    [("guest", True), ("member-grace", False)],
+)
+async def test_the_requester_of_a_turn_from_before_the_upgrade_can_still_stop_it(
+    bolt: BoltStack, author: str, stops: bool
+) -> None:
+    """A session that kept no record of whose its turn is, where the platform wrote last (CI
+    reported). A member who wrote from the web app since still comes first."""
+    await bolt.dispatch(payload("event_app_mention"))
+    await bolt.settle()
+    store, cancelled = bolt.stack.store, []
+    record = await store.get_session(_SESSION)
+    assert record is not None
+    record.metadata = {k: v for k, v in record.metadata.items() if k != TURN_LIMITS_KEY}
+    writer = record.tenant_user_id if author == "guest" else author
+    record.conversation_history.append(
+        ChatMessage("user", "A check failed on the pull request.", author_user_id=writer)
+    )
+    record.is_processing = True
+    await store.update_session(record)
+
+    async def cancel_turn(session_id: str) -> None:
+        cancelled.append(session_id)
+
+    async def stop_session(session_id: str) -> int:
+        return 0
+
+    bolt.assistant.orchestrator.cancel_turn = cancel_turn  # type: ignore[method-assign]
+    bolt.assistant._stop_session_fn = stop_session
+    await bolt.dispatch(_stop_click("U1", "Ev_STOP_OLD"))
+
+    assert bool(cancelled) is stops
+
+
+async def test_a_stop_from_slack_names_the_subagents_it_leaves_running(bolt: BoltStack) -> None:
+    async def left_running(session_id: str) -> list[str]:
+        return ["researcher", "<!channel> reviewer", *["tester"] * 9]
+
+    bolt.assistant._left_running_fn = left_running
+    turn, cancelled = await _running_turn(bolt)
+    try:
+        await bolt.dispatch(_in_thread("message", "Ev_S6", "1700000506.0", user="U1", text="stop"))
+        assert cancelled == [_SESSION]
+    finally:
+        assert bolt.stack.model.gate is not None
+        bolt.stack.model.gate.set()
+        await asyncio.wait_for(turn, 10)
+
+    posted = [str(m.get("text")) for m in bolt.client.sent("chat.postMessage")]
+    (notice,) = [text for text in posted if "Stopped by" in text]
+    assert "Still running in the background: researcher, " in notice
+    assert "and 6 more" in notice and "<!channel>" not in notice
+
+    async def stop_session(session_id: str) -> int:
+        return 1
+
+    bolt.assistant._stop_session_fn = stop_session
+    await bolt.dispatch(_in_thread("message", "Ev_S7", "1700000507.0", user="U1", text="stop"))
+    note = bolt.client.sent("chat.postEphemeral")[-1]["text"]
+    assert "will not resume" in note and "Still running in the background" in note
+
+    await bolt.dispatch(payload("command_majordome", text="stop", trigger_id="T_STOP_9"))
+    assert "nothing running" in bolt.responses[-1]["text"]
+    assert "background" not in bolt.responses[-1]["text"]
+
+
+async def test_a_top_level_dm_stop_reaches_a_turn_this_replica_only_knows_from_the_record(
+    bolt: BoltStack,
+) -> None:
+    """A woken or restarted turn of an earlier DM thread: ``stop`` is typed below, not in it."""
+    await bolt.dispatch(_direct_message(text="fix the build", ts=_ROOT, thread_ts=_ROOT))
+    await bolt.settle()
+    store, cancelled = bolt.stack.store, []
+    session_id = bolt.assistant.get_session_id("D1", _ROOT)
+    record = await store.get_session(session_id)
+    assert record is not None
+    record.is_processing = True
+    await store.update_session(record)
+
+    async def cancel_turn(session_id: str) -> None:
+        cancelled.append(session_id)
+
+    async def stop_session(session_id: str) -> int:
+        return 0
+
+    bolt.assistant.orchestrator.cancel_turn = cancel_turn  # type: ignore[method-assign]
+    bolt.assistant._stop_session_fn = stop_session
+
+    stop = _direct_message(text="stop", ts="1700000700.0")
+    await bolt.dispatch({**stop, "event_id": "Ev_TOP_STOP"})
+
+    assert cancelled == [session_id]

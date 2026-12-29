@@ -7,9 +7,11 @@ import hashlib
 import json
 import logging
 import os
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from agent_core.context import current_execution_ctx
@@ -18,14 +20,16 @@ from sandbox_driver.blobs import read_bytes
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.bot import ClassifyRequest, FollowUpRequest, RouteDecision, SlackBot
 from slack_assistant.config import SlackAssistantSettings
+from slack_assistant.health import SlackConnectionError
 from slack_assistant.policy import SlackOrgPolicy
 from slack_assistant.state import ClassifyFn
 
 from api.bootstrap.core import CoreServices
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
+from api.services.artifacts import get_artifact_store
 from api.services.audit import AuditService
 from api.services.budgets import BudgetService
-from api.services.cluster import LeaderElection
+from api.services.cluster import STEADY_SECONDS, LeaderElection, retry_delay
 from api.services.decision_answer import decision_answer_prompt
 from api.services.default_agent import resolve_default_agent
 from api.services.memberships import member_display_name
@@ -34,6 +38,13 @@ from api.services.missions import MissionStore
 from api.services.personas import list_personas
 from api.services.queued_messages import hold_for_running_turn
 from api.services.quota import SlackWorkspaceQuotaService
+from api.services.slack_bot_status import (
+    REPORT_SECONDS,
+    UNREADABLE_TOKENS,
+    observe,
+    report,
+    report_failure,
+)
 from api.services.slack_bots import (
     SlackBotRecord,
     SlackBotStore,
@@ -46,6 +57,7 @@ from api.services.slack_link import (
     ensure_slack_guest,
     find_member,
     linked_slack_user,
+    member_may_write,
     slack_guest_id,
     workspace_org,
 )
@@ -55,8 +67,9 @@ from api.services.slack_routing import classify_follow_up, classify_slack_messag
 from api.services.waits import WaitStoreProtocol, get_wait_store
 from api.turns.context import TurnSelection
 from api.turns.gates import _forget_pending_decisions, answer_approval, take_stored_question
-from api.turns.stop import withdraw_what_follows
+from api.turns.stop import subagents_left_running, withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
+from api.turns.waits import checks_of_head
 from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventType, SessionEvent
@@ -82,7 +95,7 @@ class SlackRuntime:
             except asyncio.CancelledError:
                 pass
         logger.info("Shutting down Slack Assistant Socket Mode...")
-        await self.assistant.stop_socket_mode()
+        await self.assistant.close()
 
 
 RESYNC_SECONDS = 30.0
@@ -141,24 +154,48 @@ class SlackBotManager:
         """Bring the pull request cards of a session's Slack thread up to date (CI, merge)."""
         for assistant in self.for_org(org_id):
             try:
-                if await assistant.update_pull_request_cards(session_id, org_id, event):
+                checks = partial(checks_of_head, self._app)
+                if await assistant.update_pull_request_cards(session_id, org_id, event, checks):
                     return
             except Exception as err:
                 logger.warning("Pull request card update failed for %s: %s", session_id, err)
 
     async def sync(self) -> None:
-        """Start new bots, restart changed ones and stop removed or disabled ones."""
+        """Start new bots, restart changed ones and stop removed or disabled ones. A bot that
+        cannot start is reported to its administrators and keeps no other one from starting."""
         async with self._lock:
-            ready = await self._bot_store.enabled_bots(self._owner_db)
-            wanted = {record.id: (record, tokens) for record, tokens in ready}
+            enabled = await self._bot_store.enabled_bots(self._owner_db)
+            wanted = {record.id: (record, tokens) for record, tokens in enabled.ready}
+            unreadable = {record.id: record for record in enabled.unreadable}
             for bot_id in list(self._runtimes):
                 runtime = self._runtimes[bot_id]
+                if bot_id in unreadable and not runtime.task.done():
+                    continue  # It runs on the tokens it was started with.
                 found = wanted.get(bot_id)
-                if found is None or runtime.fingerprint != _fingerprint(*found):
+                if (
+                    found is None
+                    or runtime.task.done()
+                    or runtime.fingerprint != _fingerprint(*found)
+                ):
                     await self._stop_locked(bot_id)
+            for record in unreadable.values():
+                if record.id not in self._runtimes:
+                    await report_failure(
+                        self._bot_store, record.org_id, record.id, UNREADABLE_TOKENS
+                    )
             for bot_id, (record, tokens) in wanted.items():
-                if bot_id not in self._runtimes:
+                if bot_id in self._runtimes:
+                    continue
+                try:
                     self._start_locked(record, tokens)
+                except Exception as err:
+                    logger.exception("Slack bot %s could not be started", bot_id)
+                    await report_failure(
+                        self._bot_store,
+                        record.org_id,
+                        bot_id,
+                        f"Its configuration cannot be used ({type(err).__name__}).",
+                    )
 
     async def stop(self) -> None:
         if self._resync is not None:
@@ -189,7 +226,7 @@ class SlackBotManager:
             callbacks=self._callbacks,
         )
         task = asyncio.create_task(
-            _listen(assistant, self._core.cluster_dsn, lock_key=f"slack:{record.id}")
+            _listen(assistant, self._core.cluster_dsn, self._bot_store, record)
         )
         self._runtimes[record.id] = SlackRuntime(assistant, task, _fingerprint(record, tokens))
         logger.info("Started Slack bot %s (@%s)", record.id, record.handle or record.name)
@@ -276,6 +313,7 @@ def _build_assistant(
         resolve_slack_policy_fn=lambda org_id: callbacks.resolve_policy(org_id, bot),
         audit_fn=callbacks.audit,
         read_file_bytes_fn=callbacks.read_sandbox_file,
+        list_artifacts_fn=get_artifact_store(core.db_manager).list_artifacts,
         answer_stored_question_fn=callbacks.answer_stored_question,
         clear_stored_question_fn=callbacks.clear_stored_question,
         answer_approval_fn=callbacks.answer_approval,
@@ -284,31 +322,83 @@ def _build_assistant(
         classify_fn=classify_fn,
         follow_up_fn=callbacks.classify_follow_up,
         stop_session_fn=callbacks.stop_session,
+        member_writes_fn=callbacks.member_writes,
+        left_running_fn=callbacks.left_running,
         private_thread_store=(
             SqlPrivateThreads(core.db_manager) if core.db_manager is not None else None
         ),
     )
 
 
+# How soon a bot that connected, or lost its connection, is shown as such.
+STATUS_CHECK_SECONDS = 2.0
+FIRST_RETRY_SECONDS = 5.0
+
+
 async def _listen(
-    assistant: SlackAssistant, cluster_dsn: str | None, lock_key: str = "slack-socket-mode"
+    assistant: SlackAssistant,
+    cluster_dsn: str | None,
+    store: SlackBotStore,
+    record: SlackBotRecord,
 ) -> None:
-    try:
-        if cluster_dsn:
-            # Every replica learns the bot's identity; only the leader holds its socket,
-            # otherwise each Slack event would be answered once per replica.
-            await assistant.authenticate()
-            logger.info("Slack Socket Mode runs on the elected leader only (lock %s).", lock_key)
-            await LeaderElection(cluster_dsn, lock_key).run(
-                assistant.start_socket_mode, assistant.stop_socket_mode
-            )
-        else:
-            logger.info("Starting Slack Socket Mode background listener...")
+    """Keep the bot connected for as long as it is enabled: a listener that fails is reported to
+    the bot's administrators and started again, later and later."""
+
+    async def connect() -> None:
+        reporter = asyncio.create_task(_report_connection(assistant, store, record))
+        try:
             await assistant.start_socket_mode()
-    except asyncio.CancelledError:
-        logger.info("Slack Socket Mode listener cancelled.")
-    except Exception as err:
-        logger.error("Slack Socket Mode listener encountered an error: %s", err, exc_info=True)
+        except Exception as err:
+            error = assistant.connection_error or f"The listener failed ({type(err).__name__})."
+            await report_failure(store, record.org_id, record.id, error)
+            raise
+        finally:
+            reporter.cancel()
+            with suppress(asyncio.CancelledError):
+                await reporter
+
+    lock_key = f"slack:{record.id}"
+    failures = 0
+    while True:
+        started = time.monotonic()
+        try:
+            if cluster_dsn:
+                # Every replica learns the bot's identity, as any of them runs its turns; only the
+                # leader holds its socket, otherwise each event would be answered once per replica.
+                if not await assistant.authenticate():
+                    raise SlackConnectionError(assistant.connection_error)
+                logger.info(
+                    "Slack bot %s connects on its elected leader (%s).", record.id, lock_key
+                )
+                await LeaderElection(cluster_dsn, lock_key).run(connect, assistant.stop_socket_mode)
+            else:
+                logger.info("Connecting Slack bot %s.", record.id)
+                await connect()
+        except SlackConnectionError as err:
+            logger.warning("Slack bot %s is not connected: %s", record.id, err)
+            await report_failure(store, record.org_id, record.id, str(err))
+        except Exception:
+            logger.exception("The listener of Slack bot %s failed", record.id)
+        with suppress(Exception):
+            await assistant.stop_socket_mode()
+        failures = 1 if time.monotonic() - started >= STEADY_SECONDS else failures + 1
+        await asyncio.sleep(retry_delay(failures, FIRST_RETRY_SECONDS))
+
+
+async def _report_connection(
+    assistant: SlackAssistant, store: SlackBotStore, record: SlackBotRecord
+) -> None:
+    """Report the bot's state from the replica that connects it: when it changes, and often enough
+    for the others to know it still holds."""
+    shown: tuple[str, str] | None = None
+    reported_at = 0.0
+    while True:
+        await asyncio.sleep(STATUS_CHECK_SECONDS)
+        status = await observe(assistant)
+        due = time.monotonic() - reported_at >= REPORT_SECONDS
+        if due or (status.state, status.error) != shown:
+            await report(store, record.org_id, record.id, status)
+            shown, reported_at = (status.state, status.error), time.monotonic()
 
 
 class _SlackCallbacks:
@@ -382,6 +472,20 @@ class _SlackCallbacks:
         except Exception as err:
             logger.info("No name for member %s: %s", member_id, err)
             return ""
+
+    async def left_running(self, session_id: str) -> list[str]:
+        record = await self._core.session_store.get_session(session_id, include_history=False)
+        if record is None:
+            return []
+        return await subagents_left_running(self._core.db_manager, record.tenant_org_id, session_id)
+
+    async def member_writes(self, org_id: str, member_id: str) -> bool:
+        """A role that cannot be read lets nothing be published."""
+        try:
+            return await member_may_write(self._core.db_manager, org_id, member_id)
+        except Exception as err:
+            logger.warning("Could not read the role of %s: %s", member_id, err)
+            return False
 
     async def guest_user(self, org_id: str, team_id: str, slack_user_id: str | None) -> str:
         """The guest member that owns what an unlinked Slack user (or a shared thread) starts."""

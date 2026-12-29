@@ -21,7 +21,7 @@ from git_engine.bitbucket_api import STATUS_STATES, BitbucketApi, split_token
 from git_engine.mentions import addresses_agent
 from git_engine.publish import repository_of
 from specifications.interfaces.automation import TriggerEvent
-from specifications.interfaces.git import RepoEvent
+from specifications.interfaces.git import PushEvent, RepoEvent
 from specifications.interfaces.git_host import ChangeRequest
 
 
@@ -117,6 +117,23 @@ class BitbucketHost(BitbucketApi):
         if event is None:
             return None
         return replace(event, repository_url=f"{self.web_url}/{event.repository}")
+
+    def pushed_branches(self, raw_body: bytes, headers: dict[str, str]) -> tuple[PushEvent, ...]:
+        kind, payload = _parsed(raw_body, headers)
+        if kind != "repo:push":
+            return ()
+        moved = [
+            change.get("new") or {} for change in (payload.get("push") or {}).get("changes", [])
+        ]
+        return tuple(
+            PushEvent(
+                _repository(payload),
+                str(new.get("name") or ""),
+                str((new.get("target") or {}).get("hash") or ""),
+            )
+            for new in moved
+            if new.get("type") == "branch"
+        )
 
     def repo_event(self, raw_body: bytes, headers: dict[str, str]) -> RepoEvent | None:
         self.verify_webhook(raw_body, headers)
@@ -310,7 +327,28 @@ def _repo_status(payload: dict[str, Any]) -> RepoEvent | None:
     )
 
 
+def _repo_updated(payload: dict[str, Any]) -> RepoEvent | None:
+    """An edited pull request; with a new source commit, that is a push to it."""
+    pull = payload.get("pullrequest") or {}
+    source = pull.get("source") or {}
+    sha = str((source.get("commit") or {}).get("hash") or "")
+    number = int(pull.get("id") or 0)
+    if not sha:
+        return None
+    return RepoEvent(
+        kind="pull_request.synchronized",
+        repo_full_name=_repository(payload),
+        summary=f"New commits on pull request #{number}.",
+        pr_numbers=(number,),
+        branch=str((source.get("branch") or {}).get("name") or ""),
+        head_sha=sha,
+        trusted=True,
+        forge="bitbucket",
+    )
+
+
 _REPO_PARSERS = {
+    "pullrequest:updated": _repo_updated,
     "pullrequest:fulfilled": lambda payload: _repo_closed(payload, merged=True),
     "pullrequest:rejected": lambda payload: _repo_closed(payload, merged=False),
     "pullrequest:comment_created": _repo_comment,

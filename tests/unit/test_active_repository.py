@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from agent_core.turn_stop import TurnStops
-from api.services.mission_runs import sync_active_repository
+from api.services.mission_workspace import sync_active_repository
 from api.services.opened_repositories import opened_repositories
 from api.services.session_support import (
     ACTIVE_REPOSITORY_KEY,
@@ -174,7 +174,7 @@ async def test_a_webhook_follow_up_pulls_in_the_active_repository() -> None:
     await other.start_sandbox("s1")
     await sync_active_repository(other, _session())
 
-    pulls = [w for c, w in driver.workdirs if "git pull" in c]
+    pulls = [w for c, w in driver.workdirs if "git merge --ff-only" in c]
     assert pulls == ["/workspace/api"]
 
 

@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -26,12 +26,14 @@ from slack_bolt.context.set_suggested_prompts.async_set_suggested_prompts import
 )
 from slack_bolt.context.set_title.async_set_title import AsyncSetTitle
 from slack_bolt.request.async_request import AsyncBoltRequest
+from slack_bolt.request.payload_utils import is_other_message_sub_event_in_assistant_thread
 from slack_bolt.response import BoltResponse as AsyncBoltResponse
 from slack_sdk.http_retry.builtin_async_handlers import (
     AsyncConnectionErrorRetryHandler,
     AsyncRateLimitErrorRetryHandler,
     AsyncServerErrorRetryHandler,
 )
+from slack_sdk.socket_mode.async_client import AsyncBaseSocketModeClient
 from slack_sdk.web.async_client import AsyncWebClient
 
 from slack_assistant.admission import (
@@ -47,6 +49,7 @@ from slack_assistant.block_kit import (
     QUESTION_SUBMIT_ACTION_ID,
 )
 from slack_assistant.bot import SlackBot
+from slack_assistant.caches import PROFILE_TTL_SECONDS, BoundedCache
 from slack_assistant.cards import (
     FOLLOWUP_ACTION_ID,
     OPEN_SESSION_ACTION_ID,
@@ -56,19 +59,37 @@ from slack_assistant.cards import (
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.delivery import SlackDeliveryMixin
 from slack_assistant.entrypoints import SlackEntrypointsMixin
+from slack_assistant.failures import slack_error_code
 from slack_assistant.file_ingestion import (
     FileDownloader,
     SlackHttpFileDownloader,
     extract_uploaded_files,
     ingest_slack_files,
+    missing_files_note,
+    needs_lookup,
+    unreadable_files,
 )
 from slack_assistant.gates import SlackGatesMixin
 from slack_assistant.guardrails import (
+    PLATFORM_FAILURES,
     FailureTracker,
     WorkspaceQuotaGate,
+    failure_scope,
 )
-from slack_assistant.health import EventDeduplicator, SocketHealth
-from slack_assistant.policy import SlackOrgPolicy
+from slack_assistant.handover import answer_key, request_id, start_posts
+from slack_assistant.health import (
+    EventDeduplicator,
+    SlackConnectionError,
+    SocketHealth,
+    connection_problem,
+)
+from slack_assistant.people import confirmed_email
+from slack_assistant.policy import (
+    ALL_CHANNEL_TYPES,
+    LAST_POLICY_SECONDS,
+    RULES_UNREADABLE,
+    SlackOrgPolicy,
+)
 from slack_assistant.private_threads import (
     UNAVAILABLE_NOTICE,
     InMemoryPrivateThreads,
@@ -109,6 +130,7 @@ from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import (
     PUBLIC_THREAD_KEY,
     SPEAKER_PREFIX,
+    SessionArtifact,
     SessionRecord,
     SessionSource,
     SessionStoreProtocol,
@@ -116,6 +138,11 @@ from specifications.interfaces.session import (
 )
 
 logger = logging.getLogger(__name__)
+
+UNKNOWN_CHANNEL_KIND = (
+    "I could not check what kind of conversation this is, and your organization lets me answer "
+    "in some kinds only. Invite me to the channel, or try again in a moment."
+)
 
 # Every Slack Web API call is bounded: a hung call must not hold a turn's reply.
 SLACK_API_TIMEOUT_SECONDS = 30
@@ -128,7 +155,8 @@ class _Admitted:
     prompt: str
     # The request as the person wrote it, without the speaker attribution: what titles use.
     title_text: str
-    team_scope: str
+    # Whose failed turns in a row pause further ones (``guardrails.failure_scope``).
+    failure_scope: str
     is_dm: bool
     session_user_id: str
     session_org_id: str
@@ -142,11 +170,15 @@ class _Admitted:
     private: bool = False
     # The requester is a member who linked their Slack account (not a guest).
     linked: bool = False
+    # That member's role only reads.
+    read_only: bool = False
     # What the message asked for with shortcuts (``!deep``, ``!repo``...).
     shortcuts: Shortcuts | None = None
     message_ts: str = ""
     # The text before an edit; set only when this request is an edit of an earlier one.
     edited_from: str | None = None
+    # What the agent is told of the message's files when it has none of them.
+    missing_files: str = ""
 
     @property
     def runs_as_member(self) -> bool:
@@ -166,6 +198,7 @@ class _Admitted:
         return Requester(
             owns_session=self.runs_as_member,
             publishes_as=self.majordome_user_id if self.publishes_as_member else None,
+            read_only=self.read_only,
         )
 
 
@@ -209,6 +242,7 @@ class SlackAssistant(
         resolve_slack_policy_fn: Callable[[str], Awaitable[SlackOrgPolicy]] | None = None,
         audit_fn: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
         read_file_bytes_fn: Callable[[str, str], Awaitable[bytes]] | None = None,
+        list_artifacts_fn: Callable[[str, str], Awaitable[Sequence[SessionArtifact]]] | None = None,
         answer_stored_question_fn: Callable[
             [str, str, list[str], str | None], Awaitable[str | None]
         ]
@@ -228,6 +262,8 @@ class SlackAssistant(
         follow_up_fn: FollowUpFn | None = None,
         stop_session_fn: StopSessionFn | None = None,
         private_thread_store: PrivateThreadStore | None = None,
+        member_writes_fn: Callable[[str, str], Awaitable[bool]] | None = None,
+        left_running_fn: Callable[[str], Awaitable[list[str]]] | None = None,
     ) -> None:
         base_settings = settings or SlackAssistantSettings()
         # A bot configured in the cockpit brings its own Slack app; the deployment's settings
@@ -263,18 +299,28 @@ class SlackAssistant(
         self._resolve_workspace_org_fn = resolve_workspace_org_fn
         # Both are the API layer's, which owns their rules: a member's connected token, and
         # binding a channel to a mission (who may change it, the binding and its audit entry).
-        self._member_token_fn, self._bind_mission_fn = member_token_fn, bind_mission_fn
+        # So is whether a member's role lets them change anything.
+        (
+            self._member_token_fn,
+            self._bind_mission_fn,
+            self._member_writes_fn,
+            # (session): the background subagents a stop left running, by name.
+            self._left_running_fn,
+        ) = (member_token_fn, bind_mission_fn, member_writes_fn, left_running_fn)
         # Who may answer each pending question/approval: (session id, requesting Slack user).
-        self._gate_owners: dict[str, tuple[str, str | None]] = {}
+        self._last_policies: BoundedCache[str, SlackOrgPolicy] = BoundedCache(
+            self._clock, ttl_seconds=LAST_POLICY_SECONDS
+        )
+        self._gate_owners: BoundedCache[str, tuple[str, str | None]] = BoundedCache(self._clock)
         self._background: set[asyncio.Task[Any]] = set()
-        # Injected by the API layer: the org's outbound Slack policy (DM policy + channel
-        # allowlist), resolved per turn and stored per session.
+        # Injected by the API layer: the organization's Slack policy, read for each message and
+        # each tool call that depends on it.
         self._resolve_slack_policy_fn = resolve_slack_policy_fn
-        self._session_policy: dict[str, tuple[str | None, set[str]]] = {}
         # Injected by the API layer: durable audit for outbound Slack actions.
         self._audit_fn = audit_fn
         # Reads a sandbox file for upload (screenshots); injected by the API layer.
         self._read_file_bytes_fn = read_file_bytes_fn
+        self._list_artifacts_fn = list_artifacts_fn
         self._answer_stored_question_fn = answer_stored_question_fn
         # ``answer_approval_fn``: (session, approval, yes or no, Slack user, team, the member
         # they are linked to), audited.
@@ -324,15 +370,16 @@ class SlackAssistant(
         # (org, member, agent name or id) -> the id of that agent if the member may use it.
         self._resolve_agent_fn = resolve_agent_fn
 
-        self._last_activity: dict[str, float] = {}
-        self._user_pairings: dict[str, str] = {}
-        self._slack_user_cache: dict[str, dict[str, Any]] = {}
-        self._session_meta: dict[str, tuple[str, str]] = {}
+        self._slack_user_cache: BoundedCache[str, dict[str, Any]] = BoundedCache(
+            self._clock, ttl_seconds=PROFILE_TTL_SECONDS
+        )
+        self._session_meta: BoundedCache[str, tuple[str, str]] = BoundedCache(self._clock)
         self._slack_api_ready: bool = False
         self.bot_user_id: str | None = None
         self.bot_user_name: str | None = None
         self.team_name: str | None = None
         self.team_id: str | None = None
+        self.enterprise_id: str | None = None
 
         bot_token = self.settings.slack_bot_token or "xoxb-test-placeholder"
         self.app: AsyncApp = app or AsyncApp(
@@ -363,10 +410,15 @@ class SlackAssistant(
         """Who stopped which turn and why, continued direct messages, the private DM threads,
         and the channel each assistant thread is viewing."""
         self._private_threads: PrivateThreadStore = private_threads or InMemoryPrivateThreads()
-        self._stopped_by: dict[str, str] = {}
-        self._stop_notices: dict[str, str] = {}
+        # Read when the stopped turn ends, moments later.
+        self._stopped_by: BoundedCache[str, str] = BoundedCache(self._clock, ttl_seconds=600)
+        self._stop_notices: BoundedCache[str, str] = BoundedCache(self._clock, ttl_seconds=600)
+        # The options of the questions asked here: a click names them by index.
+        self._question_options: BoundedCache[str, list[str]] = BoundedCache(self._clock)
         self._dm_threads: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
         self._viewing_channels: OrderedDict[str, str] = OrderedDict()
+        # What kind of conversation each channel is, asked of Slack and kept a while.
+        self._channel_kinds: BoundedCache[str, str] = BoundedCache(self._clock, ttl_seconds=300)
 
     # -- Slack toolset: discovery + outbound ------------------------------------------
 
@@ -376,13 +428,43 @@ class SlackAssistant(
         self._register_assistant_panel()
         self._register_message_events()
         self._register_gate_actions()
+        self._register_error_handler()
+        # Ahead of the assistant, which acknowledges these in its direct message threads and
+        # drops them: an edited request is to run again, a deleted one to stop.
+        self.app.use(self._edited_or_deleted_in_assistant_thread)
         self.app.assistant(self.assistant)
+
+    async def _edited_or_deleted_in_assistant_thread(
+        self, req: AsyncBoltRequest, next_: Callable[[], Awaitable[Any]]
+    ) -> AsyncBoltResponse | None:
+        body = req.body if isinstance(req.body, dict) else {}
+        handlers = {
+            "message_changed": self._on_message_changed,
+            "message_deleted": self._on_message_deleted,
+        }
+        event = body.get("event") or {}
+        handle = handlers.get(str(event.get("subtype")))
+        if handle is None or not is_other_message_sub_event_in_assistant_thread(body):
+            await next_()
+            return None
+
+        async def run() -> None:
+            try:
+                await handle(event)
+            except Exception:
+                logger.exception("Could not act on a %s in a DM thread", event.get("subtype"))
+
+        # Acknowledged now: the edited request may run for minutes.
+        task = asyncio.create_task(run())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return AsyncBoltResponse(status=200, body="")
 
     def _register_middleware(self) -> None:
         @self.app.middleware
         async def drop_redelivered_events(
-            req: AsyncBoltRequest, resp: AsyncBoltResponse, next_: Callable[[], Awaitable[Any]]
-        ) -> None:
+            req: AsyncBoltRequest, next_: Callable[[], Awaitable[Any]]
+        ) -> AsyncBoltResponse | None:
             # Slack redelivers an event whose acknowledgement came late; handling it twice
             # would answer twice. Commands, shortcuts and clicks carry a unique trigger id.
             body = req.body if isinstance(req.body, dict) else {}
@@ -390,10 +472,9 @@ class SlackAssistant(
             self._health.event_seen(self._clock())
             if key and not self._dedupe.first_time(str(key)):
                 self._health.redelivered_events += 1
-                resp.status = 200
-                resp.body = ""
-                return
+                return AsyncBoltResponse(status=200, body="")
             await next_()
+            return None
 
     def _register_assistant_panel(self) -> None:
         @self.assistant.thread_started
@@ -482,7 +563,8 @@ class SlackAssistant(
             thread_ts = event.get("thread_ts") or event.get("ts", "")
             text = event.get("text", "")
             user_id = event.get("user", "")
-            channel_type = event.get("channel_type") or "channel"
+            # Slack's mention event does not say what kind of channel it is.
+            channel_type = event.get("channel_type")
             if await self._stop_from_message(event, addressed=True):
                 return
             status_fn = context.get("set_status")
@@ -535,8 +617,29 @@ class SlackAssistant(
                 await self._handle_event_request(event, context, say)
         elif await self._stop_from_message(event, addressed=False):
             return
-        elif self._listens_to(event) or await self._is_thread_follow_up(event):
+        elif (self._listens_to(event) and await self._is_admitted(event)) or (
+            await self._is_thread_follow_up(event)
+        ):
             await self._handle_event_request(event, context, say)
+
+    async def _is_admitted(self, event: dict[str, Any]) -> bool:
+        """Whether the author of a message not addressed to the bot may use it; one who may not
+        is left alone, without a notice."""
+        author, team = str(event.get("user") or ""), str(event.get("team") or "")
+        return await self._request_refusal(author, team) is None
+
+    async def _request_refusal(self, user_id: str, team_id: str) -> str | None:
+        org_id = await self._workspace_org(self.team_id or team_id)
+        self._bind_tenant(org_id)
+        return await self._refusal_for(user_id, org_id, await self._load_org_policy(org_id))
+
+    async def _refusal_for(
+        self, user_id: str | None, org_id: str, policy: SlackOrgPolicy
+    ) -> str | None:
+        """Why no turn starts for this person, or None when one may."""
+        if not policy.readable:
+            return RULES_UNREADABLE
+        return await self._outsider_refusal(user_id, org_id, policy)
 
     def _answers_direct_messages(self) -> bool:
         return self.bot is None or self.bot.respond_in_dms
@@ -580,6 +683,7 @@ class SlackAssistant(
             user_id=user_id,
             text=text,
             channel_type=event.get("channel_type"),
+            is_admitted=lambda: self._is_admitted(event),
         )
 
     async def _handle_event_request(
@@ -670,7 +774,7 @@ class SlackAssistant(
         @self.app.action(
             re.compile(
                 rf"^({OPEN_SESSION_ACTION_ID}|open_pull_request|"
-                rf"{QUESTION_CHECKBOXES_ACTION_ID}|{CUSTOM_ACTION_ID}_\d+)$"
+                rf"{QUESTION_CHECKBOXES_ACTION_ID}(_\d+)?|{CUSTOM_ACTION_ID}_\d+)$"
             )
         )
         async def handle_link_or_toggle(ack: AsyncAck) -> None:
@@ -739,9 +843,8 @@ class SlackAssistant(
         """
         if self._ingest_attachment_fn is None:
             return "", ()
-        uploads = extract_uploaded_files({"files": files})
-        if not uploads:
-            return "", ()
+        described = await self._described_files(files)
+        uploads = extract_uploaded_files({"files": described})
         downloader = self._file_downloader or SlackHttpFileDownloader(
             self.settings.slack_bot_token,
             self.settings.slack_file_download_timeout_seconds,
@@ -755,6 +858,7 @@ class SlackAssistant(
             downloader=downloader,
             ingest_attachment_fn=self._ingest_attachment_fn,
         )
+        result.failures.extend(unreadable_files(described))
         if result.ignored:
             await self._send_ephemeral(
                 text=(
@@ -781,8 +885,11 @@ class SlackAssistant(
                 ephemeral_fn=ephemeral_fn,
                 fallback_say=say_fn,
             )
+        missing = missing_files_note(
+            result.failures, result.ignored, self.settings.slack_max_attachments_per_turn
+        )
         if not result.attachments:
-            return "", ()
+            return missing, ()
         lines = [
             f"- {a.name} ({a.mime}) → {a.workspace_path or NOT_IN_WORKSPACE}"
             for a in result.attachments
@@ -791,7 +898,22 @@ class SlackAssistant(
             "Slack files uploaded with this message (read them from the workspace):\n"
             + "\n".join(lines)
         )
-        return note, tuple(result.attachments)
+        return f"{note}\n{missing}".strip(), tuple(result.attachments)
+
+    async def _described_files(self, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The message's files as Slack describes them: from a shared channel, the event may only
+        name them."""
+        described = []
+        for number, raw in enumerate(file for file in files if isinstance(file, dict)):
+            known = raw
+            if needs_lookup(raw) and number < self.settings.slack_max_attachments_per_turn:
+                try:
+                    response = await self.app.client.files_info(file=str(raw["id"]))
+                    known = {**raw, **(response.get("file") or {})}
+                except Exception as err:
+                    logger.warning("files.info failed: %s", slack_error_code(err) or err)
+            described.append(known)
+        return described
 
     async def process_incoming_request(
         self,
@@ -809,6 +931,7 @@ class SlackAssistant(
         session_thread_ts: str | None = None,
         private_thread: PrivateThread | None = None,
         edited_from: str | None = None,
+        delivery: str = "",
     ) -> None:
         """Admit one Slack message, route it, run it through the shared turn pipeline, render
         the result. ``session_thread_ts`` names the session's thread when the reply goes to
@@ -816,6 +939,8 @@ class SlackAssistant(
         is the requester's DM thread a message was written in: it continues the private
         session of ``channel_id``'s thread, and is shown there. ``edited_from`` is the previous text when the message is an edit of an
         earlier request: a turn already working on it is told what changed instead of stopped.
+        ``delivery`` tells apart requests made of the same message (a shortcut used twice, a
+        Retry).
 
         Admission (channel policy, quota, rate limits), routing and rendering (spinners, Block
         Kit, chunked replies) are Slack's. The turn itself - persona, model routing, tools,
@@ -823,7 +948,6 @@ class SlackAssistant(
         cockpit uses, so a Slack session is a first-class, cockpit-visible session.
         """
         key_ts = session_thread_ts or thread_ts
-        self._last_activity[self.get_session_id(channel_id, key_ts)] = time.time()
         admitted = await self._admit(
             channel_id=channel_id,
             thread_ts=thread_ts,
@@ -855,12 +979,7 @@ class SlackAssistant(
         session_id = self.get_session_id(
             channel_id, key_ts, private_for=user_id if admitted.private else None
         )
-        self._last_activity[session_id] = time.time()
         self._session_meta[session_id] = (channel_id, thread_ts)
-        self._session_policy[session_id] = (
-            admitted.org_policy.dm_policy or None,
-            set(admitted.org_policy.outbound_channels),
-        )
         await self._ensure_session_record(
             session_id=session_id,
             admitted=admitted,
@@ -893,6 +1012,8 @@ class SlackAssistant(
                 request_ts=admitted.message_ts,
             )
         )
+        if view is not None and message_ts:
+            view.message_id = request_id(session_id, user_id, message_ts, raw_text, delivery)
         if view is None:
             await self._safely_update_status(status_fn, "")
             await self._tell_in_thread(channel_id, user_id or "", thread_ts, UNAVAILABLE_NOTICE)
@@ -907,6 +1028,8 @@ class SlackAssistant(
             attachment_note=attachment_note,
             attachments=attachments,
         )
+        if attachment_note and not attachments:
+            admitted = replace(admitted, missing_files=attachment_note)
         await self._run_and_report(view, admitted, overlay)
 
     async def _apply_routing(
@@ -1004,12 +1127,35 @@ class SlackAssistant(
             return None
         prompt = shortcuts.text or "Hello! How can I help you today?"
         title_text = prompt
-        resolved_team_id = team_id or self.team_id or self.settings.slack_team_id or ""
+        # The bot's own workspace: in a shared channel the event may carry its author's, whose
+        # requests count against this one.
+        resolved_team_id = self.team_id or team_id or self.settings.slack_team_id or ""
         is_dm = channel_type == "im"
         workspace_org = await self._workspace_org(resolved_team_id)
         org_policy = await self._load_org_policy(workspace_org)
-        if not org_policy.allows_channel_type(channel_type):
-            logger.info("Ignoring message in disallowed Slack channel type %s", channel_type)
+        kind = channel_type
+        if org_policy.readable and org_policy.allowed_channel_types != ALL_CHANNEL_TYPES:
+            kind = kind or await self._conversation_kind(channel_id)
+            if kind is not None and not org_policy.allows_channel_type(kind):
+                logger.info("Ignoring message in disallowed Slack channel type %s", kind)
+                return None
+
+        async def refuse(text: str) -> None:
+            await self._send_ephemeral(
+                text=text,
+                channel_id=channel_id,
+                user_id=user_id,
+                thread_ts=thread_ts,
+                is_dm=is_dm,
+                ephemeral_fn=ephemeral_fn,
+                fallback_say=say_fn,
+            )
+
+        if kind is None and org_policy.allowed_channel_types != ALL_CHANNEL_TYPES:
+            await refuse(UNKNOWN_CHANNEL_KIND)
+            return None
+        if refusal := await self._refusal_for(user_id, workspace_org, org_policy):
+            await refuse(refusal)
             return None
 
         majordome_user_id, majordome_org_id, linked = await self._resolve_member(
@@ -1028,6 +1174,9 @@ class SlackAssistant(
         self._bind_tenant(session_org_id)
         if session_org_id != workspace_org:
             org_policy = await self._load_org_policy(session_org_id)
+            if not org_policy.readable:
+                await refuse(RULES_UNREADABLE)
+                return None
 
         denial = await self._pre_dispatch_guard(
             team_id=resolved_team_id,
@@ -1037,21 +1186,15 @@ class SlackAssistant(
             channel_id=channel_id,
         )
         if denial is not None:
-            await self._send_ephemeral(
-                text=self._denial_text(denial),
-                channel_id=channel_id,
-                user_id=user_id,
-                thread_ts=thread_ts,
-                is_dm=is_dm,
-                ephemeral_fn=ephemeral_fn,
-                fallback_say=say_fn,
-            )
+            await refuse(self._denial_text(denial))
             return None
         profile = org_policy.profile_for(channel_id)
         return _Admitted(
             prompt=prompt,
             title_text=title_text,
-            team_scope=resolved_team_id or self.get_session_id(channel_id, thread_ts),
+            failure_scope=failure_scope(
+                resolved_team_id or self.get_session_id(channel_id, thread_ts), user_id, channel_id
+            ),
             is_dm=is_dm,
             session_user_id=session_user_id,
             session_org_id=session_org_id,
@@ -1062,6 +1205,9 @@ class SlackAssistant(
             workspace_org=workspace_org,
             majordome_org_id=majordome_org_id,
             linked=linked,
+            read_only=linked
+            and self._member_writes_fn is not None
+            and not await self._member_writes_fn(majordome_org_id, majordome_user_id),
             shortcuts=shortcuts if shortcuts.any else None,
         )
 
@@ -1105,6 +1251,9 @@ class SlackAssistant(
             if admitted.edited_from is None
             else edit_notice(admitted.prompt, admitted.edited_from)
         )
+        if admitted.missing_files:
+            # A running turn takes the message without this turn's notes.
+            held_prompt = f"{held_prompt}\n\n[{admitted.missing_files}]"
         if not overlay.attachments and await self._hold_if_busy(
             view, held_prompt, admitted.majordome_user_id, overlay
         ):
@@ -1148,13 +1297,21 @@ class SlackAssistant(
             # The legacy status call does not end an agent session; left "processing", Slack
             # keeps its working indicator (and a dead stop button) under the thread.
             await self._set_session_status(view.channel_id, view.thread_ts, "active")
-        if await self._report_stop(view):
-            return
-        if error or view.outcome.refusal:
-            await self._report_failure(view, admitted, error)
-            return
-        self._failures.record_success(admitted.team_scope)
-        await self._post_result(view, admitted.org_policy)
+
+        async def report(shown: TurnView) -> None:
+            if await self._report_stop(shown):
+                return
+            if error or shown.outcome.refusal:
+                await self._report_failure(shown, admitted, error)
+                return
+            self._failures.record_success(admitted.failure_scope)
+            await self._post_result(shown, admitted.org_policy)
+
+        shown_here = not view.carried_on and await self._post_once(
+            view, answer_key(view.turn_id), report
+        )
+        if not shown_here and view.stream is not None:
+            await view.stream.remove()
 
     async def _shortcut_agent(self, view: TurnView, admitted: _Admitted) -> str | None:
         """The agent ``!agent <name>`` asked for, when the requester may use it; otherwise
@@ -1186,7 +1343,8 @@ class SlackAssistant(
             notice = view.outcome.refusal
             footer: list[dict[str, Any]] = []
         else:
-            self._failures.record_failure(admitted.team_scope, self._clock())
+            if view.outcome.error_kind in PLATFORM_FAILURES:
+                self._failures.record_failure(admitted.failure_scope, self._clock())
             notice = failure_notice(error, shared=not (admitted.is_dm or view.private))
             footer = self._summary_blocks(view, failed=True)
         if view.stream is not None:
@@ -1218,6 +1376,7 @@ class SlackAssistant(
         if stopped_by is None and reason is None:
             return False
         notice = reason or f"⏹️ Stopped by <@{stopped_by}>."
+        notice = "\n".join(filter(None, [notice, await self._left_running_note(view.session_id)]))
         if view.stream is not None:
             await view.stream.remove(failed=True)
         await view.say_fn(text=notice, thread_ts=view.thread_ts)
@@ -1248,6 +1407,7 @@ class SlackAssistant(
         def remember(record: SessionRecord) -> None:
             known = record.metadata if isinstance(record.metadata, dict) else {}
             record.metadata = {**known, "slack_turn_requester": slack_user_id, **request}
+            start_posts(record)
 
         try:
             await self.session_store.mutate_session(session_id, org_id, remember)
@@ -1317,7 +1477,6 @@ class SlackAssistant(
         if not resolved:
             return await self._guest(workspace_org, team_id, slack_user_id), workspace_org, False
         member_id, member_org = resolved
-        self._user_pairings[slack_user_id] = member_id
         return member_id, member_org, True
 
     async def _linked_member(
@@ -1330,7 +1489,7 @@ class SlackAssistant(
         resolved = await self.resolve_user_fn(slack_user_id, None, org_id)
         if not resolved and org_policy.auto_link_by_verified_email:
             profile = await self._fetch_slack_user(slack_user_id)
-            email = (profile or {}).get("profile", {}).get("email")
+            email = confirmed_email(profile or {}, self._workspace)
             if email:
                 resolved = await self.resolve_user_fn(slack_user_id, email, org_id)
         return resolved or None
@@ -1387,6 +1546,7 @@ class SlackAssistant(
             _with_visibility(public)(record)
             # Which bot owns the thread: only it posts the turns no request waits on.
             _with_bot(self.bot)(record)
+            start_posts(record)
             permalink = await self._thread_permalink(channel_id, thread_ts)
             if permalink:
                 record.metadata["slack_permalink"] = permalink
@@ -1475,8 +1635,9 @@ class SlackAssistant(
         except Exception:
             return False
 
-    async def authenticate(self) -> None:
-        """Confirm the bot token and learn the workspace identity (no socket needed).
+    async def authenticate(self) -> bool:
+        """Confirm the bot token and learn the workspace identity (no socket needed); whether
+        Slack answered (else ``connection_error`` says why).
 
         Every replica calls this so workspace binding and linking work wherever a request
         lands, even on a replica that does not hold the Socket Mode connection.
@@ -1487,6 +1648,7 @@ class SlackAssistant(
             self.bot_user_name = auth_info.get("user")
             self.team_name = auth_info.get("team")
             self.team_id = auth_info.get("team_id")
+            self.enterprise_id = auth_info.get("enterprise_id")
             self._slack_api_ready = True
             logger.info(
                 "Slack authentication confirmed for team '%s' (%s) as @%s (%s)",
@@ -1496,7 +1658,20 @@ class SlackAssistant(
                 self.bot_user_id,
             )
         except Exception as err:
-            logger.warning("Slack auth_test check during startup warning: %s", err)
+            self._health.last_error = connection_problem(err, "bot token")
+            logger.warning("Slack bot not authenticated: %s", self._health.last_error)
+            return False
+        return True
+
+    @property
+    def connection_error(self) -> str:
+        """Why the bot is not connected; empty when nothing is known to be wrong."""
+        return self._health.last_error
+
+    @property
+    def holds_connection(self) -> bool:
+        """Whether this replica is the one that connects the bot."""
+        return self.handler is not None
 
     async def start_socket_mode(self) -> None:
         """Establish persistent outbound WebSocket connection with Slack."""
@@ -1507,13 +1682,30 @@ class SlackAssistant(
                 app=self.app,
                 app_token=self.settings.slack_app_token,
             )
-        await self.authenticate()
+        if not await self.authenticate():
+            raise SlackConnectionError(self._health.last_error)
+        await self._open_socket_url()
+        self._health.last_error = ""
         # Only the connection's holder posts, so each turn reaches its thread once.
         self._start_delivery({self.bot.org_id} if self.bot is not None else set())
         if self.settings.slack_health_check_seconds > 0:
             self._watchdog = asyncio.create_task(self._watch_connection())
         # slack-bolt AsyncSocketModeHandler.start_async method lacks type hints
         await self.handler.start_async()  # type: ignore[no-untyped-call]
+
+    async def _open_socket_url(self) -> None:
+        """Ask Slack for the connection's address, which the client then connects to.
+
+        Left to itself the client retries for ever a token Slack refuses, and says so only in
+        the log."""
+        client = getattr(self.handler, "client", None)
+        if not isinstance(client, AsyncBaseSocketModeClient):
+            return
+        try:
+            client.wss_uri = await client.issue_new_wss_url()
+        except Exception as err:
+            self._health.last_error = connection_problem(err, "app-level token")
+            raise SlackConnectionError(self._health.last_error) from None
 
     async def _watch_connection(self) -> None:
         """Reconnect a Socket Mode client that stopped without telling anyone.
@@ -1527,12 +1719,14 @@ class SlackAssistant(
             await asyncio.sleep(interval)
             if await self.is_connected():
                 self._health.consecutive_unhealthy_checks = 0
+                self._health.last_error = ""
                 continue
             self._health.consecutive_unhealthy_checks += 1
             if self._health.consecutive_unhealthy_checks < 2 or self.handler is None:
                 continue
             logger.warning("Slack Socket Mode is down; reconnecting")
             try:
+                await self._open_socket_url()
                 # slack-bolt AsyncSocketModeHandler.connect_async method lacks type hints
                 await self.handler.connect_async()  # type: ignore[no-untyped-call]
                 self._health.reconnects += 1
@@ -1540,9 +1734,14 @@ class SlackAssistant(
             except Exception as err:
                 logger.warning("Slack Socket Mode reconnect failed: %s", err)
 
-    async def stop_socket_mode(self) -> None:
-        """Cleanly close Socket Mode connection."""
+    async def close(self) -> None:
+        """End the bot on this replica: its connection, and the Slack tools of its sessions."""
         self._go_offline()
+        await self.stop_socket_mode()
+
+    async def stop_socket_mode(self) -> None:
+        """Cleanly close Socket Mode connection. The bot stays: its tools work on every replica,
+        whichever holds the connection."""
         self._stop_delivery()
         watchdog, self._watchdog = self._watchdog, None
         if watchdog is not None:

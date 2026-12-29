@@ -61,6 +61,8 @@ class StatusPayload(TypedDict):
     # On the runner's first "running" status of a turn, with the id of the message that
     # started it when the sender gave one.
     turn_start: NotRequired[bool]
+    # Which turn it is (see ``specifications/interfaces/turn_marks.py``).
+    turn_id: NotRequired[str]
     message_id: NotRequired[str]
     reason: NotRequired[str]
     # On the turn's "running" status: the agent (empty for a raw turn) and model it runs with.
@@ -315,6 +317,13 @@ class InstructionsCutPayload(TypedDict):
     limit: int
 
 
+class CheckpointFailedPayload(TypedDict):
+    """A repository whose state could not be saved before the agent changed it."""
+
+    path: str
+    reason: str
+
+
 class SpendLimitPayload(TypedDict):
     """A spend limit as the member sees it (``budget_warning``)."""
 
@@ -408,6 +417,8 @@ class GithubEventPayload(TypedDict):
     woke: bool
     # The forge it happened on (``git_host.HOST_KINDS``).
     forge: str
+    # The event in one line, as the conversation shows it: live, and stored when it woke the agent.
+    line: str
 
 
 class SandboxStatePayload(TypedDict, total=False):
@@ -524,6 +535,7 @@ PAYLOAD_TYPES: dict[EventType, Any] = {
     EventType.ARTIFACT_UPDATED: ArtifactUpdatedPayload,
     EventType.BUDGET_WARNING: SpendLimitPayload,
     EventType.INSTRUCTIONS_CUT: InstructionsCutPayload,
+    EventType.CHECKPOINT_FAILED: CheckpointFailedPayload,
     EventType.BUDGET_BLOCKED: BudgetBlockedPayload,
     EventType.AGENT_ACCESS_DENIED: AgentAccessDeniedPayload,
     EventType.PLAN_DECIDED: PlanDecidedPayload,

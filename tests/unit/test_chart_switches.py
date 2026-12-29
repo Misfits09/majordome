@@ -51,6 +51,20 @@ def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, v
     assert yaml.safe_load(rendered.stdout)["data"][switch] == value
 
 
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+@pytest.mark.parametrize("written", ["50000000", '"50000000"'])
+def test_the_limits_of_a_followed_skill_reach_the_api(tmp_path: Path, written: str) -> None:
+    names = [f"MAJORDOME_SKILL_SOURCE_MAX_{name}" for name in ("FILES", "BYTES", "SKILLS")]
+    values = tmp_path / "values.yaml"
+    values.write_text("backend:\n  env:\n" + "".join(f"    {n}: {written}\n" for n in names))
+    chart = "deploy/helm/platform"
+    command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml", "-f", str(values)]
+    command += ["--show-only", "templates/configmap.yaml"]
+    rendered = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    data = yaml.safe_load(rendered.stdout)["data"]
+    assert [data.get(n) for n in names] == ["50000000"] * 3
+
+
 def _render(*settings: str) -> subprocess.CompletedProcess[str]:
     chart = "deploy/helm/platform"
     command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml"]

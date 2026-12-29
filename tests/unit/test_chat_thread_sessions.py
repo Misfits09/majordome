@@ -3,6 +3,7 @@ those who take part, sharing that survives the database, authors by name, readab
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +29,7 @@ from fastapi.testclient import TestClient
 from slack_assistant.assistant import _Admitted, _new_session_record, _participants
 from slack_assistant.policy import SlackOrgPolicy
 
-from specifications.interfaces.chat import ChatMember, IncomingChatMessage
+from specifications.interfaces.chat import ChatMember, IncomingChatMessage, ThreadMessage
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord, SessionSource
 from tests.slack_harness import make_slack
@@ -116,7 +117,7 @@ async def test_only_a_public_channels_thread_is_readable_by_a_stranger(kind: str
 class _Channel:
     """A chat platform whose one channel is what the test says it is."""
 
-    name, max_message_chars, threads_in_direct, thread_note = "mattermost", 4000, True, ""
+    name, max_message_chars, thread_note = "mattermost", 4000, ""
 
     def __init__(self) -> None:
         self.public = True
@@ -129,6 +130,9 @@ class _Channel:
 
     def address_of(self, conversation_id: str) -> str:
         return ""
+
+    async def thread_before(self, message: IncomingChatMessage) -> list[ThreadMessage]:
+        return []
 
     def permalink(self, message: IncomingChatMessage) -> str | None:
         return None
@@ -145,13 +149,16 @@ async def test_a_chat_threads_visibility_follows_its_channel_and_members_take_pa
     )
     bridge = ChatBridge(platform, replace(held, member=AsyncMock(return_value=None)))
 
+    posts = itertools.count()
+
     async def says(member: str | None, public: bool) -> SessionRecord:
         platform.public = public
         bridge.callbacks = replace(
             held,
             member=AsyncMock(return_value=ChatMember(member) if member else None),
         )
-        await bridge.handle(IncomingChatMessage("mattermost", "c1", "t1", "p", "u", "U", "hi"))
+        post = f"p{next(posts)}"
+        await bridge.handle(IncomingChatMessage("mattermost", "c1", "t1", post, "u", "U", "hi"))
         (record,) = await store.list_sessions("thread_org")
         return record
 
@@ -209,7 +216,7 @@ async def test_mattermost_says_public_only_for_an_open_channel(
 
 def _admitted(**overrides: Any) -> _Admitted:
     base = _Admitted(
-        prompt="p", title_text="fix it", team_scope="T1", is_dm=False, session_user_id="slack:T1",
+        prompt="p", title_text="fix it", failure_scope="T1", is_dm=False, session_user_id="slack:T1",
         session_org_id="thread_org", majordome_user_id="grace", org_policy=SlackOrgPolicy(),
         workspace_org="thread_org", majordome_org_id="thread_org", linked=True,
     )  # fmt: skip

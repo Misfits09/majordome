@@ -14,12 +14,12 @@ from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlparse
 
-from git_engine.config import github_web_url
 from sandbox_driver.network_rules import operator_opened
 from sandbox_driver.spec_identity import specification_identity
 
 from api.services.audit import EgressPolicy
 from api.services.git_gateway_env import forge_web_urls, github_api_url_of
+from specifications.interfaces.git_host import github_web_url
 from specifications.interfaces.sandbox import WorkspaceSpec
 
 TRUSTED = "trusted"

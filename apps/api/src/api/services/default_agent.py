@@ -33,6 +33,8 @@ from specifications.interfaces.agent import DefaultAgentChoice
 
 DEFAULT_AGENT_DOMAIN = "user_preferences"
 DEFAULT_AGENT_KEY = "default_agent"
+# The settings that name an agent, checked when they are saved: domain to key.
+_AGENT_SETTINGS = {DEFAULT_AGENT_DOMAIN: DEFAULT_AGENT_KEY, "chat": "agent"}
 
 
 async def sole_team(db_mgr: Any, org_id: str, user_id: str) -> str | None:
@@ -117,29 +119,30 @@ async def default_agent_errors(
     values: Mapping[str, Any],
     stored: Mapping[str, Any],
 ) -> list[FieldError]:
-    """Why a default agent being saved is refused: one the writer cannot see, a personal agent
+    """Why a setting that names an agent is refused: one the writer cannot see, a personal agent
     as an organization's or team's default, or (for a member) one they may not use.
 
     A value already stored is not checked again: an agent removed since is skipped when the
     default is resolved, and must not block saving the other settings of the form.
     """
-    if domain != DEFAULT_AGENT_DOMAIN:
+    key = _AGENT_SETTINGS.get(domain)
+    if key is None:
         return []
-    agent_id = _stored(values)
-    if not agent_id or agent_id == _stored(stored):
+    agent_id = str(values.get(key) or "")
+    if not agent_id or agent_id == str(stored.get(key) or ""):
         return []
     try:
         agent = await get_persona(
             db_mgr, org_id, user_id, agent_id, roles=roles, enforce_access=writer == "member"
         )
     except AgentAccessDenied:
-        return [FieldError(DEFAULT_AGENT_KEY, "you may not use this agent")]
+        return [FieldError(key, "you may not use this agent")]
     if agent is None:
-        return [FieldError(DEFAULT_AGENT_KEY, f"no agent '{agent_id}' you can see")]
+        return [FieldError(key, f"no agent '{agent_id}' you can see")]
     if writer != "member" and (agent.scope == "user" or agent.user_id):
         return [
             FieldError(
-                DEFAULT_AGENT_KEY,
+                key,
                 "a personal agent cannot be the default of an organization or a team",
             )
         ]

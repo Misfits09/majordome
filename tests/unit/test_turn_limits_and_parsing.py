@@ -10,7 +10,6 @@ from agent_core.checklist import latest_tasks
 from agent_core.context import ExecutionContext
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
-from git_engine.publish import BranchPublisher, _FileChange
 from llm_gateway.gateway import LiteLLMGateway
 
 from specifications.interfaces.events import EventType
@@ -199,29 +198,6 @@ async def test_stream_idle_timeout() -> None:
         error_chunks = [c for c in chunks if c.finish_reason == SILENT_TIMEOUT]
         assert len(error_chunks) == 1
         assert "sent nothing" in (error_chunks[0].error or "")
-
-
-def test_executable_mode_check() -> None:
-    """Verify _check_representable catches executable bit on modified files."""
-    notices: list[str] = []
-    # Added executable file
-    change_a = _FileChange(status="A", path="script.sh", mode="100755", blob="abc")
-    BranchPublisher._check_representable(change_a, notices)
-    assert len(notices) == 1
-    assert "executable bit" in notices[0]
-
-    # Modified file with executable bit
-    notices.clear()
-    change_m = _FileChange(status="M", path="script.sh", mode="100755", blob="abc")
-    BranchPublisher._check_representable(change_m, notices)
-    assert len(notices) == 1
-    assert "executable bit" in notices[0]
-
-    # Normal non-executable file
-    notices.clear()
-    change_normal = _FileChange(status="M", path="doc.txt", mode="100644", blob="abc")
-    BranchPublisher._check_representable(change_normal, notices)
-    assert len(notices) == 0
 
 
 @pytest.mark.asyncio

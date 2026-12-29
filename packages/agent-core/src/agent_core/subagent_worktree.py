@@ -26,7 +26,7 @@ from typing import Literal
 from sandbox_driver.blobs import read_bytes, write_bytes
 from sandbox_driver.seeding import seed_workspace_from
 
-from agent_core.tools.git_tools import IN_THE_WAY
+from agent_core.tools.git_tools import IN_THE_WAY, SUBAGENT_EMAIL
 from specifications.interfaces.sandbox import (
     ExecResult,
     SandboxDriverProtocol,
@@ -37,8 +37,7 @@ from specifications.interfaces.sandbox import (
 WORKTREES_DIR = "/workspace/.majordome/worktrees"
 # Never signed: the commits are the platform's own, and a key that cannot sign must not lose work.
 _GIT_IDENTITY = (
-    "-c user.name='Majordome subagent' -c user.email=subagent@majordome.invalid "
-    "-c commit.gpgSign=false"
+    f"-c user.name='Majordome subagent' -c user.email={SUBAGENT_EMAIL} -c commit.gpgSign=false"
 )
 # Files in the git folder of a child's tree: what was there as it started, and the commit it was
 # on once its work was put on its branches.

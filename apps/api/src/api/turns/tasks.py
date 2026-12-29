@@ -229,7 +229,9 @@ async def overlay_after_restart(
     for link in links:
         if link.platform == platform:
             member = ChatMember(link.member_id, link.may_publish)
-            return turn_overlay(platform, member, record.tenant_user_id)
+            agent = kept.overlay.default_agent_id if kept is not None and kept.overlay else None
+            current = turn_overlay(platform, member, record.tenant_user_id)
+            return replace(current, default_agent_id=agent)
     guest = is_guest(author_user_id) and kept is not None
     return kept.overlay if kept is not None and guest else await strictest(db_mgr, record)
 
@@ -348,10 +350,10 @@ async def start_next_turn(
 
 
 async def _pre_checks_of(app: FastAPI, record: SessionRecord) -> WorkspaceStep | None:
-    """The pre-checks of the mission run the session works for, as its start would run them."""
+    """The workspace step of the mission run the session works for, as its start would run it."""
     from api.services.mission_delayed import event_from_json
     from api.services.mission_delivery import mission_store
-    from api.services.mission_pre_checks import pre_check_step
+    from api.services.mission_workspace import run_step
 
     run_id = str(record.metadata.get(RUN_ID_KEY) or "")
     found = await RunStore(getattr(app.state, "db_manager", None)).get(record.tenant_org_id, run_id)
@@ -359,7 +361,9 @@ async def _pre_checks_of(app: FastAPI, record: SessionRecord) -> WorkspaceStep |
     if found is None or not isinstance(event, dict):
         return None
     mission = await mission_store(app).get(record.tenant_org_id, found[0].mission_id)
-    return pre_check_step(app, mission, event_from_json(event), run_id) if mission else None
+    if mission is None:
+        return None
+    return run_step(app, mission, event_from_json(event), run_id, follow_up=True)
 
 
 async def follow_turn(req: TurnRequest, org_id: str) -> bool:

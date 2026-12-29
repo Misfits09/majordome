@@ -87,7 +87,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `use_devcontainer_image` | Organization | bool | `True` | When a cloned repository's .devcontainer/devcontainer.json names an image that the sandbox catalogue offers, run the session on it (the workspace is kept). Images the catalogue does not offer are never used. |
 | `workspace_snapshots_kept` | Organization | min 1, max 20 | `3` | How many workspace snapshots a session keeps; the oldest is deleted past it. |
 | `workspace_release_days` | Organization | min 0, max 365 | `7` | Days an idle session keeps its workspace volume (the repositories it cloned) after its sandbox stopped; then the volume is deleted and the next turn starts blank. 0 keeps it as long as the session exists. A sandbox type can set its own. |
-| `default_image` *(deprecated)* | Organization | str | `ghcr.io/misfits09/majordome-sandbox:0.19.2` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
+| `default_image` *(deprecated)* | Organization | str | `ghcr.io/misfits09/majordome-sandbox:0.20.0` | Seeds the sandbox catalogue the first time the organization uses it (the default entry); afterwards manage images under Settings > Organization > Sandboxes. The default is the devbox image with git, Python, Node and common dev tools. |
 | `allowed_images` *(deprecated)* | Organization | list | empty | Legacy fnmatch patterns of extra images sessions may use. Literal images seed the sandbox catalogue; prefer adding entries to the catalogue, which also declares what each image can do. |
 | `cpu_limit` | Organization | min 0.1 | `2.0` | CPU cores per sandbox when its sandbox type sets none. |
 | `memory_limit` | Organization | str | `4Gi` | Memory limit per sandbox (e.g. 4Gi) when its sandbox type sets none. |
@@ -120,6 +120,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
+| `changed_tools` | Organization | `block` / `warn` | `block` | What happens to a tool of an organization or team server whose description or parameters changed since they were accepted: `block` withholds it until a manager accepts it, `warn` keeps offering it and only shows the change. |
 | `allowed_transports` | Organization | list | `['sse', 'http', 'stdio']` | MCP transports administrators may register. |
 | `user_allowed_transports` | Organization | list | `['sse', 'http']` | MCP transports members may register for themselves. |
 | `max_user_servers` | Organization | min 0, max 100 | `10` | Maximum personal MCP servers per member. |
@@ -129,7 +130,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
 | `allowed_channel_types` | Org default, Slack bot override | list | `['public', 'private', 'im', 'mpim']` | Slack conversation types the assistant answers in. |
-| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Majordome account by their verified e-mail automatically. |
+| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Majordome account by their verified e-mail automatically: only a full member of the bot's own workspace whose address Slack has confirmed. |
+| `external_people` | Org default, Slack bot override | `default` / `refuse` / `allow` | `default` | Whether Slack guests and people of other organizations (Slack Connect) may use the bots, on this organization's budget. `default` follows the deployment's `SLACK_EXTERNAL_PEOPLE` (`refuse` unless set). A member who connected their Slack account always may. |
 | `dm_policy` | Org default, Slack bot override | `none` / `paired` / `all` | `paired` | Who the agent may direct-message. |
 | `outbound_channels` | Org default, Slack bot override | list | empty | Channel ids the agent may post or react in; `*` allows every channel the bot was invited to (never direct messages); empty limits it to the conversation it was invoked from. |
 | `web_base_url` | Organization | str | empty | Public address of the Majordome web app (for example https://majordome.example.com); every Slack thread links to its session there. Empty falls back to MAJORDOME_PUBLIC_URL. |
@@ -137,11 +139,20 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `live_progress` | Org default, Slack bot override | bool | `True` | Stream each tool call into the reply as a step while a turn runs, then write the answer into the same message; off, the answer is posted when the turn ends. |
 | `long_output_to_file` | Org default, Slack bot override | bool | `True` | Attach long answers and large diffs as Slack files instead of splitting them into many messages. |
 | `long_output_chars` | Org default, Slack bot override | min 500, max 20000 | `3500` | Answers longer than this many characters are summarised in the thread and attached in full as a file. |
+| `broadcast_mentions` | Org default, Slack bot override | bool | `False` | Let the agent's messages notify a whole channel (@channel, @here, @everyone). Off, they stay text. |
 | `channel_profiles` | Org default, Slack bot override | dict | `{}` | Per-channel behaviour, keyed by channel id: \{agent_persona, instructions, allowed_tools, sandbox_image, response_mode, repository, branch\}. A channel with a profile uses its persona and house rules; allowed_tools narrows the organization's tool scope for that channel; response_mode ('thread' or 'private') overrides the bot's; repository and branch are named in every turn of the channel's sessions, which clone them first. |
 | `allowed_tools` | Org default, Slack bot override | list | `['*']` | Tools the Slack path may use ('*' = every tool except SLACK_BLOCKED_TOOLS). |
 | `dm_continue_minutes` | Org default, Slack bot override | min 0, max 10080 | `60` | A top-level direct message to the bot continues the person's last DM session when it was active within this many minutes, instead of starting a blank one (0: always start a new session). |
 | `thread_follow_ups` | Org default, Slack bot override | `mention` / `auto` / `classifier` | `mention` | How the bot takes a reply that does not mention it, in a channel thread where it already works: 'mention' ignores it (only a mention starts a turn), 'auto' answers a reply that reads like a request, 'classifier' asks a classifier model, with the thread's recent messages, whether the reply is for the bot. A private session is never continued from the public thread without a mention. |
 | `follow_up_classifier_model` | Org default, Slack bot override | str | empty | The model the 'classifier' mode of thread_follow_ups asks (for example openrouter/typesafe/jev-latest). Empty: the bot's router classifier model, else the organization's default model. |
+
+## Teams, Mattermost and Discord (`chat`)
+
+| Setting | Policy | Type / values | Default | Description |
+| :-- | :-- | :-- | :-- | :-- |
+| `agent` | Organization | str | empty | The agent that answers on Microsoft Teams, Mattermost and Discord, in conversations no agent was chosen for in the web app; empty: none in particular. Guests can use it only if it is granted to guests. |
+| `allowed_channels` | Organization | list | empty | Ids of the Teams, Mattermost and Discord channels and group chats the bot answers in; empty: every one it was added to. Direct messages are not affected. |
+| `allow_guests` | Organization | bool | `True` | Whether people who have not linked their account may ask on Teams, Mattermost and Discord, as guests who publish nothing. Off: linked members only. |
 
 ## Governance & data controls (`governance`)
 
@@ -166,6 +177,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `session_file_retention_days` | Organization | min 1 | unset | Delete session_file data older than this many days; empty keeps it. |
 | `attachment_retention_days` | Organization | min 1 | unset | Delete attachment data older than this many days; empty keeps it. |
 | `audit_retention_days` | Organization | min 1 | unset | Delete audit data older than this many days; empty keeps it. |
+| `mission_run_retention_days` | Organization | min 0 | `90` | Delete finished mission runs, with what they received and delivered, after this many days (sooner when sessions are kept for less); 0 keeps them as long as sessions. |
+| `mission_concurrent_runs` | Organization | min 0, max 100 | `5` | How many runs one mission may have at once; further events wait for one to end. 0 sets no limit. |
 
 ## Long-term memory (`memory`)
 

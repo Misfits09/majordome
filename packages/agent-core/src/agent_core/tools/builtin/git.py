@@ -73,13 +73,22 @@ def _register_git_inspection_tools(registry: "ToolRegistry") -> None:
             bool, Field(description="Return only a diffstat summary (default: false).")
         ] = False,
         path: RepositoryPath = None,
+        base: Annotated[
+            str | None,
+            Field(description="Diff what head changed since it left this branch or commit."),
+        ] = None,
+        head: Annotated[
+            str | None, Field(description="Branch or commit compared with base (default: HEAD).")
+        ] = None,
     ) -> str:
         resolved = await _repository(registry, "git_diff", path)
         if isinstance(resolved, str):
             return resolved
         session_id, folder = resolved
         assert registry._driver is not None
-        return await tier2.git_diff(registry._driver, session_id, file, staged, stat_only, folder)
+        return await tier2.git_diff(
+            registry._driver, session_id, file, staged, stat_only, folder, base, head
+        )
 
     @registry._tool(
         description=(
@@ -95,13 +104,16 @@ def _register_git_inspection_tools(registry: "ToolRegistry") -> None:
         ] = None,
         author: Annotated[str | None, Field(description="Optional author filter.")] = None,
         path: RepositoryPath = None,
+        ref: Annotated[str | None, Field(description="Branch or commit (default: HEAD).")] = None,
     ) -> str:
         resolved = await _repository(registry, "git_log", path)
         if isinstance(resolved, str):
             return resolved
         session_id, folder = resolved
         assert registry._driver is not None
-        return await tier2.git_log(registry._driver, session_id, max_count, file, author, folder)
+        return await tier2.git_log(
+            registry._driver, session_id, max_count, file, author, folder, ref
+        )
 
 
 def _register_git_change_tools(registry: "ToolRegistry") -> None:
@@ -116,10 +128,10 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
         message: Annotated[str, Field(description="Commit message.")],
         branch: Annotated[
             str | None,
-            Field(description="Optional branch to create/checkout before committing."),
+            Field(description="Branch to commit on: checked out, or created if new."),
         ] = None,
         co_authors: Annotated[
-            list[str] | None, Field(description="Optional co-author names to credit.")
+            list[str] | None, Field(description="Co-authors to credit, each 'Name <email>'.")
         ] = None,
         path: RepositoryPath = None,
         amend: Annotated[
@@ -246,6 +258,10 @@ def _register_git_publish_tools(registry: "ToolRegistry") -> None:
         target_branch: Annotated[
             str | None, Field(description="Base branch to merge into (default: the repository's).")
         ] = None,
+        target_repository: Annotated[
+            str | None,
+            Field(description="owner/name to open it in, when origin is your fork of it."),
+        ] = None,
         path: RepositoryPath = None,
     ) -> str:
         resolved = await _repository(registry, "git_open_pr", path)
@@ -262,6 +278,8 @@ def _register_git_publish_tools(registry: "ToolRegistry") -> None:
             registry._git_engine,
             policy=registry._git_policy(),
             path=folder,
+            target_repository=target_repository,
+            published=registry._turn_callback("branch_published"),
         )
         follow = registry._turn_callback("github_watch")
         if follow and (pull := git_tools.parse_pull_request_url(result)):

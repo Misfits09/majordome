@@ -1,18 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Copy, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, Copy, Plus } from "lucide-react";
+import { Button } from "../ui/Button";
 import { Field, Input } from "../ui/Field";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
-
-interface Webhook {
-  id: string;
-  url: string;
-  events: string[];
-  description: string;
-  enabled: boolean;
-  secret_fingerprint: string;
-}
+import { useConfirm } from "../ui/ConfirmDialog";
+import { OutboundWebhookRow, type Webhook } from "./OutboundWebhookRow";
 
 const EVENTS: { value: string; label: string }[] = [
   { value: "turn.completed", label: "A turn completed" },
@@ -29,6 +23,8 @@ export const OutboundWebhooksPanel: React.FC = () => {
   const [events, setEvents] = useState<string[]>(["turn.completed", "turn.failed"]);
   const [secret, setSecret] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
 
   const load = useCallback(async () => {
     const res = await fetch("/v1/admin/webhooks");
@@ -39,11 +35,17 @@ export const OutboundWebhooksPanel: React.FC = () => {
     load();
   }, [load]);
 
-  const add = async (event: React.FormEvent) => {
+  const clearForm = () => {
+    setEditing(null);
+    setUrl("");
+    setError(null);
+  };
+
+  const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
-    const res = await fetch("/v1/admin/webhooks", {
-      method: "POST",
+    const res = await fetch(editing ? `/v1/admin/webhooks/${editing}` : "/v1/admin/webhooks", {
+      method: editing ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url, events }),
     });
@@ -52,13 +54,34 @@ export const OutboundWebhooksPanel: React.FC = () => {
       setError(typeof body.detail === "string" ? body.detail : "The webhook was not saved.");
       return;
     }
-    setSecret(String(body.secret ?? ""));
-    setUrl("");
+    if (!editing) setSecret(String(body.secret ?? ""));
+    clearForm();
     await load();
+  };
+
+  const edit = (hook: Webhook) => {
+    setEditing(hook.id);
+    setUrl(hook.url);
+    setEvents(hook.events);
+    setError(null);
   };
 
   const remove = async (id: string) => {
     await fetch(`/v1/admin/webhooks/${id}`, { method: "DELETE" });
+    if (editing === id) clearForm();
+    await load();
+  };
+
+  const rotate = async (hook: Webhook) => {
+    const agreed = await confirm({
+      title: "Replace the signing secret?",
+      message: `${hook.url} refuses what is signed with the new secret until you give it that secret.`,
+      confirmLabel: "New secret",
+      tone: "danger",
+    });
+    if (!agreed) return;
+    const res = await fetch(`/v1/admin/webhooks/${hook.id}/secret`, { method: "POST" });
+    if (res.ok) setSecret(String((await res.json()).secret ?? ""));
     await load();
   };
 
@@ -90,21 +113,11 @@ export const OutboundWebhooksPanel: React.FC = () => {
       {webhooks.length > 0 && (
         <ul className="divide-y divide-border rounded-lg border border-border">
           {webhooks.map((hook) => (
-            <li key={hook.id} className="flex items-center justify-between gap-3 p-3 text-xs">
-              <div className="min-w-0">
-                <div className="truncate font-medium text-foreground">{hook.url}</div>
-                <div className="text-muted-foreground">
-                  {hook.events.join(", ")} · secret {hook.secret_fingerprint}
-                </div>
-              </div>
-              <button type="button" onClick={() => remove(hook.id)} aria-label={`Delete the webhook to ${hook.url}`} className="text-muted-foreground hover:text-rose-500">
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </li>
+            <OutboundWebhookRow key={hook.id} hook={hook} onChanged={load} onEdit={() => edit(hook)} onDelete={() => remove(hook.id)} onRotate={() => rotate(hook)} />
           ))}
         </ul>
       )}
-      <form onSubmit={add} className="space-y-3">
+      <form onSubmit={save} className="space-y-3">
         <Field label="URL" hint="https only; it must be reachable from the internet.">
           {(control) => <Input {...control} required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/majordome" data-testid="webhook-url" />}
         </Field>
@@ -122,10 +135,18 @@ export const OutboundWebhooksPanel: React.FC = () => {
             <AlertCircle className="h-4 w-4" aria-hidden="true" /> {error}
           </p>
         )}
-        <button type="submit" disabled={!events.length} className="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50" data-testid="webhook-add">
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add webhook
-        </button>
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" size="sm" disabled={!events.length} data-testid="webhook-add">
+            {!editing && <Plus className="h-3.5 w-3.5" aria-hidden="true" />} {editing ? "Save changes" : "Add webhook"}
+          </Button>
+          {editing && (
+            <Button size="sm" onClick={clearForm}>
+              Cancel
+            </Button>
+          )}
+        </div>
       </form>
+      {confirmDialog}
     </section>
   );
 };

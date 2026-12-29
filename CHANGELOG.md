@@ -24,6 +24,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.20.0] - 2026-12-29
+
+**Before you upgrade:**
+- Slack guests and people of other organizations are refused until you allow them (`external_people`), and existing Slack apps need `mpim:read`, `usergroups:read` and the `message.mpim` event, then a reinstall.
+- A multi-tenant Teams bot answers only linked members until `TEAMS_ALLOWED_TENANT_IDS` is set.
+- A mission has at most five runs at work at once and its finished runs are deleted after 90 days; both are settings.
+- Personal missions no longer report required checks, and may now run beside the built-in mission on the same label.
+- Repository setups match the whole path: write `group/sub/repo`, not `sub/repo`.
+
+### Added
+- Organization settings for Teams, Mattermost and Discord (Settings > Chat accounts): the agent that answers, the channels and group chats the bot answers in, and whether people who have not linked their account may ask.
+- Administrators can change, switch off, test and re-key an outbound webhook, see what became of its reports and send one again, in Settings and through the API.
+- `skills`: connecting a repository asks whether to stay up to date with a branch or to pin a commit; a pinned source changes only when its pin is moved.
+- `skills`: each skill keeps its last five versions, restored in one click from its editor (a skill moved to another owner starts a new history).
+
+### Changed
+- `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
+- `git`: only the session's own commits are signed or re-created on publication; commits of other people and of branches already on GitHub keep their hashes.
+- `git`: `git_open_pr` can open the pull request in the repository a fork came from.
+- MCP: results keep images, files, links and structured data; servers' resources, prompts, progress, changed tool lists and questions to you are supported. Long tool lists are read whole (up to 500 tools).
+- MCP: the suggested command servers name a package version; the Filesystem, Git, Kubernetes and SigNoz suggestions, which could not work on the MCP runner or ran the latest release, are gone.
+- Repository setups: a failed setup now warns and lets the command run, instead of refusing it, and is not run again in the same turn. Tick **Require success** on a setup to keep refusing.
+- Repository setups are matched against a repository's whole path. A setup for a GitLab subgroup written with its last two parts (`sub/repo`, `sub/*`) no longer runs: write it as `group/sub/repo` or `group/sub/*`.
+- `missions`: a mission has at most **five runs at work at once**; further events and calls wait, listed as *queued*, and lose nothing. Change it with *Mission concurrent runs* in **Settings → Organization → Governance** (`governance.mission_concurrent_runs`); 0 goes back to no limit.
+- `missions`: finished runs, with what they received and delivered, are **deleted after 90 days**, or with the sessions when those are kept for less. Change it with *Mission run retention days* in the same place (`governance.mission_run_retention_days`); 0 keeps them as long as sessions.
+- `missions`: the deployment's built-in mission (the `ai-fix` label and comments that address the agent) is now a mission of the organization: listed with its runs, editable and switched off like any other. It may open the pull requests it is asked for.
+- `missions`: a schedule whose previous run still works is skipped and says so, instead of starting a second run beside it.
+- `slack`: Three failed requests in a row pause only the person whose requests failed, not the whole workspace, and only when Majordome is at fault (the provider, the sandbox, an internal error).
+- `slack`: The `SLACK_CHANNEL_HISTORY_LIMIT` variable (Helm: `backend.slack.channelHistoryLimit`), which nothing read, is gone, and `SLACK_OUTBOUND_CHANNELS` is described as it works: empty means only the conversation the agent works in.
+- The built-in mission is only taken over by a team or organization mission that is switched on for the same forge: a member's own mission, or one switched off, no longer disables it for everybody. **On upgrade**, where a member's own mission answered the `ai-fix` label, the built-in one now starts beside it: give such a mission to a team or the organization to make it the only answer again, or switch the built-in one off once it appears among the missions.
+- A mission's webhook delivery carries an X-Majordome-Delivery id, the same on every attempt, and its item holds only what the run is about: no longer the raw event, the owner's id or internal state.
+- `skills`: of several skills with one name, your own is used first, then your team's, then the organization's, and the editor says which is hidden. An owner has one skill per name: skills that already shared one were renamed with the end of their identifier (none is deleted).
+- `skills`: a skill from a repository is held to the limits of an uploaded one (50 files, 5 MB), and a repository offers at most 500. Set `MAJORDOME_SKILL_SOURCE_MAX_FILES`, `_MAX_BYTES` and `_MAX_SKILLS` to raise them.
+- `proposals`: the page shows the text as it is now and the differences.
+
+### Fixed
+- `web`, `api`: A pull request event that wakes the agent is shown as one line with its link, and no longer as a message from you holding the agent's instructions; the agent no longer takes it for your words either. Messages stored that way before show as the same line. The same goes for what arrived while the agent was working.
+- `slack`: The answer of a turn the platform started (a pull request event, a wait that ended) is posted, where the thread could get the previous answer again.
+- An external harness (Claude Code, Codex) whose thread is started again on such a turn is given the last answer too.
+- `missions`: a live run whose caller comes back just as it is being paused goes on, instead of being closed as cancelled now and then.
+- `helm`, `compose`: `GITHUB_TRIGGER_LABEL` reaches the API (Helm: `github.triggerLabel`).
+- `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
+- `git`: a repository's own hooks run in the sandbox again, and `pre-commit install` works.
+- `api`: undoing a file, one change, or restoring a checkpoint is refused while the agent is working, instead of changing files under it.
+- `api`: one change can be undone in a file with Windows line endings.
+- `git`: the checkpoint taken before the agent's first change is fast in large repositories, and the conversation says when one could not be saved.
+- `git`: a commit that holds no change is reported as such instead of naming the previous commit; committing on an existing branch keeps its commits; a co-author without an e-mail address is refused instead of dropped.
+- `git`: cloning a repository whose name is already taken in the workspace (a fork beside its origin) no longer returns the other one; a requested branch is checked out in an existing clone, or the agent is told why not, and a failed refresh is reported.
+- `git`: the agent is told when a repository keeps files in Git LFS, which the sandbox does not download.
+- `git`: a branch built on any other branch publishes only its own commits, quickly in repositories with thousands of branches; a branch that only follows `main`, or was renamed, is published too.
+- `git`: the GitHub App's installation is found whatever the case of the account's name, and the member's account is used on a fork the App does not cover.
+- `git`: `git_open_pr` returns the pull request a branch already has instead of failing, lets the App open it when the member's account may not, and says when the branch was published although the pull request was refused.
+- `git`: a wait for CI after `git_open_pr`, or after the cockpit's push and pull request buttons, is about the commit that was just published.
+- MCP accounts are renewed one request at a time and during a turn, and are no longer disconnected every hour when the provider gives no expiry; signing in with another account no longer brings the first one back.
+- A failed MCP call that may already have acted is not sent a second time.
+- A refused or cancelled MCP sign-in returns to the settings page with the reason, and a sign-in address that already has a query works.
+- Repository setups no longer count against the command's time limit, run once when several commands start together, apply to commands that start with `cd`, and match GitLab subgroups.
+- `missions`: a second comment on an item while the agent works no longer takes over the first one's session: it waits, and each run delivers its own result. Cancelling a run no longer stops the one after it.
+- `missions`: with PostgreSQL, the built-in mission's runs failed to start, or never ended. Two organizations receiving events of the same repository no longer collide on its sessions.
+- `missions`: a call or forge event whose run could not start was taken as handled, so a retry was answered *duplicate* and nothing ran. The same call now starts the run. One mission that fails no longer keeps the others from the event.
+- `missions`: a scheduled, delayed or forge-event run that could not start left no trace. It is listed with the reason, tried again, and its owner is told when it never starts.
+- `missions`: hourly and night schedules were switched off, skipped or fired twice when the clocks changed. An impossible date (30 February) is refused when the mission is saved.
+- `missions`: saving a mission could bring back an earlier next run, an old secret, or switch a stopped mission on again; it now changes only what was edited. A mission whose schedule is no longer accepted can still be switched off.
+- `missions`: deleting a mission stops its runs first: they no longer go on working, and their sessions do not stay locked.
+- `missions`: events arriving together on a new item no longer lose all but one.
+- `missions`: a delivery that hangs in one organization no longer holds up the deliveries, schedules and delayed runs of the others, and a result is no longer posted twice when a server stops between sending it and noting it.
+- `web`: a mission's run list keeps up with runs that wait, shows the runs beyond the latest 50 and narrows to a status.
+- `slack`: The Slack tools keep working after a database restart or a change of leader, on every replica, and in a turn resumed or started from the web app: the thread, the organization's direct message policy and channel list, and who is linked are read from the session and the settings instead of the memory of the replica that got the message. `slack_send_dm` accepts an exact e-mail address.
+- `slack`: A bot that cannot connect (a revoked token, Slack out of reach) is tried again, later and later, instead of staying dead until a restart, and its card in **Settings → Slack** says whether it is connected and why not. A bot whose stored tokens cannot be decrypted no longer keeps every organization's bots from starting. `GET /v1/slack/status` describes every bot, with the same answer on every server; its `connected`, `socket_mode_active`, `bot_user_id` and `channels_linked` fields are replaced by the `bots` list.
+- `api`: A background job that fails on the elected server (a chat connection with a refused token) is retried with a growing delay and logged with its reason, instead of every 5 seconds as a lost election.
+- `slack`: What failed without a word is now said: a request that fails before its work starts, `new` and *Ask Majordome* where the bot is not invited, and every attached file that could not be read (the agent knows it too). Files shared from another organization are looked up instead of ignored, *Ask Majordome* reads the message's files, and a repeated delivery is acknowledged, so Slack stops repeating it.
+- `slack`: `status`, the App Home and `stop` find your threads however busy the organization is, and those still at work on another server. Recognizing who wrote a message no longer reads every member of the organization.
+- `slack`: When a restart or a deployment moves a bot's connection to another server in the middle of the work, the thread gets every question, document and answer, once. An answer could be posted twice or never, and a question asked at that moment was not shown.
+- Teams, Mattermost and Discord: an answer is no longer lost to a rate limit or a brief server error, a failed reply is logged, a message the platform delivers twice is taken once, and a rotated Teams signing key is picked up within minutes instead of a day.
+- Teams, Mattermost and Discord no longer say "Done." while a turn still waits for an approval or runs a long command, and they post its answer however long it takes. A spend limit or an agent you may not use is said in words instead of "Something went wrong".
+- A Teams group chat is one continuing session instead of a new one per message, so `approve`, an answer or `stop` reaches the work that waits. A one-to-one chat that still runs or waits keeps its session past the quiet hour.
+- Mattermost: the bot keeps following its threads after a restart, answers what was posted while its connection was down, and no longer answers other bots or webhooks.
+- Teams, Mattermost and Discord say when a file cannot be read instead of ignoring it, and on Mattermost a mention in the middle of a thread gives the agent the messages before it.
+- A repository that was renamed or transferred is cloned and published under its new name (redirects are followed on the same server only), and the agent is told the new name.
+- A GitHub rate limit or single sign-on refusal no longer marks your linked account as revoked.
+- A self-hosted forge on a port of its own (GitLab, GitHub Enterprise Server) is cloned through the platform, with your credential.
+- GitHub Enterprise Server: account linking, token checks, sign-in, App installation, repository addresses and links now follow `GITHUB_API_URL` instead of github.com, and Helm (`github.apiUrl`) and both Compose files pass it on. If you set it, register the sign-in OAuth app on your server.
+- Git tab: the pull request of the active repository's branch is shown, with its checks and review threads, and works on GitLab and Bitbucket, where push and opening a merge request now use your token.
+- Pull request reading: every file of a large diff is named, a cut file can be read whole, and `git_diff` can compare a branch or commit with another.
+- Pull request reading: the latest comments are shown on long discussions, reviews are listed with their text, review threads are paged, cuts are marked, and commit statuses appear with the checks.
+- Listing repositories with the organization's GitHub App works.
+- Pull requests: CI wakes a session once per commit, when every check, workflow run and status has finished or one has failed, and no longer at the first workflow; a workflow event no longer ends a wait for a review. Commits someone else adds on top of the session's become the ones whose CI counts, and a GitHub App without the Commit statuses permission still reads check runs.
+- Pull requests: CI that failed to start, or is queued or awaiting an approval, is no longer reported as passed, and results past the first 100 are read.
+- Pull requests: a wait for a review ignores reviews given before it began, and reads every page of reviews.
+- Pull requests: the five automatic wake-ups start again when you write in the session or a commit is pushed, and the session says when they are used up.
+- Pull requests: events that arrive together, or on another replica while a turn runs, are all kept and start no extra turn.
+- Pull requests: commit statuses are events, and a followed pull request that now conflicts with its base branch wakes its session (subscribe to the push event).
+- Stop from Slack or a chat bridge now names the background subagents it leaves running.
+- In a thread from before the upgrade where the platform wrote last (a CI report, say), the
+  person who asked can answer and stop again.
+- A Slack pull request card names the published branch whole (`fix/#123`, `feat/c++`,
+  `release/2.x`), including for commits published through GitHub's API.
+- A Slack pull request card no longer says CI passed while another check of the head commit
+  fails or still runs: it shows what all of them say.
+- A mention in a private channel or a group DM is now held to the allowed kinds of conversation
+  instead of being taken for one in a public channel.
+- Editing or deleting a request in a direct message thread runs it again, or stops its turn.
+- Stop from Slack (button, message) now reaches a turn started before a restart, by the platform
+  or on another replica, including in a private DM thread.
+- The generated Slack manifest asks for group DMs and user groups: add `mpim:read`,
+  `usergroups:read` and the `message.mpim` event to existing apps and reinstall them.
+- A long plan, question or approval is now shown in Slack, cut where Slack requires it and with
+  the whole text attached; if Slack refuses it anyway, the thread says where to answer, and the
+  turn keeps being shown.
+- A long answer of a turn that changed files, or one that changed many files, is no longer lost.
+  When Slack refuses an answer, the thread links the session.
+- Long lines and code blocks are split correctly across Slack messages.
+- Long questions and options are no longer cut or dropped, and more than 10 can be ticked.
+- An approval in Slack and in chat bridges names the repository and branch and shows what the call
+  would send (a comment, a description), the button names the action, and Slack attaches the
+  command, text or diff that does not fit.
+- An approval now names the repository the call acts in, not the session's active one (a push from
+  another folder, a change to another repository), and an approval remembered for a repository no
+  longer covers such a call.
+- A live run whose caller is gone is stopped before its pending tool calls are given up, so the model is no longer asked to carry on from them.
+- A large webhook or live input is no longer cut without saying so, nor does it swallow the instructions and tool names after it: the request says what was left out and the whole input is kept in a file in the run's workspace.
+- A follow-up no longer rebases the agent's branch onto the default branch: it only fast-forwards the branch to what was pushed to it, inside the turn.
+- The platform's own comments and reviews no longer start missions: on GitLab (and with a member's own token on GitHub or Bitbucket) a mission's comment started the mission again, without end. They now end with a hidden line that no trigger takes, and agents post comments through the pull request tools or REST, not GraphQL mutations.
+- Jira and Linear missions start when an issue is created or gets a label, not at every edit of a labelled one.
+- A mission delivery that succeeds or gives up after its run ended now updates the run, and a result that could not be delivered marks it as failed and tells the mission's owner once.
+- `skills`: one unreadable file or an unexpected error no longer stops a whole repository from synchronising; the skill concerned says why.
+- `skills`: a short GitHub outage or rate limit no longer leaves a skill invalid or without its scripts; it is kept as it was and tried again.
+- `skills`: a moved folder keeps its skill; a skill you switched off stays off when its folder comes back; a synchronised skill can be switched off or moved from its editor.
+- `skills`: a renamed repository is still followed; a skill at a repository's root is offered; symbolic links are no longer carried as text; a URL on another host is refused instead of being read on GitHub.
+- `skills`: password-protected or unusually compressed uploads are refused with the reason; importing the same skill twice at once no longer creates two.
+- `proposals`: approving an edited proposal no longer erases newer changes, two reviewers deciding at once no longer both take effect, and newer proposals of others no longer hide yours.
+
+### Security
+- `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
+- Members can probe only the MCP servers they see and may change.
+- A shared MCP server's tool whose description or parameters changed is withheld until whoever manages the server accepts it (setting **Changed MCP tools**: `warn` to only be told). Tool descriptions and schemas are bounded.
+- Sharing an MCP server more widely disconnects the account it is signed in with unless you choose to keep it.
+- MCP sign-in checks which authorization server answers, and accounts that are removed or replaced are revoked where the provider allows it.
+- `slack`: A turn working from a private Slack channel stays confined to it after a restart and on another replica, and when Slack or the settings cannot be read nothing is posted elsewhere. Missions and web sessions follow the organization's outbound channels (`SLACK_OUTBOUND_CHANNELS` serves them until the organization lists some) and its direct message policy, not `SLACK_DM_POLICY`.
+- `slack`: **Slack guest accounts and people of other organizations (Slack Connect) can no longer use the bots unless you allow it.** They were served like colleagues, on your budget. To let them in as before: **Settings → Slack** (`external_people` = `allow`), a bot's **Behaviour** tab, or `SLACK_EXTERNAL_PEOPLE=allow` for the whole deployment (Helm: `backend.slack.externalPeople`). Members who connected their Slack account are not concerned.
+- `slack`: Linking people by their verified e-mail now requires a full account of the bot's own workspace with an address Slack has confirmed: an outside profile showing a member's address stays a guest.
+- `slack`: When an organization's Slack rules cannot be read, the last ones read apply for a short time; without them, no turn starts and the person is told.
+- Teams, Mattermost and Discord guests are now treated as guests when an agent is chosen: they may only use agents explicitly granted to guests, like Slack and API-token guests.
+- A Microsoft Teams bot now refuses messages from a tenant it does not work for, and a token issued for another service address. A multi-tenant bot without `TEAMS_TENANT_ID` or `TEAMS_ALLOWED_TENANT_IDS` answers only linked members; set `TEAMS_ALLOWED_TENANT_IDS=*` (Helm: `integrations.teams.allowedTenantIds`) to accept any tenant as before. **Upgrade note:** `TEAMS_TENANT_ID` must be the tenant's ID, not its domain name (`contoso.onmicrosoft.com`): with a domain the bot still gets its token but now refuses every message.
+- A linked member with the viewer role can no longer make the agent publish or change anything
+  on a forge from Slack.
+- A linked member publishing from a shared thread now approves every change on the forge, comments
+  and reviews included, not only pushes and pull requests.
+- In a Slack thread the agent no longer lists or reads private channels other than the one it is
+  in. With `outbound_channels: ["*"]`, name a private channel there to read it from other threads.
+- The agent's messages no longer notify a whole Slack channel (`@channel`, `@here`,
+  `@everyone`) unless the organization turns on the new `slack.broadcast_mentions` setting.
+  Mattermost messages never do.
+- Text from outside (issue and pull request titles and descriptions, comments, CI names, tickets, webhook and live inputs, pre-check output, followed pull request activity) reaches the agent in a marked, bounded block that it cannot close, and reviews treat text asking for a verdict as a finding.
+- A forge or tracker delivery is also recognised by its signed body, so a captured one sent again under another delivery id starts nothing, and old Linear deliveries are refused.
+- Webhook and live-call routes stop reading a body as soon as it is over their limit (25 MB for forge and tracker webhooks, 64 KB for mission calls).
+- A personal mission stops running once its owner may only read or has left, and is switched off; their sessions are no longer woken by repository events either.
+- Only a team's or the organization's mission reports a required check: a personal one could answer for a check a branch ruleset requires. Nor can the agent in a personal mission's session write check runs or commit statuses through the GitHub API. MAJORDOME_PERSONAL_MISSION_CHECKS=allow switches the old behaviour back.
+- Viewers can no longer connect repositories, import, change or delete skills, or decide proposals.
+
 ## [0.19.2] - 2026-12-29
 
 ### Added

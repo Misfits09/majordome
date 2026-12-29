@@ -14,6 +14,12 @@ data:
   {{ $name }}: {{ $value | quote }}
   {{- end }}
   {{- end }}
+  {{- range $name := list "MAJORDOME_SKILL_SOURCE_MAX_FILES" "MAJORDOME_SKILL_SOURCE_MAX_BYTES" "MAJORDOME_SKILL_SOURCE_MAX_SKILLS" }}
+  {{- /* int64: an unquoted number of a values file would otherwise print as "5e+07". */}}
+  {{- with index $.Values.backend.env $name }}
+  {{ $name }}: {{ . | int64 | toString | quote }}
+  {{- end }}
+  {{- end }}
   MAJORDOME_DEFAULT_MODEL: {{ .Values.backend.env.MAJORDOME_DEFAULT_MODEL | quote }}
   {{- /* Where the web app lives; Slack threads link to their session there. */}}
   {{- $scheme := "http" }}
@@ -108,11 +114,14 @@ data:
   JIRA_EMAIL: {{ .jira.email | default "" | quote }}
   TEAMS_APP_ID: {{ .teams.appId | default "" | quote }}
   TEAMS_TENANT_ID: {{ .teams.tenantId | default "" | quote }}
+  TEAMS_ALLOWED_TENANT_IDS: {{ .teams.allowedTenantIds | default "" | quote }}
   MATTERMOST_URL: {{ .mattermost.url | default "" | quote }}
   DISCORD_GUILD_IDS: {{ .discord.guildIds | default "" | quote }}
   FORGE_TOKENS_ORG_ID: {{ .forgeTokensOrgId | default "" | quote }}
   CHAT_BRIDGE_ORG_ID: {{ .chatOrgId | default "" | quote }}
   {{- end }}
+  MAJORDOME_PERSONAL_MISSION_CHECKS: {{ .Values.backend.personalMissionChecks | default "" | quote }}
+  GITHUB_TRIGGER_LABEL: {{ .Values.github.triggerLabel | default "ai-fix" | quote }}
   K8S_VOLUME_SNAPSHOT_CLASS: {{ .Values.sandbox.snapshots.volumeSnapshotClass | default "" | quote }}
   {{- if and .Values.sandbox .Values.sandbox.inactivity }}
   SANDBOX_INACTIVITY_PAUSE_SECONDS: {{ .Values.sandbox.inactivity.pauseSeconds | default 1800 | quote }}
@@ -135,7 +144,6 @@ data:
   SLACK_THREAD_CONTEXT_LIMIT: {{ .Values.backend.slack.threadContextLimit | default 20 | quote }}
   SLACK_THREAD_CONTEXT_MAX_CHARS: {{ .Values.backend.slack.threadContextMaxChars | default 6000 | quote }}
   SLACK_READ_TOOL_MAX_CHARS: {{ .Values.backend.slack.readToolMaxChars | default 24000 | quote }}
-  SLACK_CHANNEL_HISTORY_LIMIT: {{ .Values.backend.slack.channelHistoryLimit | default 50 | quote }}
   SLACK_TEAM_ID: {{ .Values.backend.slack.teamId | default "" | quote }}
   SLACK_ALLOWED_TOOLS: {{ .Values.backend.slack.allowedTools | default "*" | quote }}
   SLACK_BLOCKED_TOOLS: {{ .Values.backend.slack.blockedTools | default "git_revert,git_open_pr,git_push" | quote }}
@@ -145,11 +153,15 @@ data:
   SLACK_USER_TURNS_PER_MINUTE: {{ .Values.backend.slack.userTurnsPerMinute | default 12 | quote }}
   SLACK_CHANNEL_TURNS_PER_MINUTE: {{ .Values.backend.slack.channelTurnsPerMinute | default 30 | quote }}
   SLACK_FILE_DOWNLOAD_TIMEOUT_SECONDS: {{ .Values.backend.slack.fileDownloadTimeoutSeconds | default 30 | quote }}
+  SLACK_EXTERNAL_PEOPLE: {{ .Values.backend.slack.externalPeople | default "refuse" | quote }}
   SLACK_DM_POLICY: {{ .Values.backend.slack.dmPolicy | default "paired" | quote }}
   SLACK_OUTBOUND_CHANNELS: {{ .Values.backend.slack.outboundChannels | default "" | quote }}
   {{- end }}
   LITELLM_LOCAL_MODEL_COST_MAP: {{ ternary "False" "True" (and (.Values.global.downloadModelPrices | default false) (not .Values.global.airGapped)) | quote }}
   {{- if .Values.github }}
+  {{- if .Values.github.apiUrl }}
+  GITHUB_API_URL: {{ .Values.github.apiUrl | quote }}
+  {{- end }}
   {{- if .Values.github.appSlug }}
   GITHUB_APP_SLUG: {{ .Values.github.appSlug | quote }}
   {{- end }}

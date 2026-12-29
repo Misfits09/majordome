@@ -24,6 +24,7 @@ from mcp import Client
 from mcp_runner.client import ExitReport, runner_stdio_transport
 from mcp_runner.protocol import is_valid_env_name
 
+from api.services.mcp_connection import client_options
 from api.services.mcp_runtime import McpConnector, McpServerTarget
 
 HEALTH_TIMEOUT_SECONDS = 3.0
@@ -104,7 +105,8 @@ def connect_stdio(
                 server_id=target.server_id,
                 setup=target.setup or None,
                 exit_report=report,
-            )
+            ),
+            **client_options(),
         )
 
     return connector

@@ -41,13 +41,6 @@ class SlackAssistantSettings(BaseSettings):
             "slack_read_channel_history tools return."
         ),
     )
-    slack_channel_history_limit: int = Field(
-        default=50,
-        description=(
-            "Maximum number of messages returned by the on-demand slack_read_channel_history tool."
-        ),
-    )
-
     # --- Unauthenticated-path hardening -------------------------------------
     slack_default_org_id: str = Field(
         default="default_org",
@@ -90,8 +83,8 @@ class SlackAssistantSettings(BaseSettings):
         default=3,
         validation_alias="SLACK_MAX_CONSECUTIVE_FAILURES",
         description=(
-            "Consecutive failed turns for one workspace before the abuse circuit breaker "
-            "pauses further dispatch (0 disables the breaker)."
+            "Turns of one person that the platform failed in a row before their next requests "
+            "are paused (0 disables it)."
         ),
     )
     slack_failure_cooldown_seconds: int = Field(
@@ -108,6 +101,14 @@ class SlackAssistantSettings(BaseSettings):
         default=30,
         validation_alias="SLACK_CHANNEL_TURNS_PER_MINUTE",
         description="Sustained per-channel turn budget per minute (token-bucket capacity).",
+    )
+    slack_external_people: str = Field(
+        default="refuse",
+        validation_alias="SLACK_EXTERNAL_PEOPLE",
+        description=(
+            "Whether Slack guests and people of other organizations (Slack Connect) may use the "
+            "bots: 'refuse' or 'allow'. An organization or a bot may choose for itself."
+        ),
     )
     slack_file_download_timeout_seconds: float = Field(
         default=30.0,
@@ -145,7 +146,8 @@ class SlackAssistantSettings(BaseSettings):
         default="",
         validation_alias="SLACK_OUTBOUND_CHANNELS",
         description=(
-            "Comma-separated allowlist of channel ids the agent may post to. Empty means no "
-            "restriction (the DM policy still applies to direct messages)."
+            "Comma-separated channel ids where sessions without a Slack thread may post while the "
+            "organization lists none. '*': every channel the bot was invited to (the DM policy "
+            "decides direct messages)."
         ),
     )

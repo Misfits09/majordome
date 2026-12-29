@@ -70,8 +70,8 @@ def _gate(**overrides: Any) -> Mission:
         org_id="org1",
         name="Sandbox review",
         instructions="Check the pull request against the guidelines.",
-        scope="user",
-        user_id="u1",
+        scope="org",
+        created_by="u1",
         mode="review",
         triggers=(MissionTrigger("github_pr"),),
         deliveries=(Delivery("session"), Delivery("github_check", check_name="sandbox-review")),
@@ -661,10 +661,11 @@ def test_the_api_keeps_a_gate_missions_check_review_pre_checks_and_topics() -> N
     owner = {
         "X-Tenant-Org-Id": "gate_org",
         "X-Tenant-User-Id": "gate_owner",
-        "X-User-Role": "member",
+        "X-User-Role": "admin",
     }
     body = {
         "name": "Sandbox review",
+        "scope": "org",
         "mode": "review",
         "full_review": True,
         "triggers": [
@@ -704,7 +705,7 @@ def test_a_missions_session_starts_with_its_repositories_open_to_git() -> None:
 async def test_a_follow_up_opens_the_repositories_before_it_pulls(
     monkeypatch: pytest.MonkeyPatch, github: list[Any]
 ) -> None:
-    app, mission, _, _ = await _started(monkeypatch, _gate(git_repos=("acme/rules",)))
+    app, mission, _, spawned = await _started(monkeypatch, _gate(git_repos=("acme/rules",)))
     ((session_id, record),) = app.state.session_store.records.items()
     # As a session created before git was limited to opened repositories.
     del record.metadata[OPENED_REPOSITORIES_KEY]
@@ -712,7 +713,7 @@ async def test_a_follow_up_opens_the_repositories_before_it_pulls(
 
     class Driver(FakeSandboxDriver):
         async def exec_command(self, *args: Any, **kwargs: Any) -> Any:
-            if "git pull" in str(args):
+            if "git fetch" in str(args):
                 open_at_pull.append(set(opened_repositories(record, {})))
             return await super().exec_command(*args, **kwargs)
 
@@ -722,8 +723,12 @@ async def test_a_follow_up_opens_the_repositories_before_it_pulls(
     record.metadata["active_repository"] = "/workspace/app"
 
     outcome = await start_run(app, mission, _event(head_sha="head222"))
+    assert outcome.status == "resumed" and open_at_pull == [], "it syncs inside the turn"
 
-    assert outcome.status == "resumed"
+    async def ensure(_session_id: str) -> None: ...
+
+    await spawned[-1]["workspace_step"](driver, ensure, session_id)
+
     assert open_at_pull == [{("github", "acme/app"), ("github", "acme/rules")}]
 
 

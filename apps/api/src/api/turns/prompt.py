@@ -612,11 +612,16 @@ async def build_system_prompt(
     return built
 
 
+# Lines about tools a server's list is missing, at most this many.
+MAX_MCP_NOTICES = 8
+
+
 async def _live_state_parts(ctx: TurnContext) -> dict[str, str]:
     """What runs, waits or is out of reach as the turn starts."""
     connections = (
         _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
         _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused),
+        *ctx.state.mcp_notices[:MAX_MCP_NOTICES],
     )
     return {
         "processes": await _processes_note(ctx) or "",
@@ -644,6 +649,7 @@ async def _harness_prompt(
         await _github_activity_note(ctx),
         _mcp_sign_in_note(ctx.state.mcp_needs_sign_in),
         _mcp_unavailable_note(ctx.state.mcp_unavailable, ctx.state.mcp_refused),
+        *ctx.state.mcp_notices[:MAX_MCP_NOTICES],
         _session_env_note(ctx.binding.policy),
         overlay.others_wrote if overlay and not on_runner else "",
         overlay.dynamic if overlay else "",

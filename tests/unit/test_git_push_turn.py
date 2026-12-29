@@ -29,7 +29,8 @@ class _Engine:
             "f" * 40,
             via="github_api" if spec.signing_mode is SigningMode.GITHUB_APP else "git_push",
             commits=2,
-            notices=["tool.sh was published without its executable bit."],
+            rewritten=[("a" * 40, "e" * 40), ("b" * 40, "f" * 40)],
+            notices=["Published with your GitHub account."],
         )
 
 
@@ -54,7 +55,7 @@ async def test_a_turn_publishes_through_the_api_so_github_signs_the_commits() ->
     assert (
         "Published 2 commit(s) to acme/widgets@feat/x" in result and "GitHub signed them" in result
     )
-    assert "executable bit" in result, "what the member should know is passed on"
+    assert "with your GitHub account" in result, "what the member should know is passed on"
 
 
 @pytest.mark.setting("github.signing")

@@ -127,6 +127,7 @@ _CAPABILITIES = "apps/api/src/api/auth/capabilities.py"
 _MODEL_DEFAULTS = "apps/api/src/api/services/model_defaults.py"
 _MEMORY = "apps/api/src/api/services/memory.py"
 _DEFAULT_AGENT = "apps/api/src/api/services/default_agent.py"
+_CHAT_POLICY = "apps/api/src/api/services/chat_policy.py"
 
 # The roles a member can hold, highest first (``api.auth.capabilities``).
 ROLES = ("owner", "admin", "member", "viewer")
@@ -999,6 +1000,18 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
     ),
     "mcp": (
         _spec(
+            "changed_tools",
+            "enum",
+            "block",
+            "org",
+            "apps/api/src/api/services/mcp_turn.py",
+            "What happens to a tool of an organization or team server whose description or "
+            "parameters changed since they were accepted: `block` withholds it until a manager "
+            "accepts it, `warn` keeps offering it and only shows the change.",
+            choices=("block", "warn"),
+            label="Changed MCP tools",
+        ),
+        _spec(
             "allowed_transports",
             "list",
             ["sse", "http", "stdio"],
@@ -1041,7 +1054,20 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "org",
             "packages/slack-assistant/src/slack_assistant/policy.py",
-            "Link a Slack user to a Majordome account by their verified e-mail automatically.",
+            "Link a Slack user to a Majordome account by their verified e-mail automatically: only a "
+            "full member of the bot's own workspace whose address Slack has confirmed.",
+        ),
+        _spec(
+            "external_people",
+            "enum",
+            "default",
+            "org_default",
+            "packages/slack-assistant/src/slack_assistant/policy.py",
+            "Whether Slack guests and people of other organizations (Slack Connect) may use the bots, "
+            "on this organization's budget. `default` follows the deployment's `SLACK_EXTERNAL_PEOPLE` "
+            "(`refuse` unless set). A member who connected their Slack account always may.",
+            choices=("default", "refuse", "allow"),
+            member_override=False,
         ),
         _spec(
             "dm_policy",
@@ -1115,6 +1141,16 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             member_override=False,
         ),
         _spec(
+            "broadcast_mentions",
+            "bool",
+            False,
+            "org_default",
+            "packages/slack-assistant/src/slack_assistant/policy.py",
+            "Let the agent's messages notify a whole channel (@channel, @here, @everyone). "
+            "Off, they stay text.",
+            member_override=False,
+        ),
+        _spec(
             "channel_profiles",
             "dict",
             {},
@@ -1174,6 +1210,37 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "openrouter/typesafe/jev-latest). Empty: the bot's router classifier model, else the "
             "organization's default model.",
             member_override=False,
+        ),
+    ),
+    "chat": (
+        _spec(
+            "agent",
+            "str",
+            "",
+            "org",
+            _CHAT_POLICY,
+            "The agent that answers on Microsoft Teams, Mattermost and Discord, in conversations "
+            "no agent was chosen for in the web app; empty: none in particular. Guests can use it "
+            "only if it is granted to guests.",
+            label="Chat agent",
+        ),
+        _spec(
+            "allowed_channels",
+            "list",
+            [],
+            "org",
+            _CHAT_POLICY,
+            "Ids of the Teams, Mattermost and Discord channels and group chats the bot answers "
+            "in; empty: every one it was added to. Direct messages are not affected.",
+        ),
+        _spec(
+            "allow_guests",
+            "bool",
+            True,
+            "org",
+            _CHAT_POLICY,
+            "Whether people who have not linked their account may ask on Teams, Mattermost and "
+            "Discord, as guests who publish nothing. Off: linked members only.",
         ),
     ),
     "governance": (
@@ -1325,6 +1392,27 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
                 minimum=1,
             )
             for name in ("session", "trace", "memory", "session_file", "attachment", "audit")
+        ),
+        _spec(
+            "mission_run_retention_days",
+            "int",
+            90,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Delete finished mission runs, with what they received and delivered, after this many "
+            "days (sooner when sessions are kept for less); 0 keeps them as long as sessions.",
+            minimum=0,
+        ),
+        _spec(
+            "mission_concurrent_runs",
+            "int",
+            5,
+            "org",
+            "apps/api/src/api/services/mission_admission.py",
+            "How many runs one mission may have at once; further events wait for one to end. "
+            "0 sets no limit.",
+            minimum=0,
+            maximum=100,
         ),
     ),
     "memory": (
@@ -1646,6 +1734,8 @@ _ADVANCED: dict[str, frozenset[str]] = {
             "session_file_retention_days",
             "attachment_retention_days",
             "audit_retention_days",
+            "mission_run_retention_days",
+            "mission_concurrent_runs",
             "auto_resume_turns",
             "pii_redaction_enabled",
         }
@@ -1687,6 +1777,8 @@ _UNITS: dict[str, str] = {
     "proposal_max_change_chars": "characters",
     "attachment_retention_days": "days",
     "audit_retention_days": "days",
+    "mission_run_retention_days": "days",
+    "mission_concurrent_runs": "runs",
     "top_k": "memories",
     "decay_half_life_days": "days",
     "max_user_servers": "servers",

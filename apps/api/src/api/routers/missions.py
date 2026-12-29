@@ -20,15 +20,23 @@ from api.auth.access import _get_request_identity
 from api.auth.roles import require_writer
 from api.services.agent_access import AgentAccessDenied, may_use, mission_principal
 from api.services.audit import AuditService
+from api.services.built_in_missions import is_built_in
 from api.services.client_address import client_address
 from api.services.harness.admission import mission_harness_problem
 from api.services.mission_calls import (
     SECRET_OF_MODE,
     new_secret,
 )
+from api.services.mission_control import end_mission
 from api.services.mission_credentials import needs_of
 from api.services.mission_delivery import mission_store
-from api.services.missions import MissionError, check_webhook_urls, problems
+from api.services.missions import (
+    EDITABLE_FIELDS,
+    OWNER_FIELDS,
+    MissionError,
+    check_webhook_urls,
+    problems,
+)
 from api.services.ownership import (
     OwnershipError,
     manageable,
@@ -244,6 +252,10 @@ class MissionBody(BaseModel):
     enabled: bool = True
 
 
+# The fields of a body that name the mission's owner.
+_OWNER = frozenset({"scope", "team_id"})
+
+
 class MissionPatch(MissionBody):
     """The fields of a mission to change; what is left out stays as it is."""
 
@@ -303,6 +315,9 @@ class MissionView(BaseModel):
     # Where a live run is opened (``live`` trigger).
     live_path: str | None = None
     has_inbound_secret: bool = False
+    built_in: bool = Field(
+        default=False, description="Made by the platform: it can be changed and switched off only"
+    )
     has_webhook_secret: bool = False
 
 
@@ -429,6 +444,7 @@ def _view(mission: Mission, viewer: Viewer, secrets: dict[str, str]) -> MissionV
         can_manage=manageable(mission, viewer),
         inbound_path=f"/v1/webhooks/{address}" if "webhook" in sources else None,
         live_path=f"/v1/live/{address}" if LIVE_SOURCE in sources else None,
+        built_in=is_built_in(mission),
         has_inbound_secret=any(secrets.get(which) for which in SECRET_OF_MODE.values()),
         has_webhook_secret=bool(secrets.get("webhook")),
     )
@@ -696,11 +712,15 @@ async def validate_mission(body: MissionBody, request: Request) -> MissionValida
     except HTTPException as err:
         found.append(MissionProblem(field="git_repos", message=str(err.detail)))
     mission = _mission_from(body, org_id, None)
-    found += [MissionProblem(field=p.field, message=str(p)) for p in problems(mission)]
+    owner: list[MissionProblem] = []
     try:
         mission = await _owned(request, viewer, mission, body, None)
     except HTTPException as err:
-        found.append(MissionProblem(field="scope", message=str(err.detail)))
+        owner.append(MissionProblem(field="scope", message=str(err.detail)))
+        mission = replace(mission, scope=body.scope)
+    # After the owner: what a mission may deliver depends on whose it is.
+    found += [MissionProblem(field=p.field, message=str(p)) for p in problems(mission)]
+    found += owner
     checks = {
         "agent_id": _check_agent(request, mission, viewer, roles),
         "deliveries": _check_destinations(request, mission),
@@ -719,7 +739,21 @@ async def validate_mission(body: MissionBody, request: Request) -> MissionValida
 async def replace_mission(
     mission_id: str, body: MissionBody, request: Request
 ) -> CreatedMissionView:
-    """Replace a mission; naming another owner moves it (managing both sides)."""
+    """Replace a mission; naming another owner moves it (managing both sides). Left out,
+    ``enabled`` stays as it is."""
+    given = set(EDITABLE_FIELDS)
+    return await _save_edit(
+        mission_id,
+        body,
+        request,
+        given if "enabled" in body.model_fields_set else given - {"enabled"},
+    )
+
+
+async def _save_edit(
+    mission_id: str, body: MissionBody, request: Request, fields: set[str]
+) -> CreatedMissionView:
+    """Save ``fields`` of the mission as ``body`` describes it."""
     org_id, viewer, current = await managed_mission(request, mission_id)
     _, _, roles = _get_request_identity(request)
     _check_fields(body, _forges(request))
@@ -733,13 +767,19 @@ async def replace_mission(
     await _check_destinations(request, mission)
     await _check_callers(request, mission)
     await _check_caller_servers(request, mission)
+    shown: dict[str, str] = {}
+
+    def secrets_for(edited: Mission, kept: dict[str, str]) -> dict[str, str]:
+        sealed, new = _new_secrets(edited, kept)
+        shown.update(new)
+        return sealed
+
     store = mission_store(request.app)
-    sealed, shown = _new_secrets(mission, await store.secrets(org_id, mission_id))
     try:
-        saved = await store.save(mission, sealed)
+        saved = await store.save(mission, secrets_for, only=fields)
     except MissionError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
-    view = _view(saved, viewer, sealed)
+    view = _view(saved, viewer, await store.secrets(org_id, mission_id))
     return CreatedMissionView(
         **view.model_dump(),
         inbound_secret=shown.get("inbound"),
@@ -760,20 +800,31 @@ async def change_mission(
     stored = await store.secrets(org_id, mission_id)
     if set(changes) - {"enabled"}:
         kept = _view(mission, viewer, stored).model_dump(include=set(MissionBody.model_fields))
-        return await replace_mission(mission_id, MissionBody(**{**kept, **changes}), request)
+        fields = {f for name in changes for f in (OWNER_FIELDS if name in _OWNER else {name})}
+        return await _save_edit(mission_id, MissionBody(**{**kept, **changes}), request, fields)
     # Switching a mission off must work even when something else about it is no longer accepted
-    # (an agent its runs lost): only this field is written.
+    # (an agent its runs lost, a schedule): only this field is written.
     try:
-        saved = await store.save(replace(mission, enabled=changes.get("enabled", mission.enabled)))
+        saved = await store.switch(org_id, mission_id, changes.get("enabled", mission.enabled))
     except MissionError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
-    return CreatedMissionView(**_view(saved, viewer, stored).model_dump())
+    return CreatedMissionView(**_view(saved or mission, viewer, stored).model_dump())
 
 
 @router.delete("/missions/{mission_id}")
 async def delete_mission(mission_id: str, request: Request) -> dict[str, str]:
-    org_id, _, mission = await managed_mission(request, mission_id)
-    await mission_store(request.app).delete(org_id, mission.id)
+    """Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a
+    required check reports `failure`)."""
+    _, _, mission = await managed_mission(request, mission_id)
+    if is_built_in(mission):
+        raise HTTPException(
+            status_code=409,
+            detail="The built-in mission comes back with the next event: switch it off instead.",
+        )
+    if not await end_mission(request.app, mission):
+        raise HTTPException(
+            status_code=409, detail="The mission's runs are still ending: try again in a moment."
+        )
     return {"status": "deleted"}
 
 
@@ -806,9 +857,7 @@ async def rotate_secret(mission_id: str, which: str, request: Request) -> Rotate
     shown once and the old one stops working at once."""
     org_id, _, mission = await managed_mission(request, mission_id)
     store = mission_store(request.app)
-    kept = await store.secrets(org_id, mission_id)
-    if which not in kept:
-        raise HTTPException(status_code=404, detail="This mission has no such secret.")
     stored, plain = new_secret(which)
-    await store.save(mission, {**kept, which: stored})
+    if not await store.set_secret(org_id, mission.id, which, stored):
+        raise HTTPException(status_code=404, detail="This mission has no such secret.")
     return RotatedSecret(which=which, secret=plain)

@@ -41,8 +41,10 @@ _BASE_SCOPES = (
     "im:read",
     "im:write",
     "mpim:history",
+    "mpim:read",
     "reactions:read",
     "reactions:write",
+    "usergroups:read",
     "users:read",
     "users:read.email",
 )
@@ -58,6 +60,7 @@ _BASE_EVENTS = (
     "message.channels",
     "message.groups",
     "message.im",
+    "message.mpim",
 )
 
 

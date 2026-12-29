@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import subprocess
 from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
@@ -67,16 +68,52 @@ def test_anything_that_could_read_local_files_or_leak_credentials_is_refused(raw
         parse_repository(raw)
 
 
-def test_a_self_hosted_github_host_can_be_configured() -> None:
-    assert parse_repository("https://git.corp.example/a/b", host="git.corp.example").slug == "a/b"
-
-
-@pytest.mark.parametrize("branch", ["main", "release/1.2", "feat/x_y-z"])
-def test_ordinary_branch_names_pass(branch: str) -> None:
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "main",
+        "release/1.2",
+        "feat/x_y-z",
+        "fix/#123",
+        "feat/c++",
+        "feature/été",
+        "dependabot/npm_and_yarn/@types/node-22",
+    ],
+)
+def test_the_branch_names_git_accepts_pass(branch: str) -> None:
     assert validate_branch(branch) == branch
+    subprocess.run(["git", "check-ref-format", "--branch", branch], check=True)
 
 
-@pytest.mark.parametrize("branch", ["--upload-pack=x", "a..b", "x;y", "bad.lock", "-d", ""])
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "--upload-pack=x",
+        "a..b",
+        "a b",
+        "x;y",
+        "x$(id)",
+        "bad.lock",
+        "a.lock/b",
+        ".hidden",
+        "-d",
+        "",
+        "a//b",
+        "a/",
+        "/a",
+        "a.",
+        "@",
+        "HEAD",
+        "a@{1}",
+        "a:b",
+        "a~1",
+        "a^",
+        "a*",
+        "a\\b",
+        "a\u202eb",
+        "é" * 123,
+    ],
+)
 def test_branch_names_that_could_act_as_options_or_escape_are_refused(branch: str) -> None:
     with pytest.raises(InvalidRepositoryError):
         validate_branch(branch)

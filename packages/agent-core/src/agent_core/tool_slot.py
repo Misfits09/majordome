@@ -100,6 +100,22 @@ def allow_command_time(timeout_seconds: int, default_seconds: int, commands: int
 
 
 @asynccontextmanager
+async def uncounted(seconds: float) -> AsyncIterator[None]:
+    """Work the call did not ask for (a setup before it), ``seconds`` at most: its time is not
+    taken from the call's own."""
+    slot = current_tool_slot.get()
+    if slot is None:
+        yield
+        return
+    budget, started = slot.budget_seconds, time.monotonic()
+    slot.allow(seconds + _COMMAND_GRACE_SECONDS)
+    try:
+        yield
+    finally:
+        slot.budget_seconds = budget + time.monotonic() - started
+
+
+@asynccontextmanager
 async def human_wait() -> AsyncIterator[None]:
     """Wrap a wait for a person: the enclosing tool call's slot is paused meanwhile."""
     slot = current_tool_slot.get()

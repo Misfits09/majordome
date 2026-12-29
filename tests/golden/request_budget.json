@@ -74,7 +74,7 @@
     "web_search",
     "workspace_status"
   ],
-  "tool_definition_chars": 50387,
+  "tool_definition_chars": 50510,
   "system_prompt_chars": 9953,
-  "overhead_tokens": 13547
+  "overhead_tokens": 13587
 }

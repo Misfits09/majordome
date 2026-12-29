@@ -13,7 +13,6 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from git_engine.config import github_web_url
 from git_engine.engine import pick_installation
 from git_engine.source_reader import GitHubSourceReader, GitHubSourceWriter
 
@@ -28,20 +27,33 @@ from specifications.interfaces.external_sources import (
     SourceReadError,
     SourceWriterProtocol,
 )
+from specifications.interfaces.git_host import github_web_url
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_SCP = re.compile(r"^git@[^:]+:(?P<path>.+)$")
+_SCP = re.compile(r"^git@(?P<host>[^:]+):(?P<path>.+)$")
 NO_LINKED_ACCOUNT = (
     "Link your GitHub account (Settings → Git identity) to propose a change: it opens a pull "
     "request as you."
 )
 
 
-def normalise_repository(raw: str) -> str:
-    """``owner/name`` from what a person pastes (``owner/name``, an https or ssh URL)."""
+def normalise_repository(raw: str, web_url: str = "https://github.com") -> str:
+    """``owner/name`` from what a person pastes (``owner/name``, an https or ssh URL).
+
+    A URL names the host of this deployment's GitHub (``web_url``): the same path on another
+    host is someone else's repository."""
     text = raw.strip()
     scp = _SCP.match(text)
-    path = scp.group("path") if scp else (urlparse(text).path if "://" in text else text)
+    if scp:
+        host, path = scp.group("host"), scp.group("path")
+    elif "://" in text:
+        parsed = urlparse(text)
+        host, path = parsed.hostname or "", parsed.path
+    else:
+        host, path = "", text
+    expected = (urlparse(web_url).hostname or "").lower()
+    if host and host.lower().removeprefix("www.") != expected.removeprefix("www."):
+        raise ValueError(f"Sources are read from {expected} only; '{raw}' is on another host.")
     repository = path.strip("/").removesuffix(".git").strip("/")
     if not _REPOSITORY.match(repository):
         raise ValueError(f"'{raw}' is not a GitHub repository: give owner/name or its URL.")
@@ -65,7 +77,7 @@ class SourceAccess:
                     "reconnect it in Settings → Git identity."
                 )
         else:
-            token = await self._app_token(source.org_id, source.repository)
+            token = await self._app_token(source.org_id, source.repository, source.repository_id)
         return GitHubSourceReader(self._api, self._web, source.repository, token)
 
     async def writer(
@@ -85,7 +97,7 @@ class SourceAccess:
         refreshed = await refresh_github_user_token(self._db, credential)
         return refreshed.secret or None
 
-    async def _app_token(self, org_id: str, repository: str) -> str:
+    async def _app_token(self, org_id: str, repository: str, repository_id: str = "") -> str:
         cannot = (
             f"The organization's GitHub App cannot read {repository}: install it on that "
             "repository (Settings → Git & GitHub), or connect the source with your own account."
@@ -101,11 +113,17 @@ class SourceAccess:
             (i.installation_id, i.account_login)
             for i in await installations_for_org(self._db, org_id)
         ]
+        # Scoped by the permanent id once known: after a rename the old name is refused.
+        scope: dict[str, Any] = (
+            {"repository_ids": [int(repository_id)]}
+            if repository_id.isdigit()
+            else {"repositories": [repository.rsplit("/", 1)[-1]]}
+        )
         token = await self._engine.get_github_access_token(
             repo=repository,
             permissions={"contents": "read", "metadata": "read"},
-            repositories=[repository.rsplit("/", 1)[-1]],
             installation_id=pick_installation(installations, repository),
+            **scope,
         )
         if not token:
             raise SourceReadError(cannot)

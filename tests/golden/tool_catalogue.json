@@ -930,6 +930,10 @@
           "description": "comment, request_changes or approve (review).",
           "type": "string"
         },
+        "file": {
+          "description": "diff: this file alone, in full.",
+          "type": "string"
+        },
         "merge_method": {
           "description": "merge, squash (default) or rebase.",
           "type": "string"
@@ -939,7 +943,7 @@
           "type": "integer"
         },
         "page": {
-          "description": "Page: diff (10 files a page), list (20 pull requests).",
+          "description": "Page: diff (10 files), review_threads, list (20 each).",
           "minimum": 1,
           "type": "integer"
         },
@@ -1225,6 +1229,10 @@
         },
         "event": {
           "description": "comment, approve or request_changes (review).",
+          "type": "string"
+        },
+        "file": {
+          "description": "diff: this file alone, in full.",
           "type": "string"
         },
         "merge_method": {
@@ -2071,8 +2079,16 @@
     "name": "git_diff",
     "parameters": {
       "properties": {
+        "base": {
+          "description": "Diff what head changed since it left this branch or commit.",
+          "type": "string"
+        },
         "file": {
           "description": "Optional file, relative to the repository, to scope the diff to.",
+          "type": "string"
+        },
+        "head": {
+          "description": "Branch or commit compared with base (default: HEAD).",
           "type": "string"
         },
         "path": {
@@ -2111,6 +2127,10 @@
         "path": {
           "description": "Repository folder, e.g. 'my-app' for /workspace/my-app. Default: the session's active repository (the first one cloned), or the only repository under /workspace.",
           "type": "string"
+        },
+        "ref": {
+          "description": "Branch or commit (default: HEAD).",
+          "type": "string"
         }
       },
       "type": "object"
@@ -2126,11 +2146,11 @@
           "type": "boolean"
         },
         "branch": {
-          "description": "Optional branch to create/checkout before committing.",
+          "description": "Branch to commit on: checked out, or created if new.",
           "type": "string"
         },
         "co_authors": {
-          "description": "Optional co-author names to credit.",
+          "description": "Co-authors to credit, each 'Name <email>'.",
           "items": {
             "type": "string"
           },
@@ -2256,6 +2276,10 @@
         },
         "target_branch": {
           "description": "Base branch to merge into (default: the repository's).",
+          "type": "string"
+        },
+        "target_repository": {
+          "description": "owner/name to open it in, when origin is your fork of it.",
           "type": "string"
         },
         "title": {

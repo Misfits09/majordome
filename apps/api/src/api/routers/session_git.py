@@ -4,6 +4,7 @@ commit / push / open-PR buttons that publish exactly as the agent would for the 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -15,16 +16,22 @@ from pydantic import BaseModel, Field
 from api.auth.session_lookup import SessionCaller, session_for_request
 from api.services.agent_access import AgentAccessDenied
 from api.services.audit import AuditService
-from api.services.github_read_access import clean_repository, github_read_access
+from api.services.github_read_access import github_read_access
+from api.services.github_watches import record_publication
 from api.services.personas import get_persona
 from api.services.session_git import (
+    PullView,
     SessionGit,
     branch_state,
+    forge_pull_request_state,
+    origin_repository,
     pull_request_state,
     session_git,
 )
 from api.services.session_support import active_repository_of
+from api.turns.events import published_result
 from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.git_host import FORGE_LABELS, ForgeError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
@@ -99,10 +106,11 @@ class GitActionResult(BaseModel):
     url: str = ""
 
 
-async def _resolved(request: Request, caller: SessionCaller) -> tuple[SessionGit, str, str]:
+async def _resolved(request: Request, caller: SessionCaller) -> tuple[SessionGit, str, str, str]:
+    """The git credentials, the active repository's folder and name, and its forge ("" when
+    its origin is on none the platform knows, and the name is the folder's)."""
     record = caller.record
     folder = active_repository_of(record)
-    repository = clean_repository(record.git_repo) or folder.rsplit("/", 1)[-1]
     if not folder:
         raise HTTPException(status_code=409, detail="The session has no active repository yet.")
     state = request.app.state
@@ -114,10 +122,12 @@ async def _resolved(request: Request, caller: SessionCaller) -> tuple[SessionGit
     except AgentAccessDenied:
         # Publishing follows the organization's policy whatever agent the session uses.
         agent = None
-    resolved = await session_git(
-        db_mgr, getattr(state, "git_engine", None), record, caller.user_id, agent
+    engine = getattr(state, "git_engine", None)
+    forge, repository = await origin_repository(
+        state.sandbox_driver, engine, record.session_id, folder
     )
-    return resolved, folder, repository
+    resolved = await session_git(db_mgr, engine, record, caller.user_id, agent, repository)
+    return resolved, folder, repository or folder.rsplit("/", 1)[-1], forge
 
 
 @router.get("/sessions/{session_id}/git", response_model=SessionGitView)
@@ -127,20 +137,13 @@ async def get_session_git(session_id: str, request: Request) -> SessionGitView:
     driver = getattr(request.app.state, "sandbox_driver", None)
     if driver is None:
         raise HTTPException(status_code=409, detail="This deployment has no sandboxes.")
-    resolved, folder, repository = await _resolved(request, caller)
+    resolved, folder, repository, forge = await _resolved(request, caller)
     state = await branch_state(driver, session_id, folder, repository)
     pull, error = None, ""
-    if "/" in repository and state.branch and state.branch != "HEAD":
-        access = await github_read_access(
-            getattr(request.app.state, "git_engine", None),
-            getattr(request.app.state, "db_manager", None),
-            caller.record.tenant_org_id,
-            resolved.bundle,
-            repository,
-        )
+    if forge and state.branch and state.branch != "HEAD":
         try:
-            pull = await pull_request_state(access, repository, state.branch)
-        except (GithubError, KeyError, TypeError) as err:
+            pull = await _pull_request(request, caller, resolved, forge, repository, state.branch)
+        except (GithubError, ForgeError, KeyError, TypeError) as err:
             error = str(err)[:300]
     return SessionGitView(
         **{k: v for k, v in asdict(state).items() if k != "commits"},
@@ -150,6 +153,32 @@ async def get_session_git(session_id: str, request: Request) -> SessionGitView:
         publish_as=resolved.policy.publish_as,
         signing=resolved.policy.signing,
     )
+
+
+async def _pull_request(
+    request: Request,
+    caller: SessionCaller,
+    resolved: SessionGit,
+    forge: str,
+    repository: str,
+    branch: str,
+) -> PullView | None:
+    engine = getattr(request.app.state, "git_engine", None)
+    if forge != "github":
+        token = resolved.bundle.forge_tokens.get(forge)
+        if engine is None or not token:
+            raise ForgeError(
+                f"No {FORGE_LABELS.get(forge, forge)} credential: add your token in Settings."
+            )
+        return await forge_pull_request_state(engine.forges[forge], token, repository, branch)
+    access = await github_read_access(
+        engine,
+        getattr(request.app.state, "db_manager", None),
+        caller.record.tenant_org_id,
+        resolved.bundle,
+        repository,
+    )
+    return await pull_request_state(access, repository, branch)
 
 
 async def _act(
@@ -163,11 +192,16 @@ async def _act(
     driver, engine = getattr(state, "sandbox_driver", None), getattr(state, "git_engine", None)
     if driver is None:
         raise HTTPException(status_code=409, detail="This deployment has no sandboxes.")
-    resolved, folder, repository = await _resolved(request, caller)
-    summary = await _run(action, payload, driver, engine, session_id, folder, resolved)
-    ok = not summary.startswith("Error")
-    opened = "Pull request opened: "
-    url = summary.removeprefix(opened).strip() if summary.startswith(opened) else ""
+    resolved, folder, repository, _ = await _resolved(request, caller)
+    store, org = state.session_store, caller.record.tenant_org_id
+
+    async def published(target: str, repo: str, branch: str, sha: str) -> None:
+        db_mgr = getattr(state, "db_manager", None)
+        await record_publication(db_mgr, store, org, target, repo, branch, sha)
+
+    summary = await _run(action, payload, driver, engine, session_id, folder, resolved, published)
+    ok = not summary.startswith(("Error", "Nothing to commit"))
+    url = git_tools.pull_request_url(summary)
     await _record(request, caller, action, repository, summary, url, ok)
     return GitActionResult(action=action, ok=ok, summary=summary[:SUMMARY_CHARS], url=url)
 
@@ -180,6 +214,7 @@ async def _run(
     session_id: str,
     folder: str,
     resolved: SessionGit,
+    published: Callable[[str, str, str, str], Awaitable[None]],
 ) -> str:
     policy = resolved.policy
     if action == "commit":
@@ -194,7 +229,9 @@ async def _run(
             workdir=folder,
         )
     if action == "push":
-        return await git_tools.git_push(session_id, None, False, engine, policy=policy, path=folder)
+        return await git_tools.git_push(
+            session_id, None, False, engine, policy=policy, path=folder, published=published
+        )
     return await git_tools.git_open_pr(
         driver,
         session_id,
@@ -204,6 +241,7 @@ async def _run(
         engine,
         policy=policy,
         path=folder,
+        published=published,
     )
 
 
@@ -217,7 +255,7 @@ async def _record(
     ok: bool,
 ) -> None:
     record = caller.record
-    if ok and action != "commit":
+    if action != "commit" and published_result(summary):
         await AuditService(getattr(request.app.state, "db_manager", None)).record_git_publish(
             org_id=record.tenant_org_id,
             actor_user_id=caller.user_id,

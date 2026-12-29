@@ -65,7 +65,7 @@ class RewoundSession(SessionListItem):
 
 
 @asynccontextmanager
-async def _between_turns(state: Any, session_id: str) -> AsyncIterator[None]:
+async def between_turns(state: Any, session_id: str) -> AsyncIterator[None]:
     """Keep every replica from starting a turn meanwhile; 409 while one runs."""
     locks: SessionWriteLocks | None = getattr(state, "session_write_locks", None)
     if locks is None:
@@ -88,7 +88,7 @@ async def rewind_session(
     artifacts stay as they are, unless ``restore_files`` asks for the files too."""
     state = request.app.state
     await session_for_caller(request, session_id, write=True)
-    async with _between_turns(state, session_id):
+    async with between_turns(state, session_id):
         # Read again: a turn may have ended between the check above and the lock.
         record, _ = await session_for_caller(request, session_id, write=True)
         turns = user_turns_in(record.conversation_history)

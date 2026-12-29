@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 
 from api.db.models import GithubInstallationModel
+from specifications.interfaces.git_host import GITHUB_COM, github_web_url
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,10 @@ def _has_database(db_mgr: Any) -> bool:
 
 
 def install_url(app_slug: str, state: str) -> str:
-    return f"https://github.com/apps/{app_slug}/installations/new?" + urlencode({"state": state})
+    web = github_web_url()
+    # GitHub Enterprise Server publishes its Apps under /github-apps.
+    apps = "apps" if web == GITHUB_COM else "github-apps"
+    return f"{web}/{apps}/{app_slug}/installations/new?" + urlencode({"state": state})
 
 
 async def installations_for_org(db_mgr: Any, org_id: str) -> list[Installation]:

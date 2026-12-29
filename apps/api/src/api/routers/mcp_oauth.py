@@ -12,6 +12,8 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import RedirectResponse
+from mcp.client.auth.utils import validate_authorization_response_iss
+from mcp.shared.auth import OAuthMetadata
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +24,7 @@ from api.auth.roles import can_write
 from api.db.models import (
     McpServerEntityModel,
 )
+from api.services.mcp_accounts import account_lock, tokens_of, with_tokens
 from api.services.mcp_discovery import DiscoveryError as McpDiscoveryError
 from api.services.mcp_engine import (
     MCP_OAUTH_COOKIE,
@@ -40,6 +43,9 @@ from api.services.mcp_oauth_setup import (
     needs_settling,
     settle_oauth,
 )
+from api.services.mcp_review import record_listing
+from api.services.mcp_revocation import revoke_replaced
+from api.services.mcp_runtime import ProbedTools, stored_listing
 from api.services.mcp_turn import (
     _cipher,
     _load_mcp_auth,
@@ -60,6 +66,8 @@ from specifications.interfaces.ownership import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["MCP"])
+# A provider's own words for refusing a sign-in are shown, never a page of them.
+_MAX_REFUSAL_CHARS = 200
 
 
 def _may_authorize_mcp(
@@ -256,7 +264,10 @@ async def _finish_member_oauth(
     store_oauth_tokens(
         tokens, await exchange_oauth_code(code, state_data, _client_secret(auth_dict))
     )
-    await _member_token_store(request).put(org_id, server_id, user_id, tokens)
+    store = _member_token_store(request)
+    replaced = await store.get(org_id, server_id, user_id) or {}
+    await store.put(org_id, server_id, user_id, tokens)
+    await revoke_replaced(auth_dict, replaced, tokens, _cipher)
     return {**auth_dict, **tokens}
 
 
@@ -269,45 +280,52 @@ async def _finish_server_oauth(
     code: str,
     state_data: dict[str, Any],
 ) -> dict[str, Any]:
-    """Store the tokens on the server itself, as its credential for everyone who uses it."""
+    """Store the tokens on the server itself, as its credential for everyone who uses it.
+
+    Only the new account's tokens are kept: a refresh token left from the previous account
+    would bring that account back at the next renewal.
+    """
     db_mgr = getattr(request.app.state, "db_manager", None)
     viewer = await viewer_for(db_mgr, org_id, user_id, roles)
-    if db_mgr is None:
-        record = _mcp_servers_store.get(server_id)
-        if record is None or record.get("org_id") != org_id:
-            raise LookupError("MCP server not found")
-        if not _may_authorize_mcp(owner_of(record), viewer, roles):
-            raise PermissionError("You may not connect an account to this server.")
-        auth_dict = dict(record.get("encrypted_auth") or {})
-        store_oauth_tokens(
-            auth_dict, await exchange_oauth_code(code, state_data, _client_secret(auth_dict))
-        )
-        record["encrypted_auth"] = auth_dict
-        return auth_dict
-    async with db_mgr.session(tenant_org_id=org_id) as session:
-        entity = await _server_entity(session, org_id, server_id)
-        if entity is None:
-            raise LookupError("MCP server not found")
-        if not _may_authorize_mcp(owner_of(entity), viewer, roles):
-            raise PermissionError("You may not connect an account to this server.")
-        auth_dict = dict(entity.encrypted_auth or {})
-        store_oauth_tokens(
-            auth_dict, await exchange_oauth_code(code, state_data, _client_secret(auth_dict))
-        )
-        entity.encrypted_auth = auth_dict
-        await session.commit()
-    return auth_dict
+    auth, owner = await _load_mcp_auth(request, org_id, server_id)
+    if not _may_authorize_mcp(owner, viewer, roles):
+        raise PermissionError("You may not connect an account to this server.")
+    tokens: dict[str, Any] = {}
+    store_oauth_tokens(tokens, await exchange_oauth_code(code, state_data, _client_secret(auth)))
+    stored, replaced = await _replace_server_account(db_mgr, org_id, server_id, tokens)
+    await revoke_replaced(auth, replaced, tokens, _cipher)
+    return stored
+
+
+async def _replace_server_account(
+    db_mgr: Any, org_id: str, server_id: str, tokens: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The server's auth holding ``tokens``, and the account they took the place of."""
+    async with account_lock(org_id, server_id, None):
+        if db_mgr is None:
+            record = _mcp_servers_store[server_id]
+            replaced = tokens_of(record.get("encrypted_auth") or {})
+            record["encrypted_auth"] = with_tokens(record.get("encrypted_auth") or {}, tokens)
+            return dict(record["encrypted_auth"]), replaced
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            entity = await _server_entity(session, org_id, server_id, locked=True)
+            if entity is None:
+                raise LookupError("MCP server not found")
+            replaced = tokens_of(dict(entity.encrypted_auth or {}))
+            stored = with_tokens(dict(entity.encrypted_auth or {}), tokens)
+            entity.encrypted_auth = stored
+            await session.commit()
+        return stored, replaced
 
 
 async def _server_entity(
-    session: AsyncSession, org_id: str, server_id: str
+    session: AsyncSession, org_id: str, server_id: str, *, locked: bool = False
 ) -> McpServerEntityModel | None:
-    result = await session.execute(
-        select(McpServerEntityModel).where(
-            McpServerEntityModel.id == server_id,
-            McpServerEntityModel.org_id == org_id,
-        )
+    query = select(McpServerEntityModel).where(
+        McpServerEntityModel.id == server_id,
+        McpServerEntityModel.org_id == org_id,
     )
+    result = await session.execute(query.with_for_update() if locked else query)
     return result.scalar_one_or_none()
 
 
@@ -348,6 +366,7 @@ async def _list_tools_after_sign_in(
         record = _mcp_servers_store[server_id]
         probed, problem = await _probe_with(record, org_id, account)
         record.update(probed)
+        await _review_listing(None, org_id, server_id, record.get("encrypted_auth"), probed)
         return problem
     async with db_mgr.session(tenant_org_id=org_id) as session:
         entity = await _server_entity(session, org_id, server_id)
@@ -358,6 +377,7 @@ async def _list_tools_after_sign_in(
             "endpoint_or_command": entity.endpoint_or_command,
             "auth_type": entity.auth_type,
         }
+        auth = dict(entity.encrypted_auth or {})
     # Probed outside the session: a slow server must not hold a database connection.
     probed, problem = await _probe_with(server, org_id, account)
     async with db_mgr.session(tenant_org_id=org_id) as session:
@@ -366,14 +386,58 @@ async def _list_tools_after_sign_in(
             for name, value in probed.items():
                 setattr(entity, name, value)
             await session.commit()
+    await _review_listing(db_mgr, org_id, server_id, auth, probed)
     return problem
+
+
+async def _review_listing(
+    db_mgr: Any,
+    org_id: str,
+    server_id: str,
+    auth: dict[str, Any] | None,
+    probed: dict[str, Any],
+) -> None:
+    """Note what a sign-in listed, so that what says something else later is seen."""
+    tools = probed.get("tools")
+    if not isinstance(tools, ProbedTools):
+        return
+    await record_listing(
+        db_mgr,
+        _mcp_servers_store,
+        org_id,
+        server_id,
+        stored_listing(tools),
+        complete=not tools.truncated and not is_member_mode(auth or {}),
+        truncated=tools.truncated,
+        features=tools.features,
+    )
+
+
+def _check_answer(state_data: dict[str, Any], iss: str | None, code: str, refusal: str) -> None:
+    """The provider's answer to a sign-in comes from it, and grants a code."""
+    if issuer := state_data.get("issuer"):
+        metadata = OAuthMetadata.model_validate(
+            {
+                "issuer": issuer,
+                "authorization_endpoint": issuer,
+                "token_endpoint": issuer,
+                "authorization_response_iss_parameter_supported": state_data.get("iss_required"),
+            }
+        )
+        validate_authorization_response_iss(iss, metadata)
+    if refusal or not code:
+        reason = refusal[:_MAX_REFUSAL_CHARS] or "no authorization code came back"
+        raise ValueError(f"The sign-in was not completed: {reason}")
 
 
 @router.get("/mcp/oauth/callback")
 async def mcp_oauth_callback(
     request: Request,
-    code: str = Query(...),
-    state: str = Query(...),
+    state: str = Query(default=""),
+    code: str = Query(default=""),
+    error: str = Query(default=""),
+    error_description: str = Query(default=""),
+    iss: str | None = Query(default=None),
 ) -> RedirectResponse:
     """Exchange the PKCE code for tokens, store them encrypted and list the server's tools.
 
@@ -389,6 +453,7 @@ async def mcp_oauth_callback(
         server_id = state_data["server_id"]
         if state_data.get("user_id") != user_id or state_data.get("org_id") != org_id:
             raise PermissionError("This authorization was started by a different account.")
+        _check_answer(state_data, iss, code, error_description or error)
 
         finish = _finish_member_oauth if state_data.get("member_mode") else _finish_server_oauth
         account = await finish(request, server_id, org_id, user_id, roles, code, state_data)

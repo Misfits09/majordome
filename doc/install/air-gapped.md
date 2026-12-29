@@ -29,7 +29,7 @@ Nothing is fetched at startup by default: model prices and sizes come from the t
 | Container images | public registries | Mirror `backend`, `frontend`, the devbox image and your sandbox images to an internal registry; set `image.repository`, `sandbox.imagePullSecrets` (Secrets that exist in the sandbox namespace) and restrict `sandboxes.allowed_images` to the mirrored names |
 | `web_search` | DuckDuckGo HTML | `search.provider: searxng` pointing at an internal instance, or remove `web_search`/`web_fetch` from agents' tool allow list |
 | `web_fetch` | public hosts only | Add an egress proxy (`search.fetchProxy`) or `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE=true` for internal documentation sites |
-| GitHub | github.com | `GITHUB_API_URL` for GitHub Enterprise Server; repositories on another host are refused unless the host is configured |
+| GitHub | github.com | `GITHUB_API_URL` for GitHub Enterprise Server (every GitHub address follows it); repositories on another host are refused |
 | Sandbox network | open | `governance.egress_allowlist` / `block_internal_subnets` (Kubernetes enforces per sandbox) - an air-gapped cluster usually allows only the internal package mirror |
 | Package installs | public indexes | Bake the toolchain into your sandbox image, or point pip/npm at an internal mirror through the image's configuration |
 | Identity | OIDC provider | Any OIDC provider you host (Keycloak); or the built-in password sign-in (`LOCAL_AUTH_ENABLED`) |

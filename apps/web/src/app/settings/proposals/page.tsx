@@ -6,6 +6,7 @@ import { Badge, type BadgeTone } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { Field, Select, Textarea } from "../../../components/ui/Field";
+import { LineDiff } from "../../../components/ui/LineDiff";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
 type Status = "pending" | "approved" | "rejected" | "all";
@@ -25,6 +26,11 @@ interface Proposal {
   change_request_url: string;
   base_content: string;
   proposed_content: string;
+  session_id: string | null;
+  edits: { old_text: string; new_text: string }[];
+  /** While pending: the text the target holds now, and its name for an edited approval. */
+  current_content: string;
+  current_version: string;
 }
 
 const TONE: Record<Proposal["status"], BadgeTone> = {
@@ -35,6 +41,14 @@ const TONE: Record<Proposal["status"], BadgeTone> = {
 
 function when(epoch: number): string {
   return new Date(epoch * 1000).toLocaleString();
+}
+
+/** What an unedited approval saves: the edits applied to the current text, as the API does it. */
+function applied(proposal: Proposal): string {
+  if (proposal.current_content === proposal.base_content) return proposal.proposed_content;
+  let text = proposal.current_content;
+  for (const edit of proposal.edits) text = text.replace(edit.old_text, () => edit.new_text);
+  return text;
 }
 
 /** Changes agents proposed to their instructions and skills, for the people who may edit them. */
@@ -56,11 +70,15 @@ export default function ProposalsPage() {
     void load();
   }, [load]);
 
+  const read = async (id: string): Promise<Proposal | null> => {
+    const res = await fetch(`/v1/proposals/${id}`);
+    return res.ok ? ((await res.json()) as Proposal) : null;
+  };
+
   const select = async (id: string) => {
     setError(null);
-    const res = await fetch(`/v1/proposals/${id}`);
-    if (!res.ok) return;
-    const found = (await res.json()) as Proposal;
+    const found = await read(id);
+    if (!found) return;
     setOpen(found);
     setDraft(found.proposed_content);
     setNote("");
@@ -71,7 +89,9 @@ export default function ProposalsPage() {
     setBusy(true);
     setError(null);
     const edited = draft !== open.proposed_content;
-    const body = action === "approve" ? { note, ...(edited ? { content: draft } : {}) } : { note };
+    // An edited text replaces the target whole: it names the version it was written against.
+    const replacement = edited ? { content: draft, base_version: open.current_version } : {};
+    const body = action === "approve" ? { note, ...replacement } : { note };
     const url =
       action === "approve" ? `/v1/proposals/${open.id}/approve` : `/v1/proposals/${open.id}/reject`;
     const res = await fetch(url, {
@@ -83,6 +103,9 @@ export default function ProposalsPage() {
     if (!res.ok) {
       const detail = ((await res.json().catch(() => ({}))) as { detail?: string }).detail;
       setError(detail ?? "The decision was not saved.");
+      // Show the text as it is now; the reviewer's own edit stays in the box to be reconciled.
+      const latest = res.status === 409 ? await read(open.id) : null;
+      if (latest) setOpen(latest);
       return;
     }
     setOpen(null);
@@ -153,10 +176,22 @@ export default function ProposalsPage() {
             <h2 className="text-base font-semibold text-foreground">{open.summary}</h2>
             <p className="whitespace-pre-wrap text-sm text-neutral-700 dark:text-neutral-300">{open.rationale}</p>
           </div>
+          {open.session_id && (
+            <a href={`/chat/${open.session_id}`} className="text-sm text-brand underline">
+              The session it was proposed in
+            </a>
+          )}
           <div className="grid gap-4 md:grid-cols-2">
-            <Field label="Current text">
+            <Field label={open.status === "pending" ? "Current text" : "Text it was proposed on"}>
               {(control) => (
-                <Textarea {...control} readOnly rows={14} value={open.base_content} className="font-mono text-xs" />
+                <Textarea
+                  {...control}
+                  data-testid="proposal-current"
+                  readOnly
+                  rows={14}
+                  value={open.status === "pending" ? open.current_content : open.base_content}
+                  className="font-mono text-xs"
+                />
               )}
             </Field>
             <Field
@@ -175,6 +210,16 @@ export default function ProposalsPage() {
               )}
             </Field>
           </div>
+          {open.status === "pending" && draft !== open.proposed_content && (
+            <p className="text-[12px] text-amber-700 dark:text-amber-400">
+              You edited the text: approving saves it whole, as compared below with the current one.
+            </p>
+          )}
+          <LineDiff
+            label="Differences"
+            before={open.status === "pending" ? open.current_content : open.base_content}
+            after={open.status === "pending" && draft === open.proposed_content ? applied(open) : draft}
+          />
           {open.status === "pending" ? (
             <>
               <Field label="Note for the agent" hint="The agent reads it with list_my_proposals.">

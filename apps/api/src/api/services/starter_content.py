@@ -1,5 +1,6 @@
 """What a new organization starts with: instruction skills for everyday engineering work, and
-mission templates (created disabled) for recurring maintenance.
+mission presets for recurring maintenance (constants the mission form is filled from: nothing is
+stored until someone saves a mission).
 
 Starter skills are visible to every member unless the organization turns them off
 (``general.starter_skills``); an organization or member skill with the same name wins.

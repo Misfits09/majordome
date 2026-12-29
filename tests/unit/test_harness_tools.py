@@ -16,6 +16,13 @@ from api.services import code_index
 from llm_gateway.gateway import LiteLLMGateway
 
 from specifications.interfaces.agent import DYNAMIC_SECTION_HEADER, SystemPrompt
+from specifications.interfaces.git import (
+    CoAuthor,
+    OpenedPullRequest,
+    PublishResult,
+    PublishSpec,
+    PullRequestSpec,
+)
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import ExecResult
 
@@ -142,25 +149,19 @@ class FakeGitEngine:
     def __init__(self) -> None:
         self.commits: list[Any] = []
         self.prs: list[tuple[str, str, str]] = []
-        self.pr_tokens: list[str | None] = []
 
     async def create_commit(self, session_id: str, spec: Any) -> str:
         self.commits.append(spec)
         return "deadbeef"
 
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target_branch: str | None = None,
-        token: str | None = None,
-        installations: tuple[tuple[int, str], ...] = (),
-        publish: Any = None,
-    ) -> str:
-        self.prs.append((title, body, target_branch or publish.default_branch))
-        self.pr_tokens.append(token)
-        return "https://github.com/org/repo/pull/1"
+    async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
+        return PublishResult("org/repo", "feat/x", "abc123", "git_push", 1)
+
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest:
+        self.prs.append((request.title, request.body, request.base))
+        return OpenedPullRequest("https://github.com/org/repo/pull/1")
 
 
 @pytest.mark.asyncio
@@ -168,13 +169,18 @@ async def test_git_commit_delegates_to_engine_with_co_authors() -> None:
     engine = FakeGitEngine()
     driver = FakeDriver()
     out = await git_tools.git_commit(
-        driver, "s1", "fix: thing", branch="feat/x", co_authors=["Jane"], git_engine=engine
+        driver,
+        "s1",
+        "fix: thing",
+        branch="feat/x",
+        co_authors=["Jane <jane@x.test>"],
+        git_engine=engine,
     )
     assert "deadbeef" in out
     spec = engine.commits[0]
     assert spec.message == "fix: thing"
     assert spec.branch == "feat/x"
-    assert spec.co_authors[0].name == "Jane"
+    assert spec.co_authors[0] == CoAuthor("Jane", "jane@x.test")
     # Delegation must not shell out to git directly.
     assert driver.commands == []
 

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from api.main import app
 from api.services import mission_delays
-from api.services.mission_delayed import DelayedRunStore, event_from_json, event_json
+from api.services.mission_delayed import DelayedRun, DelayedRunStore, event_from_json, event_json
 from api.services.mission_delays import start_due_runs, start_or_delay
 from api.services.mission_records import RunStore
 from api.services.mission_runs import RunOutcome
@@ -62,8 +62,15 @@ def _event(source: str = "webhook", **overrides: Any) -> TriggerEvent:
 
 def _recording_start(started: list[tuple[str, TriggerEvent, str]]) -> Any:
     async def start(
-        _app: Any, mission: Mission, event: TriggerEvent, fallback_owner: str = "", **_: Any
+        _app: Any,
+        mission: Mission,
+        event: TriggerEvent,
+        fallback_owner: str = "",
+        waiting: DelayedRun | None = None,
+        **_: Any,
     ) -> Any:
+        if waiting is not None:
+            await DelayedRunStore(None).withdraw(mission.org_id, waiting.id)
         started.append((mission.id, event, fallback_owner))
         return RunOutcome("created", "s1", mission.id, "run_1")
 
@@ -192,7 +199,7 @@ async def test_a_due_run_of_a_mission_switched_off_or_deleted_starts_nothing(
     await start_due_runs(app_, None)
 
     assert started == []
-    assert await store.claim_due(None) == [], "a dropped run is not kept for later"
+    assert await store.startable(None) == {}, "a dropped run is not kept for later"
 
 
 # --- API -------------------------------------------------------------------------------------

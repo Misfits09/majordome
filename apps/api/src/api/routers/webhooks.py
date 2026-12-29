@@ -9,8 +9,10 @@ start or wake the runs of the missions that take them (``services/trigger_intake
 push brings the external sources following that branch forward (``source_management.py``).
 """
 
+import hashlib
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Path, Request, status
@@ -19,6 +21,8 @@ from git_engine.github_triggers import delivery_installation
 
 from api.services.github_events import Delivered, deliver_repo_event
 from api.services.github_installations import installation_org
+from api.services.inbound_body import MAX_FORGE_WEBHOOK_BYTES, bounded_body
+from api.services.merge_conflicts import check_after_push
 from api.services.mission_runs import RunOutcome
 from api.services.source_management import bring_forward
 from api.services.ticket_trackers import TrackerSignatureError, jira_event, linear_event
@@ -53,6 +57,12 @@ async def _deliver_to_followers(
     if event is None:
         return Delivered()
     return await deliver_repo_event(request.app, org_id, event)
+
+
+def _signed_as(event: TriggerEvent, raw_body: bytes) -> TriggerEvent:
+    """``event`` with the digest of the body that was signed: the delivery id is a header anyone
+    who holds a copy of a delivery can change."""
+    return replace(event, body_digest=hashlib.sha256(raw_body).hexdigest())
 
 
 async def _start_missions(
@@ -101,7 +111,7 @@ async def _shared_github_org(app: FastAPI, raw_body: bytes) -> str:
 
 async def _github(request: Request, git_engine: GitEngine, org_id: str | None) -> dict[str, Any]:
     """A GitHub delivery, signed for ``org_id`` (``None``: with the deployment's secret)."""
-    raw_body = await request.body()
+    raw_body = await bounded_body(request, MAX_FORGE_WEBHOOK_BYTES)
     headers = dict(request.headers)
     try:
         event = git_engine.trigger_event(raw_body, headers)
@@ -114,8 +124,11 @@ async def _github(request: Request, git_engine: GitEngine, org_id: str | None) -
     if org_id is None:
         org_id = await _shared_github_org(request.app, raw_body)
 
+    event = _signed_as(event, raw_body) if event else None
     delivered = await _deliver_to_followers(request, git_engine, raw_body, headers, org_id)
     sources = await _bring_sources_forward(request, git_engine, raw_body, headers, org_id)
+    if push := git_engine.parse_push_event(raw_body, headers):
+        check_after_push(request.app, org_id, "github", push.repo_full_name, push.branch)
     outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is None or outcome.status == "ignored":
         if delivered.sessions:
@@ -142,7 +155,7 @@ async def _github(request: Request, git_engine: GitEngine, org_id: str | None) -
 
 async def _forge(request: Request, host: GitHostProtocol, org_id: str | None) -> dict[str, Any]:
     """A delivery of a forge besides GitHub, for followers and missions."""
-    raw_body = await request.body()
+    raw_body = await bounded_body(request, MAX_FORGE_WEBHOOK_BYTES)
     headers = dict(request.headers)
     try:
         event = host.trigger_event(raw_body, headers)
@@ -152,9 +165,12 @@ async def _forge(request: Request, host: GitHostProtocol, org_id: str | None) ->
     if org_id is None:
         org_id = request.query_params.get("org") or default_webhook_org()
         await check_shared_secret(request.app, org_id, default_webhook_org())
+    event = _signed_as(event, raw_body) if event else None
     delivered = (
         await deliver_repo_event(request.app, org_id, repo_event) if repo_event else Delivered()
     )
+    for push in host.pushed_branches(raw_body, headers):
+        check_after_push(request.app, org_id, host.kind, push.repo_full_name, push.branch)
     outcome = await _start_missions(request.app, event, delivered, org_id)
     if outcome is not None and outcome.status not in ("ignored", "duplicate"):
         return {"status": outcome.status, "session_id": outcome.session_id}
@@ -169,7 +185,7 @@ TrackerParser = Callable[[bytes, dict[str, str], str | None], TriggerEvent | Non
 async def _tracker(
     request: Request, parse: TrackerParser, org_id: str | None, secret: str | None
 ) -> dict[str, Any]:
-    raw_body = await request.body()
+    raw_body = await bounded_body(request, MAX_FORGE_WEBHOOK_BYTES)
     try:
         event = parse(raw_body, dict(request.headers), secret)
     except TrackerSignatureError as err:
@@ -179,7 +195,7 @@ async def _tracker(
         await check_shared_secret(request.app, org_id, default_webhook_org())
     if event is None:
         return {"status": "ignored", "reason": "Not an issue event"}
-    outcome = await receive_trigger_event(request.app, event, org_id=org_id)
+    outcome = await receive_trigger_event(request.app, _signed_as(event, raw_body), org_id=org_id)
     return {"status": outcome.status, "session_id": outcome.session_id, "reason": outcome.reason}
 
 

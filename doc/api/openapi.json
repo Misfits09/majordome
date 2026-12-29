@@ -16,6 +16,20 @@
         "title": "AcceptInviteRequest",
         "type": "object"
       },
+      "AcceptMcpToolChanges": {
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Tool name to the fingerprint seen, for each changed tool to accept",
+            "title": "Changed",
+            "type": "object"
+          }
+        },
+        "title": "AcceptMcpToolChanges",
+        "type": "object"
+      },
       "ActiveContextModel": {
         "properties": {
           "limit": {
@@ -584,6 +598,19 @@
       },
       "ApproveRequest": {
         "properties": {
+          "base_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``current_version`` the edited ``content`` was written against; without it, the target must not have changed since the proposal",
+            "title": "Base Version"
+          },
           "content": {
             "anyOf": [
               {
@@ -1983,6 +2010,12 @@
             ],
             "title": "Id"
           },
+          "keep_account": {
+            "default": false,
+            "description": "Keep the server's signed-in account when this save shares it with more people; it is disconnected otherwise.",
+            "title": "Keep Account",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -2249,6 +2282,12 @@
           },
           "auto_fix": {
             "title": "Auto Fix",
+            "type": "boolean"
+          },
+          "built_in": {
+            "default": false,
+            "description": "Made by the platform: it can be changed and switched off only",
+            "title": "Built In",
             "type": "boolean"
           },
           "caller_servers": {
@@ -2912,6 +2951,26 @@
             "title": "Name",
             "type": "string"
           },
+          "overridden_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set in the list when the caller's name means another skill: its owner ('user' or 'team')",
+            "title": "Overridden By"
+          },
+          "overrides": {
+            "description": "Set in the list: the owners of the same-named skills this one is used over",
+            "items": {
+              "type": "string"
+            },
+            "title": "Overrides",
+            "type": "array"
+          },
           "runtime": {
             "default": "text",
             "title": "Runtime",
@@ -3187,6 +3246,60 @@
         "title": "DeliveryBody",
         "type": "object"
       },
+      "DeliveryList": {
+        "properties": {
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryView"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "deliveries"
+        ],
+        "title": "DeliveryList",
+        "type": "object"
+      },
+      "DeliveryView": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_error": {
+            "title": "Last Error",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "status",
+          "attempts",
+          "last_error",
+          "created_at"
+        ],
+        "title": "DeliveryView",
+        "type": "object"
+      },
       "DevLoginRequest": {
         "description": "Payload for offline or developer sign-in.",
         "properties": {
@@ -3230,7 +3343,7 @@
           },
           "ref": {
             "default": "main",
-            "description": "The branch to follow",
+            "description": "A branch, kept up to date, or a full commit SHA, which pins the source",
             "title": "Ref",
             "type": "string"
           },
@@ -3266,6 +3379,14 @@
       },
       "ExternalSourceResponse": {
         "properties": {
+          "attention": {
+            "description": "Imported skills that left the repository or cannot be read, at most 20",
+            "items": {
+              "type": "string"
+            },
+            "title": "Attention",
+            "type": "array"
+          },
           "auth": {
             "title": "Auth",
             "type": "string"
@@ -3320,6 +3441,12 @@
             },
             "title": "Notes",
             "type": "array"
+          },
+          "pinned": {
+            "default": false,
+            "description": "``ref`` is a commit: nothing moves it",
+            "title": "Pinned",
+            "type": "boolean"
           },
           "plugin_count": {
             "default": 0,
@@ -3410,7 +3537,7 @@
                 "type": "null"
               }
             ],
-            "description": "New branch to follow",
+            "description": "New branch to follow or commit to pin",
             "title": "Ref"
           }
         },
@@ -5308,6 +5435,38 @@
         "title": "McpAuthInput",
         "type": "object"
       },
+      "McpChangedTool": {
+        "description": "A tool that no longer says what was accepted.",
+        "properties": {
+          "description": {
+            "description": "What it says now",
+            "title": "Description",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Sent back to accept exactly this version",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parameters": {
+            "description": "Its parameters now, as JSON schema",
+            "title": "Parameters",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "parameters",
+          "fingerprint"
+        ],
+        "title": "McpChangedTool",
+        "type": "object"
+      },
       "McpHeaderInput": {
         "properties": {
           "caller_provided": {
@@ -5580,6 +5739,17 @@
             ],
             "title": "Team Id"
           },
+          "tool_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpToolChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed since the tools were accepted, if anything"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/McpToolItem"
@@ -5591,6 +5761,12 @@
             "default": 0,
             "title": "Tools Count",
             "type": "integer"
+          },
+          "tools_truncated": {
+            "default": false,
+            "description": "The server offers more tools than are read",
+            "title": "Tools Truncated",
+            "type": "boolean"
           },
           "transport": {
             "default": "stdio",
@@ -5617,12 +5793,67 @@
         "title": "McpServerResponseModel",
         "type": "object"
       },
+      "McpToolChanges": {
+        "description": "How a server's tools differ from the ones accepted.",
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/McpChangedTool"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "title": "McpToolChanges",
+        "type": "object"
+      },
       "McpToolItem": {
         "properties": {
+          "annotations": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the server declares of the tool (left out of listings)",
+            "title": "Annotations"
+          },
           "description": {
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of the tool as the server listed it (left out of listings)",
+            "title": "Fingerprint"
           },
           "input_schema": {
             "anyOf": [
@@ -6195,6 +6426,12 @@
             "title": "Auto Fix",
             "type": "boolean"
           },
+          "built_in": {
+            "default": false,
+            "description": "Made by the platform: it can be changed and switched off only",
+            "title": "Built In",
+            "type": "boolean"
+          },
           "caller_servers": {
             "items": {
               "$ref": "#/components/schemas/CallerServerBody"
@@ -6537,6 +6774,11 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "github_url": {
+            "description": "The deployment's GitHub: github.com, or its GitHub Enterprise Server.",
+            "title": "Github Url",
+            "type": "string"
+          },
           "org_id": {
             "title": "Org Id",
             "type": "string"
@@ -6562,7 +6804,8 @@
           "org_name",
           "role",
           "roles",
-          "capabilities"
+          "capabilities",
+          "github_url"
         ],
         "title": "MyAccess",
         "type": "object"
@@ -7400,6 +7643,18 @@
             "title": "Created At",
             "type": "integer"
           },
+          "current_content": {
+            "default": "",
+            "description": "While pending: the text the target holds now",
+            "title": "Current Content",
+            "type": "string"
+          },
+          "current_version": {
+            "default": "",
+            "description": "Names ``current_content``; send it as ``base_version`` with an edited approval",
+            "title": "Current Version",
+            "type": "string"
+          },
           "decided_at": {
             "anyOf": [
               {
@@ -7689,6 +7944,12 @@
       "RepositorySetup": {
         "description": "How to prepare a folder of a repository before the agent works there.",
         "properties": {
+          "blocks_on_failure": {
+            "default": false,
+            "description": "Refuse the agent's commands in the folder when this setup fails; otherwise they run with a warning",
+            "title": "Blocks On Failure",
+            "type": "boolean"
+          },
           "command": {
             "description": "Bash commands, run in that folder",
             "maxLength": 8000,
@@ -7715,7 +7976,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "owner/name, or a pattern such as acme/*",
+            "description": "owner/name (with a GitLab group's subgroups), or a pattern such as acme/*",
             "maxLength": 255,
             "minLength": 3,
             "title": "Repository",
@@ -10204,7 +10465,7 @@
             "type": "string"
           },
           "status": {
-            "description": "'synced', 'missing' (left the repository) or 'invalid'",
+            "description": "'synced', 'missing' (left the repository), 'invalid' or 'restored' (an earlier version was put back)",
             "title": "Status",
             "type": "string"
           },
@@ -10224,6 +10485,61 @@
           "url"
         ],
         "title": "SkillSourceResponse",
+        "type": "object"
+      },
+      "SkillVersionResponse": {
+        "description": "What a skill held before a change.",
+        "properties": {
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          },
+          "cause": {
+            "description": "What replaced it: sync, import, edit, proposal or restore",
+            "title": "Cause",
+            "type": "string"
+          },
+          "commit": {
+            "default": "",
+            "description": "The repository commit it came from, if any",
+            "title": "Commit",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When it was replaced (epoch seconds)",
+            "title": "Created At",
+            "type": "integer"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "files": {
+            "description": "Paths of its files",
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "cause",
+          "created_at"
+        ],
+        "title": "SkillVersionResponse",
         "type": "object"
       },
       "SkippedSkillFileResponse": {
@@ -10285,6 +10601,102 @@
           "bot_id"
         ],
         "title": "SlackBindingView",
+        "type": "object"
+      },
+      "SlackBotConnection": {
+        "description": "One bot's connection, as the server that holds it last reported.",
+        "properties": {
+          "bot_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot User Id"
+          },
+          "error": {
+            "default": "",
+            "description": "Why it is not connected (administrators only)",
+            "title": "Error",
+            "type": "string"
+          },
+          "handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handle"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "quota_counters": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Rate limit, quota and connection counters since the server started (administrators only)",
+            "title": "Quota Counters",
+            "type": "object"
+          },
+          "reported_at": {
+            "default": 0,
+            "description": "When it was last reported (0: never)",
+            "title": "Reported At",
+            "type": "integer"
+          },
+          "state": {
+            "description": "`offline`: no server has reported the bot in the last two minutes",
+            "enum": [
+              "connected",
+              "connecting",
+              "error",
+              "offline",
+              "disabled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "team_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Name"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state"
+        ],
+        "title": "SlackBotConnection",
         "type": "object"
       },
       "SlackBotCreateRequest": {
@@ -10812,6 +11224,39 @@
           "connected"
         ],
         "title": "SlackConnectionStatus",
+        "type": "object"
+      },
+      "SlackStatusResponse": {
+        "description": "The organization's Slack bots and whether they are connected.",
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/SlackBotConnection"
+            },
+            "title": "Bots",
+            "type": "array"
+          },
+          "is_configured": {
+            "description": "Whether an enabled bot has its tokens",
+            "title": "Is Configured",
+            "type": "boolean"
+          },
+          "is_connected": {
+            "description": "Whether every enabled bot is connected",
+            "title": "Is Connected",
+            "type": "boolean"
+          },
+          "status_message": {
+            "title": "Status Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_configured",
+          "is_connected",
+          "status_message"
+        ],
+        "title": "SlackStatusResponse",
         "type": "object"
       },
       "SnapshotList": {
@@ -13976,6 +14421,64 @@
         "title": "WebhookBody",
         "type": "object"
       },
+      "WebhookChange": {
+        "description": "What is left out stays as it is.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 9,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "title": "WebhookChange",
+        "type": "object"
+      },
       "WebhookList": {
         "properties": {
           "webhooks": {
@@ -14135,7 +14638,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Majordome Control Plane",
-    "version": "0.19.2"
+    "version": "0.20.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -16775,6 +17278,238 @@
         "tags": [
           "Automation"
         ]
+      },
+      "patch": {
+        "description": "Change an outbound webhook's address, events or description, or switch it on or off.",
+        "operationId": "change_webhook_v1_admin_webhooks__webhook_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "title": "Webhook Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Webhook",
+        "tags": [
+          "Automation"
+        ]
+      }
+    },
+    "/v1/admin/webhooks/{webhook_id}/deliveries": {
+      "get": {
+        "description": "The webhook's latest reports and what became of them, newest first (kept for a week).",
+        "operationId": "get_webhook_deliveries_v1_admin_webhooks__webhook_id__deliveries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "title": "Webhook Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Webhook Deliveries",
+        "tags": [
+          "Automation"
+        ]
+      }
+    },
+    "/v1/admin/webhooks/{webhook_id}/deliveries/{delivery_id}/resend": {
+      "post": {
+        "description": "Send a delivered or failed report again, under the same delivery id.",
+        "operationId": "resend_webhook_delivery_v1_admin_webhooks__webhook_id__deliveries__delivery_id__resend_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "title": "Webhook Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "delivery_id",
+            "required": true,
+            "schema": {
+              "title": "Delivery Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resend Webhook Delivery",
+        "tags": [
+          "Automation"
+        ]
+      }
+    },
+    "/v1/admin/webhooks/{webhook_id}/secret": {
+      "post": {
+        "description": "Replace the signing secret; the new one is returned once and signs everything from now.",
+        "operationId": "rotate_webhook_secret_v1_admin_webhooks__webhook_id__secret_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "title": "Webhook Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedWebhookView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rotate Webhook Secret",
+        "tags": [
+          "Automation"
+        ]
+      }
+    },
+    "/v1/admin/webhooks/{webhook_id}/test": {
+      "post": {
+        "description": "Send a ``webhook.test`` report now; the answer says whether it arrived.",
+        "operationId": "test_webhook_v1_admin_webhooks__webhook_id__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "title": "Webhook Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Test Webhook",
+        "tags": [
+          "Automation"
+        ]
       }
     },
     "/v1/agents": {
@@ -18592,7 +19327,7 @@
     },
     "/v1/live/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a\nnew ticket for it.",
         "operationId": "open_live_run_v1_live_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -18684,7 +19419,7 @@
     },
     "/v1/live/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a\nnew ticket for it.",
         "operationId": "open_live_run_v1_live_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {
@@ -18780,20 +19515,58 @@
         "parameters": [
           {
             "in": "query",
-            "name": "code",
-            "required": true,
+            "name": "state",
+            "required": false,
             "schema": {
+              "default": "",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "default": "",
               "title": "Code",
               "type": "string"
             }
           },
           {
             "in": "query",
-            "name": "state",
-            "required": true,
+            "name": "error",
+            "required": false,
             "schema": {
-              "title": "State",
+              "default": "",
+              "title": "Error",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_description",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error Description",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "iss",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Iss"
             }
           }
         ],
@@ -19206,7 +19979,7 @@
     },
     "/v1/mcp/servers/{server_id}/probe": {
       "post": {
-        "description": "Probe an MCP server and refresh its discovered tools.\n\nA server where every member signs in is probed with the caller's own account.",
+        "description": "Probe an MCP server and refresh its discovered tools.\n\nOnly for a server the caller sees, and a caller who may write: probing connects with the\nserver's stored credentials, and starts a command server. A server where every member signs\nin is probed with the caller's own account.",
         "operationId": "probe_mcp_server_v1_mcp_servers__server_id__probe_post",
         "parameters": [
           {
@@ -19242,6 +20015,59 @@
           }
         },
         "summary": "Probe Mcp Server",
+        "tags": [
+          "MCP"
+        ]
+      }
+    },
+    "/v1/mcp/servers/{server_id}/tools/accept": {
+      "post": {
+        "description": "Accept what changed tools say now, as seen (whoever may manage the server).\n\nA tool that changed again since is left to be looked at again. The tools added and removed\nare acknowledged.",
+        "operationId": "accept_mcp_tool_changes_v1_mcp_servers__server_id__tools_accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptMcpToolChanges"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerResponseModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Mcp Tool Changes",
         "tags": [
           "MCP"
         ]
@@ -19649,6 +20475,7 @@
     },
     "/v1/missions/{mission_id}": {
       "delete": {
+        "description": "Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a\nrequired check reports `failure`).",
         "operationId": "delete_mission_v1_missions__mission_id__delete",
         "parameters": [
           {
@@ -19784,7 +20611,7 @@
         ]
       },
       "put": {
-        "description": "Replace a mission; naming another owner moves it (managing both sides).",
+        "description": "Replace a mission; naming another owner moves it (managing both sides). Left out,\n``enabled`` stays as it is.",
         "operationId": "replace_mission_v1_missions__mission_id__put",
         "parameters": [
           {
@@ -19890,7 +20717,7 @@
     },
     "/v1/missions/{mission_id}/runs": {
       "get": {
-        "description": "The mission's latest runs, newest first, with how each delivery went; runs still waiting\nfor their trigger's delay come first, as ``scheduled`` with the time they start.",
+        "description": "The mission's runs, newest first, 50 at a time, with how each delivery went. The first page\nstarts with those still waiting: ``scheduled`` with the time they start, or ``queued`` until\nanother run ends.",
         "operationId": "list_runs_v1_missions__mission_id__runs_get",
         "parameters": [
           {
@@ -19900,6 +20727,53 @@
             "schema": {
               "title": "Mission Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Runs older than this one",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Runs older than this one",
+              "maxLength": 64,
+              "title": "Before",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs in these statuses",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "scheduled",
+                      "queued",
+                      "running",
+                      "paused",
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "postponed",
+                      "delivered",
+                      "delivery_failed",
+                      "skipped"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs in these statuses",
+              "title": "Status"
             }
           }
         ],
@@ -22061,7 +22935,7 @@
     },
     "/v1/sessions/{session_id}/changes/revert": {
       "post": {
-        "description": "Put one file back as it was at the base (or delete it when it did not exist then).",
+        "description": "Put one file back as it was at the base (or delete it when it did not exist then).\nRefused (409) while a turn runs.",
         "operationId": "revert_changed_file_v1_sessions__session_id__changes_revert_post",
         "parameters": [
           {
@@ -22118,7 +22992,7 @@
     },
     "/v1/sessions/{session_id}/changes/revert-hunk": {
       "post": {
-        "description": "Undo one changed region of a file; the rest of the file is kept.",
+        "description": "Undo one changed region of a file; the rest of the file is kept. Refused (409) while a\nturn runs.",
         "operationId": "revert_changed_hunk_v1_sessions__session_id__changes_revert_hunk_post",
         "parameters": [
           {
@@ -22269,7 +23143,7 @@
     },
     "/v1/sessions/{session_id}/checkpoints/rewind": {
       "post": {
-        "description": "Restore the workspace to a checkpoint the platform created. The current state is saved as\na checkpoint first; when it cannot be, nothing changes.",
+        "description": "Restore the workspace to a checkpoint the platform created. The current state is saved as\na checkpoint first; when it cannot be, nothing changes. Refused (409) while a turn runs.",
         "operationId": "rewind_to_checkpoint_v1_sessions__session_id__checkpoints_rewind_post",
         "parameters": [
           {
@@ -25012,7 +25886,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a custom prompt skill owned by the caller, one of their teams or the\norganization (moving it needs the right to manage it on both sides).",
+        "description": "Create or update a custom prompt skill owned by the caller, one of their teams or the\norganization (moving it needs the right to manage it on both sides). An owner has one skill\nper name: saving a name they use updates it, and renaming onto one is refused (409).",
         "operationId": "create_or_update_custom_skill_v1_skills_post",
         "requestBody": {
           "content": {
@@ -25362,6 +26236,105 @@
         ]
       }
     },
+    "/v1/skills/{skill_id}/versions": {
+      "get": {
+        "description": "The last versions kept of a skill, latest first: what it held before each change.",
+        "operationId": "list_skill_versions_v1_skills__skill_id__versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true,
+            "schema": {
+              "title": "Skill Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SkillVersionResponse"
+                  },
+                  "title": "Response List Skill Versions V1 Skills  Skill Id  Versions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Skill Versions",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/skills/{skill_id}/versions/{version_id}/restore": {
+      "post": {
+        "description": "Put a kept version back, instructions and files (whoever may manage the skill). A skill\nof a source stays linked and takes the repository's content again at the next change.",
+        "operationId": "restore_skill_version_v1_skills__skill_id__versions__version_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true,
+            "schema": {
+              "title": "Skill Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomSkillResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Skill Version",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
     "/v1/slack/connect/callback": {
       "get": {
         "description": "Slack sends the browser back here: the code becomes the connection of the member who\nstarted it (checked against who is signed in now).",
@@ -25567,16 +26540,14 @@
     },
     "/v1/slack/status": {
       "get": {
-        "description": "Return real connection state of embedded Slack Socket Mode Assistant.",
+        "description": "The state of each of the organization's Slack bots, the same whichever server answers.",
         "operationId": "get_slack_status_v1_slack_status_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Slack Status V1 Slack Status Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SlackStatusResponse"
                 }
               }
             },
@@ -25591,7 +26562,7 @@
     },
     "/v1/slack/test": {
       "post": {
-        "description": "Test real Slack API authentication and Socket Mode readiness.",
+        "description": "Ask Slack whether it accepts the token of each of the organization's running bots.",
         "operationId": "test_slack_socket_connection_v1_slack_test_post",
         "responses": {
           "200": {
@@ -28013,7 +28984,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for\nanother one of the mission to end.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -28105,7 +29076,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for\nanother one of the mission to end.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {

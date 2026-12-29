@@ -135,9 +135,9 @@ async def test_a_team_server_is_reached_through_the_teams_agent_only() -> None:
         "tools": [],
     }
 
-    other_agent = await mcp_turn._load_rows(None, org, "slack:T1", [], None)
-    other_team = await mcp_turn._load_rows(None, org, "slack:T1", [], "team_other")
-    data_agent = await mcp_turn._load_rows(None, org, "slack:T1", [], "team_data")
+    other_agent = await mcp_turn._load_rows(None, org, "slack:T1", None)
+    other_team = await mcp_turn._load_rows(None, org, "slack:T1", "team_other")
+    data_agent = await mcp_turn._load_rows(None, org, "slack:T1", "team_data")
 
     assert other_agent == [] and other_team == []
     assert [row["id"] for row in data_agent] == ["bq"]

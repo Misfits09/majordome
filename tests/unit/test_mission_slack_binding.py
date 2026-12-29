@@ -229,7 +229,7 @@ async def test_a_reports_files_are_kept_when_delivered_and_posted_after_the_sand
     assert (await accept_output(app, ORG, "s1", kept)).startswith("Result received")  # type: ignore[arg-type]
     workspace.clear()  # the run ended and its sandbox went away
 
-    chat = record.metadata[OUTPUT_KEY]["output"]["chat"]
+    chat = next(iter(record.metadata[OUTPUT_KEY].values()))["chat"]
     await mission_delivery._send_chat(
         app,  # type: ignore[arg-type]
         ORG,

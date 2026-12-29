@@ -8,12 +8,14 @@ import re
 import shlex
 from collections.abc import Awaitable, Callable, Iterable
 from fnmatch import fnmatch
+from functools import partial
 from typing import Any, ClassVar, cast
 
 from fastmcp import FastMCP
 from fastmcp.tools.function_tool import FunctionTool
 from sandbox_driver.workspace import (
     WORKSPACE,
+    RepositoryNotFoundError,
     list_repositories,
     resolve_project_dir,
     resolve_relative,
@@ -23,7 +25,7 @@ from sandbox_driver.workspace import (
 
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import awaiting_read, put_in_effect
-from agent_core.own_tree import in_own_tree
+from agent_core.own_tree import command_in_own_tree, in_own_tree
 from agent_core.permissions import (
     ACTION_CLASSIFIED_TOOLS,
     READ_TOOLS,
@@ -41,8 +43,9 @@ from agent_core.standing import put_skill_in_effect
 from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of, with_companions
 from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
+from agent_core.tools.external_files import keeping_files
 from agent_core.tools.forge import FORGE_TOOLS
-from agent_core.tools.gate_repository import repository_of_folder
+from agent_core.tools.gate_repository import named_repository, repository_of_folder
 from agent_core.tools.schema import definition_from_tool
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
@@ -65,6 +68,9 @@ logger = logging.getLogger(__name__)
 CodeSearchCallback = Callable[[str, str, str, str | None], Awaitable[str]]
 
 # Tools that run commands in a folder: the organization's setup for that folder runs first.
+# ``cd folder`` before the work: the command runs there, however the two are joined.
+_ENTERS_FOLDER = re.compile(r"""\s*cd\s+(["']?)([A-Za-z0-9_./@+-]+)\1[ \t]*(?:&&|;|\n)""")
+
 FOLDER_COMMAND_TOOLS = frozenset(
     {"bash_exec", "run_tests", "build", "lint", "typecheck", "package_manager", "process_start"}
 )
@@ -434,6 +440,15 @@ class ToolRegistry:
             return None
         return self._driver, session_id
 
+    async def _file_target(self, name: str) -> tuple[SandboxDriverProtocol, str] | None:
+        """The sandbox a borrowed tool's files are written to, started for them if need be."""
+        ctx = current_execution_ctx.get()
+        target = self._sandbox_target(name)
+        if target is None or (ctx is not None and not ctx.policy.sandbox_enabled):
+            return None
+        await self._ensure_sandbox(target[1])
+        return target
+
     def _plan_mode_blocked(self, name: str, arguments: dict[str, Any]) -> bool:
         """Whether a tool call must be rejected because the session is in plan mode."""
         ctx = current_execution_ctx.get()
@@ -584,6 +599,8 @@ class ToolRegistry:
             # The call goes on, so a snapshot taken at the next one holds its change already.
             ctx.checkpoint_label = "late"
             logger.warning("No automatic checkpoint for %s: %s", session_id, err)
+            if not ctx.checkpoint_failures:
+                git_tools.announce_no_checkpoint("/workspace", str(err))
 
     async def checkpoint_turn(self) -> None:
         """Snapshot every repository before the turn changes anything (an external harness's
@@ -664,17 +681,26 @@ class ToolRegistry:
         Starts the sandbox only for a call that would start it anyway; remembered per folder
         for the turn, since a folder's ``origin`` does not change under a running turn.
         """
-        if name == "github_api" and (named := github_generic.call_repository(arguments)):
+        if (named := named_repository(name, arguments, self.forge_of)) is not None:
             # The repository the call writes to, not the one the sandbox happens to be in.
             return named
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
-        if ctx is None or target is None or not ctx.active_repository:
+        path = arguments.get("path") if name.startswith("git_") else None
+        if ctx is None or target is None or not (ctx.active_repository or path):
             return ""
-        folder = await self._command_folder(
-            session_id=target[1],
-            arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
-        )
+        if name.startswith("git_"):
+            await self._ensure_sandbox(target[1])
+            try:
+                # The folder the tool will resolve ``path`` to.
+                folder = await self.repository_dir(target[1], path)
+            except RepositoryNotFoundError:
+                return ""
+        else:
+            folder = await self._command_folder(
+                session_id=target[1],
+                arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
+            )
         if folder in ctx.repository_slugs:
             return ctx.repository_slugs[folder]
         driver, session_id = target
@@ -895,11 +921,11 @@ class ToolRegistry:
         folder = await self._command_folder(ctx.session_id, arguments)
         if not folder or folder in ctx.prepared_folders:
             return None
-        ctx.prepared_folders.add(folder)
-        outcome = await prepare(ctx.session_id, folder)
-        if outcome is not None and not outcome.ok:
-            ctx.prepared_folders.discard(folder)  # fixed setups are tried again
-        return cast("FolderSetupOutcome | None", outcome)
+        outcome = cast("FolderSetupOutcome | None", await prepare(ctx.session_id, folder))
+        # Marked only once set up: a call cancelled or failed here leaves it to the next one.
+        if outcome is None or not outcome.pending:
+            ctx.prepared_folders.add(folder)
+        return outcome
 
     async def _command_folder(self, session_id: str, arguments: dict[str, Any]) -> str:
         """Where a command tool will run: the folder it names, else the active repository."""
@@ -907,11 +933,18 @@ class ToolRegistry:
         raw = next((str(value).strip() for value in named if value), "")
         active = self._active_repository()
         if not raw:
-            return workspace_path(active) if active else ""
-        if active and not raw.startswith("/") and self._driver is not None:
-            # Which of the two folders it means is read from the workspace.
-            await self._ensure_sandbox(session_id)
-        return await self.resolve_path(session_id, raw)
+            folder = workspace_path(active) if active else WORKSPACE
+        else:
+            if active and not raw.startswith("/") and self._driver is not None:
+                # Which of the two folders it means is read from the workspace.
+                await self._ensure_sandbox(session_id)
+            folder = await self.resolve_path(session_id, raw)
+        # A command may start with ``cd``: it runs there, so that folder's setups apply.
+        command = command_in_own_tree(str(arguments.get("command") or ""))
+        while entered := _ENTERS_FOLDER.match(command):
+            folder = posixpath.normpath(posixpath.join(folder, entered.group(2)))
+            command = command[entered.end() :]
+        return "" if folder == WORKSPACE else in_own_tree(folder)
 
     async def _run_hooks(
         self, event: str, name: str, arguments: dict[str, Any], result: str | None = None
@@ -1101,7 +1134,8 @@ class ToolRegistry:
         arguments = self._normalize_arguments(name, arguments)
         provider = self._external_provider()
         if provider is not None and provider.owns(name):
-            return await provider.call(name, arguments)
+            with keeping_files(partial(self._file_target, name)):
+                return await provider.call(name, arguments)
         result = await self._mcp.call_tool(name, arguments)
         if hasattr(result, "content") and result.content:
             first = result.content[0]

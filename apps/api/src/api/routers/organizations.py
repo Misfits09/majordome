@@ -25,6 +25,7 @@ from api.auth.roles import (
 from api.auth.session_manager import create_session_token, set_session_cookie
 from api.db.models import OrganizationModel
 from api.services.audit import AuditService
+from api.services.git_gateway_env import github_api_url_of
 from api.services.memberships import (
     INVITE_LIFETIME_DAYS,
     MAX_INVITE_LIFETIME_DAYS,
@@ -38,6 +39,7 @@ from api.services.memberships import (
     revoke_invite,
     role_in,
 )
+from specifications.interfaces.git_host import github_web_url
 
 router = APIRouter(prefix="/v1", tags=["Organizations"])
 
@@ -66,6 +68,9 @@ class MyAccess(BaseModel):
     role: str
     roles: list[str]
     capabilities: list[str]
+    github_url: str = Field(
+        description="The deployment's GitHub: github.com, or its GitHub Enterprise Server."
+    )
 
 
 class SwitchOrgRequest(BaseModel):
@@ -181,6 +186,9 @@ async def my_access(request: Request) -> MyAccess:
         role=primary_role(roles) if roles else "viewer",
         roles=roles,
         capabilities=sorted(c.value for c in held),
+        github_url=github_web_url(
+            github_api_url_of(getattr(request.app.state, "git_engine", None))
+        ),
     )
 
 

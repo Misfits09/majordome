@@ -17,6 +17,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp, AsyncAssistant
 
 from slack_assistant.bot import ClassifyRequest, FollowUpRequest, RouteDecision, SlackBot
+from slack_assistant.caches import BoundedCache
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.file_ingestion import FileDownloader
 from slack_assistant.guardrails import FailureTracker, WorkspaceQuotaGate
@@ -63,6 +64,7 @@ class SlackAssistantState:
     bot_user_name: str | None
     team_name: str | None
     team_id: str | None
+    enterprise_id: str | None
 
     _clock: Callable[[], float]
     _ingest_attachment_fn: Callable[..., Any] | None
@@ -92,24 +94,28 @@ class SlackAssistantState:
     # (organization, member or guest id) -> who that is in Slack, None for nobody there.
     _slack_user_fn: Callable[[str, str], Awaitable[str | None]] | None
 
-    _gate_owners: dict[str, tuple[str, str | None]]
+    _last_policies: BoundedCache[str, SlackOrgPolicy]
+    _gate_owners: BoundedCache[str, tuple[str, str | None]]
     _background: set[asyncio.Task[Any]]
-    _session_policy: dict[str, tuple[str | None, set[str]]]
     _active_turns: set[str]
+    _question_options: BoundedCache[str, list[str]]
+    _channel_kinds: BoundedCache[str, str]
+    _left_running_fn: Callable[[str], Awaitable[list[str]]] | None
     # Turns their requester stopped from Slack, and who stopped them.
-    _stopped_by: dict[str, str]
+    _stopped_by: BoundedCache[str, str]
+    # The sessions whose events this replica shows in a thread.
+    _watchers: dict[str, asyncio.Task[None]]
     # Turns stopped for another reason (their request was edited or deleted): what to say.
-    _stop_notices: dict[str, str]
+    _stop_notices: BoundedCache[str, str]
     # Assistant threads ("channel:thread") -> the channel the person is viewing.
     _viewing_channels: OrderedDict[str, str]
     _rate_counters: dict[str, int]
     _user_rate_limiter: BoundedRateLimiter | None
     _channel_rate_limiter: BoundedRateLimiter | None
     _failures: FailureTracker
-    _last_activity: dict[str, float]
-    _user_pairings: dict[str, str]
-    _slack_user_cache: dict[str, dict[str, Any]]
-    _session_meta: dict[str, tuple[str, str]]
+    # Slack's view of a person, and the (channel, thread) of a session.
+    _slack_user_cache: BoundedCache[str, dict[str, Any]]
+    _session_meta: BoundedCache[str, tuple[str, str]]
     bot: SlackBot | None
     _classify_fn: ClassifyFn | None
     _follow_up_fn: FollowUpFn | None
@@ -140,6 +146,22 @@ class SlackAssistantState:
     async def _workspace_org(self, team_id: str) -> str:
         raise NotImplementedError
 
+    @property
+    def bot_name(self) -> str:
+        raise NotImplementedError
+
+    def _listens_to(self, event: dict[str, Any]) -> bool:
+        raise NotImplementedError
+
+    async def _report_stop(self, view: Any) -> bool:
+        raise NotImplementedError
+
+    async def _set_session_status(self, channel_id: str, thread_ts: str, status: str) -> None:
+        raise NotImplementedError
+
+    async def _request_refusal(self, user_id: str, team_id: str) -> str | None:
+        raise NotImplementedError
+
     async def _load_org_policy(self, org_id: str) -> SlackOrgPolicy:
         raise NotImplementedError
 
@@ -155,8 +177,30 @@ class SlackAssistantState:
     ) -> PrivateThread | None:
         raise NotImplementedError
 
+    async def _ask_in_private_thread(
+        self, thread: PrivateThread, text: str, *, team_id: str | None, **request: Any
+    ) -> None:
+        raise NotImplementedError
+
+    # Implemented by the gates mixin; declared so edits and deletions can call it.
+    async def _is_working(self, session_id: str) -> bool:
+        raise NotImplementedError
+
+    async def _stop_theirs(self, session_id: str, user: str) -> bool:
+        raise NotImplementedError
+
+    async def _left_running_note(self, *session_ids: str) -> str:
+        raise NotImplementedError
+
+    async def _stopped_for_good(self, session_id: str) -> str:
+        raise NotImplementedError
+
+    # Implemented by the entry points mixin; declared so a stop can call it.
+    async def _running_in(self, org_id: str, channel_id: str) -> list[str]:
+        raise NotImplementedError
+
     # Implemented by the toolset mixin; declared so the directory tools can call them.
-    def _current_slack_context(self) -> tuple[str, str] | None:
+    async def _current_slack_context(self) -> tuple[str, str] | None:
         raise NotImplementedError
 
     async def _outbound_channel_allowed(self, channel_id: str) -> bool:
@@ -167,6 +211,9 @@ class SlackAssistantState:
 
     # Implemented by the read access mixin; declared so the entrypoints can call it.
     async def _channel_info(self, channel: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def _conversation_kind(self, channel: str) -> str | None:
         raise NotImplementedError
 
     async def _is_public_channel(self, channel: str) -> bool:
@@ -194,6 +241,7 @@ class SlackAssistantState:
         session_thread_ts: str | None = None,
         private_thread: PrivateThread | None = None,
         edited_from: str | None = None,
+        delivery: str = "",
     ) -> None:
         raise NotImplementedError
 

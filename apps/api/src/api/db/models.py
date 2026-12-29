@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy import false as sa_false
@@ -69,6 +70,11 @@ class UserModel(Base):
     """User identity mapped from OIDC claims."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        # Who a Slack message is from, asked for each one.
+        Index("ix_users_slack_user", text("(settings ->> 'slack_user_id')")),
+        Index("ix_users_email_lower", text("lower(email)")),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     org_id: Mapped[str] = mapped_column(
@@ -193,6 +199,15 @@ class SessionModel(Base):
     """Agent coding session state. Protected by PostgreSQL Row-Level Security (RLS)."""
 
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index(
+            "ix_sessions_slack",
+            "org_id",
+            text("(metadata_json ->> 'slack_user_id')"),
+            "updated_at",
+            postgresql_where=text("source = 'slack'"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     org_id: Mapped[str] = mapped_column(
@@ -381,6 +396,10 @@ class RepositorySetupModel(Base):
         Integer, nullable=False, default=900, server_default="900"
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The agent's commands are refused when it fails, instead of running with a warning.
+    blocks_on_failure: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
@@ -728,6 +747,47 @@ class CustomSkillModel(Base):
     )
 
 
+# One name per owner: a skill is saved, proposed against and invoked by its name. ``coalesce``
+# because NULL owners would never collide.
+Index(
+    "uq_custom_skills_owner_name",
+    CustomSkillModel.org_id,
+    CustomSkillModel.scope,
+    func.coalesce(CustomSkillModel.user_id, ""),
+    func.coalesce(CustomSkillModel.team_id, ""),
+    CustomSkillModel.name,
+    unique=True,
+)
+
+
+class CustomSkillVersionModel(Base):
+    """What a skill held before a change, so a person can put it back. Protected by forced RLS;
+    deleting the skill deletes its versions."""
+
+    __tablename__ = "custom_skill_versions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    skill_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("custom_skills.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Orders the versions of one skill (nanoseconds): several changes fall in one second.
+    position: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    files: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
+    # The repository commit the content came from, when it came from one.
+    commit: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # What replaced it: sync, import, edit, proposal or restore.
+    cause: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class CustomSkillFileModel(Base):
     """A file a skill written here carries, relative to the skill's folder. Protected by forced
     RLS; the skill is the parent, so deleting it deletes its files."""
@@ -826,6 +886,10 @@ class McpServerEntityModel(Base):
     status: Mapped[str] = mapped_column(String(50), default="connected")
     last_probed: Mapped[str] = mapped_column(String(100), default="Just now")
     is_builtin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The tools as accepted and what has changed since (``api.services.mcp_review``).
+    tool_review: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default="{}"
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
@@ -1416,6 +1480,9 @@ class ExternalSourceModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     repository: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="", server_default=""
+    )
     ref: Mapped[str] = mapped_column(String(255), nullable=False)
     auth: Mapped[str] = mapped_column(String(16), nullable=False, default="app")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
@@ -1462,6 +1529,9 @@ class ExternalSourceLinkModel(Base):
     digest: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="synced")
     problem: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    deactivated_by_sync: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
     files: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )
@@ -1568,6 +1638,10 @@ class SlackBotModel(Base):
     # Overrides of the organization's ``slack`` settings, key by key.
     policy: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    # The latest report of the replica that connects the bot (``services/slack_bot_status.py``).
+    connection_status: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
     # The Slack app's OAuth client, for members connecting their own Slack accounts; the
     # secret is sealed like the tokens and leaves only as a fingerprint.
@@ -1702,6 +1776,10 @@ class MissionModel(Base):
     github_write: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     run_as: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # The built-in mission, until someone changes its triggers.
+    follows_deployment: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
     next_run_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     last_run_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1774,9 +1852,9 @@ class MissionDeliveryModel(Base):
 
 
 class MissionDelayedRunModel(Base):
-    """An event a mission took whose trigger waits before starting the run: kept until
-    ``due_at``, then claimed by deleting the row, so a restart loses none and another replica
-    starts none twice. Forced RLS."""
+    """An event a mission took whose run waits: for its trigger's delay (``due_at``), or for
+    another run to end (``queued_at``). The row goes in the transaction that records the run, so a
+    restart loses none and another replica starts none twice. Forced RLS."""
 
     __tablename__ = "mission_delayed_runs"
 
@@ -1795,6 +1873,14 @@ class MissionDelayedRunModel(Base):
     fallback_owner: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     due_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # A run that waits for another to end: the session it will work in, and its place (epoch
+    # nanoseconds); 0 for one that waits for a time.
+    session_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+    queued_at: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
 
 
 class MissionRunCredentialModel(Base):
@@ -1969,6 +2055,17 @@ class GithubWatchModel(Base):
     # Events that arrived while the agent was not asked to wake: shown to it on its next turn.
     pending_events: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
+    # "<sha>:<passed|failed>" of the CI result the session was last told.
+    ci_reported: Mapped[str] = mapped_column(
+        String(96), nullable=False, default="", server_default=""
+    )
+    # The head the pull request was last seen at, and the one a conflict was reported at.
+    head_seen: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+    conflict_reported: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
     )
 
 
@@ -2291,6 +2388,10 @@ class WebhookDeliveryModel(Base):
     source: Mapped[str] = mapped_column(String(40), nullable=False)
     delivery_id: Mapped[str] = mapped_column(String(128), nullable=False)
     session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ``starting`` until what the delivery starts has started: one that stays so may be taken again.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="started", server_default="started"
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False, index=True
     )

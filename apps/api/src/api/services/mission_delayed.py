@@ -1,30 +1,42 @@
-"""Runs waiting to start (``mission_delayed_runs``): an event kept as it was received until it
-is due. Its own module, free of the run machinery, so the end of a run can postpone the next
+"""Runs waiting to start (``mission_delayed_runs``): an event kept as it was received until it is
+due, or until another run of its mission ends (``mission_admission``). Its own module, free of the run machinery, so the end of a run can postpone the next
 attempt (``mission_delivery``) without importing what starts runs."""
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, ClassVar
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 
-from api.db.models import MissionDelayedRunModel
-from api.services.missions import MissionError
+from api.db.models import MissionDelayedRunModel, MissionRunModel
+from api.services.mission_records import RunStore
+from api.services.mission_schedule import MissionError
 from specifications.interfaces.automation import (
     MAX_DELAYED_RUNS_PER_MISSION,
+    OPEN_RUN_STATUSES,
     Mission,
     TriggerEvent,
 )
+
+TOO_MANY_WAITING = "This mission has too many runs waiting to start."
+
+
+def retry_id_of(run_id: str) -> str:
+    """The run that takes a postponed one's place: always the same, so a run settled twice (its
+    replica stopped halfway) starts again once."""
+    return f"run_{hashlib.sha256(f'{run_id}:again'.encode()).hexdigest()[:24]}"
 
 
 def new_run_id() -> str:
     return f"run_{uuid.uuid4().hex[:12]}"
 
 
-_TUPLES = frozenset({"labels", "topics"})
+_TUPLES = frozenset({"labels", "topics", "caller_tools"})
 
 
 def event_json(event: TriggerEvent) -> dict[str, Any]:
@@ -48,6 +60,25 @@ class DelayedRun:
     fallback_owner: str
     due_at: int
     created_at: int
+    # Set once it waits for another run to end: the session it will work in, and its place.
+    session_id: str = ""
+    queued_at: int = 0
+
+
+def scheduled_run(mission: Mission, now: int) -> DelayedRun:
+    """The run of a schedule that has come: it waits, stored, for the moment it takes to start."""
+    event = TriggerEvent(
+        source="schedule",
+        title=mission.name,
+        body=f"Scheduled run of '{mission.name}'.",
+        actor="schedule",
+        trusted=True,
+    )
+    return DelayedRun(new_run_id(), mission.org_id, mission.id, event, "", now, now)
+
+
+def row_of(run: DelayedRun) -> dict[str, Any]:
+    return {**{f.name: getattr(run, f.name) for f in fields(run)}, "event": event_json(run.event)}
 
 
 def _from_row(row: MissionDelayedRunModel) -> DelayedRun:
@@ -59,6 +90,8 @@ def _from_row(row: MissionDelayedRunModel) -> DelayedRun:
         fallback_owner=row.fallback_owner,
         due_at=row.due_at,
         created_at=row.created_at,
+        session_id=row.session_id,
+        queued_at=row.queued_at,
     )
 
 
@@ -92,30 +125,26 @@ class DelayedRunStore:
             created_at=int(time.time()),
         )
         if self._db is None:
-            if len(await self.of_mission(mission.org_id, mission.id)) >= (
-                MAX_DELAYED_RUNS_PER_MISSION
-            ):
-                raise MissionError("This mission has too many runs waiting to start.")
+            waiting = [
+                r for r in await self.of_mission(run.org_id, run.mission_id) if not r.queued_at
+            ]
+            if len(waiting) >= MAX_DELAYED_RUNS_PER_MISSION:
+                raise MissionError(TOO_MANY_WAITING)
             self._MEMORY[run.id] = run
             return run
+        row = MissionDelayedRunModel
         async with self._db.session(tenant_org_id=mission.org_id) as session:
-            waiting = await session.scalar(
+            if await session.get(MissionRunModel, run.id) is not None:
+                return run  # It started already: this is the same event, handed over twice.
+            count = await session.scalar(
                 select(func.count())
-                .select_from(MissionDelayedRunModel)
-                .where(MissionDelayedRunModel.mission_id == mission.id)
+                .select_from(row)
+                .where(row.mission_id == mission.id, row.queued_at == 0)
             )
-            if (waiting or 0) >= MAX_DELAYED_RUNS_PER_MISSION:
-                raise MissionError("This mission has too many runs waiting to start.")
-            session.add(
-                MissionDelayedRunModel(
-                    id=run.id,
-                    org_id=run.org_id,
-                    mission_id=run.mission_id,
-                    event=event_json(event),
-                    fallback_owner=fallback_owner,
-                    due_at=due_at,
-                    created_at=run.created_at,
-                )
+            if (count or 0) >= MAX_DELAYED_RUNS_PER_MISSION:
+                raise MissionError(TOO_MANY_WAITING)
+            await session.execute(
+                insert(row).values(**row_of(run)).on_conflict_do_nothing(index_elements=["id"])
             )
         return run
 
@@ -127,7 +156,7 @@ class DelayedRunStore:
                 for r in self._MEMORY.values()
                 if r.org_id == org_id and r.mission_id == mission_id
             ]
-            return sorted(waiting, key=lambda r: r.due_at)
+            return sorted(waiting, key=lambda r: (r.due_at, r.queued_at))
         async with self._db.session(tenant_org_id=org_id) as session:
             rows = await session.execute(
                 select(MissionDelayedRunModel)
@@ -135,7 +164,7 @@ class DelayedRunStore:
                     MissionDelayedRunModel.org_id == org_id,
                     MissionDelayedRunModel.mission_id == mission_id,
                 )
-                .order_by(MissionDelayedRunModel.due_at)
+                .order_by(MissionDelayedRunModel.due_at, MissionDelayedRunModel.queued_at)
             )
             return [_from_row(row) for row in rows.scalars()]
 
@@ -160,30 +189,71 @@ class DelayedRunStore:
             )
             return bool(getattr(result, "rowcount", 0))
 
-    async def claim_due(self, admin_db: Any, now: float | None = None) -> list[DelayedRun]:
-        """Due runs, each claimed by deleting its row. Runs on the schema-owner connection (it
-        must see every tenant); a replica that loses the race gets ``rowcount == 0``."""
-        moment = int(now if now is not None else time.time())
-        if admin_db is None or self._db is None:
-            due = [r for r in self._MEMORY.values() if r.due_at <= moment]
-            for run in due:
-                self._MEMORY.pop(run.id, None)
-            return sorted(due, key=lambda r: r.due_at)
-        claimed: list[DelayedRun] = []
-        async with admin_db.session() as session:
-            rows = await session.execute(
-                select(MissionDelayedRunModel)
-                .where(MissionDelayedRunModel.due_at <= moment)
-                .order_by(MissionDelayedRunModel.due_at)
-            )
-            for row in rows.scalars().all():
-                run = _from_row(row)
-                result = await session.execute(
-                    delete(MissionDelayedRunModel).where(MissionDelayedRunModel.id == run.id)
+    def may_hold(self, mission_id: str) -> bool:
+        """Whether the mission may have runs waiting: only the database can tell for sure."""
+        return self._db is not None or any(
+            r.mission_id == mission_id for r in self._MEMORY.values()
+        )
+
+    async def startable(
+        self, admin_db: Any, mission_id: str = "", org_id: str = ""
+    ) -> dict[tuple[str, str], list[str]]:
+        """The due runs that wait for no run of their own session, by (organization, mission), in
+        the order they start. Every organization's (on the schema-owner connection), or one
+        mission's. Nothing is claimed: a run leaves this list as it is recorded."""
+        now = int(time.time())
+        if self._db is None:
+            due = [
+                r
+                for r in self._MEMORY.values()
+                if r.due_at <= now and mission_id in ("", r.mission_id)
+            ]
+            rows = [(r.org_id, r.mission_id, r.id, r.session_id) for r in _in_order(due)]
+            return _by_mission(rows, _busy_in_memory())
+        row = MissionDelayedRunModel
+        query = select(row.org_id, row.mission_id, row.id, row.session_id).where(row.due_at <= now)
+        if mission_id:
+            query = query.where(row.mission_id == mission_id)
+        database = self._db if mission_id else admin_db
+        async with database.session(tenant_org_id=org_id or None) as session:
+            found = await session.execute(query.order_by(row.due_at, row.queued_at))
+            rows = [(o, m, i, s) for o, m, i, s in found]
+            missions = {mission for _, mission, _, _ in rows}
+            open_runs = await session.scalars(
+                select(MissionRunModel.session_id).where(
+                    MissionRunModel.mission_id.in_(missions),
+                    MissionRunModel.status.in_(OPEN_RUN_STATUSES),
                 )
-                if getattr(result, "rowcount", 0):
-                    claimed.append(run)
-        return claimed
+            )
+            return _by_mission(rows, set(open_runs))
+
+
+def _in_order(waiting: list[DelayedRun]) -> list[DelayedRun]:
+    return sorted(waiting, key=lambda r: (r.due_at, r.queued_at))
+
+
+def _busy_in_memory() -> set[str]:
+    return {r.session_id for r, _ in RunStore._MEMORY.values() if r.status in OPEN_RUN_STATUSES}
+
+
+def _by_mission(
+    rows: list[tuple[str, str, str, str]], busy: set[str]
+) -> dict[tuple[str, str], list[str]]:
+    found: dict[tuple[str, str], list[str]] = {}
+    for org_id, mission_id, run_id, session_id in rows:
+        if not session_id or session_id not in busy:
+            found.setdefault((org_id, mission_id), []).append(run_id)
+    return found
+
+
+# A run that could not start is tried again after a minute, then two, then four.
+START_RETRY_SECONDS = 60
+
+
+def start_retry_at(item: dict[str, Any]) -> int:
+    event = item.get("event")
+    attempt = int(event.get("attempt") or 0) if isinstance(event, dict) else 0
+    return int(time.time()) + int(START_RETRY_SECONDS * 2**attempt)
 
 
 # A run a harness limit kept from starting is tried again this many times, after the limit's
@@ -195,8 +265,8 @@ LIMIT_RETRY_PAUSE_SECONDS = 10 * 60
 async def postpone_run(
     db_mgr: Any, mission: Mission, item: dict[str, Any], resets_at: int | None, run_id: str = ""
 ) -> int | None:
-    """Keep a run's event to start it again (as ``run_id``) once a harness limit allows; when it will start,
-    or ``None`` when it will not (an old run without its event, retries spent, too many
+    """Keep a run's event to start it again (as ``run_id``) once what kept it allows; when it will
+    start, or ``None`` when it will not (an old run without its event, retries spent, too many
     waiting)."""
     raw = item.get("event")
     if not isinstance(raw, dict) or not mission.enabled:

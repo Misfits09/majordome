@@ -6,11 +6,12 @@ Defines the structure of sessions stored in PostgreSQL.
 import base64
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from .chat import SHARED_SLACK_GUEST, guest_platform
 from .llm import ChatMessage
 from .sandbox import SandboxStatus
 
@@ -151,10 +152,17 @@ def earlier_requester(record: SessionRecord) -> EarlierRequester | None:
     noted = [str(metadata[key]) for key in _EARLIER_REQUESTER_KEYS if metadata.get(key)]
     if not noted:
         return None
-    last = next((m for m in reversed(record.conversation_history) if m.role == "user"), None)
-    if last is None or str(last.content or "").startswith(SPEAKER_PREFIX):
-        return EarlierRequester(noted[0])
-    return EarlierRequester(noted[0], last.author_user_id or record.tenant_user_id)
+    for message in reversed(record.conversation_history):
+        if message.role != "user":
+            continue
+        if str(message.content or "").startswith(SPEAKER_PREFIX):
+            break
+        author = message.author_user_id or record.tenant_user_id
+        # Unprefixed and in a guest's name: the platform wrote it (an event, a goal carrying
+        # on), since a guest cannot sign in to write from the web app.
+        if author != SHARED_SLACK_GUEST and guest_platform(author) is None:
+            return EarlierRequester(noted[0], author)
+    return EarlierRequester(noted[0])
 
 
 def who_may_stop(record: SessionRecord) -> tuple[str, ...]:
@@ -300,6 +308,21 @@ class SessionStoreProtocol(ABC):
         limit: int = 50,
     ) -> list[SessionRecord]:
         """Lists active and past sessions for a tenant."""
+        pass
+
+    @abstractmethod
+    async def find_sessions(
+        self,
+        tenant_org_id: str,
+        source: str,
+        metadata: Mapping[str, str],
+        *,
+        is_processing: bool | None = None,
+        updated_since: int = 0,
+        limit: int = 50,
+    ) -> list[SessionRecord]:
+        """The latest sessions of ``source`` whose metadata holds each of these texts, without
+        their conversation: how a chat platform finds a person's or a channel's threads."""
         pass
 
     @abstractmethod

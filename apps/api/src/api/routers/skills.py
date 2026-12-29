@@ -3,7 +3,7 @@
 import logging
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Annotated, Any
 
 from fastapi import (
@@ -15,6 +15,7 @@ from fastapi import (
 )
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from api.auth.access import _get_request_identity
 from api.db.models import (
@@ -31,8 +32,11 @@ from api.models import (
     SkillDraftResponse,
     SkillFileResponse,
     SkillSourceResponse,
+    SkillVersionResponse,
     SkippedSkillFileResponse,
 )
+from api.services.audit import AuditService
+from api.services.external_sources import external_source_store
 from api.services.ownership import (
     OwnershipError,
     manageable,
@@ -42,6 +46,7 @@ from api.services.ownership import (
     request_viewer,
     visible,
     visible_clause,
+    writing_viewer,
 )
 from api.services.settings import effective_settings
 from api.services.skill_archive import MAX_UPLOAD_BYTES, parse_skill_upload
@@ -61,11 +66,24 @@ from api.services.skill_sources import (
     link_and_source,
     source_views,
 )
-from api.services.skill_store import SkillContent
-from api.services.skills_lookup import _memory_skills, replace_files
+from api.services.skill_store import (
+    SkillContent,
+    SkillNameTaken,
+    memory_name_taken,
+    name_taken,
+)
+from api.services.skill_versions import (
+    forget_history_in,
+    forget_versions,
+    keep,
+    restore,
+    snapshot,
+    versions_of,
+)
+from api.services.skills_lookup import _memory_skills, precedence, replace_files
 from api.services.source_changes import SkillChangeError, propose_skill_change
 from api.services.starter_content import STARTER_SKILLS
-from api.services.teams import note_memory_owned
+from api.services.teams import note_memory_owned, turn_viewer
 from specifications.interfaces.external_sources import LinkedFile
 from specifications.interfaces.ownership import Owner, Viewer
 
@@ -166,7 +184,24 @@ async def list_custom_skills(request: Request) -> list[CustomSkillResponse]:
     """The custom skills the caller may use: the organization's, their teams' and their own,
     each with the external source it is synchronised with, if any."""
     org_id, viewer = await request_viewer(request)
-    return await skill_responses(request.app.state, org_id, viewer)
+    found = await skill_responses(request.app.state, org_id, viewer)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    _mark_shadowed(found, await turn_viewer(db_mgr, org_id, viewer.user_id, None))
+    return found
+
+
+def _mark_shadowed(skills: list[CustomSkillResponse], usable: Viewer) -> None:
+    """Say which skill a name means to the caller, when several of theirs carry it (the order
+    a turn applies; an agent of a team or with a skill list may see less)."""
+    named: dict[str, list[CustomSkillResponse]] = {}
+    for skill in skills:
+        if skill.is_active and visible(skill, usable):
+            named.setdefault(skill.name, []).append(skill)
+    for same in named.values():
+        same.sort(key=lambda s: precedence(s, s.id, None))
+        for loser in same[1:]:
+            loser.overridden_by = same[0].scope
+        same[0].overrides = [loser.scope for loser in same[1:]]
 
 
 @router.post("/skills/import", response_model=CustomSkillResponse)
@@ -286,18 +321,31 @@ async def create_or_update_custom_skill(
     request: Request,
 ) -> CustomSkillResponse:
     """Create or update a custom prompt skill owned by the caller, one of their teams or the
-    organization (moving it needs the right to manage it on both sides)."""
-    org_id, viewer = await request_viewer(request)
+    organization (moving it needs the right to manage it on both sides). An owner has one skill
+    per name: saving a name they use updates it, and renaming onto one is refused (409)."""
+    org_id, viewer = await writing_viewer(request, "change skills")
     content = SkillContent(req.title or req.name or "", req.description, req.body or req.code or "")
     db_mgr = getattr(request.app.state, "db_manager", None)
     requested_files = _requested_files(req)
-    if db_mgr:
-        target = await _save_in_database(
-            request, db_mgr, org_id, viewer, req, content, requested_files
-        )
-        return await _with_source(request, org_id, target)
-    rec = await _save_in_memory(request, org_id, viewer, req, content, requested_files)
-    return await _with_source(request, org_id, rec)
+    try:
+        if not db_mgr:
+            rec = await _save_in_memory(request, org_id, viewer, req, content, requested_files)
+            return await _with_source(request, org_id, rec)
+        save = (request, db_mgr, org_id, viewer, req, content, requested_files)
+        try:
+            target = await _save_in_database(*save)
+        except IntegrityError as err:
+            if not name_taken(err) or req.id:
+                raise
+            # Another save created the name meanwhile: this one now updates it.
+            target = await _save_in_database(*save)
+    except IntegrityError as err:
+        if not name_taken(err):
+            raise
+        raise HTTPException(409, str(SkillNameTaken(content.name))) from err
+    except SkillNameTaken as err:
+        raise HTTPException(409, str(err)) from err
+    return await _with_source(request, org_id, target)
 
 
 async def _locked_skill(session: Any, org_id: str, *conditions: Any) -> CustomSkillModel | None:
@@ -323,6 +371,8 @@ async def _save_in_database(
 ) -> CustomSkillModel:
     """The skill and its files, written in one transaction: a failure leaves neither."""
     now = int(time.time())
+    before = None
+    activation_chosen = False
     async with db_mgr.session() as session:
         existing = (
             await _locked_skill(session, org_id, CustomSkillModel.id == req.id) if req.id else None
@@ -340,6 +390,12 @@ async def _save_in_database(
             )
         if existing is not None:
             await _refuse_source_edit(request, org_id, existing, content, owner, requested_files)
+            # A new owner's members never read what the previous one's skill held.
+            if owner_of(existing) == owner:
+                before = await snapshot(db_mgr, org_id, existing.id)
+            else:
+                await forget_history_in(session, org_id, existing.id)
+            activation_chosen = existing.is_active != req.is_active
             existing.description = content.description
             existing.body = content.body
             existing.name = content.name
@@ -366,6 +422,9 @@ async def _save_in_database(
         if requested_files is not None and not await _follows_source(request, org_id, target.id):
             await replace_files(session, org_id, target.id, requested_files)
         await session.commit()
+    await keep(db_mgr, org_id, before, "edit")
+    if activation_chosen:
+        await _person_chose_activation(request, org_id, target.id)
     return target
 
 
@@ -381,9 +440,24 @@ async def _save_in_memory(
     bucket = _memory_skills.setdefault(org_id, {})
     current = bucket.get(req.id) if req.id else None
     owner = await _owner(request, org_id, viewer, req, current)
+    if current is None and not req.id:
+        # Saving a skill under a name its owner already uses updates that skill.
+        current = next(
+            (r for r in bucket.values() if r["name"] == content.name and owner_of(r) == owner),
+            None,
+        )
+    before = None
+    activation_chosen = False
     if current is not None:
         await _refuse_source_edit(request, org_id, current, content, owner, requested_files)
-    skill_id = req.id if current is not None and req.id else f"skill-{uuid.uuid4().hex[:8]}"
+        if owner_of(current) == owner:
+            before = await snapshot(None, org_id, current["id"])
+        else:
+            forget_versions(org_id, current["id"])
+        activation_chosen = current.get("is_active", True) != req.is_active
+    skill_id = current["id"] if current is not None else f"skill-{uuid.uuid4().hex[:8]}"
+    if memory_name_taken(org_id, owner, content.name, skill_id):
+        raise SkillNameTaken(content.name)
     if current is not None and current.get("team_id"):
         note_memory_owned(org_id, current["team_id"], "skills", -1)
     if owner.team_id:
@@ -403,7 +477,18 @@ async def _save_in_memory(
     bucket[skill_id] = rec
     if requested_files is not None and not await _follows_source(request, org_id, skill_id):
         await save_files(None, org_id, skill_id, requested_files)
+    await keep(None, org_id, before, "edit")
+    if activation_chosen:
+        await _person_chose_activation(request, org_id, skill_id)
     return rec
+
+
+async def _person_chose_activation(request: Request, org_id: str, skill_id: str) -> None:
+    """A synchronisation never undoes a person's choice to switch a skill on or off."""
+    found = await link_and_source(request.app.state, org_id, skill_id)
+    if found is not None and found[0].deactivated_by_sync:
+        store = external_source_store(getattr(request.app.state, "db_manager", None))
+        await store.save_link(replace(found[0], deactivated_by_sync=False))
 
 
 async def _follows_source(request: Request, org_id: str, skill_id: str) -> bool:
@@ -425,7 +510,7 @@ def _requested_files(req: CustomSkillCreateRequest) -> list[LinkedFile] | None:
 @router.delete("/skills/{skill_id}")
 async def delete_custom_skill(skill_id: str, request: Request) -> dict[str, bool]:
     """Delete a custom skill (whoever may manage its owner)."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "delete skills")
     db_mgr = getattr(request.app.state, "db_manager", None)
 
     if db_mgr:
@@ -454,7 +539,54 @@ async def delete_custom_skill(skill_id: str, request: Request) -> dict[str, bool
     del _memory_skills[org_id][skill_id]
     await delete_files_of(None, org_id, skill_id)
     await forget_source_of(request.app.state, org_id, skill_id)
+    forget_versions(org_id, skill_id)
     return {"deleted": True}
+
+
+@router.get("/skills/{skill_id}/versions", response_model=list[SkillVersionResponse])
+async def list_skill_versions(skill_id: str, request: Request) -> list[SkillVersionResponse]:
+    """The last versions kept of a skill, latest first: what it held before each change."""
+    org_id, viewer = await request_viewer(request)
+    if not await _visible_records(request.app.state, org_id, viewer, [skill_id]):
+        raise HTTPException(status_code=404, detail="Skill not found")
+    found = await versions_of(getattr(request.app.state, "db_manager", None), org_id, skill_id)
+    return [
+        SkillVersionResponse(
+            id=v.id,
+            name=v.name,
+            description=v.description,
+            body=v.body,
+            files=[f.path for f in v.files],
+            commit=v.commit,
+            cause=v.cause,
+            created_at=v.created_at,
+        )
+        for v in found
+    ]
+
+
+@router.post("/skills/{skill_id}/versions/{version_id}/restore", response_model=CustomSkillResponse)
+async def restore_skill_version(
+    skill_id: str, version_id: str, request: Request
+) -> CustomSkillResponse:
+    """Put a kept version back, instructions and files (whoever may manage the skill). A skill
+    of a source stays linked and takes the repository's content again at the next change."""
+    org_id, viewer = await writing_viewer(request, "restore skills")
+    records = await _visible_records(request.app.state, org_id, viewer, [skill_id])
+    if not records:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    if not manageable(records[0], viewer):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if not await restore(request.app.state, org_id, skill_id, version_id):
+        raise HTTPException(status_code=404, detail="This skill keeps no such version.")
+    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+        "skill.restored",
+        org_id=org_id,
+        actor_user_id=viewer.user_id,
+        result_summary=f"{_field_of(records[0], 'name')}: an earlier version was put back",
+        metadata={"skill_id": skill_id, "version_id": version_id},
+    )
+    return (await skill_responses(request.app.state, org_id, viewer, [skill_id]))[0]
 
 
 @router.post("/skills/{skill_id}/change-request", response_model=SkillChangeResponse)
@@ -464,7 +596,7 @@ async def propose_skill_change_request(
     """Propose a change to a skill that follows an external source: a pull request on its
     repository, opened with the caller's linked GitHub account. Nothing changes here until it
     is merged and the source is synchronised."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "propose changes")
     try:
         current = await _visible_records(request.app.state, org_id, viewer, [skill_id])
         if not current:

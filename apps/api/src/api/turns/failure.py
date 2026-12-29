@@ -19,7 +19,6 @@ from specifications.interfaces.llm import (
 FAILED_ANSWER_PREFIX = "**The turn failed:**"
 # Session metadata a failed turn leaves: {"kind": TurnErrorKind, "error", "at"}. The answer keeps
 # the text; a mission run reads the kind here to say what failed and alert its owner.
-LAST_TURN_ERROR_KEY = "last_turn_error"
 
 _CREDENTIAL_SIGNS = (
     "authentication",

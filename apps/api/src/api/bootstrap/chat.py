@@ -9,17 +9,19 @@ the web app and Slack.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
+from functools import partial
 from typing import Any
 
 from chat_bridges import BridgeCallbacks, ChatBridge, PendingGate
 from chat_bridges.bridge import StopOutcome
 from chat_bridges.discord import API_URL as DISCORD_API_URL
 from chat_bridges.discord import DiscordPlatform
-from chat_bridges.mattermost import MattermostPlatform
+from chat_bridges.mattermost import CATCH_UP_SECONDS, MattermostPlatform
 from chat_bridges.teams import TeamsPlatform
 from fastapi import FastAPI
 
@@ -27,18 +29,26 @@ from api.bootstrap.core import CoreServices
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.services import chat_links
+from api.services.chat_listening import catch_up_since
+from api.services.chat_policy import chat_policy
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
 from api.services.pending_gates import pending_gates
 from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.slack_link import chat_guest_id, ensure_chat_guest
+from api.services.trigger_intake import claim_delivery
 from api.services.waits import get_wait_store
 from api.turns.gates import answer_approval, publish_question_answer, take_stored_question
 from api.turns.limits import guest_platform
-from api.turns.stop import withdraw_what_follows
+from api.turns.stop import subagents_left_running, withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
-from specifications.interfaces.chat import CHAT_PLATFORMS, ChatMember, IncomingChatMessage
+from specifications.interfaces.chat import (
+    CHAT_PLATFORMS,
+    ChatMember,
+    ChatPolicy,
+    IncomingChatMessage,
+)
 from specifications.interfaces.events import EventType, organization_channel
 from specifications.interfaces.session import (
     FORKED_FROM_KEY,
@@ -50,6 +60,7 @@ from specifications.interfaces.session import (
     turn_author,
     who_may_stop,
 )
+from specifications.interfaces.turn_marks import stored_answer as latest_answer
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +86,22 @@ class _Callbacks:
         link = await chat_links.link_of(self._core.db_manager, self.org_id, platform, user_id)
         return ChatMember(link.member_id, link.may_publish) if link is not None else None
 
+    async def first_delivery(self, message: IncomingChatMessage) -> bool:
+        """Whether no replica has taken this message yet (a platform may send one again)."""
+        if not message.message_id:
+            return True
+        self._bind()
+        key = f"{message.conversation_id}\n{message.message_id}"
+        first = await claim_delivery(
+            self._core.db_manager,
+            self.org_id,
+            f"chat:{message.platform}",
+            hashlib.sha256(key.encode()).hexdigest(),
+        )
+        if not first:
+            logger.info("A %s message delivered again is ignored", message.platform)
+        return first
+
     async def link(self, platform: str, user_id: str, name: str, code: str) -> str | None:
         self._bind()
         try:
@@ -93,13 +120,27 @@ class _Callbacks:
         self._bind()
         await chat_links.unlink(self._core.db_manager, self.org_id, member_id, platform)
 
-    async def direct_session(
-        self, platform: str, conversation_id: str, fresh: str, restart: bool
+    async def continuing_session(
+        self, message: IncomingChatMessage, fresh: str, restart: bool
     ) -> str:
         self._bind()
-        return await chat_links.direct_session(
-            self._core.db_manager, self.org_id, platform, conversation_id, fresh, restart=restart
+        return await chat_links.continuing_session(
+            self._core.db_manager,
+            self.org_id,
+            message.platform,
+            message.conversation_id,
+            fresh,
+            restart=restart,
+            busy=self._unfinished,
+            shared=not message.direct,
         )
+
+    async def _unfinished(self, session_id: str) -> bool:
+        """Whether something of the session still runs, or will resume it."""
+        waits = get_wait_store(self._core.db_manager)
+        if await waits.list_active_waits(session_id, self.org_id):
+            return True
+        return await self.still_working(session_id)
 
     async def _asked_by(
         self, session_id: str, message: IncomingChatMessage, *, to_stop: bool = False
@@ -183,6 +224,15 @@ class _Callbacks:
             await self._core.orchestrator.cancel_turn(session_id)
             return "running"
         return "paused" if withdrawn else "nothing"
+
+    async def policy(self) -> ChatPolicy:
+        self._bind()
+        return await chat_policy(self._core.db_manager, self.org_id)
+
+    async def known_session(self, session_id: str) -> bool:
+        self._bind()
+        store = self._core.session_store
+        return await store.get_session(session_id, include_history=False) is not None
 
     async def ensure_session(
         self,
@@ -331,30 +381,39 @@ class _Callbacks:
     async def stored_answer(self, session_id: str) -> str | None:
         self._bind()
         record = await self._core.session_store.get_session(session_id)
-        for message in reversed(record.conversation_history if record else []):
-            if message.role == "user":
-                return None
-            if message.role == "assistant" and message.content and not message.tool_calls:
-                return message.content
-        return None
+        return latest_answer(record) if record else None
+
+    async def still_working(self, session_id: str) -> bool:
+        self._bind()
+        core = self._core
+        # Another replica's turn reaches this one's queues only once the session is attached.
+        await core.event_bus.attach(session_id)
+        return await turn_running(
+            core.session_store, core.orchestrator, core.db_manager, self.org_id, session_id
+        )
 
     def bridge_callbacks(self) -> BridgeCallbacks:
         return BridgeCallbacks(
             guest=self.guest,
             member=self.member,
+            first_delivery=self.first_delivery,
             link=self.link,
             discard_code=self.discard_code,
             unlink=self.unlink,
-            direct_session=self.direct_session,
+            continuing_session=self.continuing_session,
             pending_gate=self.pending_gate,
             asked_here=self.asked_here,
             stop_turn=self.stop_turn,
+            left_running=partial(subagents_left_running, self._core.db_manager, self.org_id),
+            policy=self.policy,
+            known_session=self.known_session,
             ensure_session=self.ensure_session,
             run_turn=self.run_turn,
             hold_message=self.hold_message,
             submit_approval=self.submit_approval,
             submit_answer=self.submit_answer,
             stored_answer=self.stored_answer,
+            still_working=self.still_working,
             event_bus=self._core.event_bus,
             org_id=self.org_id,
             web_base_url=os.getenv("MAJORDOME_PUBLIC_URL", ""),
@@ -383,6 +442,11 @@ class ChatBridges:
                 await task
 
 
+def _listed(variable: str) -> frozenset[str]:
+    """A comma-separated operator list."""
+    return frozenset(v.strip() for v in os.getenv(variable, "").split(",") if v.strip())
+
+
 def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
     bridges = ChatBridges()
     org_id = (
@@ -391,7 +455,12 @@ def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
     bridges.org_id = org_id
     callbacks = _Callbacks(core, org_id).bridge_callbacks()
     if (app_id := os.getenv("TEAMS_APP_ID")) and (password := os.getenv("TEAMS_APP_PASSWORD")):
-        teams = TeamsPlatform(app_id, password, tenant_id=os.getenv("TEAMS_TENANT_ID", "").strip())
+        teams = TeamsPlatform(
+            app_id,
+            password,
+            tenant_id=os.getenv("TEAMS_TENANT_ID", "").strip(),
+            allowed_tenants=_listed("TEAMS_ALLOWED_TENANT_IDS"),
+        )
         bridges.teams = ChatBridge(teams, callbacks)
     if (url := os.getenv("MATTERMOST_URL")) and (token := os.getenv("MATTERMOST_BOT_TOKEN")):
         platform = MattermostPlatform(url, token)
@@ -400,10 +469,9 @@ def start_chat_bridges(app: FastAPI, core: CoreServices) -> ChatBridges:
             asyncio.create_task(_listen_mattermost(core, platform, bridges.mattermost))
         )
     if discord_token := os.getenv("DISCORD_BOT_TOKEN"):
-        guilds = os.getenv("DISCORD_GUILD_IDS", "")
         discord = DiscordPlatform(
             discord_token,
-            guild_ids=frozenset(g.strip() for g in guilds.split(",") if g.strip()),
+            guild_ids=_listed("DISCORD_GUILD_IDS"),
             api_url=os.getenv("DISCORD_API_URL") or DISCORD_API_URL,
         )
         bridges.discord = ChatBridge(discord, callbacks)
@@ -486,27 +554,42 @@ async def _lead(
         await listen()
 
 
-async def _answer(bridge: ChatBridge, message: IncomingChatMessage) -> None:
-    try:
-        await bridge.handle(message)
-    except Exception:
-        logger.exception("A %s message could not be answered", message.platform)
-
-
 async def _listen_mattermost(
     core: CoreServices, platform: MattermostPlatform, bridge: ChatBridge
 ) -> None:
-    known: set[str] = set()
+    # Threads whose first message is being answered, and has no stored session yet.
+    starting: set[str] = set()
+    org_id = bridge.callbacks.org_id
 
-    def works_in(channel: str, root: str) -> bool:
-        return f"mattermost_{channel}_{root}" in known
+    async def works_in(channel: str, root: str) -> bool:
+        thread = IncomingChatMessage(platform.name, channel, root, "", "", "", "")
+        session_id = bridge.session_id_of(thread)
+        # Read from the store: a restart or another replica's leadership forgets nothing.
+        current_tenant_org_id.set(org_id)
+        if not (await bridge.callbacks.policy()).answers_in(channel, direct=False):
+            return False
+        if session_id in starting:
+            return True
+        record = await core.session_store.get_session(session_id, org_id, include_history=False)
+        metadata = (record.metadata or {}) if record is not None else {}
+        return (
+            metadata.get("chat_conversation_id") == channel
+            and metadata.get("chat_thread_id") == root
+        )
 
     async def on_message(message: IncomingChatMessage) -> None:
-        known.add(bridge.session_id_of(message))
-        await _answer(bridge, message)
+        session_id = bridge.session_id_of(message)
+        starting.add(session_id)
+        try:
+            await bridge.deliver(message)
+        finally:
+            starting.discard(session_id)
 
     async def listen() -> None:
-        await platform.listen(on_message, works_in)
+        # With a database, a message is taken once whatever replica sees it: the one that takes
+        # over can safely fetch what was posted while nobody listened.
+        since = await catch_up_since(core.db_manager, org_id, platform.name, CATCH_UP_SECONDS)
+        await platform.listen(on_message, works_in, since)
 
     await _lead(core, "chat-mattermost", listen)
 
@@ -515,7 +598,7 @@ async def _listen_discord(
     core: CoreServices, platform: DiscordPlatform, bridge: ChatBridge
 ) -> None:
     async def on_message(message: IncomingChatMessage) -> None:
-        await _answer(bridge, message)
+        await bridge.deliver(message)
 
     async def listen() -> None:
         await platform.listen(on_message)

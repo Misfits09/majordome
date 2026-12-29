@@ -11,11 +11,15 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, replace
 from typing import Any
+from urllib.parse import urlparse
 
 from agent_core.tools import github_client
+from agent_core.tools.github_checks import commit_checks
 from agent_core.tools.github_prs import REVIEW_THREADS_QUERY
+from git_engine.publish import PublishError, repository_of
 
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
+from api.services.git_gateway_env import github_api_url_of
 from api.services.git_signing import (
     SIGNED_MODE,
     effective_signing_policy,
@@ -25,6 +29,7 @@ from api.services.session_support import _repo_slug
 from api.services.settings import effective_settings
 from api.services.turn_service import TurnService
 from specifications.interfaces.agent import GithubAccess, GitPolicy
+from specifications.interfaces.git_host import CiJob, ForgeApiProtocol, github_web_url
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord
 
@@ -35,8 +40,31 @@ class SessionGit:
     policy: GitPolicy
 
 
+async def origin_repository(
+    driver: SandboxDriverProtocol, git_engine: Any, session_id: str, folder: str
+) -> tuple[str, str]:
+    """(forge, ``owner/name``) of ``folder``'s origin remote, read as publishing reads it;
+    ``("", "")`` when it is on none the platform knows."""
+    remote = await _git(driver, session_id, folder, "config --get remote.origin.url")
+    if not remote:
+        return "", ""
+    forge = git_engine.forge_of(remote) if git_engine is not None else None
+    try:
+        if forge is not None:
+            return forge.kind, forge.repository_of(remote)
+        web = github_web_url(github_api_url_of(git_engine))
+        return "github", repository_of(remote, urlparse(web).hostname or "github.com")
+    except PublishError:
+        return "", ""
+
+
 async def session_git(
-    db_mgr: Any, git_engine: Any, record: SessionRecord, requester_id: str, agent: Any
+    db_mgr: Any,
+    git_engine: Any,
+    record: SessionRecord,
+    requester_id: str,
+    agent: Any,
+    repository: str = "",
 ) -> SessionGit:
     """The credentials and policy the session's git tools would use for ``requester_id``."""
     org, owner = record.tenant_org_id, record.tenant_user_id
@@ -47,7 +75,7 @@ async def session_git(
         git_engine=git_engine,
         db_mgr=db_mgr,
         user_overrides=member_prefs,
-        repo=_repo_slug(record.git_repo),
+        repo=repository or _repo_slug(record.git_repo),
     )
     policy = await TurnService._git_policy(db_mgr, org, requester_id, agent)
     if policy.signing == SIGNED_MODE:
@@ -59,6 +87,7 @@ async def session_git(
         user_name=policy.user_name or bundle.author_name,
         user_email=policy.user_email or bundle.author_email,
         user_token=bundle.user_token,
+        forge_tokens=bundle.forge_tokens,
     )
     return SessionGit(bundle=bundle, policy=effective_signing_policy(completed, bundle.signing))
 
@@ -67,6 +96,7 @@ async def session_git(
 
 MAX_COMMITS_SHOWN = 30
 MAX_THREADS_SHOWN = 50
+MAX_CHECKS_SHOWN = 100
 _FIELD = "\x1f"
 
 
@@ -194,17 +224,14 @@ async def pull_request_state(access: GithubAccess, slug: str, branch: str) -> Pu
         return None
     pull = next((p for p in pulls if p.get("state") == "open"), pulls[0])
     sha = str(pull["head"]["sha"])
-    runs = await github_client.request(
-        access, "GET", f"/repos/{slug}/commits/{sha}/check-runs", params={"per_page": 100}
-    )
     checks = tuple(
         CheckView(
-            name=str(r.get("name") or ""),
-            status=str(r.get("status") or ""),
-            conclusion=r.get("conclusion"),
-            url=str(r.get("html_url") or ""),
+            name=check.name,
+            status=check.detail if check.state == "pending" else "completed",
+            conclusion=None if check.state == "pending" else check.detail,
+            url=check.url,
         )
-        for r in (runs or {}).get("check_runs", [])
+        for check in (await commit_checks(access, slug, sha)).checks[:MAX_CHECKS_SHOWN]
     )
     name = slug.split("/", 1)[1]
     data = await github_client.graphql(
@@ -221,3 +248,39 @@ async def pull_request_state(access: GithubAccess, slug: str, branch: str) -> Pu
         checks=checks,
         threads=tuple(_thread(n) for n in nodes[:MAX_THREADS_SHOWN]),
     )
+
+
+async def forge_pull_request_state(
+    forge: ForgeApiProtocol, token: str, repository: str, branch: str
+) -> PullView | None:
+    """``pull_request_state`` for a GitLab merge request or a Bitbucket pull request."""
+    change = await forge.find_change(repository, branch, token)
+    if change is None:
+        return None
+    jobs = await forge.jobs(repository, change.head_sha, token) if change.head_sha else []
+    threads = await forge.threads(repository, change.number, token)
+    return PullView(
+        number=change.number,
+        url=change.url,
+        title=change.title,
+        state=change.state,
+        draft=change.draft,
+        head_sha=change.head_sha,
+        checks=tuple(_job_check(job) for job in jobs[:MAX_CHECKS_SHOWN]),
+        threads=tuple(
+            ThreadView(
+                id=thread.id,
+                resolved=thread.resolved,
+                path=thread.path,
+                line=thread.line,
+                comments=tuple((note.author, note.body) for note in thread.notes),
+            )
+            for thread in threads[:MAX_THREADS_SHOWN]
+        ),
+    )
+
+
+def _job_check(job: CiJob) -> CheckView:
+    done = job.state != "pending"
+    conclusion = {"success": "success", "failure": "failure", "none": "skipped"}.get(job.state)
+    return CheckView(job.name, "completed" if done else "in_progress", conclusion, job.url)

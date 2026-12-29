@@ -31,6 +31,9 @@ async function ask(page: Page, prompt: string, mode: "ask" | "auto") {
 
 const call = (name: string, args: unknown) => `[stub:call ${name} ${JSON.stringify(args)}]`;
 
+/** A text as the platform posts it: no mission starts from a comment with this hidden last line. */
+const signed = (text: string) => `${text}\n\n[//]: # (majordome-agent)`;
+
 test.describe.configure({ mode: "serial" });
 
 test("a token the forge refuses is not kept, a good one says whose it is", async ({ page }) => {
@@ -60,9 +63,33 @@ test("the agent reads a GitLab review and replies to it once the person approves
   await expect
     .poll(async () => (await callsTo(request, "gitlab")).filter((c) => c.path.includes("/discussions/d1")))
     .toEqual([
-      expect.objectContaining({ method: "POST", body: { body: "Uses half-even now." } }),
+      expect.objectContaining({ method: "POST", body: { body: signed("Uses half-even now.") } }),
       expect.objectContaining({ method: "PUT", body: { resolved: true } }),
     ]);
+});
+
+test("the Git tab shows the merge request of the branch the session cloned", async ({ page }) => {
+  const config = '[remote "origin"]\n\turl = https://127.0.0.1/acme/billing.git\n';
+  await ask(page, call("file_write", { path: "/workspace/.git/config", content: config }), "auto");
+  // Each step's own answer: a message sent while the turn runs joins it, and the stubbed model
+  // makes only the call it was asked last.
+  await expect(page.getByText(/wrote \d+ characters to '\/workspace\/\.git\/config'/).first()).toBeVisible();
+  for (const [name, args, answer] of [
+    ["file_write", { path: "/workspace/.git/HEAD", content: "ref: refs/heads/fix/refund\n" }, /wrote \d+ characters to '\/workspace\/\.git\/HEAD'/],
+    ["set_active_repository", { path: "/workspace" }, /is now the active repository/],
+  ] as const) {
+    await page.getByTestId("instruction-input").fill(call(name, args));
+    await page.getByTestId("ignite-button").click();
+    await expect(page.getByText(answer).first()).toBeVisible();
+  }
+
+  await page.getByTestId("tab-git").click();
+  const panel = page.getByTestId("git-panel");
+  await expect(panel).toContainText("acme/billing");
+  const pull = page.getByTestId("git-pull-request");
+  await expect(pull).toContainText("#7 Round refunds");
+  await expect(pull.getByRole("list", { name: "Checks" })).toContainText("test/unit");
+  await expect(pull.getByRole("list", { name: "Review threads" })).toContainText("use half-even");
 });
 
 test("a Bitbucket discussion is read as one thread", async ({ page }) => {
@@ -101,8 +128,8 @@ test("a merge request starts a review mission, which posts its review on GitLab"
     .poll(async () => (await (await request.get(`${API_URL}/v1/missions/${mission.id}/runs`)).json())[0]?.status)
     .toBe("delivered");
   const sent = await callsTo(request, "gitlab");
-  expect(sent.some((c) => c.path.endsWith("/merge_requests/7/notes") && c.body?.body === "Looks right.")).toBe(true);
-  expect(sent.some((c) => c.path.endsWith("/merge_requests/7/discussions") && c.body?.body === "Name it.")).toBe(true);
+  expect(sent.some((c) => c.path.endsWith("/merge_requests/7/notes") && c.body?.body === signed("Looks right."))).toBe(true);
+  expect(sent.some((c) => c.path.endsWith("/merge_requests/7/discussions") && c.body?.body === signed("Name it."))).toBe(true);
   await request.delete(`${API_URL}/v1/missions/${mission.id}`);
 });
 

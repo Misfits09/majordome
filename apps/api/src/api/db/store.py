@@ -13,6 +13,7 @@ from sqlalchemy import (
     delete,
     false,
     func,
+    literal,
     literal_column,
     not_,
     or_,
@@ -906,6 +907,40 @@ class PostgresSessionStore(SessionStoreProtocol):
 
             result = await session.execute(stmt)
             models = result.scalars().all()
+            return [self._model_to_record(m, include_history=False) for m in models]
+
+    async def find_sessions(
+        self,
+        tenant_org_id: str,
+        source: str,
+        metadata: Mapping[str, str],
+        *,
+        is_processing: bool | None = None,
+        updated_since: int = 0,
+        limit: int = 50,
+    ) -> list[SessionRecord]:
+        """The latest sessions of ``source`` whose metadata holds each of these texts."""
+        stmt = (
+            select(SessionModel)
+            .options(defer(SessionModel.conversation_history))
+            # Written out, not bound: the partial index ``ix_sessions_slack`` is chosen on them.
+            .where(
+                SessionModel.org_id == tenant_org_id,
+                SessionModel.source == literal(source, literal_execute=True),
+                *(
+                    SessionModel.metadata_json.op("->>")(literal(key, literal_execute=True))
+                    == value
+                    for key, value in metadata.items()
+                ),
+            )
+        )
+        if is_processing is not None:
+            stmt = stmt.where(SessionModel.is_processing.is_(is_processing))
+        if updated_since:
+            stmt = stmt.where(SessionModel.updated_at >= updated_since)
+        stmt = stmt.order_by(SessionModel.updated_at.desc()).limit(limit)
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            models = (await session.execute(stmt)).scalars().all()
             return [self._model_to_record(m, include_history=False) for m in models]
 
     async def list_sessions_page(

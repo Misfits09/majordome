@@ -10,6 +10,7 @@ orchestrator's events onto a real ``AsyncIOEventBus`` exactly as the turn handle
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import defaultdict
 from typing import Any
 
@@ -50,8 +51,6 @@ def to_bus_event(session_id: str, event: AgentEvent) -> SessionEvent | None:
         )
     if event.event_type == "tool_call":
         raw = event.payload.get("arguments", "{}")
-        import json
-
         arguments = raw if isinstance(raw, dict) else json.loads(raw or "{}")
         return SessionEvent(
             session_id, EventType.TOOL_STARTED, {**event.payload, "arguments": arguments}
@@ -211,3 +210,28 @@ def make_slack(
     )
     assistant.pipeline = pipeline  # type: ignore[attr-defined]
     return assistant
+
+
+def refused_by_slack(message: dict[str, Any]) -> str:
+    """Why Slack would refuse ``message`` (the Block Kit limits of ``chat.postMessage``), or ""."""
+    blocks = message.get("blocks") or []
+    blocks = json.loads(blocks) if isinstance(blocks, str) else blocks
+    if len(blocks) > 50:
+        return "invalid_blocks: more than 50 blocks"
+    for block in blocks:
+        texts = [block.get("text") or {}, *(block.get("fields") or [])]
+        if block.get("type") == "section" and any(len(t.get("text", "")) > 3000 for t in texts):
+            return "invalid_blocks: section text over 3000 characters"
+        elements = block.get("elements") or []
+        if block.get("type") == "actions" and len(elements) > 25:
+            return "invalid_blocks: more than 25 elements"
+        for element in elements:
+            options = element.get("options") or []
+            if len(options) > 10 or any(len(o.get("value", "")) > 150 for o in options):
+                return "invalid_blocks: too many options, or a value over 150 characters"
+            if element.get("type") == "button" and (
+                len((element.get("text") or {}).get("text", "")) > 75
+                or len(element.get("value", "")) > 2000
+            ):
+                return "invalid_blocks: button label or value too long"
+    return ""

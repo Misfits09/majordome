@@ -1,7 +1,7 @@
 """A throwaway repository on the platform where a published branch is imported, signed and pushed.
 
 The sandbox hands over a bundle of the branch's new commits. They are imported here, on top of
-the one commit they build on (fetched shallow and without file contents, so this costs little
+the commits they build on (fetched shallow and without file contents, so this costs little
 however large the repository is), optionally re-created signed with the member's key, and
 pushed. The write credential and the signing key are used only here: git runs with no user or
 system configuration and no hooks, the credential travels as an environment header for the
@@ -16,12 +16,12 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 
-from specifications.interfaces.git import SigningKey
+from specifications.interfaces.git import CoAuthor, SigningKey
 
 COMMAND_TIMEOUT_SECONDS = 300.0
 PUBLISH_REF = "refs/majordome/publish"
@@ -34,6 +34,17 @@ _KEYRING_PARENTS = ("/dev/shm", "/tmp")
 
 class HostGitError(RuntimeError):
     """A git command on the platform failed; the message says which and why."""
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """A file of a commit, against one of its parents."""
+
+    status: str  # "A", "M", "T" (another type) or "D"
+    path: str
+    mode: str
+    blob: str
+    old_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,9 +149,28 @@ class HostRepository:
     async def text(self, *args: str) -> str:
         return (await self._git(*args)).decode(errors="replace").strip()
 
-    async def fetch_base(self, base_sha: str) -> None:
-        """The one commit the new commits build on: its trees, no history, no file contents."""
-        await self._git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "origin", base_sha)
+    async def fetch_commits(self, commits: Sequence[str]) -> None:
+        """Commits the remote has: their trees, no history, no file contents."""
+        await self._git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "origin", *commits)
+
+    async def fetch_history(self, tips: Sequence[str], since: str) -> None:
+        """The commits, without files, that lead from ``since`` to ``tips``."""
+        await self.fetch_commits([since])
+        # A day more: clocks differ between the machines that made the commits.
+        date = int(await self.text("log", "-1", "--format=%ct", since)) - 86_400
+        await self._git(
+            "fetch",
+            "--quiet",
+            f"--shallow-since={date}",
+            "--filter=tree:0",
+            "origin",
+            *tips,
+            since,
+        )
+
+    async def publish_from(self, sha: str) -> None:
+        """Make ``sha`` what ``push`` sends."""
+        await self._git("update-ref", PUBLISH_REF, sha)
 
     async def import_bundle(self, bundle: bytes) -> str:
         """Fetch the bundle's commits into ``PUBLISH_REF``; returns its tip."""
@@ -156,12 +186,40 @@ class HostRepository:
     async def blob(self, sha: str) -> bytes:
         return await self._git("cat-file", "blob", sha)
 
-    async def resign(self, commits: list[str], key: SigningKey) -> dict[str, str]:
-        """Re-create ``commits`` (oldest first) signed with ``key``; returns each commit's
-        replacement (the last one is the new tip).
+    async def tree_of(self, commit: str) -> str:
+        return await self.text("rev-parse", f"{commit}^{{tree}}")
 
-        Tree, parents (mapped onto the re-created ones), author, committer, dates and message are
-        kept, so only the signature and the hashes change.
+    async def changes(self, parent: str, commit: str) -> list[FileChange]:
+        """The files ``commit`` changes from ``parent``."""
+        raw = await self.text("diff-tree", "-r", "--no-renames", "--raw", "-z", parent, commit)
+        fields = raw.split("\0")
+        found = []
+        for meta, path in zip(fields[0::2], fields[1::2], strict=False):
+            old_mode, mode, _, blob, status = meta.lstrip(":").split()
+            found.append(FileChange(status, path, mode, blob, old_mode))
+        return found
+
+    async def files(self, commit: str) -> list[FileChange]:
+        """Every file of ``commit``."""
+        raw = await self.text("ls-tree", "-r", "-z", commit)
+        found = []
+        for line in filter(None, raw.split("\0")):
+            meta, _, path = line.partition("\t")
+            mode, _, blob = meta.split()
+            found.append(FileChange("A", path, mode, blob))
+        return found
+
+    async def author_of(self, commit: str) -> CoAuthor:
+        name, _, email = (await self.text("log", "-1", "--format=%an%x00%ae", commit)).partition(
+            "\0"
+        )
+        return CoAuthor(name, email)
+
+    async def resign(self, commits: Sequence[str], key: SigningKey) -> dict[str, str]:
+        """Re-create ``commits`` (parents first) signed with ``key``; each one's replacement.
+
+        Tree, parents (mapped onto the re-created ones, any other kept), author, committer, dates
+        and message are kept, so only the signature and the hashes change.
         """
         async with _Keyring(self._root, key) as keyring:
             mapped: dict[str, str] = {}
@@ -192,7 +250,6 @@ class HostRepository:
                     },
                 )
                 mapped[sha] = created.decode().strip()
-        await self._git("update-ref", PUBLISH_REF, mapped[commits[-1]])
         return mapped
 
     async def _identity(self, sha: str) -> _CommitIdentity:

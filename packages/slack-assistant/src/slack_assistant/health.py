@@ -7,6 +7,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from slack_sdk.errors import SlackApiError
+
 
 class EventDeduplicator:
     """Remembers recently seen event keys so a redelivered event is handled once.
@@ -46,6 +48,18 @@ class EventDeduplicator:
             del self._seen[oldest_key]
 
 
+class SlackConnectionError(RuntimeError):
+    """The bot could not connect; the message says why, without a token or an address."""
+
+
+def connection_problem(err: Exception, credential: str) -> str:
+    """Why Slack was not reached with ``credential`` ("bot token", "app-level token")."""
+    if isinstance(err, SlackApiError):
+        return f"Slack refused the {credential}: {err.response.get('error') or 'unknown error'}"
+    # The text of a network error may carry the socket's address, which is a credential.
+    return f"Slack could not be reached ({type(err).__name__})"
+
+
 @dataclass
 class SocketHealth:
     """What operators need to tell a healthy Socket Mode connection from a silent one."""
@@ -54,6 +68,8 @@ class SocketHealth:
     reconnects: int = 0
     redelivered_events: int = 0
     consecutive_unhealthy_checks: int = 0
+    # Why the bot is not connected, in words for its administrator; empty once it is.
+    last_error: str = ""
 
     def event_seen(self, now: float) -> None:
         self.last_event_at = now

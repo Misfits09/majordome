@@ -13,6 +13,9 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from slack_assistant.text_limits import without_broadcasts
+from specifications.interfaces.git import is_ci_kind
+
 RETRY_ACTION_ID = "retry_request"
 SHARE_ACTION_ID = "share_private_answer"
 # Retired: the suggested-next-step button of earlier answers.
@@ -25,7 +28,11 @@ PR_CARDS_KEY = "slack_pr_cards"
 MAX_PR_CARDS = 10
 
 _PULL_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
-_PUBLISHED_BRANCH = re.compile(r"(?:Pushed|to) ([\w.-]+/[\w.-]+)@([\w./-]+?)[ .]")
+# The first line of a ``git_push`` result (``describe_publication``). A branch name holds anything
+# but spaces, so it ends where the sentence goes on.
+_PUBLISHED_BRANCH = re.compile(
+    r"(?:Pushed|Published \d+ commit\(s\) to) [\w.-]+(?:/[\w.-]+)+@(\S+?)(?=\. Head: | \()"
+)
 
 _CI_LABELS = {
     "pending": ":hourglass_flowing_sand: CI running",
@@ -73,18 +80,18 @@ def pull_request_of(result: str) -> tuple[str, int, str] | None:
 
 def published_branch_of(result: str) -> str:
     """The branch a ``git_push`` result published (empty when it published nothing)."""
-    match = _PUBLISHED_BRANCH.search(result)
-    return match.group(2) if match else ""
+    match = _PUBLISHED_BRANCH.match(result)
+    return match.group(1) if match else ""
 
 
 def ci_state_of(kind: str, outcome: str) -> str | None:
     """The card's CI state after a GitHub event, or None when the event does not change it."""
     if kind == "pull_request.closed":
         return "merged" if outcome == "merged" else "closed"
-    if kind in ("check_suite.completed", "workflow_run.completed", "check_run.completed"):
+    if is_ci_kind(kind):
         if outcome in ("success", "neutral", "skipped"):
             return "success"
-        if outcome in ("failure", "timed_out", "cancelled", "action_required"):
+        if outcome in ("failure", "timed_out", "cancelled", "action_required", "startup_failure"):
             return "failure"
     return None
 
@@ -97,7 +104,8 @@ def build_pull_request_card(card: PullRequestCard, link_url: str | None) -> list
     """PR link, branch, files changed and CI state, with buttons to the PR and the session."""
     fields = [{"type": "mrkdwn", "text": f"*CI*\n{_CI_LABELS.get(card.ci, card.ci)}"}]
     if card.branch:
-        fields.insert(0, {"type": "mrkdwn", "text": f"*Branch*\n`{card.branch}`"})
+        name = card.branch.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        fields.insert(0, {"type": "mrkdwn", "text": f"*Branch*\n`{name.replace('`', chr(39))}`"})
     if card.files:
         changes = f"{card.files} file{'s' if card.files != 1 else ''} (+{card.additions} -{card.deletions})"
         fields.append({"type": "mrkdwn", "text": f"*Changes*\n{changes}"})
@@ -203,7 +211,8 @@ def wait_notice(wait_type: str, target: str) -> str:
         "subagent": "a subagent",
         "time": "a timer",
     }.get(wait_type, "an external event")
-    where = f" on {target}" if wait_type in ("ci_status", "review") and target else ""
+    named = wait_type in ("ci_status", "review") and target
+    where = f" on {without_broadcasts(target)}" if named else ""
     return f":hourglass_flowing_sand: Waiting for {what}{where}; I'll post here."
 
 

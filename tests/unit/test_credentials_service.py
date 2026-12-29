@@ -256,6 +256,15 @@ async def test_a_token_github_rejects_is_invalid_and_a_good_one_is_valid(
 
 
 @pytest.mark.asyncio
+async def test_a_temporary_refusal_is_not_taken_for_a_revoked_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A rate limit and an unauthorized single sign-on both answer 403.
+    _github_answers(monkeypatch, 403)
+    assert await github_token_is_valid("ghu_limited_" + "x" * 20) is True
+
+
+@pytest.mark.asyncio
 async def test_a_network_failure_does_not_disable_a_good_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -9,6 +9,7 @@ they become ordinary skills that can be edited here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -19,10 +20,11 @@ from api.db.session import current_tenant_org_id
 from api.services.audit import AuditService
 from api.services.external_sources import external_source_store
 from api.services.ownership import OwnershipError, requested_owner, require_manage
+from api.services.skill_sources import repository_url
 from api.services.source_access import normalise_repository
-from api.services.source_sync import SyncOutcome, synchronise
+from api.services.source_sync import SyncOutcome, record_failure, synchronise
 from api.services.teams import note_memory_owned
-from specifications.interfaces.external_sources import SOURCE_AUTHS, ExternalSource
+from specifications.interfaces.external_sources import SOURCE_AUTHS, ExternalSource, is_commit
 from specifications.interfaces.ownership import Owner, Viewer, can_manage, can_see
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,10 @@ SYNC_INTERVAL_SECONDS = 900
 # How often due sources are looked for: the delay between a push and its skills updating.
 SWEEP_SECONDS = 30
 MAX_NAME_CHARS = 120
+# Sources read at the same time by one sweep, and what each may take: a slow repository must
+# not hold up every organization's.
+SWEEP_CONCURRENCY = 4
+SOURCE_SYNC_TIMEOUT_SECONDS = 300.0
 
 
 @dataclass
@@ -95,8 +101,10 @@ async def _owner(
 def _clean_ref(ref: str) -> str:
     cleaned = ref.strip().removeprefix("refs/heads/")
     if not cleaned or any(c.isspace() for c in cleaned) or ".." in cleaned:
-        raise SourceError(422, "Give the branch to follow, e.g. 'main'.")
-    return cleaned
+        raise SourceError(
+            422, "Give the branch to follow (e.g. 'main') or a full commit SHA to pin."
+        )
+    return cleaned.lower() if is_commit(cleaned) else cleaned
 
 
 async def create_source(
@@ -115,7 +123,7 @@ async def create_source(
     db_mgr = getattr(state, "db_manager", None)
     owner = await _owner(db_mgr, org_id, viewer, scope, team_id, auth)
     try:
-        repo = normalise_repository(repository)
+        repo = normalise_repository(repository, repository_url(state, "").rstrip("/"))
     except ValueError as err:
         raise SourceError(422, str(err)) from err
     branch = _clean_ref(ref)
@@ -225,15 +233,26 @@ async def synchronise_due(state: Any, admin_db: Any, now: int | None = None) -> 
     """Read every source due by now, across organizations; returns how many were read.
 
     Each claim is atomic, so every replica may sweep. A source is read in its organization's
-    tenant context, and one failing never stops the others."""
+    tenant context with its own time, and one failing or slow never stops the others."""
     store = external_source_store(getattr(state, "db_manager", None), admin_db)
     claimed = await store.claim_due(now or int(time.time()), SYNC_INTERVAL_SECONDS)
-    for source in claimed:
-        token = current_tenant_org_id.set(source.org_id)
-        try:
-            await synchronise(state, source)
-        except Exception:
-            logger.exception("External source %s could not be synchronised", source.id)
-        finally:
-            current_tenant_org_id.reset(token)
+    slots = asyncio.Semaphore(SWEEP_CONCURRENCY)
+
+    async def read(source: ExternalSource) -> None:
+        async with slots:
+            # A task of its own, so this binds no other source's context.
+            current_tenant_org_id.set(source.org_id)
+            try:
+                async with asyncio.timeout(SOURCE_SYNC_TIMEOUT_SECONDS):
+                    await synchronise(state, source)
+            except TimeoutError:
+                await record_failure(
+                    getattr(state, "db_manager", None),
+                    source,
+                    "Reading the repository took too long; it is tried again.",
+                )
+            except Exception:
+                logger.exception("External source %s could not be synchronised", source.id)
+
+    await asyncio.gather(*(read(source) for source in claimed))
     return len(claimed)

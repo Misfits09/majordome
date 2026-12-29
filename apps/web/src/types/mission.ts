@@ -530,6 +530,13 @@ export interface McpAuthConfig {
   basic_password?: string;
 }
 
+/** How a server's tools differ from the ones accepted. */
+export interface McpToolChanges {
+  changed: { name: string; description: string; parameters: string; fingerprint: string }[];
+  added: string[];
+  removed: string[];
+}
+
 export interface McpServerConfig {
   id: string;
   name: string;
@@ -564,6 +571,9 @@ export interface McpServerConfig {
   /** Of those, the ones the signed-in member has set. */
   member_env_set?: string[];
   has_oauth_secret?: boolean;
+  tool_changes?: McpToolChanges | null;
+  /** The server offers more tools than are read. */
+  tools_truncated?: boolean;
   /** Non-secret connection settings, so an edit starts from what is stored. */
   header_name?: string | null;
   header_prefix?: string | null;
@@ -615,8 +625,9 @@ export interface SkillSource {
   path: string;
   plugin: string | null;
   commit: string;
-  /** `missing`: the skill left the repository (it is deactivated); `invalid`: it cannot be read. */
-  status: "synced" | "missing" | "invalid";
+  /** `missing`: the skill left the repository (it is deactivated); `invalid`: it cannot be read;
+   * `restored`: an earlier version was put back. */
+  status: "synced" | "missing" | "invalid" | "restored";
   problem: string;
   url: string;
   files: string[];
@@ -638,6 +649,10 @@ export interface CustomSkillConfig {
   /** Paths of the files the skill carries; their text comes from `GET /v1/skills/{id}/files`. */
   files?: string[];
   source?: SkillSource | null;
+  /** The owner of the same-named skill the person's name loads instead of this one. */
+  overridden_by?: "user" | "team" | null;
+  /** The owners of the same-named skills this one is used over. */
+  overrides?: string[];
 }
 
 export interface KnowledgeBaseConfig {

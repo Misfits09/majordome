@@ -324,7 +324,9 @@ async def _file_diff(
         raise ChangesError(f"Could not read the changes of '{path}'")
     header: list[str] = []
     hunks: list[list[str]] = []
-    for line in output.splitlines():
+    # Only a line feed ends a line of a diff: a carriage return or a form feed belongs to the
+    # file, and a patch that lost one no longer applies.
+    for line in output.removesuffix("\n").split("\n"):
         if line.startswith("@@"):
             hunks.append([line])
         elif hunks:
@@ -345,7 +347,7 @@ async def file_hunks(
             header=lines[0],
             added=sum(1 for line in lines[1:] if line.startswith("+")),
             removed=sum(1 for line in lines[1:] if line.startswith("-")),
-            preview="\n".join(lines[1 : 1 + HUNK_PREVIEW_LINES]),
+            preview="\n".join(line.rstrip("\r") for line in lines[1 : 1 + HUNK_PREVIEW_LINES]),
         )
         for index, lines in enumerate(hunks)
     ]

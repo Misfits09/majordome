@@ -20,7 +20,8 @@ from typing import Any
 import httpx
 import websockets
 
-from specifications.interfaces.chat import IncomingChatMessage
+from chat_bridges.retry import send
+from specifications.interfaces.chat import IncomingChatMessage, ThreadMessage
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,6 @@ API_URL = "https://discord.com/api/v10"
 REQUEST_TIMEOUT_SECONDS = 15.0
 MAX_BACKOFF_SECONDS = 60.0
 MAX_MESSAGE_CHARS = 2000
-MAX_RATE_LIMIT_WAIT_SECONDS = 10.0
 THREAD_NAME_CHARS = 80
 # Messages that never opened a thread (a refused command) are forgotten past this.
 MAX_TITLES = 1000
@@ -47,7 +47,6 @@ _FATAL_CLOSES = frozenset({4004, 4010, 4011, 4012, 4013, 4014})
 class DiscordPlatform:
     name = "discord"
     max_message_chars = MAX_MESSAGE_CHARS
-    threads_in_direct = False
     # Without the message-content intent, Discord sends the bot nothing else typed in a thread.
     thread_note = "(Use Discord's *Reply* on this message, or mention me.)"
 
@@ -91,12 +90,7 @@ class DiscordPlatform:
     # -- REST ------------------------------------------------------------------------------
 
     async def _request(self, method: str, path: str, body: Any = None) -> httpx.Response:
-        response = await self._client.request(method, path, json=body)
-        if response.status_code == 429:
-            wait = float(response.json().get("retry_after") or 1.0)
-            await asyncio.sleep(min(wait, MAX_RATE_LIMIT_WAIT_SECONDS))
-            response = await self._client.request(method, path, json=body)
-        return response
+        return await send(lambda: self._client.request(method, path, json=body))
 
     async def _thread(self, channel_id: str, message_id: str) -> str:
         """The thread on ``message_id``, opened on the first reply; its id is the message's."""
@@ -166,6 +160,10 @@ class DiscordPlatform:
         )
         edited.raise_for_status()
 
+    async def thread_before(self, message: IncomingChatMessage) -> list[ThreadMessage]:
+        # Without the message-content intent, Discord shows the bot no other message's text.
+        return []
+
     def permalink(self, message: IncomingChatMessage) -> str | None:
         place = message.tenant_id or "@me"
         return (
@@ -212,6 +210,8 @@ class DiscordPlatform:
             text=text.strip(),
             tenant_id=guild,
             direct=not guild,
+            threadless=not guild,
+            files=len(event.get("attachments") or []),
         )
 
     async def listen(
@@ -307,7 +307,7 @@ class DiscordPlatform:
     ) -> None:
         # On its own task: looking a channel up must not hold the heartbeat's frames.
         message = await self.message_of(event)
-        if message is not None and message.text:
+        if message is not None and (message.text or message.files):
             await on_message(message)
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> None:

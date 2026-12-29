@@ -5,9 +5,11 @@ from typing import Any
 
 from slack_sdk.errors import SlackApiError
 
+from slack_assistant.text_limits import SECTION_CHARS, clip, quiet_blocks, without_broadcasts
 from specifications.interfaces.agent import FileDiff, InteractiveQuestion
 
 SLACK_TEXT_BLOCK_LIMIT = 2800
+_FENCE = "```"
 
 
 def _resolve_table_cell(cell: str, inline_codes: list[str] | None) -> str:
@@ -110,8 +112,11 @@ def _convert_tables_to_code_blocks(
     return "\n".join(output_lines)
 
 
-def markdown_to_slack_mrkdwn(text: str) -> str:
-    """Converts standard CommonMark markdown into Slack mrkdwn formatting."""
+def markdown_to_slack_mrkdwn(text: str, *, broadcasts: bool = False) -> str:
+    """Converts standard CommonMark markdown into Slack mrkdwn formatting.
+
+    ``@channel``, ``@here`` and ``@everyone`` stay text unless ``broadcasts``: a model quotes
+    them from files and issues as often as it means them."""
     if not text:
         return ""
 
@@ -149,7 +154,8 @@ def markdown_to_slack_mrkdwn(text: str) -> str:
     # Slack mentions: Slack only linkifies "<@U123>"; a bare "@U123" the model writes is
     # rendered literally. Wrap bare user ids (and the special @here/@channel/@everyone),
     # leaving an already-bracketed "<@U123>" untouched via the negative lookbehind.
-    text = re.sub(r"(?<![\w<])@(here|channel|everyone)\b", r"<!\1>", text)
+    if broadcasts:
+        text = re.sub(r"(?<![\w<])@(here|channel|everyone)\b", r"<!\1>", text)
     text = re.sub(r"(?<![\w<])@([UW][A-Z0-9]{6,})\b", r"<@\1>", text)
 
     # Convert bold **text** or __text__ -> *text*
@@ -176,45 +182,43 @@ def markdown_to_slack_mrkdwn(text: str) -> str:
     for idx, code in enumerate(inline_codes):
         text = text.replace(f"@@MAJORDOME_INLINE_CODE_{idx}@@", code)
 
-    return text
+    return text if broadcasts else without_broadcasts(text)
 
 
 def chunk_slack_message(text: str, max_chars: int = SLACK_TEXT_BLOCK_LIMIT) -> list[str]:
-    """Splits a long message into sequential Slack message chunks within length limits."""
+    """``text`` as messages of at most ``max_chars``, cut between lines where there are any; a
+    code block cut in two is closed in one message and opened again in the next."""
     if len(text) <= max_chars:
         return [text]
-
     chunks: list[str] = []
-    paragraphs = text.split("\n\n")
-    current_chunk: list[str] = []
-    current_len = 0
+    # Room to close a code block at the end of a message and reopen it at the next one's start.
+    room = max_chars - 2 * (len(_FENCE) + 1)
+    lines: list[str] = []
+    size = 0
+    in_code = False
+    for line in text.split("\n"):
+        for part in _hard_split(line, room):
+            if lines and size + len(part) + 1 > room:
+                chunks.append("\n".join([*lines, _FENCE] if in_code else lines).strip("\n"))
+                lines = [_FENCE] if in_code else []
+                size = len(_FENCE) + 1 if in_code else 0
+            lines.append(part)
+            size += len(part) + 1
+            if part.count(_FENCE) % 2:
+                in_code = not in_code
+    chunks.append("\n".join(lines).strip("\n"))
+    return [chunk for chunk in chunks if chunk.strip()] or [text[:max_chars]]
 
-    for p in paragraphs:
-        if len(p) > max_chars:
-            lines = p.split("\n")
-            for line in lines:
-                if current_len + len(line) + 1 > max_chars:
-                    if current_chunk:
-                        chunks.append("\n\n".join(current_chunk))
-                        current_chunk = []
-                        current_len = 0
-                current_chunk.append(line)
-                current_len += len(line) + 1
-        elif current_len + len(p) + 2 > max_chars:
-            if current_chunk:
-                chunks.append("\n\n".join(current_chunk))
-                current_chunk = []
-                current_len = 0
-            current_chunk.append(p)
-            current_len += len(p) + 2
-        else:
-            current_chunk.append(p)
-            current_len += len(p) + 2
 
-    if current_chunk:
-        chunks.append("\n\n".join(current_chunk))
-
-    return chunks or [text]
+def _hard_split(line: str, limit: int) -> list[str]:
+    """A line in pieces of at most ``limit``, cut at a space where there is one."""
+    parts: list[str] = []
+    while len(line) > limit:
+        cut = line.rfind(" ", limit // 2, limit)
+        cut = limit if cut < 0 else cut + 1
+        parts.append(line[:cut])
+        line = line[cut:]
+    return [*parts, line]
 
 
 def build_diff_blocks(
@@ -230,7 +234,8 @@ def build_diff_blocks(
         elif diff.deletions > 0 and diff.additions == 0:
             status_indicator = "🗑️ Deleted"
 
-        header_text = f"*{status_indicator} `{diff.path}`* (+{diff.additions} / -{diff.deletions})"
+        path = without_broadcasts(diff.path[:500])
+        header_text = f"*{status_indicator} `{path}`* (+{diff.additions} / -{diff.deletions})"
         blocks.append(
             {
                 "type": "section",
@@ -241,7 +246,7 @@ def build_diff_blocks(
             }
         )
 
-        content = diff.diff_content
+        content = without_broadcasts(diff.diff_content)
         if len(content) > max_chars:
             truncated_len = max_chars - 100
             content = f"{content[:truncated_len]}\n... [Diff truncated due to Slack size limits]"
@@ -264,10 +269,18 @@ QUESTION_SUBMIT_ACTION_ID = "question_submit"
 QUESTION_CHECKBOXES_ACTION_ID = "question_checkboxes"
 QUESTION_OTHER_ACTION_ID = "question_other"
 QUESTION_OTHER_CALLBACK_ID = "question_other_modal"
-# Slack's limits: 5 elements per actions block, 10 checkbox options, 150-character values.
+# Slack's limits: 5 elements per actions block, 10 options per checkbox group, 75-character
+# labels.
 _ACTIONS_PER_BLOCK = 5
-_MAX_CHECKBOXES = 10
-_OPTION_VALUE_CHARS = 150
+_CHECKBOXES_PER_GROUP = 10
+_LABEL_CHARS = 75
+# A message holds 50 blocks; past this many options the person writes their own answer.
+MAX_SHOWN_OPTIONS = 100
+# Sections a question and its options may take, of the fifty blocks of a message.
+_QUESTION_SECTIONS = 12
+# An option travels as its index, so none is cut on its way back. The mark tells it from the
+# text that messages posted by earlier versions carry.
+OPTION_INDEX_MARK = "\x1f"
 
 
 def session_block_id(session_id: str, index: int = 0) -> str:
@@ -294,8 +307,10 @@ def build_approval_blocks(
     *,
     action_type: str = "",
     session_id: str = "",
+    context: str = "",
 ) -> list[dict[str, Any]]:
-    """A decision gate: what is asked, and buttons named after the action."""
+    """A decision gate: what is asked, where (``context``: the repository, what is attached),
+    and buttons named after the action."""
     actions: dict[str, Any] = {
         "type": "actions",
         "elements": [
@@ -317,14 +332,12 @@ def build_approval_blocks(
     }
     if session_id:
         actions["block_id"] = session_block_id(session_id)
+    head = f"⚠️ *{without_broadcasts(title[:300])}*"
+    foot = f"\n{without_broadcasts(context)[:800]}" if context else ""
+    asked = without_broadcasts(description or "Review the changes before proceeding.")
+    body = clip(asked, SECTION_CHARS - len(head) - len(foot) - 1)
     return [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"⚠️ *{title}*\n{description or 'Review the changes before proceeding.'}",
-            },
-        },
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"{head}\n{body}{foot}"}},
         actions,
     ]
 
@@ -335,14 +348,14 @@ def build_question_blocks(
     """A clarification question: one button per option (or checkboxes and Submit for a
     multi-select), and **Other…**, which opens a form for a free answer."""
     blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"❓ *{question.question_text}*"}}
+        {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+        for text in _question_sections(question)
     ]
-    if question.is_multi_select and question.options:
+    shown = question.options[:MAX_SHOWN_OPTIONS]
+    if question.is_multi_select and shown:
         elements = _checkbox_elements(question)
     else:
-        elements = [
-            _option_button(question, index, option) for index, option in enumerate(question.options)
-        ]
+        elements = [_option_button(question, index, option) for index, option in enumerate(shown)]
     elements.append(
         {
             "type": "button",
@@ -362,28 +375,65 @@ def build_question_blocks(
     return blocks
 
 
-def _option_button(question: InteractiveQuestion, index: int, option: str) -> dict[str, Any]:
+def _question_sections(question: InteractiveQuestion) -> list[str]:
+    """The question, the options their labels cannot show in full, and those not shown at all,
+    over as many sections as they need, up to ``_QUESTION_SECTIONS``."""
+    text = f"❓ *{question.question_text}*"
+    shown = question.options[:MAX_SHOWN_OPTIONS]
+    if any(len(option) > _LABEL_CHARS - 5 for option in shown):
+        listed = "\n".join(f"{i}. {clip(option, 300)}" for i, option in enumerate(shown, 1))
+        text = f"❓ *{question.question_text}*\n{listed}"
+    note = ""
+    if left_out := len(question.options) - len(shown):
+        note = f"\n_{left_out} more options are not shown: answer with *Other…*._"
+    sections = chunk_slack_message(without_broadcasts(text), SECTION_CHARS - len(note))
+    if len(sections) > _QUESTION_SECTIONS:
+        rest = sum(map(len, sections[_QUESTION_SECTIONS:]))
+        del sections[_QUESTION_SECTIONS:]
+        note = f"\n_[cut: {rest} more characters, read them in Majordome]_" + note
+        sections[-1] = sections[-1][: SECTION_CHARS - len(note)]
+    sections[-1] += note
+    return sections
+
+
+def _option_label(question: InteractiveQuestion, index: int, option: str) -> str:
+    """The option's label; one too long for it is numbered as it is in the question's text."""
     label = f"⭐ {option}" if option == question.default_recommended_option else option
+    if len(label) <= _LABEL_CHARS:
+        return label
+    return f"{index + 1}. {label}"[: _LABEL_CHARS - 1] + "…"
+
+
+def _option_button(question: InteractiveQuestion, index: int, option: str) -> dict[str, Any]:
+    label = _option_label(question, index, option)
     return {
         "type": "button",
-        "text": {"type": "plain_text", "text": label[:75], "emoji": True},
+        "text": {"type": "plain_text", "text": label, "emoji": True},
         # Slack requires action_id to be unique within a message; the selected option is
         # carried by `value`, so the index only guarantees uniqueness (matched by a regex).
         "action_id": f"question_option_select_{index}",
-        "value": f"{question.question_id}:{option}",
+        "value": f"{question.question_id}:{OPTION_INDEX_MARK}{index}",
     }
 
 
 def _checkbox_elements(question: InteractiveQuestion) -> list[dict[str, Any]]:
     options = [
         {
-            "text": {"type": "plain_text", "text": option[:75]},
-            "value": option[:_OPTION_VALUE_CHARS],
+            "text": {"type": "plain_text", "text": _option_label(question, index, option)},
+            "value": f"{OPTION_INDEX_MARK}{index}",
         }
-        for option in question.options[:_MAX_CHECKBOXES]
+        for index, option in enumerate(question.options[:MAX_SHOWN_OPTIONS])
+    ]
+    groups = [
+        {
+            "type": "checkboxes",
+            "action_id": f"{QUESTION_CHECKBOXES_ACTION_ID}{f'_{n}' if n else ''}",
+            "options": options[start : start + _CHECKBOXES_PER_GROUP],
+        }
+        for n, start in enumerate(range(0, len(options), _CHECKBOXES_PER_GROUP))
     ]
     return [
-        {"type": "checkboxes", "action_id": QUESTION_CHECKBOXES_ACTION_ID, "options": options},
+        *groups,
         {
             "type": "button",
             "text": {"type": "plain_text", "text": "Submit", "emoji": True},
@@ -428,7 +478,9 @@ def build_decision_blocks(text: str) -> list[dict[str, Any]]:
 CUSTOM_ACTION_ID = "mission_block"
 
 
-def inert_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def inert_blocks(
+    blocks: Sequence[dict[str, Any]], *, broadcasts: bool = False
+) -> list[dict[str, Any]]:
     """Blocks an agent wrote, safe to post: their buttons open links and nothing else.
 
     A click is routed by its ``action_id`` (``approve_action`` approves a gate) and finds its
@@ -448,7 +500,8 @@ def inert_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
             kept.pop("workflow", None)
         return kept
 
-    return [clean(block) for block in blocks]
+    cleaned = [clean(block) for block in blocks]
+    return cleaned if broadcasts else quiet_blocks(cleaned)
 
 
 _INVALID_BLOCKS_ERRORS = frozenset(

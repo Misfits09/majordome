@@ -2,7 +2,8 @@
 
 import os
 from dataclasses import dataclass
-from urllib.parse import urlparse
+
+from specifications.interfaces.git_host import github_api_url
 
 
 @dataclass
@@ -66,7 +67,7 @@ class GitEngineSettings:
             allowed_repos=tuple(
                 p.strip() for p in os.getenv("GITHUB_ALLOWED_REPOS", "").split(",") if p.strip()
             ),
-            github_api_url=os.getenv("GITHUB_API_URL", "https://api.github.com"),
+            github_api_url=github_api_url(),
             github_app_slug=os.getenv("GITHUB_APP_SLUG") or None,
             allow_unmapped_installations=os.getenv(
                 "GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS", ""
@@ -81,13 +82,3 @@ class GitEngineSettings:
             default_branch=os.getenv("GIT_DEFAULT_BRANCH", "main"),
             github_app_permissions=perms_dict,
         )
-
-
-def github_web_url(api_url: str) -> str:
-    """``https://github.com`` for github.com, ``https://host`` for GitHub Enterprise Server."""
-    parsed = urlparse(api_url)
-    host = parsed.hostname or "github.com"
-    if host == "api.github.com":
-        return "https://github.com"
-    port = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme or 'https'}://{host}{port}"

@@ -30,6 +30,7 @@ from api.services.credentials import (
 from api.services.git_credentials import (
     resolve_session_git_credentials,
 )
+from api.services.git_gateway_env import github_api_url_of
 from api.services.settings import effective_settings
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ async def link_user_github_account(
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             gh_res = await client.get(
-                "https://api.github.com/user",
+                f"{github_api_url_of(git_engine)}/user",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
@@ -222,7 +223,7 @@ async def test_user_github_token(req: GitHubTestPATRequest, request: Request) ->
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             res = await client.get(
-                "https://api.github.com/user",
+                f"{github_api_url_of(getattr(request.app.state, 'git_engine', None))}/user",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
@@ -238,6 +239,13 @@ async def test_user_github_token(req: GitHubTestPATRequest, request: Request) ->
                     "username": data.get("login"),
                     "name": data.get("name"),
                     "scopes": scopes,
+                }
+            if res.status_code == 403:
+                return {
+                    "valid": True,
+                    "note": "GitHub refused this check without rejecting the token: a rate limit "
+                    "(try again later), or a single sign-on your organization has not authorized "
+                    "it for.",
                 }
             return {
                 "valid": False,

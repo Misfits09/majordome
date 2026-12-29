@@ -16,15 +16,24 @@ from sqlalchemy import select
 from api.db.models import (
     McpServerEntityModel,
 )
+from api.services.mcp_accounts import renewed_account, token_of, tokens_of, with_tokens
 from api.services.mcp_engine import (
     OAUTH_TOKEN_KEYS,
     oauth_token_needs_refresh,
-    refresh_oauth_tokens,
 )
+from api.services.mcp_listing import ListedTool
 from api.services.mcp_member_env import apply_member_values, member_values, overridable_names
 from api.services.mcp_member_tokens import McpMemberTokenStore, is_member_mode
+from api.services.mcp_review import WARN, record_listing, reviewed
 from api.services.mcp_runner import connect_stdio, runner_config
-from api.services.mcp_runtime import McpToolProvider, Renew, auth_headers, namespaced_tool_name
+from api.services.mcp_runtime import (
+    McpServerTarget,
+    McpToolProvider,
+    Renew,
+    Review,
+    auth_headers,
+    namespaced_tool_name,
+)
 from api.services.mcp_runtime import build_targets as build_mcp_targets
 from api.services.mission_records import RUN_ID_KEY
 from api.services.ownership import owner_of, visible, visible_clause
@@ -83,10 +92,9 @@ async def _rows_with_member_tokens(
         row_id = str(_row_value(row, "id"))
         tokens = await store.get(org_id, row_id, user_id)
         if tokens and oauth_token_needs_refresh({**auth, **tokens}):
-            merged = {**auth, **tokens}
-            if await refresh_oauth_tokens(merged):
-                tokens = {k: merged[k] for k in OAUTH_TOKEN_KEYS if k in merged}
-                await store.put(org_id, row_id, user_id, tokens)
+            fresh = await renewed_account(db_mgr, _mcp_servers_store, org_id, row_id, user_id)
+            # Refused by the provider: another replica may have renewed it in the meantime.
+            tokens = tokens_of(fresh) if fresh else await store.get(org_id, row_id, user_id)
         if not tokens or not _signed_in(tokens):
             if needs_sign_in is not None:
                 needs_sign_in.append(str(_row_value(row, "name")))
@@ -183,20 +191,42 @@ def _with_caller_values(rows: list[Any], given: Sealed, run_id: str) -> list[Any
 AskCaller = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 
-def _renewal(rows: list[Any], given: Sealed, ask: AskCaller) -> Renew:
-    """How a turn's provider gets new credentials for a server that refused the caller's."""
+def _renewal(
+    db_mgr: Any,
+    org_id: str,
+    user_id: str,
+    rows: list[Any],
+    given: Sealed,
+    ask: AskCaller | None,
+) -> Renew:
+    """How a turn's provider gets new credentials for a server that refused them: from the run's
+    caller for the values it supplied, else by renewing the stored account."""
     by_id = {str(_row_value(row, "id")): row for row in rows}
+    in_use = {server_id: token_of(_row_auth(row)) for server_id, row in by_id.items()}
 
     async def renew(server_id: str) -> tuple[dict[str, str], tuple[str, ...]] | None:
         row, base_id = by_id[server_id], server_id.split(":", 1)[0]
-        fresh = await ask(base_id, str(_row_value(row, "name")), given[base_id])
-        merged = apply_caller_values(
-            _row_auth(row), str(_row_value(row, "endpoint_or_command")), fresh
+        auth = _row_auth(row)
+        if caller_value_names(auth):
+            if ask is None:
+                return None
+            fresh = await ask(base_id, str(_row_value(row, "name")), given[base_id])
+            merged = apply_caller_values(auth, str(_row_value(row, "endpoint_or_command")), fresh)
+            if merged is None or fresh is None:
+                return None
+            given[base_id] = fresh
+            return auth_headers(merged, _cipher), plain_values(fresh)
+        member = user_id if is_member_mode(auth) else None
+        account = await renewed_account(
+            db_mgr, _mcp_servers_store, org_id, base_id, member, refused=in_use[server_id]
         )
-        if merged is None or fresh is None:
+        if account is None:
+            if member is None:  # the settings page then asks for a new sign-in
+                await _save_server_auth(db_mgr, org_id, base_id, None, status=NEEDS_SIGN_IN)
             return None
-        given[base_id] = fresh
-        return auth_headers(merged, _cipher), plain_values(fresh)
+        in_use[server_id] = token_of(account)
+        # The row's other values stay: a member's own variables are part of it.
+        return auth_headers(with_tokens(auth, tokens_of(account)), _cipher), ()
 
     return renew
 
@@ -278,6 +308,8 @@ class McpTurnTools:
     unavailable: list[str] = field(default_factory=list)
     # Servers that refused the credentials the run's caller supplied.
     refused: list[str] = field(default_factory=list)
+    # What is missing from the lists of the servers (withheld or cut tools).
+    notices: list[str] = field(default_factory=list)
 
 
 def _is_oauth(row: Any) -> bool:
@@ -302,28 +334,22 @@ def _usable_rows(rows: list[Any], needs_sign_in: list[str]) -> list[Any]:
         auth = _row_auth(row)
         if _is_oauth(row) and not is_member_mode(auth) and not _signed_in(auth):
             needs_sign_in.append(str(_row_value(row, "name")))
-            if not isinstance(row, dict):
-                row.status = NEEDS_SIGN_IN
             continue
         usable.append(row)
     return usable
 
 
 async def _load_rows(
-    db_mgr: Any, org_id: str, user_id: str, needs_sign_in: list[str], agent_team_id: str | None
+    db_mgr: Any, org_id: str, user_id: str, agent_team_id: str | None
 ) -> list[Any]:
-    """The org's servers, the member's teams', the agent's team's and their own, with expiring
-    accounts refreshed."""
+    """The org's servers, the member's teams', the agent's team's and their own."""
     viewer = await turn_viewer(db_mgr, org_id, user_id, agent_team_id)
     if db_mgr is None:
-        return _usable_rows(
-            [
-                s
-                for s in _mcp_servers_store.values()
-                if s.get("org_id") == org_id and visible(s, viewer)
-            ],
-            needs_sign_in,
-        )
+        return [
+            s
+            for s in _mcp_servers_store.values()
+            if s.get("org_id") == org_id and visible(s, viewer)
+        ]
     async with db_mgr.session(tenant_org_id=org_id) as session:
         result = await session.execute(
             select(McpServerEntityModel).where(
@@ -331,37 +357,37 @@ async def _load_rows(
                 visible_clause(McpServerEntityModel, viewer),
             )
         )
-        rows = list(result.scalars().all())
-        for row in rows:
-            auth = dict(row.encrypted_auth or {})
-            if oauth_token_needs_refresh(auth) and await refresh_oauth_tokens(auth):
-                row.encrypted_auth = auth
-        usable = _usable_rows(rows, needs_sign_in)
-        await session.commit()
+        return list(result.scalars().all())
+
+
+async def _current_accounts(db_mgr: Any, org_id: str, rows: list[Any]) -> None:
+    """Renew the servers' own accounts that are about to expire, updating the rows in place."""
+    for row in rows:
+        auth = _row_auth(row)
+        if is_member_mode(auth) or not oauth_token_needs_refresh(auth):
+            continue
+        server_id = str(_row_value(row, "id"))
+        fresh = await renewed_account(db_mgr, _mcp_servers_store, org_id, server_id, None)
+        if fresh is None:
+            continue
+        if isinstance(row, dict):
+            row["encrypted_auth"] = fresh
+        else:
+            row.encrypted_auth = fresh
+
+
+async def _usable_accounts(
+    db_mgr: Any, org_id: str, rows: list[Any], needs_sign_in: list[str]
+) -> list[Any]:
+    """The rows to connect to, with their accounts renewed; those without one are marked."""
+    await _current_accounts(db_mgr, org_id, rows)
+    usable = _usable_rows(rows, needs_sign_in)
+    kept = {str(_row_value(row, "id")) for row in usable}
+    for row in rows:
+        server_id = str(_row_value(row, "id"))
+        if server_id not in kept:
+            await _save_server_auth(db_mgr, org_id, server_id, None, status=NEEDS_SIGN_IN)
     return usable
-
-
-async def _refreshed_after_rejection(
-    db_mgr: Any, org_id: str, user_id: str, server_id: str, rows: list[Any]
-) -> dict[str, Any] | None:
-    """The server's account refreshed after it refused the token (HTTP 401), else ``None``.
-
-    A token can be refused before its expiry (revoked, rotated); one refresh is worth trying
-    before asking the person to sign in again.
-    """
-    row = next((r for r in rows if str(_row_value(r, "id")) == server_id), None)
-    if row is None:
-        return None
-    auth = _row_auth(row)
-    if not await refresh_oauth_tokens(auth):
-        return None
-    if ":" in server_id and is_member_mode(auth):
-        base_id = server_id.split(":", 1)[0]
-        tokens = {k: auth[k] for k in OAUTH_TOKEN_KEYS if k in auth}
-        await McpMemberTokenStore(db_mgr).put(org_id, base_id, user_id, tokens)
-    else:
-        await _save_server_auth(db_mgr, org_id, server_id, auth, status="connected")
-    return auth
 
 
 async def _save_server_auth(
@@ -393,27 +419,61 @@ async def _recover_rejected(
     provider: McpToolProvider,
     db_mgr: Any,
     org_id: str,
-    user_id: str,
     rows: list[Any],
     needs_sign_in: list[str],
 ) -> list[str]:
-    """Refresh and retry each server that refused its token; report the ones that stay refused,
-    returning those whose credentials the run's caller supplied (nobody can sign in to them)."""
+    """Renew the credentials of each server that refused its token and list it again; report the
+    ones that stay refused, returning those whose credentials the run's caller supplied (nobody
+    can sign in to them)."""
     refused: list[str] = []
     names = {str(_row_value(r, "id")): str(_row_value(r, "name")) for r in rows}
     supplied = {str(_row_value(r, "id")) for r in rows if caller_value_names(_row_auth(r))}
     for server_id in list(provider.unauthorized):
-        if server_id in supplied:
-            if not await provider.renew_and_list(server_id):
-                refused.append(names[server_id])
+        if await provider.renew_and_list(server_id):
             continue
-        auth = await _refreshed_after_rejection(db_mgr, org_id, user_id, server_id, rows)
-        if auth is not None and await provider.retry(server_id, auth_headers(auth, _cipher)):
+        if server_id in supplied:
+            refused.append(names[server_id])
             continue
         needs_sign_in.append(names.get(server_id, server_id))
         if ":" not in server_id:
             await _save_server_auth(db_mgr, org_id, server_id, None, status=NEEDS_SIGN_IN)
     return refused
+
+
+def _reviewer(db_mgr: Any, org_id: str, rows: list[Any], changed_tools: str) -> Review:
+    """Note each listing on its server and, on a shared one, name the tools to withhold."""
+    stored = {str(_row_value(row, "id")): row for row in rows}
+
+    async def review(
+        target: McpServerTarget,
+        tools: list[ListedTool],
+        features: tuple[str, ...],
+        truncated: bool,
+    ) -> set[str]:
+        server_id = target.server_id.split(":", 1)[0]
+        row = stored.get(server_id)
+        if row is None or not tools:
+            return set()
+        current = dict(_row_value(row, "tool_review") or {})
+        # A server where every member signs in may list differently for each of them.
+        complete = not truncated and not is_member_mode(_row_auth(row))
+        after, changed = reviewed(current, tools, complete=complete, features=features)
+        after["truncated"] = truncated
+        if after != current:
+            await record_listing(
+                db_mgr,
+                _mcp_servers_store,
+                org_id,
+                server_id,
+                tools,
+                complete=complete,
+                truncated=truncated,
+                features=features,
+            )
+        shared = is_shared(str(_row_value(row, "scope") or "org"))
+        return changed if shared and changed_tools != WARN else set()
+
+    return review
 
 
 def _offered_by(agent_tools: Sequence[str] | None) -> Callable[[str], bool] | None:
@@ -447,7 +507,10 @@ async def _mcp_tools_for_turn(
     """
     policy = await effective_settings(db_mgr, org_id, "mcp")
     needs_sign_in: list[str] = []
-    rows = await _load_rows(db_mgr, org_id, user_id, needs_sign_in, agent_team_id)
+    rows = await _load_rows(db_mgr, org_id, user_id, agent_team_id)
+    # The rows as stored: the steps below rebuild them for this member and run.
+    stored = list(rows)
+    rows = await _usable_accounts(db_mgr, org_id, rows, needs_sign_in)
     rows = await _rows_with_member_tokens(db_mgr, org_id, user_id, rows, needs_sign_in)
     rows = await _rows_with_member_env(db_mgr, org_id, user_id, rows)
     rows = _with_caller_values(rows, given or {}, run_id)
@@ -458,6 +521,12 @@ async def _mcp_tools_for_turn(
         allowed_org_transports=policy.get("allowed_transports") or [],
         allowed_user_transports=policy.get("user_allowed_transports") or [],
         stdio_available=runner is not None,
+        features={
+            str(_row_value(row, "id")): tuple(
+                (_row_value(row, "tool_review") or {}).get("features") or ()
+            )
+            for row in stored
+        },
     )
     if not targets:
         return McpTurnTools(None, needs_sign_in)
@@ -466,14 +535,16 @@ async def _mcp_tools_for_turn(
         targets,
         stdio_connector=connect_stdio(runner, org_id) if runner is not None else None,
         offered=_offered_by(agent_tools),
-        renew=_renewal(rows, given or {}, ask_caller) if ask_caller is not None else None,
+        renew=_renewal(db_mgr, org_id, user_id, rows, given or {}, ask_caller),
+        review=_reviewer(db_mgr, org_id, stored, str(policy.get("changed_tools") or "")),
     )
     await provider.load()
-    refused = await _recover_rejected(provider, db_mgr, org_id, user_id, rows, needs_sign_in)
+    refused = await _recover_rejected(provider, db_mgr, org_id, rows, needs_sign_in)
+    notices = provider.notices
     if provider.definitions():
-        return McpTurnTools(provider, needs_sign_in, provider.unavailable, refused)
+        return McpTurnTools(provider, needs_sign_in, provider.unavailable, refused, notices)
     await provider.aclose()
-    return McpTurnTools(None, needs_sign_in, refused=refused)
+    return McpTurnTools(None, needs_sign_in, provider.unavailable, refused, notices)
 
 
 def _canonical_transport(transport: str) -> str:

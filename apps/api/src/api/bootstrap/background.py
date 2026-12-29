@@ -29,7 +29,6 @@ from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
 from api.services.mcp_turn import AWAITS_CALLER
 from api.services.mission_delays import start_due_runs
-from api.services.mission_runs import start_run
 from api.services.mission_settling import settle_ended_runs
 from api.services.missions import MissionStore
 from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
@@ -66,7 +65,6 @@ from api.services.workspace_release import (
 from api.services.workspace_snapshots import before_pause_hook
 from api.turns.tasks import resume_claimed_turn, start_queued_turns, start_turn_on_session
 from api.turns.waits import adopt_unwatched_waits
-from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.events import EventType, SessionEvent
 
 logger = logging.getLogger(__name__)
@@ -307,21 +305,9 @@ class BackgroundServices:
         self._app.state.mission_store = mission_store
 
         async def _fire_due_missions() -> None:
-            for mission in await mission_store.claim_due(admin_manager):
-                event = TriggerEvent(
-                    source="schedule",
-                    title=mission.name,
-                    body=f"Scheduled run of '{mission.name}'.",
-                    actor="schedule",
-                    trusted=True,
-                )
-                try:
-                    await start_run(self._app, mission, event)
-                except Exception as err:
-                    logger.exception("Mission %s could not start: %s", mission.id, err)
-                    await mission_store.mark_run(mission.org_id, mission.id, None, "failed")
-            # Runs whose trigger waited after its event (``delay_minutes``) and are now due.
-            await start_due_runs(self._app, admin_manager)
+            await mission_store.claim_due(admin_manager)
+            # What the schedules owe, what waited after its event and what waits for another run.
+            await start_due_runs(self._app, admin_manager, patience=MISSION_POLL_SECONDS)
 
         async def _poll() -> None:
             await _run_periodically(
@@ -352,6 +338,9 @@ class BackgroundServices:
         async def _settle() -> None:
             await live_runs.sweep(self._app, admin_manager)
             await settle_ended_runs(self._app, admin_manager)
+            if admin_manager is None and not is_draining():
+                # In memory there is no scheduler: waiting runs start here.
+                await start_due_runs(self._app, None, patience=RUN_SETTLING_SECONDS)
 
         self._spawn(_run_periodically("Mission run settling", RUN_SETTLING_SECONDS, _settle))
 
@@ -362,7 +351,9 @@ class BackgroundServices:
 
         async def _retries() -> None:
             await outbound_webhooks.retry_due(admin_manager, db_mgr)
-            await mission_delivery.retry_due(app, admin_manager)
+
+        async def _mission_retries() -> None:
+            await mission_delivery.retry_due(app, admin_manager, patience=WEBHOOK_RETRY_SECONDS)
             await RunCredentialStore(db_mgr).sweep(admin_manager)
 
         async def _retention() -> None:
@@ -370,6 +361,9 @@ class BackgroundServices:
             await outbound_webhooks.forget_finished(admin_manager)
 
         self._spawn(_run_periodically("Outbound webhook retries", WEBHOOK_RETRY_SECONDS, _retries))
+        self._spawn(
+            _run_periodically("Mission delivery retries", WEBHOOK_RETRY_SECONDS, _mission_retries)
+        )
         self._spawn(_run_periodically("Automation retention", RETENTION_SWEEP_SECONDS, _retention))
 
     def _start_external_sources(self, admin_manager: DatabaseSessionManager | None) -> None:

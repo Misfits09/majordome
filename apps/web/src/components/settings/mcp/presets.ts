@@ -5,7 +5,7 @@ export interface McpPreset {
   id: string;
   name: string;
   transport: PresetTransport;
-  /** The remote URL, or the command a session's sandbox runs. */
+  /** The remote URL, or the command the MCP runner starts: with its version, never the latest. */
   endpoint: string;
   auth: PresetAuth;
   /** How to get a credential, in one sentence. */
@@ -13,14 +13,13 @@ export interface McpPreset {
   docsUrl: string;
   /** Environment variables a command server reads (stdio only). */
   env?: Array<{ name: string; secret?: boolean; memberOverride?: boolean }>;
-  /** Script that installs the program the command runs, for servers that are not npx/uvx packages. */
-  install?: string;
 }
 
 /**
  * Starting points for the registration form. They only prefill it - the server is registered
  * through the same flow as any other - and the vendor's page is linked because remote URLs and
- * package names change; check it if a connection fails.
+ * package names change; check it if a connection fails. A command server runs on the MCP runner, so
+ * no preset expects a session's files.
  */
 export const MCP_PRESETS: McpPreset[] = [
   {
@@ -132,28 +131,10 @@ export const MCP_PRESETS: McpPreset[] = [
     docsUrl: "https://github.com/upstash/context7",
   },
   {
-    id: "filesystem",
-    name: "Filesystem",
-    transport: "stdio",
-    endpoint: "npx -y @modelcontextprotocol/server-filesystem /workspace",
-    auth: "none",
-    setup: "Gives the agent file tools limited to the folders you list after the package name.",
-    docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
-  },
-  {
-    id: "git",
-    name: "Git",
-    transport: "stdio",
-    endpoint: "uvx mcp-server-git --repository /workspace/your-repo",
-    auth: "none",
-    setup: "Replace the repository path with a clone in the session's workspace.",
-    docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
-  },
-  {
     id: "fetch",
     name: "Fetch",
     transport: "stdio",
-    endpoint: "uvx mcp-server-fetch",
+    endpoint: "uvx mcp-server-fetch@2026.12.25",
     auth: "none",
     setup: "Fetches web pages as Markdown. The built-in web_fetch tool already covers most uses.",
     docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
@@ -162,7 +143,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "memory",
     name: "Memory (knowledge graph)",
     transport: "stdio",
-    endpoint: "npx -y @modelcontextprotocol/server-memory",
+    endpoint: "npx -y @modelcontextprotocol/server-memory@2.2.4",
     auth: "none",
     setup: "A simple knowledge-graph memory, kept for your organization on the MCP runner.",
     docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
@@ -171,7 +152,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "postgres",
     name: "PostgreSQL",
     transport: "stdio",
-    endpoint: "uvx postgres-mcp --access-mode=restricted",
+    endpoint: "uvx postgres-mcp@0.4.0 --access-mode=restricted",
     auth: "custom_headers",
     env: [{ name: "DATABASE_URI", secret: true }],
     setup: "Set DATABASE_URI to a connection string for a read-only role.",
@@ -181,7 +162,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "mongodb",
     name: "MongoDB",
     transport: "stdio",
-    endpoint: "npx -y mongodb-mcp-server --readOnly",
+    endpoint: "npx -y mongodb-mcp-server@3.6.0 --readOnly",
     auth: "custom_headers",
     env: [{ name: "MDB_MCP_CONNECTION_STRING", secret: true }],
     setup: "Set MDB_MCP_CONNECTION_STRING to a connection string for a read-only user.",
@@ -191,7 +172,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "brave-search",
     name: "Brave Search",
     transport: "stdio",
-    endpoint: "npx -y @brave/brave-search-mcp-server",
+    endpoint: "npx -y @brave/brave-search-mcp-server@2.2.0",
     auth: "custom_headers",
     env: [{ name: "BRAVE_API_KEY", secret: true, memberOverride: true }],
     setup: "Set BRAVE_API_KEY from brave.com/search/api.",
@@ -201,7 +182,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "grafana",
     name: "Grafana",
     transport: "stdio",
-    endpoint: "uvx mcp-grafana",
+    endpoint: "uvx mcp-grafana@2.10.0",
     auth: "custom_headers",
     env: [
       { name: "GRAFANA_URL" },
@@ -209,31 +190,5 @@ export const MCP_PRESETS: McpPreset[] = [
     ],
     setup: "Set GRAFANA_URL and a read-only service account token as GRAFANA_API_KEY. Members can use their own token.",
     docsUrl: "https://github.com/grafana/mcp-grafana",
-  },
-  {
-    id: "signoz",
-    name: "SigNoz (release binary)",
-    transport: "stdio",
-    endpoint: "signoz-mcp-server",
-    auth: "custom_headers",
-    env: [
-      { name: "SIGNOZ_URL" },
-      { name: "SIGNOZ_API_KEY", secret: true, memberOverride: true },
-    ],
-    install:
-      'case "$(uname -m)" in x86_64) a=amd64;; aarch64|arm64) a=arm64;; esac\n' +
-      'curl -fsSL "https://github.com/SigNoz/signoz-mcp-server/releases/latest/download/signoz-mcp-server_linux_${a}.tar.gz" | tar xz',
-    setup:
-      "Not an npx/uvx package: the install script downloads the release binary once and the command runs it. Check the variable names and the binary's name against the project's README.",
-    docsUrl: "https://github.com/SigNoz/signoz-mcp-server",
-  },
-  {
-    id: "kubernetes",
-    name: "Kubernetes",
-    transport: "stdio",
-    endpoint: "npx -y mcp-server-kubernetes",
-    auth: "none",
-    setup: "Uses the kubeconfig inside the sandbox, so it only works if you provide one there.",
-    docsUrl: "https://github.com/Flux159/mcp-server-kubernetes",
   },
 ];

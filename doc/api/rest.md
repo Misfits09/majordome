@@ -255,6 +255,7 @@ the caller's linked GitHub account (``change_request_url``).
 | :--- | :--- | :--- | :--- |
 | content | string | no | The text to save instead of the proposed one (an edited approval) |
 | note | string | no | A note for the agent |
+| base_version | string | no | The ``current_version`` the edited ``content`` was written against; without it, the target must not have changed since the proposal |
 
 **Responses:** `200`
 
@@ -663,6 +664,27 @@ Add an outbound webhook; its signing secret is returned once.
 
 **Responses:** `201`
 
+### `PATCH /v1/admin/webhooks/{webhook_id}`
+
+Change an outbound webhook's address, events or description, or switch it on or off.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| url | string | no |  |
+| events | list of string | no |  |
+| description | string | no |  |
+| enabled | boolean | no |  |
+
+**Responses:** `200`
+
 ### `DELETE /v1/admin/webhooks/{webhook_id}`
 
 Delete an outbound webhook (its queued reports go with it).
@@ -674,6 +696,55 @@ Delete an outbound webhook (its queued reports go with it).
 | webhook_id | path | yes | string |
 
 **Responses:** `204`
+
+### `GET /v1/admin/webhooks/{webhook_id}/deliveries`
+
+The webhook's latest reports and what became of them, newest first (kept for a week).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/deliveries/{delivery_id}/resend`
+
+Send a delivered or failed report again, under the same delivery id.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+| delivery_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/secret`
+
+Replace the signing secret; the new one is returned once and signs everything from now.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/test`
+
+Send a ``webhook.test`` report now; the answer says whether it arrived.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
 
 ## Changes
 
@@ -726,6 +797,7 @@ The changed regions of one file, to undo them one at a time.
 ### `POST /v1/sessions/{session_id}/changes/revert`
 
 Put one file back as it was at the base (or delete it when it did not exist then).
+Refused (409) while a turn runs.
 
 **Parameters**
 
@@ -745,7 +817,8 @@ Put one file back as it was at the base (or delete it when it did not exist then
 
 ### `POST /v1/sessions/{session_id}/changes/revert-hunk`
 
-Undo one changed region of a file; the rest of the file is kept.
+Undo one changed region of a file; the rest of the file is kept. Refused (409) while a
+turn runs.
 
 **Parameters**
 
@@ -832,7 +905,7 @@ Snapshot the workspace now (including uncommitted work).
 ### `POST /v1/sessions/{session_id}/checkpoints/rewind`
 
 Restore the workspace to a checkpoint the platform created. The current state is saved as
-a checkpoint first; when it cannot be, nothing changes.
+a checkpoint first; when it cannot be, nothing changes. Refused (409) while a turn runs.
 
 **Parameters**
 
@@ -995,7 +1068,7 @@ is still connected, with the reason in ``last_error``.
 | :--- | :--- | :--- | :--- |
 | name | string | no | Display name; the repository when empty |
 | repository | string | yes | GitHub repository: owner/name or its URL |
-| ref | string | no | The branch to follow |
+| ref | string | no | A branch, kept up to date, or a full commit SHA, which pins the source |
 | auth | string | no | 'app' (the organization's GitHub App) or 'member' (your linked GitHub account; personal sources only) |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team sources |
@@ -1017,7 +1090,7 @@ Rename a source or change the branch it follows.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | name | string | no | New display name |
-| ref | string | no | New branch to follow |
+| ref | string | no | New branch to follow or commit to pin |
 
 **Responses:** `200`
 
@@ -1478,8 +1551,11 @@ to the victim's server (or the reverse). A sign-in whose tools cannot be listed 
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
-| code | query | yes | string |
-| state | query | yes | string |
+| state | query | no | string |
+| code | query | no | string |
+| error | query | no | string |
+| error_description | query | no | string |
+| iss | query | no | string |
 
 **Responses:** `200`
 
@@ -1520,6 +1596,7 @@ Register or update an MCP server, securely encrypting secrets with AES-256-GCM.
 | team_id | string | no |  |
 | auth | McpAuthInput | no |  |
 | tools | list of McpToolItem | no |  |
+| keep_account | boolean | no | Keep the server's signed-in account when this save shares it with more people; it is disconnected otherwise. |
 
 **Responses:** `200`
 
@@ -1609,13 +1686,36 @@ Generate RFC 9728 / PKCE authorization redirect URL for an MCP server.
 
 Probe an MCP server and refresh its discovered tools.
 
-A server where every member signs in is probed with the caller's own account.
+Only for a server the caller sees, and a caller who may write: probing connects with the
+server's stored credentials, and starts a command server. A server where every member signs
+in is probed with the caller's own account.
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | server_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/mcp/servers/{server_id}/tools/accept`
+
+Accept what changed tools say now, as seen (whoever may manage the server).
+
+A tool that changed again since is left to be looked at again. The tools added and removed
+are acknowledged.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| server_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| changed | object | no | Tool name to the fingerprint seen, for each changed tool to accept |
 
 **Responses:** `200`
 
@@ -1668,7 +1768,8 @@ Open a live run of a mission with a ``live`` trigger. The caller proves itself a
 mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
 caller runs for the agent) and ``credentials``. The run starts when the caller connects the
 WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-is refused with ``409``.
+is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+new ticket for it.
 
 **Parameters**
 
@@ -1689,7 +1790,8 @@ Open a live run of a mission with a ``live`` trigger. The caller proves itself a
 mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
 caller runs for the agent) and ``credentials``. The run starts when the caller connects the
 WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-is refused with ``409``.
+is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+new ticket for it.
 
 **Parameters**
 
@@ -1805,7 +1907,8 @@ Get Mission
 
 ### `PUT /v1/missions/{mission_id}`
 
-Replace a mission; naming another owner moves it (managing both sides).
+Replace a mission; naming another owner moves it (managing both sides). Left out,
+``enabled`` stays as it is.
 
 **Parameters**
 
@@ -1880,7 +1983,8 @@ Change some fields of a mission (`{"enabled": false}` switches it off). A list
 
 ### `DELETE /v1/missions/{mission_id}`
 
-Delete Mission
+Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a
+required check reports `failure`).
 
 **Parameters**
 
@@ -1911,14 +2015,17 @@ Start a run now, without moving the schedule (``text``: what this run is about).
 
 ### `GET /v1/missions/{mission_id}/runs`
 
-The mission's latest runs, newest first, with how each delivery went; runs still waiting
-for their trigger's delay come first, as ``scheduled`` with the time they start.
+The mission's runs, newest first, 50 at a time, with how each delivery went. The first page
+starts with those still waiting: ``scheduled`` with the time they start, or ``queued`` until
+another run ends.
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | mission_id | path | yes | string |
+| before | query | no | string |
+| status | query | no | list of `scheduled` / `queued` / `running` / `paused` / `completed` / `failed` / `cancelled` / `postponed` / `delivered` / `delivery_failed` / `skipped` |
 
 **Responses:** `200`
 
@@ -2001,8 +2108,9 @@ secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the ad
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped); a mission with ``caller_servers`` takes an object with ``input``
 and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
-``scheduled`` and starts the run once the delay is over.
+answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
+``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
+another one of the mission to end.
 
 **Parameters**
 
@@ -2025,8 +2133,9 @@ secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the ad
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped); a mission with ``caller_servers`` takes an object with ``input``
 and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
-``scheduled`` and starts the run once the delay is over.
+answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
+``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
+another one of the mission to end.
 
 **Parameters**
 
@@ -2609,11 +2718,12 @@ Create a repository setup, or update one (with its ``id``).
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | id | string | no | Identifier; empty to create |
-| repository | string | yes | owner/name, or a pattern such as acme/* |
+| repository | string | yes | owner/name (with a GitLab group's subgroups), or a pattern such as acme/* |
 | folder | string | no | Folder inside the repository, or a pattern such as * for each top-level folder; empty for the repository's root |
 | command | string | yes | Bash commands, run in that folder |
 | timeout_seconds | integer | no |  |
 | enabled | boolean | no |  |
+| blocks_on_failure | boolean | no | Refuse the agent's commands in the folder when this setup fails; otherwise they run with a warning |
 | updated_at | integer | no | Last change, epoch seconds |
 
 **Responses:** `200`
@@ -3470,7 +3580,8 @@ each with the external source it is synchronised with, if any.
 ### `POST /v1/skills`
 
 Create or update a custom prompt skill owned by the caller, one of their teams or the
-organization (moving it needs the right to manage it on both sides).
+organization (moving it needs the right to manage it on both sides). An owner has one skill
+per name: saving a name they use updates it, and renaming onto one is refused (409).
 
 **Request body**
 
@@ -3585,15 +3696,41 @@ Validate skill prompt and readiness.
 
 **Responses:** `200`
 
+### `GET /v1/skills/{skill_id}/versions`
+
+The last versions kept of a skill, latest first: what it held before each change.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| skill_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/skills/{skill_id}/versions/{version_id}/restore`
+
+Put a kept version back, instructions and files (whoever may manage the skill). A skill
+of a source stays linked and takes the repository's content again at the next change.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| skill_id | path | yes | string |
+| version_id | path | yes | string |
+
+**Responses:** `200`
+
 ### `GET /v1/slack/status`
 
-Return real connection state of embedded Slack Socket Mode Assistant.
+The state of each of the organization's Slack bots, the same whichever server answers.
 
 **Responses:** `200`
 
 ### `POST /v1/slack/test`
 
-Test real Slack API authentication and Socket Mode readiness.
+Ask Slack whether it accepts the token of each of the organization's running bots.
 
 **Responses:** `200`
 

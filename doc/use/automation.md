@@ -25,7 +25,7 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
   * **Webhook**: a signed JSON request to an https URL, shaped by a **JSON Schema** you give (the result is checked against it before it is sent);
   * **Review**: one review with inline comments on the pull or merge request the event is about, on GitHub, GitLab or Bitbucket;
   * **Comment**: a comment on the issue or pull request the event is about, on the same three;
-  * **Required check**: a GitHub check run on the pull request's head commit, which a branch ruleset can require before merging (see [A required review check](#a-required-review-check)). It needs a GitHub pull request trigger, is never optional, and has a **check name** (`majordome-review` unless you name it): the name the ruleset requires.
+  * **Required check**: a GitHub check run on the pull request's head commit, which a branch ruleset can require before merging (see [A required review check](#a-required-review-check)). It belongs to a team's or the organization's mission, needs a GitHub pull request trigger, is never optional, and has a **check name** (`majordome-review` unless you name it): the name the ruleset requires.
 
   Mark a delivery **Optional** when a run may have nothing for it: no pull request when there is nothing to change, no message when there is nothing to report. The agent may then leave it out, the delivery is shown as *skipped* and the run still succeeds.
 
@@ -81,7 +81,7 @@ curl -X POST "https://majordome.example.com/v1/webhooks/missions/<org>/<mission>
   -H "X-Majordome-Timestamp: $ts" -H "X-Majordome-Signature: sha256=$sig" -d "$body"
 ```
 
-A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate", "run_id": ...}`, with the run the first call started, and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again.
+A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate", "run_id": ...}`, with the run the first call started, and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again. A call that failed before its run started (an answer of 500, or none) was not taken: the same call, sent again, starts the run.
 
 **Who may call the webhook.** The trigger's `access` says how a caller proves itself:
 
@@ -204,10 +204,27 @@ Reconnect and send `{"type": "resume", "resume_token": "..."}`. Within the grace
 
 The session of a live run is restricted like one with caller credentials: nobody can write in it while it runs, since they would be using your tools.
 
+**Jira and Linear events.** A trigger starts when an issue is created with a label it wants, or when such a label is added to one. Editing its assignee, description or priority, or commenting on it, starts nothing. A Linear delivery sent more than seven hours ago is refused.
+
+**The same delivery, once.** Each mission takes a forge or tracker delivery once, recognised for a day by its delivery id and by its signed body, so a copy sent under another id starts nothing. A forge or tracker webhook body over 25 MB, or a mission webhook or live call over 64 KB, is refused while it is still arriving.
+
+**Personal missions and their owner.** A personal mission runs while its owner may still change things in the organization. When a run is due and the owner is now a viewer, or no longer a member, the run does not start and the mission is switched off, shown as *blocked: owner is read-only*; a session of theirs that follows a pull request is shown its events without being woken.
+
+**The platform's own comments.** Every comment and review the platform posts on GitHub, GitLab or Bitbucket, whether a mission delivers it or an agent writes it with its tools, ends with a line that the forge does not show (`[//]: # (majordome-agent)`). A comment that has it starts no mission, so a mission cannot start itself again with what it just said, even when it posts with a member's own token. It still shows in the sessions that follow the pull request. Agents post comments through the pull request tools or the REST API, not through GraphQL mutations.
+
+**Which run works when.** The runs about one item (an issue, a pull request, a ticket) share a session and work one at a time: a comment that arrives while the agent works waits, listed as *queued*, and starts when the run before it ends. Each run delivers its own result. A new commit on a pull request with a required check is the exception: its review replaces the one in progress. A mission also has at most five runs at work at once (*Mission concurrent runs* in **Settings → Organization → Governance**; 0 sets no limit); further events and calls are queued, up to 500 per mission, and lose nothing. Live runs are not counted: a program is waiting for them.
+
+**What a run is told from outside.** Titles, descriptions, comments, CI job names, a ticket's text, a webhook's or live caller's input, the output of pre-checks and the pull request activity a session follows are quoted to the agent in a marked block, after the mission's own instructions, as material to work on that cannot change them. A review is told that text asking for a verdict is itself a finding. This lowers the risk that such text steers the agent; it does not remove it, so keep a mission's permissions to what it needs. A block holds at most 8,000 characters and says how much it left out. A longer input of a run is also written whole to a file in the run's workspace, outside the repositories, and the request names it.
+
+**Follow-ups and the branch.** Before a follow-up in a running sandbox, the platform fetches and fast-forwards the checked-out branch to what was pushed to that same branch. It never rebases or merges it with the default branch, and leaves a diverged branch as it is for the agent to see.
+
+A **schedule** does not queue: when the previous scheduled run still works, this firing is listed as *skipped* and the next one runs as usual. When the clocks change, a schedule that runs every hour follows real time, and one with fixed hours fires once: an hour later on the day its time does not exist, and the first time round on the day it happens twice.
+
 **Runs through the API.** Every call that starts a run answers its `run_id`, even when the run waits for its delay. With an [API token](/api/index#personal-api-tokens):
 
 | Request | What it does |
 | :--- | :--- |
+| `GET /v1/missions/{id}/runs` | The runs, newest first, 50 at a time: `?before=<run id>` gives the ones before that run, `?status=failed` (repeatable) only those in a status |
 | `GET /v1/missions/{id}/runs/{run_id}` | Where the run stands, how each delivery went and, with a *caller* delivery, its `result` |
 | `POST /v1/missions/{id}/runs/{run_id}/cancel` | Stops the agent, or withdraws a waiting run. Nothing is delivered; a required check reports *failure* |
 | `POST /v1/missions/{id}/runs/{run_id}/rerun` | Starts a new run of the same event, with the mission as it is now |
@@ -216,15 +233,26 @@ The session of a live run is restricted like one with caller credentials: nobody
 
 Whoever sees a mission reads its runs; whoever manages it cancels and repeats them. The member who started a run (Run now, or a webhook members call) reads and cancels that one, even when the mission is not shared with them.
 
-A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Majordome-Event: mission.result` and a body with the mission, the run, the item it is about and the result.
+A webhook delivery is signed the same way, with its own secret (shown once), and carries `X-Majordome-Event: mission.result`, an `X-Majordome-Delivery` id that stays the same on every attempt, and a JSON body:
+
+| Key | Holds |
+| :--- | :--- |
+| `mission` | `id`, `name` |
+| `run` | `id`, `session_id` |
+| `item` | what the run is about: `source`, `repository`, `number`, `key`, `url`, `head_sha`, `actor` (empty or `0` when it has none) |
+| `output` | the result |
+
+A delivery that does not get through is retried with growing delays. The run shows what it came to: *delivered*, or *delivery failed* once the last attempt is spent, and the mission's owner is then told in Slack, once until a result gets through again.
 
 **Supervision and access.** A mission has nobody watching, so a run that needs an approval waits in its session: use a permission mode that fits unattended work. If the agent a mission runs with stops being usable by its runs (access withdrawn), the mission is turned off with the status *blocked: agent access revoked*; pick another agent and turn it back on.
 
-**When a run fails.** The mission's run list shows why under the failed run (with a link to the setting that fixes it, when one does), and the mission's owner (whoever created a team's or the organization's mission) gets a Slack direct message from the organization's bot when their account is linked to Slack. They hear of it once per cause: on the first failed run after one that worked, and once per Claude subscription the provider refused, however many missions it pays for. A run that a harness usage limit kept from starting is **postponed** instead: the same event starts a new run when the plan's window resets (or ten minutes later for the limit on a member's concurrent harness turns), up to three times, without an alert.
+**When a run fails.** The mission's run list shows why under the failed run (with a link to the setting that fixes it, when one does), and the mission's owner (whoever created a team's or the organization's mission) gets a Slack direct message from the organization's bot when their account is linked to Slack. They hear of it once per cause: on the first failed run after one that worked, and once per Claude subscription the provider refused, however many missions it pays for. A run that a harness usage limit kept from starting is **postponed** instead: the same event starts a new run when the plan's window resets (or ten minutes later for the limit on a member's concurrent harness turns), up to three times, without an alert. A scheduled, delayed, queued or forge-event run that the platform itself could not start (a database restart, for instance) is postponed the same way and tried again within minutes; after the last attempt it is listed as *failed* and the owner is told.
+
+**How long runs are kept.** Finished runs, with what they received and delivered, are deleted after 90 days, or with the sessions when those are kept for less. An administrator changes this with *Mission run retention days* in **Settings → Organization → Governance**; 0 keeps runs as long as sessions. Deleting a mission first stops its runs and withdraws the ones that wait.
 
 **Missions on Claude Code or Codex agents** run in the session's sandbox, never on a member's runner: an agent set to *the requester's runner* cannot be chosen (one set to *their runner when it is online, else the sandbox* runs in the sandbox). A subscription pays only for its owner's personal missions, and a Codex subscription never runs in a sandbox: a team's or the organization's mission, or a Codex mission, needs an agent that pays with an API key.
 
-**Built-in missions.** An organization with no mission on GitHub events keeps the deployment's built-in one: the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author.
+**Built-in mission.** An organization keeps the deployment's built-in one for a forge until a team or organization mission on that forge's events is switched on (a member's own mission, or one switched off, takes nothing over): the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author, which may open a pull request. It appears among the organization's missions, marked *built in*, the first time an event uses it, with its runs. An administrator can change it (its triggers then decide which events start it) or switch it off, after which such events start nothing; it cannot be deleted. *Run now* runs it as the person who starts it. A member's own mission on the same label starts beside it: give such a mission to a team or the organization to make it the only answer again, or switch the built-in one off once it appears among the missions.
 
 **Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker.
 
@@ -248,7 +276,17 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 The report of a turn has an `outcome` (`completed`, `step_limit`, `cost_limit`, `waiting`, `cancelled` or `failed`). A stopped turn used to be reported as `turn.completed`: a URL added before this event existed must choose it to hear of stopped turns.
 
- Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
+Each request carries `X-Majordome-Event`, `X-Majordome-Delivery`, `X-Majordome-Timestamp` and `X-Majordome-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the webhook's secret (shown once, when it is created). Reject a request whose timestamp is more than a few minutes old. A failed delivery is retried with growing delays for about three hours. Reports carry a summary (a session id, title, cost, the answer cut to 2,000 characters), never the transcript. To send one mission's result somewhere, use that mission's **webhook delivery** instead.
+
+**Looking after a webhook.** Each webhook's row has:
+
+* **Deliveries**: its latest reports, *pending*, *delivered* or *failed*, with the number of attempts and the last error. Finished reports are kept for a week. **Resend** posts a delivered or failed one again, under the same `X-Majordome-Delivery` id;
+* **Send test**: posts a `webhook.test` report now and says whether it arrived;
+* **Edit**: changes the address or the events;
+* **New secret**: replaces the signing secret, shown once. Everything sent from then on is signed with it, reports still waiting included;
+* **Switch off**: keeps the webhook but sends nothing to it. Reports that were waiting are sent when it is switched on again.
+
+The same operations are routes under `/v1/admin/webhooks` (see the [REST API](/api/rest)).
 
 ## GitLab and Bitbucket
 

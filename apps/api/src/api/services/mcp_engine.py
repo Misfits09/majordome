@@ -11,7 +11,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx2
 from agent_core.tools.safe_http import pin_public, resolve_public_target
@@ -24,12 +24,11 @@ from api.services.mcp_runner import connect_stdio, runner_config
 from api.services.mcp_runtime import (
     REMOTE_TRANSPORTS,
     McpServerTarget,
-    ProbedTools,
     auth_headers,
     canonical_transport,
     leaf_messages,
     probe_target,
-    summarize_tool,
+    probed_tools,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,6 +54,13 @@ class OAuthAuthorization:
 
     url: str
     cookie_value: str
+
+
+def _with_query(url: str, params: dict[str, str]) -> str:
+    """``url`` with ``params``, keeping what its own query already says."""
+    parts = urlsplit(url)
+    own = [pair for pair in parse_qsl(parts.query, keep_blank_values=True) if pair[0] not in params]
+    return urlunsplit(parts._replace(query=urlencode([*own, *params.items()])))
 
 
 def create_oauth_authorization_url(
@@ -96,6 +102,8 @@ def create_oauth_authorization_url(
             "client_id": client_id,
             "resource": resource,
             "member_mode": member_mode,
+            "issuer": auth_config.get("oauth_issuer"),
+            "iss_required": bool(auth_config.get("oauth_iss_required")),
             "nonce": secrets.token_urlsafe(8),
         }
     )
@@ -113,7 +121,7 @@ def create_oauth_authorization_url(
     if resource:
         params["resource"] = resource
     return OAuthAuthorization(
-        url=f"{auth_url}?{urlencode(params)}",
+        url=_with_query(str(auth_url), params),
         cookie_value=oauth_state.sign({"state": state, "cv": verifier}),
     )
 
@@ -186,7 +194,12 @@ def store_oauth_tokens(auth: dict[str, Any], tokens: dict[str, Any]) -> None:
     if tokens.get("refresh_token"):
         auth["refresh_token_enc"] = _cipher.encrypt(str(tokens["refresh_token"]))
     auth["token_type"] = tokens.get("token_type") or auth.get("token_type") or "Bearer"
-    auth["expires_at"] = time.time() + float(tokens.get("expires_in") or 3600)
+    # Optional in OAuth, and long-lived tokens often omit it: assuming one signed the account out
+    # an hour later. Without it, the server's refusal is what ends the token.
+    if tokens.get("expires_in"):
+        auth["expires_at"] = time.time() + float(tokens["expires_in"])
+    else:
+        auth.pop("expires_at", None)
     auth.pop("access_token", None)
     auth.pop("refresh_token", None)
 
@@ -286,8 +299,7 @@ async def _probe_command(
     try:
         async with asyncio.timeout(max(timeout_seconds, 700.0 if install_command else 30.0)):
             async with connect_stdio(config, org_id, report)(target) as client:
-                result = await client.list_tools()
-                instructions = client.instructions
+                tools = await probed_tools(client)
     except TimeoutError:
         return "offline", [], "The command did not answer the MCP handshake in time."
     except RunnerError as err:
@@ -295,4 +307,4 @@ async def _probe_command(
     except Exception as err:  # the SDK wraps transport failures in exception groups
         reason = report.describe() or "; ".join(leaf_messages(err)) or str(err)
         return "error", [], f"The command did not start an MCP server. {reason}".strip()
-    return "connected", ProbedTools((summarize_tool(t) for t in result.tools), instructions), None
+    return "connected", tools, None

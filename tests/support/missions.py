@@ -21,6 +21,7 @@ from api.routers.missions import router as missions_router
 from api.routers.session_crud import router as session_crud_router
 from api.routers.sessions_list import router as sessions_list_router
 from api.routers.sharing import router as sharing_router
+from api.services import mission_settling
 from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.metrics import GlobalConcurrencyGate, SessionWriteLocks
 from api.services.mission_delivery import register_deliver_tool
@@ -104,10 +105,10 @@ class MissionDeployment:
         wanted = Mission(
             id="",
             org_id=self.org,
-            name="Nightly",
             instructions="Do it",
-            scope="org",
             **{
+                "scope": "org",
+                "name": "Nightly",
                 "triggers": (MissionTrigger("schedule", schedule="0 3 * * *"),),
                 "deliveries": (Delivery("chat", channel="C0123ABCD"),),
                 **fields,
@@ -132,10 +133,10 @@ class MissionDeployment:
         return run
 
     async def quiet(self, seconds: float = 5.0) -> None:
-        """Until no turn runs and nothing more is spawned."""
+        """Until no turn runs, no run is being settled and nothing more is spawned."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             await asyncio.sleep(0.05)
-            if not [t for t in _background_tasks if not t.done()]:
+            if not [t for t in (*_background_tasks, *mission_settling._background) if not t.done()]:
                 await asyncio.sleep(0.05)
                 return

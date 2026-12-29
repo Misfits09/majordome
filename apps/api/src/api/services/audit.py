@@ -31,6 +31,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from config_engine.registry import system_defaults
 from llm_gateway.model_policy import model_refusal
 from sqlalchemy import delete, select
 
@@ -46,6 +47,7 @@ from api.db.models import (
 from api.db.session import DatabaseSessionManager
 from api.services.attachment_retention import delete_expired_bytes
 from api.services.blob_store import BlobStore, blob_store_from_env
+from api.services.mission_records import delete_finished_runs
 from api.services.relayed_decisions import delete_abandoned
 from specifications.interfaces.llm import ModelRules
 
@@ -91,6 +93,10 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "trigger.deleted",
     "webhook.created",
     "webhook.deleted",
+    "webhook.updated",
+    "webhook.secret_rotated",
+    "webhook.tested",
+    "webhook.delivery_resent",
     "team.created",
     "team.updated",
     "team.deleted",
@@ -105,6 +111,8 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "external_source.deleted",
     "external_source.imported",
     "external_source.synced",
+    "external_source.renamed",
+    "skill.restored",
     "external_source.change_proposed",
     # External harnesses: subscriptions and runners changed, and each turn run through one.
     "harness.change",
@@ -243,6 +251,13 @@ class RetentionPolicy:
     session_file_days: int | None = None
     attachment_days: int | None = None
     audit_days: int | None = None
+    mission_run_days: int | None = None
+
+    def mission_run_cutoff(self, now: int) -> int | None:
+        """The cutoff of finished mission runs: they hold what their sessions were about, so they
+        are never kept longer than these."""
+        windows = [days for days in (self.session_days, self.mission_run_days) if days]
+        return now - min(windows) * 86400 if windows else None
 
     def cutoff(self, table: str, now: int) -> int | None:
         """Epoch-seconds cutoff before which rows in ``table`` are expired."""
@@ -263,7 +278,9 @@ class RetentionPolicy:
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any] | None) -> RetentionPolicy:
-        source = settings or {}
+        # Unlike the others, this window has a default.
+        key = "mission_run_retention_days"
+        source = {key: system_defaults("governance")[key], **(settings or {})}
 
         def _days(key: str) -> int | None:
             raw = source.get(key)
@@ -282,6 +299,7 @@ class RetentionPolicy:
             session_file_days=_days("session_file_retention_days"),
             attachment_days=_days("attachment_retention_days"),
             audit_days=_days("audit_retention_days"),
+            mission_run_days=_days("mission_run_retention_days"),
         )
 
 
@@ -665,6 +683,12 @@ class RetentionSweeper:
                     deleted = await session.execute(expired)
                     rowcount = int(getattr(deleted, "rowcount", 0) or 0)
                     counts[table] = counts.get(table, 0) + rowcount
+                runs_before = policy.mission_run_cutoff(effective_now)
+                if runs_before is not None:
+                    for table, number in (
+                        await delete_finished_runs(session, org_id, runs_before)
+                    ).items():
+                        counts[table] = counts.get(table, 0) + number
         if counts:
             logger.info("Retention sweep deleted rows: %s", counts)
         return counts

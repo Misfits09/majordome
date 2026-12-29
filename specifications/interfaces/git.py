@@ -3,10 +3,35 @@ Interface definitions for Git Operations & GitHub Webhook Ingress.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+
+MAX_BRANCH_BYTES = 244  # refs/heads/<name> stays within the 255 bytes forges store.
+# What ``git check-ref-format`` refuses anywhere in a name, besides control characters and spaces.
+_REF_FORBIDDEN = ("..", "//", "@{", "~", "^", ":", "?", "*", "[", "\\")
+# Git accepts these, but a branch is named by whoever opens a pull request, and the name ends up in
+# commands an agent types.
+_SHELL_OPERATORS = frozenset(";|&$`<>\"'")
+
+
+def is_valid_branch(name: str) -> bool:
+    """Whether ``name`` is a branch git accepts (``git check-ref-format --branch``), without
+    invisible characters or shell operators. It may still hold ``#``, ``+``, ``(`` or ``%``:
+    quote it for a shell and encode it in an address.
+    """
+    if not name or len(name.encode(errors="replace")) > MAX_BRANCH_BYTES:
+        return False
+    if name in ("@", "HEAD") or name.startswith("-") or name.endswith("."):
+        return False
+    if any(ch.isspace() or not ch.isprintable() or ch in _SHELL_OPERATORS for ch in name):
+        return False
+    if any(sequence in name for sequence in _REF_FORBIDDEN):
+        return False
+    return all(
+        part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/")
+    )
 
 
 class SigningMode(str, Enum):
@@ -14,6 +39,10 @@ class SigningMode(str, Enum):
     GPG_KEY = "gpg_key"
     SSH_KEY = "ssh_key"
     NONE = "none"
+
+
+class NothingToCommitError(RuntimeError):
+    """The repository holds no change to commit."""
 
 
 @dataclass
@@ -38,7 +67,7 @@ class SigningKey:
 @dataclass
 class CommitSpec:
     message: str
-    # Branch to commit on; empty means "the branch that is currently checked out".
+    # Branch to commit on: checked out when it exists, else created here; empty means "the branch that is currently checked out".
     branch: str = ""
     co_authors: list[CoAuthor] = field(default_factory=list)
     signing_mode: SigningMode = SigningMode.GITHUB_APP
@@ -62,9 +91,10 @@ class PublishSpec:
     """How a branch leaves the sandbox: the one path that holds write credentials.
 
     The sandbox hands over a bundle of the branch's new commits; everything else happens on the
-    platform. ``GITHUB_APP`` replays them through GitHub's API so GitHub signs them (verified as
-    the App, or as the member when ``token`` is the member's own); ``GPG_KEY`` with a
+    platform. ``GITHUB_APP`` creates them again through GitHub's API so GitHub signs them (verified
+    as the App, or as the member when ``token`` is the member's own); ``GPG_KEY`` with a
     ``signing_key`` re-creates them signed with it; any other mode pushes them as they are.
+    Commits a remote branch has are never re-created, nor are other people's (``identities``).
     """
 
     # Empty means "the branch that is currently checked out".
@@ -79,6 +109,11 @@ class PublishSpec:
     # the one repository found under it.
     path: str = ""
     installations: tuple[tuple[int, str], ...] = ()
+    # Whether the organization lets the GitHub App act on ``owner/name``; ``None``: on any.
+    app_may_act_on: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
+    # E-mail addresses the session's own commits carry (the bot's, the member's); empty: every new
+    # commit is taken for the session's.
+    identities: tuple[str, ...] = ()
     default_branch: str = "main"
     force_with_lease: bool = False
     signing_key: SigningKey | None = field(default=None, repr=False)
@@ -98,7 +133,12 @@ class PublishResult:
     head_sha: str
     via: str  # "github_api" | "git_push"
     commits: int = 0
-    # Things the member should know about what was published, e.g. a lost executable bit.
+    # ``False``: there was nothing to publish. ``head_sha`` is then what the remote branch is at,
+    # empty when there is none.
+    moved: bool = True
+    # Commits ``via`` "github_api" that GitHub did not sign.
+    unsigned: int = 0
+    # Things the member should know about what was published.
     notices: list[str] = field(default_factory=list)
     # (local, published) hashes of commits re-created on publication (signed by GitHub or with
     # the member's key, or credited to them); the sandbox's branch then points at the published
@@ -109,6 +149,29 @@ class PublishResult:
     default_branch: str = ""
     # The forge it was published to (``HOST_KINDS``): where its change request opens.
     forge: str = "github"
+
+
+@dataclass(frozen=True)
+class PullRequestSpec:
+    """The pull request to open for a published branch."""
+
+    title: str
+    body: str = ""
+    # The branch to merge into; empty: the repository's own default branch.
+    base: str = ""
+    # ``owner/name`` to open it in when the branch was published to a fork; empty: where the
+    # branch is.
+    repository: str = ""
+    # The member's own token, to open it as them; the credential that publishes otherwise.
+    token: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class OpenedPullRequest:
+    url: str
+    # ``False``: the branch had one open already, which was left as it was.
+    created: bool = True
+    notices: tuple[str, ...] = ()
 
 
 @dataclass
@@ -149,12 +212,27 @@ class RepoEvent:
     # The commit a CI event is about: a run for an older commit must not wake a session that
     # has pushed since.
     head_sha: str = ""
+    # The head a pull request had before new commits, where the forge says it.
+    before_sha: str = ""
     # A comment or review that speaks to the agent ("@majordome", "/fix", ...).
     mentions_agent: bool = False
     # What a comment or review says, whole: how the agent's own is told from a person's.
     text: str = ""
     # The forge it happened on: which tools the agent answers with.
     forge: str = "github"
+
+    @property
+    def is_ci(self) -> bool:
+        return is_ci_kind(self.kind)
+
+
+# The event families that report a CI result: check suites and runs, workflow runs (GitHub),
+# pipelines and build statuses (delivered as check suites), and commit statuses.
+_CI_EVENT_FAMILIES = frozenset({"check_suite", "check_run", "workflow_run", "status"})
+
+
+def is_ci_kind(kind: str) -> bool:
+    return kind.partition(".")[0] in _CI_EVENT_FAMILIES
 
 
 @dataclass(frozen=True)
@@ -181,7 +259,8 @@ class GitEngineProtocol(ABC):
     ) -> str:
         """
         Formats commit message with Co-authored-by trailers, executes signing,
-        and creates commit. Returns commit SHA.
+        and creates commit. Returns commit SHA. Raises ``NothingToCommitError`` when nothing
+        changed, rather than returning the previous commit's.
         """
         pass
 
@@ -195,22 +274,13 @@ class GitEngineProtocol(ABC):
         pass
 
     @abstractmethod
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target_branch: str | None = None,
-        token: str | None = None,
-        installations: Sequence[tuple[int, str]] = (),
-        publish: PublishSpec | None = None,
-    ) -> str:
-        """Pushes the working branch and opens a Pull Request, returning its URL.
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest:
+        """Opens a pull request for the branch ``publish_branch`` published with ``publish``, or
+        returns the one it already has.
 
-        Without ``target_branch`` the pull request goes to the repository's own default branch.
-
-        ``token`` (a member's own GitHub token) is used instead of the GitHub App when given.
-        Raises when no credential is available or GitHub refuses: a pull request link is
+        Raises when no credential is available or the forge refuses: a pull request link is
         never fabricated.
         """
         pass

@@ -1,5 +1,5 @@
-"""external_sources, external_source_links and custom_skill_files under PostgreSQL row-level
-security: another organization sees, changes and deletes nothing, and a periodic claim takes each
+"""external_sources, external_source_links, custom_skill_files and custom_skill_versions under
+PostgreSQL row-level security: another organization sees, changes and deletes nothing, and a periodic claim takes each
 source once."""
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import pytest
 from api.db.models import (
     CustomSkillFileModel,
     CustomSkillModel,
+    CustomSkillVersionModel,
     ExternalSourceLinkModel,
     ExternalSourceModel,
     OrganizationModel,
@@ -24,7 +25,8 @@ from api.services.skill_files import (
     save_files,
     validate_files,
 )
-from sqlalchemy import select
+from api.services.skill_versions import keep, snapshot, versions_of
+from sqlalchemy import delete, select
 
 from specifications.interfaces.external_sources import (
     Catalogue,
@@ -35,6 +37,8 @@ from specifications.interfaces.external_sources import (
 )
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+# Unique per run: the database may be shared with an earlier one.
+SKILL_A, SKILL_B = f"skill-a-{uuid.uuid4().hex[:8]}", f"skill-b-{uuid.uuid4().hex[:8]}"
 ADMIN_DATABASE_URL = os.getenv("ADMIN_DATABASE_URL")
 
 pytestmark = pytest.mark.skipif(
@@ -143,18 +147,40 @@ async def test_the_files_of_a_skill_are_isolated() -> None:
     assert TEST_DATABASE_URL is not None
     db = DatabaseSessionManager(TEST_DATABASE_URL)
     org_a, org_b = await _org(db), await _org(db)
-    await _skill(db, org_a, "skill-a")
-    await _skill(db, org_b, "skill-b")
-    await save_files(db, org_a, "skill-a", validate_files([LinkedFile("references/a.md", "mine")]))
+    await _skill(db, org_a, SKILL_A)
+    await _skill(db, org_b, SKILL_B)
+    await save_files(db, org_a, SKILL_A, validate_files([LinkedFile("references/a.md", "mine")]))
 
-    assert await files_of_skill(db, org_b, "skill-a") == []
+    assert await files_of_skill(db, org_b, SKILL_A) == []
     async with db.session(tenant_org_id=org_b) as s:
         # RLS, not a WHERE clause: an unfiltered read as B still sees none of A's rows.
         assert (await s.execute(select(CustomSkillFileModel))).scalars().all() == []
 
-    await save_files(
-        db, org_b, "skill-b", validate_files([LinkedFile("references/a.md", "theirs")])
-    )
-    await delete_files_of(db, org_a, "skill-b")
-    assert await files_of_skill(db, org_a, "skill-a") == [LinkedFile("references/a.md", "mine")]
-    assert await files_of_skill(db, org_b, "skill-b") == [LinkedFile("references/a.md", "theirs")]
+    await save_files(db, org_b, SKILL_B, validate_files([LinkedFile("references/a.md", "theirs")]))
+    await delete_files_of(db, org_a, SKILL_B)
+    assert await files_of_skill(db, org_a, SKILL_A) == [LinkedFile("references/a.md", "mine")]
+    assert await files_of_skill(db, org_b, SKILL_B) == [LinkedFile("references/a.md", "theirs")]
+
+
+@pytest.mark.asyncio
+async def test_the_versions_of_a_skill_are_isolated_and_go_with_it() -> None:
+    assert TEST_DATABASE_URL is not None
+    db = DatabaseSessionManager(TEST_DATABASE_URL)
+    org_a, org_b = await _org(db), await _org(db)
+    skill_id = f"skill-{uuid.uuid4().hex[:8]}"
+    await _skill(db, org_a, skill_id)
+    before = await snapshot(db, org_a, skill_id)
+    async with db.session(tenant_org_id=org_a) as s:
+        row = await s.get(CustomSkillModel, skill_id)
+        assert row is not None
+        row.body = "# Changed"
+    await keep(db, org_a, before, "edit")
+
+    assert await versions_of(db, org_b, skill_id) == []
+    async with db.session(tenant_org_id=org_b) as s:
+        assert (await s.execute(select(CustomSkillVersionModel))).scalars().all() == []
+    assert [v.body for v in await versions_of(db, org_a, skill_id)] == ["# Steps"]
+
+    async with db.session(tenant_org_id=org_a) as s:
+        await s.execute(delete(CustomSkillModel).where(CustomSkillModel.id == skill_id))
+    assert await versions_of(db, org_a, skill_id) == []

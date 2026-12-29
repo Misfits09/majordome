@@ -443,6 +443,7 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             if substring in command:
                 return result
         for handler in (
+            _handle_git_metadata,
             _handle_echo,
             _handle_cat,
             _handle_rm,
@@ -460,6 +461,27 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             if resolved is not None:
                 return resolved
         return ExecResult(127, "", f"fake driver: unhandled command: {command}\n", 0)
+
+
+_GIT_METADATA = re.compile(
+    r"^git -C (?P<folder>\S+) (?P<read>config --get remote\.origin\.url|rev-parse --abbrev-ref HEAD)$"
+)
+
+
+def _handle_git_metadata(command: str, files: dict[str, str]) -> ExecResult | None:
+    """A clone's origin and branch, from the ``.git`` files a test writes."""
+    found = _GIT_METADATA.match(command)
+    if found is None:
+        return None
+    folder = _normalise(found["folder"])
+    wanted = "config" if found["read"].startswith("config") else "HEAD"
+    content = files.get(f"{folder}/.git/{wanted}".lstrip("/"))
+    if content is None:
+        return None
+    if wanted == "HEAD":
+        return ExecResult(0, content.strip().removeprefix("ref: refs/heads/") + "\n", "", 0)
+    url = re.search(r"^\s*url\s*=\s*(\S+)", content, re.MULTILINE)
+    return ExecResult(0, f"{url[1]}\n" if url else "", "", 0)
 
 
 def _is_folder(key: str, files: dict[str, str]) -> bool:

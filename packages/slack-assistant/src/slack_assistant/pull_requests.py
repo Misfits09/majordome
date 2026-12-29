@@ -8,6 +8,7 @@ webhook updates them: posting needs the bot's token only, not its Socket Mode co
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from slack_assistant.cards import (
@@ -23,6 +24,10 @@ from slack_assistant.turn_stream import SlackTurnStreamMixin, TurnView
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
+
+
+# (session, repository, number) -> "success", "failure", "pending", or "" when unreadable.
+ChecksOfHead = Callable[[SessionRecord, str, int], Awaitable[str]]
 
 
 class SlackPullRequestMixin(SlackTurnStreamMixin):
@@ -79,12 +84,17 @@ class SlackPullRequestMixin(SlackTurnStreamMixin):
             logger.warning("Could not remember the pull request card of %s: %s", session_id, err)
 
     async def update_pull_request_cards(
-        self, session_id: str, org_id: str, event: dict[str, Any]
+        self,
+        session_id: str,
+        org_id: str,
+        event: dict[str, Any],
+        checks: ChecksOfHead | None = None,
     ) -> int:
         """Bring the session's cards for the event's pull request up to date; how many changed.
 
         Called by the platform for each GitHub event of a session it follows (a
-        ``GithubEventPayload``).
+        ``GithubEventPayload``). An event speaks of one check of one commit: ``checks`` reads
+        what all of them say of the pull request's head.
         """
         if self.session_store is None or not self._slack_api_ready:
             return 0
@@ -95,17 +105,22 @@ class SlackPullRequestMixin(SlackTurnStreamMixin):
         metadata = (
             record.metadata if record is not None and isinstance(record.metadata, dict) else {}
         )
-        cards = [PullRequestCard.from_metadata(raw) for raw in metadata.get(PR_CARDS_KEY) or []]
-        changed = [
+        repository, number = str(event.get("repo") or ""), event.get("pr_number")
+        cards = [
             card
-            for card in cards
-            if card is not None
-            and card.repository == event.get("repo")
-            and card.number == event.get("pr_number")
-            and card.ci != state
+            for raw in metadata.get(PR_CARDS_KEY) or []
+            if (card := PullRequestCard.from_metadata(raw)) is not None
+            and (card.repository, card.number) == (repository, number)
             and card.ts
         ]
-        if not changed:
+        if state in ("success", "failure"):
+            cards = [card for card in cards if card.ci not in ("merged", "closed")]
+            if cards and checks is not None and record is not None:
+                # A check that passed says nothing of the others; only a failure is certain.
+                read = await checks(record, repository, int(number or 0))
+                state = read or ("failure" if state == "failure" else "")
+        changed = [card for card in cards if card.ci != state]
+        if not (state and changed):
             return 0
         link = self._session_link(await self._load_org_policy(org_id), session_id)
         for card in changed:

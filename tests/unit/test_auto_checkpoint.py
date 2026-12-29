@@ -12,6 +12,7 @@ from agent_core.tools.registry import ToolRegistry
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
+from tests.turn_harness import run_turn
 
 
 class _GitDriver(FakeSandboxDriver):
@@ -96,6 +97,38 @@ async def test_a_failing_snapshot_never_blocks_the_work(turn: None) -> None:
     result = await registry.call_tool("file_write", {"path": "a.txt", "content": "1"})
     assert "Error: fatal: boom" not in result
     assert "a.txt" in driver._files["s1"]
+
+
+class _SlowGitDriver(_GitDriver):
+    """A repository so large that its snapshot runs into the command's time limit."""
+
+    async def exec_command(
+        self, session_id: str, command: str, *args: Any, **kwargs: Any
+    ) -> ExecResult:
+        if "commit-tree" in command:
+            raise TimeoutError("Command timed out after 60s")
+        return await super().exec_command(session_id, command, *args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "driver, reason",
+    [(_GitDriver(fail_snapshot=True), "boom"), (_SlowGitDriver(), "timed out after 60s")],
+    ids=["refused", "too slow"],
+)
+async def test_the_person_is_told_that_a_turn_has_no_undo_point(
+    driver: _GitDriver, reason: str
+) -> None:
+    outcome = await run_turn(
+        f"org_no_undo_{reason[:4]}",
+        driver=driver,
+        script=[
+            ("file_write", {"path": "a.txt", "content": "1"}),
+            ("file_write", {"path": "b.txt", "content": "2"}),
+        ],
+    )
+
+    [notice] = outcome.events_of("checkpoint_failed")  # once a turn, not at every change
+    assert notice.payload["path"] == "/workspace" and reason in notice.payload["reason"]
 
 
 async def test_each_turn_gets_its_own_snapshot() -> None:

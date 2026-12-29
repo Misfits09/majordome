@@ -1,4 +1,5 @@
 import type { FlightLogEntry } from "../types/mission";
+import { githubWebUrl } from "./access";
 
 export interface PullRequestRef {
   repo: string;
@@ -45,7 +46,7 @@ export function collectPullRequests(log: FlightLogEntry[]): PullRequestRef[] {
 
 /**
  * Where a wait's pull request lives: the URL a tool result already showed (so an enterprise
- * host is respected), else github.com.
+ * host is respected), else the deployment's GitHub.
  */
 export function pullRequestUrlFor(
   target: Pick<PullRequestRef, "repo" | "number">,
@@ -54,5 +55,5 @@ export function pullRequestUrlFor(
   const hit = known.find(
     (pr) => pr.number === target.number && pr.repo.toLowerCase() === target.repo.toLowerCase(),
   );
-  return hit?.url ?? `https://github.com/${target.repo}/pull/${target.number}`;
+  return hit?.url ?? `${githubWebUrl()}/${target.repo}/pull/${target.number}`;
 }

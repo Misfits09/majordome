@@ -24,14 +24,19 @@ from api.services.credentials import (
 from api.services.git_gateway_config import INCLUDE_SETUP, write_gateway_config
 from api.services.git_signing import MemberSigning
 from api.services.github_identity import (
-    GITHUB_API,
     CommitIdentity,
     commit_identity,
     with_github_identity,
 )
 from api.services.github_installations import installations_for_org
 from api.services.settings import effective_settings
-from specifications.interfaces.git_host import FORGE_KINDS, FORGE_LABELS, ForgeApiProtocol
+from specifications.interfaces.git_host import (
+    FORGE_KINDS,
+    FORGE_LABELS,
+    ForgeApiProtocol,
+    github_api_url,
+    github_web_url,
+)
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -74,12 +79,13 @@ EXPIRED_LINK_WARNING = (
 _token_verdicts: dict[str, tuple[float, bool]] = {}
 
 
-async def github_token_is_valid(token: str, api_url: str = "https://api.github.com") -> bool:
+async def github_token_is_valid(token: str, api_url: str | None = None) -> bool:
     """Whether GitHub still accepts ``token``.
 
     GitHub App user tokens expire after eight hours and a personal token can be revoked, so a
-    token that was fine when it was linked can be dead days later. Only an explicit rejection
-    (401/403 from ``/user``) counts as invalid: a network failure must not disable a good link.
+    token that was fine when it was linked can be dead days later. Only a 401 from ``/user``
+    counts as invalid: GitHub also answers 403 for rate limits and single sign-on, and neither
+    that nor a network failure may disable a good link.
     The verdict is cached for a few minutes so a burst of turns makes one call.
     """
     digest = hashlib.sha256(token.encode()).hexdigest()
@@ -90,7 +96,7 @@ async def github_token_is_valid(token: str, api_url: str = "https://api.github.c
     try:
         async with httpx.AsyncClient(timeout=TOKEN_CHECK_TIMEOUT_SECONDS) as client:
             response = await client.get(
-                f"{api_url.rstrip('/')}/user",
+                f"{(api_url or github_api_url()).rstrip('/')}/user",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
@@ -100,7 +106,7 @@ async def github_token_is_valid(token: str, api_url: str = "https://api.github.c
     except httpx.HTTPError as err:
         logger.debug("Could not check the GitHub token (%s); assuming it is valid", err)
         return True
-    valid = response.status_code not in (401, 403)
+    valid = response.status_code != 401
     if len(_token_verdicts) > 256:
         _token_verdicts.clear()
     _token_verdicts[digest] = (now, valid)
@@ -130,7 +136,7 @@ def expiring_token_metadata(token_response: Mapping[str, Any]) -> dict[str, Any]
 async def refresh_github_user_token(
     db_mgr: DatabaseSessionManager | None,
     credential: UserCredentialData,
-    api_url: str = "https://github.com",
+    web_url: str | None = None,
 ) -> UserCredentialData:
     """Renew a linked GitHub App user token that is about to expire (or has).
 
@@ -160,7 +166,7 @@ async def refresh_github_user_token(
         try:
             async with httpx.AsyncClient(timeout=TOKEN_CHECK_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    f"{api_url.rstrip('/')}/login/oauth/access_token",
+                    f"{(web_url or github_web_url()).rstrip('/')}/login/oauth/access_token",
                     headers={"Accept": "application/json"},
                     data={
                         "client_id": client_id,
@@ -215,7 +221,7 @@ async def exchange_github_code(code: str) -> str | None:
     try:
         async with httpx.AsyncClient(timeout=TOKEN_CHECK_TIMEOUT_SECONDS) as client:
             response = await client.post(
-                "https://github.com/login/oauth/access_token",
+                f"{github_web_url()}/login/oauth/access_token",
                 headers={"Accept": "application/json"},
                 data={"client_id": client_id, "client_secret": client_secret, "code": code},
             )
@@ -287,7 +293,7 @@ async def _linked_user_credential(
     user_cred = await get_user_credential(db_mgr, user_id, "github", org_id=org_id)
     if not (user_cred and user_cred.secret):
         return None, None
-    api_url = git_engine.settings.github_api_url if git_engine else GITHUB_API
+    api_url = git_engine.settings.github_api_url if git_engine else github_api_url()
     user_cred = await refresh_github_user_token(db_mgr, user_cred)
     if not await github_token_is_valid(user_cred.secret, api_url):
         # A dead token must not win over the App fallback, nor reach the sandbox.
@@ -513,22 +519,12 @@ _LEGACY_CLEANUP = (
 )
 
 
-# A raw ``git push`` is refused with the way forward: commits leave the sandbox through the
-# ``git_push`` tool, which publishes from the platform with the organization's signing policy.
-# The sandbox holds no credential that could push anyway (the git gateway serves reads only);
-# the hook only makes the refusal say what to do.
-_PUSH_GUARD_HOOK = (
-    "#!/bin/sh\n"
-    "echo \"Direct 'git push' is not available in this workspace. Commit, then call the "
-    "git_push tool (or git_open_pr to also open the pull request): it publishes with the "
-    "organization's signing policy.\" >&2\n"
-    "exit 1\n"
-)
-_PUSH_GUARD_SETUP = (
-    'mkdir -p "$HOME/.majordome/hooks" && '
-    f'printf %b {shlex.quote(_PUSH_GUARD_HOOK)} > "$HOME/.majordome/hooks/pre-push" && '
-    'chmod +x "$HOME/.majordome/hooks/pre-push" && '
-    'git config --global core.hooksPath "$HOME/.majordome/hooks"'
+# Earlier versions refused a raw ``git push`` with a global ``core.hooksPath``. Git then ignored
+# every hook of a repository, and ``pre-commit install`` refuses to run while it is set. The git
+# gateway refuses the push itself, and says what to do. Only the platform's own value is removed.
+_LEGACY_PUSH_GUARD_CLEANUP = (
+    "git config --global --unset-all core.hooksPath '/[.]majordome/hooks$'; "
+    'rm -rf "$HOME/.majordome/hooks"; true'
 )
 
 
@@ -570,11 +566,11 @@ async def inject_git_credentials_into_sandbox(
                 f"git config --global user.email {shlex.quote(bundle.author_email)}",
                 "git config --global init.defaultBranch main",
                 INCLUDE_SETUP,
-                _PUSH_GUARD_SETUP,
             ]
         )
         result = await driver.exec_command(
-            session_id, f"{setup}; {_LEGACY_CLEANUP}; {_LEGACY_SIGNING_CLEANUP}"
+            session_id,
+            f"{setup}; {_LEGACY_CLEANUP}; {_LEGACY_SIGNING_CLEANUP}; {_LEGACY_PUSH_GUARD_CLEANUP}",
         )
         if result.exit_code != 0:
             logger.warning(

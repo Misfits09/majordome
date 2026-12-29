@@ -54,6 +54,9 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_BRAVE_API_KEY` | secret | – | Brave Search API key, sent as a header only. |
 | `MAJORDOME_TAVILY_API_KEY` | secret | – | Tavily API key, sent as a header only. |
 | `MAJORDOME_WEB_FETCH_PROXY` | url | – | Egress proxy for `web_fetch`. Every hop is still vetted for private/link-local targets, but the address cannot be pinned, so the proxy should enforce its own allowlist. |
+| `MAJORDOME_SKILL_SOURCE_MAX_FILES` | int | `50` | Most files one skill of a [followed repository](/use/skill-sources) may carry. A skill over it is shown with the reason and not imported; one already imported keeps what it had. |
+| `MAJORDOME_SKILL_SOURCE_MAX_BYTES` | int | `5000000` | Most bytes of files one such skill may carry. |
+| `MAJORDOME_SKILL_SOURCE_MAX_SKILLS` | int | `500` | Most skills read from one repository; those already imported come first. |
 | `MAJORDOME_KB_MAX_DOCUMENT_CHARS` | int | `2000000` | Largest knowledge-base document accepted (`413` above it). |
 | `MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | int | `2000` | Most chunks one document may be split into and embedded (`413` above it). |
 | `MAJORDOME_API_RATE_LIMIT_PER_USER` | int | `60` | Per-user API turn rate limit (per minute) on the authenticated path. Counted **per replica**: with N replicas the effective ceiling is up to N times this value. |
@@ -122,6 +125,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `GITHUB_WEBHOOK_SECRET` | string | *(Required)* | HMAC secret for `POST /v1/webhooks/github`. Without it every webhook is rejected. |
 | `GITHUB_ALLOWED_REPOS` | string | `None` | Comma-separated fnmatch patterns (`acme/*`) of repositories whose events may start sessions. |
 | `MAJORDOME_WEBHOOK_ORG_ID` | string | `default_org` | Organization that owns sessions started by webhooks. |
+| `MAJORDOME_PERSONAL_MISSION_CHECKS` | enum | *(refused)* | `allow` lets a member's personal mission report a required check with the organization's GitHub App. Otherwise only team and organization missions do. Helm: `backend.personalMissionChecks`. |
 | `MAJORDOME_ALLOW_UNSIGNED_WEBHOOKS` | bool | `false` | Development only: accept webhooks when no secret is configured. Ignored in production. |
 
 ### Kubernetes Sandbox Driver (`K8sSandboxDriver`)
@@ -184,20 +188,20 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_THREAD_CONTEXT_LIMIT` | int | `20` | Number of recent messages from the current Slack thread auto-injected into the agent system prompt. |
 | `SLACK_THREAD_CONTEXT_MAX_CHARS` | int | `6000` | Character budget for the injected Slack thread transcript (freshest messages kept). |
 | `SLACK_READ_TOOL_MAX_CHARS` | int | `24000` | Character budget for the transcripts the on-demand `slack_read_thread` and `slack_read_channel_history` tools return. |
-| `SLACK_CHANNEL_HISTORY_LIMIT` | int | `50` | Maximum messages returned by the on-demand `slack_read_channel_history` tool. |
 | `SLACK_TEAM_ID` | string | `""` | *(Deprecated)* Workspace id. Discovered automatically via `auth.test` on bot connection. |
 | `SLACK_ALLOWED_TOOLS` | string | `*` | *(Deprecated)* Tool allowlist; use the organization's `slack.allowed_tools` setting or a bot's **Policy**. |
 | `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: tools denied to people who have not linked their account, across all Slack bots. Taking the publishing tools out of it does not let those people publish. |
 | `SLACK_MAX_ATTACHMENTS_PER_TURN` | int | `5` | Slack files ingested per turn; the rest are skipped and reported back to the caller. |
-| `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Consecutive failed turns before the abuse breaker pauses the workspace (`0` disables). |
-| `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | Cooldown after the failure breaker trips. |
+| `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Requests of one person that Majordome failed in a row (the provider, the sandbox, an internal error) before their next ones are paused (`0` disables). Nobody else is paused. |
+| `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | How long that pause lasts. |
 | `SLACK_USER_TURNS_PER_MINUTE` | int | `12` | Token-bucket capacity per `(team, user)`. Platform-level ceiling. |
 | `SLACK_CHANNEL_TURNS_PER_MINUTE` | int | `30` | Token-bucket capacity per `(team, channel)`. Platform-level ceiling. |
 | `SLACK_FILE_DOWNLOAD_TIMEOUT_SECONDS` | float | `30` | Download timeout for Slack-hosted files. |
-| `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. Configured per bot under **Policy**; inherits organization policy by default. |
+| `SLACK_EXTERNAL_PEOPLE` | enum | `refuse` | Whether Slack guest accounts and people of other organizations (Slack Connect) may use the bots: `refuse` or `allow`. The organization setting `slack.external_people`, or a bot's **Policy**, overrides it. |
+| `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. The organization's `slack.dm_policy` (`paired` unless changed), or a bot's **Policy**, takes its place. |
 | `SLACK_HEALTH_CHECK_SECONDS` | float | `30` | How often the Socket Mode watchdog checks the connection; two failed checks in a row reconnect it (`0` disables it). |
 | `MAJORDOME_PUBLIC_URL` | url | *(empty; the Helm chart sets it)* | Public address of the web app. Every Slack thread links to its session there (an organization can override it with `slack.web_base_url`). |
-| `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Allowlist of channel ids. Configured per bot under **Policy**. |
+| `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Channel ids where missions and web sessions may post while the organization's `slack.outbound_channels` is empty; `*`: every channel the bot was invited to. A Slack thread follows the organization's list only. Configured per bot under **Policy**. |
 
 ### Git Engine & GitHub App
 
@@ -206,13 +210,13 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
 | `GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING` | bool | `false` | By default an administrator maps an App installation only if their own GitHub account (the authorization given during the installation, else their linked account) has access to it. `true` maps any installation GitHub knows: only for a deployment with a single organization. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
-| `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.19.2` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
-| `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.19.2` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
-| `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.19.2` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
+| `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.20.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
+| `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.20.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
+| `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.20.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. It opens every organization with a mapped installation: never share it ([why](/administer/forges#webhook-secrets)). |
-| `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on GitHub events (see Missions). |
+| `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on forge events (see Missions). The built-in mission follows a change of this label until someone edits its triggers. Helm: `github.triggerLabel`. |
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
 | `GITLAB_WEBHOOK_SECRET` | string | `None` | The deployment's secret token for GitLab webhooks (`POST /v1/webhooks/gitlab`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |
@@ -233,7 +237,8 @@ Helm: `integrations.*` (secrets in the chart's Secret or `integrations.existingS
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `TEAMS_APP_ID` | string | `None` | The Azure Bot's Microsoft App ID. Its messaging endpoint is `https://<your address>/v1/chat/teams/messages`. |
-| `TEAMS_TENANT_ID` | string | `None` | The Microsoft Entra tenant of a single-tenant bot (its *App Tenant ID*), which is what Azure creates now. Leave empty only for an older multi-tenant bot. |
+| `TEAMS_TENANT_ID` | string | `None` | The Microsoft Entra tenant of a single-tenant bot (its *App Tenant ID*), which is what Azure creates now. Leave empty only for an older multi-tenant bot. A message of another tenant is refused: give the tenant's ID, not its domain name, or list it in `TEAMS_ALLOWED_TENANT_IDS`. |
+| `TEAMS_ALLOWED_TENANT_IDS` | string | `None` | Ids of the Microsoft Entra tenants whose people may write to the bot, comma separated; `*` accepts any tenant, as before. Empty: `TEAMS_TENANT_ID` alone. A multi-tenant bot with neither answers only people who linked their account. |
 | `TEAMS_APP_PASSWORD` | string | `None` | The Azure Bot's client secret (for replies through the Bot Connector). |
 | `MATTERMOST_URL` | string | `None` | The Mattermost server (`https://chat.example.com`). |
 | `MATTERMOST_BOT_TOKEN` | string | `None` | A Mattermost bot account's access token. |
@@ -292,7 +297,7 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `MAJORDOME_TERMINAL_IDLE_SECONDS` | int | `900` | Seconds without input after which an interactive terminal is closed. A terminal in which a command still runs stays open until the command has ended. |
 | `MAJORDOME_MAX_CACHED_SESSIONS` | int | `256` | Sessions whose conversation the orchestrator keeps in memory (least recently used evicted first). |
 | `ALEMBIC_CONFIG` | path | *(auto)* | Path of `alembic.ini` for migrations when it is not in the working directory. |
-| `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL (set it for GitHub Enterprise Server). |
+| `GITHUB_API_URL` | string | `https://api.github.com` | GitHub API base URL. For GitHub Enterprise Server, `https://ghe.example.com/api/v3`: every GitHub address follows it (see [GitHub Enterprise Server](/administer/github#github-enterprise-server)). Helm: `github.apiUrl`. |
 | `GITHUB_APP_DEFAULT_PERMISSIONS` | string | `contents:read,pull_requests:read` | Permissions the GitHub App token requests when the organization's *app_token_permissions* setting is empty. |
 
 ### Retired variable names

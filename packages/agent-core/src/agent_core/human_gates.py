@@ -100,11 +100,25 @@ class HumanGates(DecisionGateManager):
         question: InteractiveQuestion,
     ) -> str:
         """The person's answer to the agent's own question, as the agent reads it."""
-        selected_options, custom_text = await self.ask(session_id, queue, question, asker=_asker())
-        if stop is not None and stop.stopped:
+        reply = await self.reply_to(session_id, queue, stop, question)
+        if reply is None:
             return "Execution was cancelled by the user."
-        await self._resume(session_id, queue)
+        selected_options, custom_text = reply
         return f"User response: {', '.join(selected_options)}. Notes: {custom_text or 'None'}"
+
+    async def reply_to(
+        self,
+        session_id: str,
+        queue: EventQueue,
+        stop: TurnStopProtocol | None,
+        question: InteractiveQuestion,
+    ) -> tuple[list[str], str | None] | None:
+        """What the person chose and typed, or ``None`` when the turn was stopped first."""
+        reply = await self.ask(session_id, queue, question, asker=_asker())
+        if stop is not None and stop.stopped:
+            return None
+        await self._resume(session_id, queue)
+        return reply
 
     async def approval_of(
         self,

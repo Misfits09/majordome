@@ -14,12 +14,13 @@ repository with the reviewer's linked GitHub account (``source_changes.py``).
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 
 from api.db.models import ChangeProposalModel, CustomSkillModel
 from api.db.session import DatabaseSessionManager
@@ -30,6 +31,7 @@ from api.services.personas import PersonaError, find_agent, save_persona
 from api.services.settings import effective_settings
 from api.services.skill_sources import link_and_source
 from api.services.skill_store import SkillContent, get_skill
+from api.services.skill_versions import keep, snapshot
 from api.services.skills_lookup import _find_visible_skill, _memory_skills
 from api.services.source_changes import SkillChangeError, propose_skill_change
 from specifications.interfaces.ownership import Viewer
@@ -45,6 +47,8 @@ from specifications.interfaces.proposals import (
 MAX_SUMMARY_CHARS = 300
 MAX_RATIONALE_CHARS = 2_000
 MAX_LISTED = 100
+# How long one decision may hold a proposal: longer than opening a pull request takes.
+CLAIM_SECONDS = 600
 _PLATFORM = Viewer(user_id="", is_org_admin=True)
 
 
@@ -52,6 +56,16 @@ class ProposalError(Exception):
     def __init__(self, status_code: int, detail: str) -> None:
         super().__init__(detail)
         self.status_code, self.detail = status_code, detail
+
+
+def text_version(text: str) -> str:
+    """Names one state of a target's text, so an approval says which one it was made against."""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _held(decided_by: str | None, decided_at: int | None) -> bool:
+    """Whether a pending proposal is being decided right now."""
+    return decided_by is not None and (decided_at or 0) > int(time.time()) - CLAIM_SECONDS
 
 
 def apply_edits(text: str, edits: list[ProposalEdit]) -> str:
@@ -81,7 +95,13 @@ class InMemoryProposalStore(ProposalStoreProtocol):
         return found if found is not None and found.org_id == org_id else None
 
     async def list_for_org(
-        self, org_id: str, *, status: str | None, agent_id: str | None, limit: int
+        self,
+        org_id: str,
+        *,
+        status: str | None,
+        agent_id: str | None,
+        limit: int,
+        offset: int = 0,
     ) -> list[ChangeProposal]:
         rows = [
             p
@@ -90,7 +110,20 @@ class InMemoryProposalStore(ProposalStoreProtocol):
             and (status is None or p.status == status)
             and (agent_id is None or p.agent_id == agent_id)
         ]
-        return sorted(rows, key=lambda p: (p.created_at, p.id), reverse=True)[:limit]
+        ordered = sorted(rows, key=lambda p: (p.created_at, p.id), reverse=True)
+        return ordered[offset : offset + limit]
+
+    async def claim(self, org_id: str, proposal_id: str, user_id: str) -> bool:
+        found = await self.get(org_id, proposal_id)
+        if found is None or found.status != "pending" or _held(found.decided_by, found.decided_at):
+            return False
+        found.decided_by, found.decided_at = user_id, int(time.time())
+        return True
+
+    async def release(self, org_id: str, proposal_id: str, user_id: str) -> None:
+        found = await self.get(org_id, proposal_id)
+        if found is not None and found.status == "pending" and found.decided_by == user_id:
+            found.decided_by = found.decided_at = None
 
     async def decide(
         self,
@@ -129,14 +162,24 @@ class PostgresProposalStore(ProposalStoreProtocol):
             return _from_row(row) if row is not None and row.org_id == org_id else None
 
     async def list_for_org(
-        self, org_id: str, *, status: str | None, agent_id: str | None, limit: int
+        self,
+        org_id: str,
+        *,
+        status: str | None,
+        agent_id: str | None,
+        limit: int,
+        offset: int = 0,
     ) -> list[ChangeProposal]:
         statement = select(ChangeProposalModel).where(ChangeProposalModel.org_id == org_id)
         if status is not None:
             statement = statement.where(ChangeProposalModel.status == status)
         if agent_id is not None:
             statement = statement.where(ChangeProposalModel.agent_id == agent_id)
-        statement = statement.order_by(ChangeProposalModel.created_at.desc()).limit(limit)
+        statement = (
+            statement.order_by(ChangeProposalModel.created_at.desc(), ChangeProposalModel.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
         async with self._db.session(tenant_org_id=org_id) as db:
             return [_from_row(row) for row in (await db.execute(statement)).scalars().all()]
 
@@ -168,6 +211,38 @@ class PostgresProposalStore(ProposalStoreProtocol):
             if applied_content is not None:
                 row.proposed_content = applied_content
             return _from_row(row)
+
+    async def claim(self, org_id: str, proposal_id: str, user_id: str) -> bool:
+        model = ChangeProposalModel
+        now = int(time.time())
+        # One conditional update: of two reviewers, the database lets one change the row.
+        statement = (
+            update(model)
+            .where(
+                model.id == proposal_id,
+                model.org_id == org_id,
+                model.status == "pending",
+                or_(model.decided_by.is_(None), model.decided_at <= now - CLAIM_SECONDS),
+            )
+            .values(decided_by=user_id, decided_at=now)
+        )
+        async with self._db.session(tenant_org_id=org_id) as db:
+            result = await db.execute(statement)
+            return bool(getattr(result, "rowcount", 0))
+
+    async def release(self, org_id: str, proposal_id: str, user_id: str) -> None:
+        model = ChangeProposalModel
+        async with self._db.session(tenant_org_id=org_id) as db:
+            await db.execute(
+                update(model)
+                .where(
+                    model.id == proposal_id,
+                    model.org_id == org_id,
+                    model.status == "pending",
+                    model.decided_by == user_id,
+                )
+                .values(decided_by=None, decided_at=None)
+            )
 
     async def count_pending(self, org_id: str, agent_id: str) -> int:
         async with self._db.session(tenant_org_id=org_id) as db:
@@ -266,20 +341,34 @@ async def _skill_record(db_mgr: Any, org_id: str, skill_id: str) -> dict[str, An
         }
 
 
-async def _save_skill_body(db_mgr: Any, org_id: str, skill_id: str, body: str) -> None:
+async def _save_skill_body(
+    db_mgr: Any, org_id: str, skill_id: str, body: str, *, expected: str
+) -> bool:
+    """Replace the body, unless it is no longer the ``expected`` one (the row is locked)."""
     now = int(time.time())
     if db_mgr is None:
         record = _memory_skills.get(org_id, {}).get(skill_id)
-        if record is not None:
-            record["body"], record["updated_at"] = body, now
-        return
+        if record is None or record["body"] != expected:
+            return False
+        record["body"], record["updated_at"] = body, now
+        return True
     async with db_mgr.session(tenant_org_id=org_id) as db:
-        row = await db.get(CustomSkillModel, skill_id)
-        if row is not None and row.org_id == org_id:
-            row.body, row.updated_at = body, now
+        row = await db.get(CustomSkillModel, skill_id, with_for_update=True)
+        if row is None or row.org_id != org_id or row.body != expected:
+            return False
+        row.body, row.updated_at = body, now
+        return True
 
 
-async def _current_text(db_mgr: Any, org_id: str, proposal: ChangeProposal) -> str | None:
+def _changed(kind: str) -> ProposalError:
+    return ProposalError(
+        409,
+        f"The {kind} changed since the text you reviewed. Open the proposal again and approve "
+        "against the current text.",
+    )
+
+
+async def current_text(db_mgr: Any, org_id: str, proposal: ChangeProposal) -> str | None:
     if proposal.target_kind == "instructions":
         agent = await find_agent(db_mgr, org_id, _PLATFORM, proposal.target_id)
         return agent.system_prompt if agent is not None else None
@@ -427,11 +516,28 @@ class BoundProposals(ProposalsProtocol):
 async def reviewable(
     db_mgr: Any, org_id: str, viewer: Viewer, status: str | None, limit: int = MAX_LISTED
 ) -> list[ChangeProposal]:
-    """The organization's proposals ``viewer`` may decide, newest first."""
-    rows = await proposal_store(db_mgr).list_for_org(
-        org_id, status=status, agent_id=None, limit=MAX_LISTED
-    )
-    return [p for p in rows if await may_review(db_mgr, org_id, viewer, p)][:limit]
+    """The organization's proposals ``viewer`` may decide, newest first.
+
+    Read page by page until ``limit`` of theirs are found, so other people's newer ones never
+    hide an older one; each target is looked up once."""
+    store = proposal_store(db_mgr)
+    allowed: dict[tuple[str, str], bool] = {}
+    found: list[ChangeProposal] = []
+    offset = 0
+    while len(found) < limit:
+        rows = await store.list_for_org(
+            org_id, status=status, agent_id=None, limit=MAX_LISTED, offset=offset
+        )
+        for proposal in rows:
+            target = (proposal.target_kind, proposal.target_id)
+            if target not in allowed:
+                allowed[target] = await may_review(db_mgr, org_id, viewer, proposal)
+            if allowed[target]:
+                found.append(proposal)
+        if len(rows) < MAX_LISTED:
+            break
+        offset += MAX_LISTED
+    return found[:limit]
 
 
 async def reviewable_one(
@@ -441,6 +547,13 @@ async def reviewable_one(
     if proposal is None or not await may_review(db_mgr, org_id, viewer, proposal):
         raise ProposalError(404, "No such proposal you may review.")
     return proposal
+
+
+async def _claim(db_mgr: Any, org_id: str, viewer: Viewer, proposal: ChangeProposal) -> None:
+    if proposal.status != "pending":
+        raise ProposalError(409, f"This proposal is already {proposal.status}.")
+    if not await proposal_store(db_mgr).claim(org_id, proposal.id, viewer.user_id):
+        raise ProposalError(409, "Someone else is deciding this proposal.")
 
 
 async def approve(
@@ -453,20 +566,37 @@ async def approve(
     note: str,
     audit: AuditService,
     state: Any = None,
+    base_version: str | None = None,
 ) -> ChangeProposal:
     """Apply the proposal (or the reviewer's edited ``content``) under the reviewer's rights;
     for a skill that follows an external source, open the pull request instead (``state`` is
-    the application's, for the GitHub access)."""
+    the application's, for the GitHub access).
+
+    An edited text replaces the target whole, so it is refused unless it was written against
+    the text the target holds now: ``base_version`` names that one (``text_version``), else
+    the text the proposal was made on."""
     proposal = await reviewable_one(db_mgr, org_id, viewer, proposal_id)
-    if proposal.status != "pending":
-        raise ProposalError(409, f"This proposal is already {proposal.status}.")
-    current = await _current_text(db_mgr, org_id, proposal)
-    if current is None:
-        raise ProposalError(409, "Its agent or skill no longer exists.")
-    new_text = content if content is not None else _rebased(proposal, current)
-    change_url = await _apply(
-        state or SimpleNamespace(db_manager=db_mgr), org_id, viewer, proposal, new_text
-    )
+    await _claim(db_mgr, org_id, viewer, proposal)
+    try:
+        current = await current_text(db_mgr, org_id, proposal)
+        if current is None:
+            raise ProposalError(409, "Its agent or skill no longer exists.")
+        if content is not None and (base_version or text_version(proposal.base_content)) != (
+            text_version(current)
+        ):
+            raise _changed(proposal.target_kind)
+        new_text = content if content is not None else _rebased(proposal, current)
+        change_url = await _apply(
+            state or SimpleNamespace(db_manager=db_mgr),
+            org_id,
+            viewer,
+            proposal,
+            new_text,
+            current,
+        )
+    except BaseException:
+        await proposal_store(db_mgr).release(org_id, proposal_id, viewer.user_id)
+        raise
     decided = await proposal_store(db_mgr).decide(
         org_id,
         proposal_id,
@@ -496,7 +626,12 @@ def _rebased(proposal: ChangeProposal, current: str) -> str:
 
 
 async def _apply(
-    state: Any, org_id: str, viewer: Viewer, proposal: ChangeProposal, new_text: str
+    state: Any,
+    org_id: str,
+    viewer: Viewer,
+    proposal: ChangeProposal,
+    new_text: str,
+    current: str,
 ) -> str:
     """Save the change; the address of the pull request when it is one, else empty."""
     db_mgr = getattr(state, "db_manager", None)
@@ -504,6 +639,8 @@ async def _apply(
         agent = await find_agent(db_mgr, org_id, viewer, proposal.target_id)
         if agent is None:
             raise ProposalError(404, "No such proposal you may review.")
+        if agent.system_prompt != current:
+            raise _changed(proposal.target_kind)
         try:
             await save_persona(
                 db_mgr,
@@ -521,7 +658,10 @@ async def _apply(
         raise ProposalError(403, "Only someone who may edit this skill can approve it.")
     if await link_and_source(state, org_id, proposal.target_id) is not None:
         return await _propose_upstream(state, org_id, viewer, proposal, new_text)
-    await _save_skill_body(db_mgr, org_id, proposal.target_id, new_text)
+    before = await snapshot(db_mgr, org_id, proposal.target_id)
+    if not await _save_skill_body(db_mgr, org_id, proposal.target_id, new_text, expected=current):
+        raise _changed(proposal.target_kind)
+    await keep(db_mgr, org_id, before, "proposal")
     return ""
 
 
@@ -549,7 +689,8 @@ async def _propose_upstream(
 async def reject(
     db_mgr: Any, org_id: str, viewer: Viewer, proposal_id: str, *, note: str, audit: AuditService
 ) -> ChangeProposal:
-    await reviewable_one(db_mgr, org_id, viewer, proposal_id)
+    proposal = await reviewable_one(db_mgr, org_id, viewer, proposal_id)
+    await _claim(db_mgr, org_id, viewer, proposal)
     decided = await proposal_store(db_mgr).decide(
         org_id,
         proposal_id,

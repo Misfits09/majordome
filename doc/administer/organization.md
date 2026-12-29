@@ -122,7 +122,7 @@ The GitHub App installations, **Publish as** (`member`: pull requests opened wit
 
 * **Approval policy**: for each risk level, require a human, approve automatically, or deny. This sits on top of each session's permission mode.
 * **Hooks**: commands run in the sandbox before or after a tool call (a failing pre-tool command blocks the call).
-* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments and audit events.
+* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments, mission runs (90 days by default) and audit events.
 * **Memory**: turn the agent's long-term memory on or off and limit what it may store.
 
 ## Sandboxes
@@ -135,7 +135,7 @@ Approvals, tool calls, credential changes (organization and member keys: created
 
 ## Starter content
 
-Every organization starts with six instruction skills members run with `/name` in the composer: `review-diff`, `write-tests`, `fix-ci-failure`, `write-pr-description`, `investigate-bug` and `upgrade-dependency`. Switch any off in *Skills* (or with `general.starter_skills`); a skill of your own with the same name replaces it. *Missions* offers three templates, created paused: a weekly dependency audit, flaky-test triage and a stale-branch report.
+Every organization starts with six instruction skills members run with `/name` in the composer: `review-diff`, `write-tests`, `fix-ci-failure`, `write-pr-description`, `investigate-bug` and `upgrade-dependency`. Switch any off in *Skills* (or with `general.starter_skills`); a skill of your own with the same name replaces it. **New mission** offers [presets](/use/automation), such as a weekly dependency audit, that fill the form; no mission exists until someone saves one.
 
 ## Answer feedback
 

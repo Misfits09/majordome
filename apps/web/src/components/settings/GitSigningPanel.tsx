@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { useAccess } from "../../lib/access";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { AlertCircle, CheckCircle2, Copy, ExternalLink, KeyRound, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
@@ -35,6 +36,7 @@ function formatFingerprint(fingerprint: string): string {
 
 /** Import a GPG key so commits the agent makes as you are signed (verified on GitHub). */
 export const GitSigningPanel: React.FC = () => {
+  const { githubUrl } = useAccess();
   const [confirm, confirmDialog] = useConfirm();
   const [status, setStatus] = useState<GitSigningStatus | null>(null);
   const [privateKey, setPrivateKey] = useState("");
@@ -192,7 +194,7 @@ export const GitSigningPanel: React.FC = () => {
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" /> {copied ? "Copied" : "Copy"}
                     </Button>
                     <a
-                      href="https://github.com/settings/keys"
+                      href={`${githubUrl}/settings/keys`}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-surface-border px-2.5 text-xs text-brand hover:bg-surface-elevated"

@@ -258,6 +258,21 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             )
             return await self.gates.answer_to(session_id, event_queue, external.stop, asked)
 
+        async def _ask_person(
+            question: str,
+            options: list[str],
+            is_multi_select: bool,
+            default_rec: str | None,
+        ) -> tuple[list[str], str | None] | None:
+            asked = InteractiveQuestion(
+                question_id=f"q_{uuid4().hex[:8]}",
+                question_text=question,
+                options=options,
+                is_multi_select=is_multi_select,
+                default_recommended_option=default_rec,
+            )
+            return await self.gates.reply_to(session_id, event_queue, external.stop, asked)
+
         async def _on_subagent(role: str, task: str, context: str = "") -> str:
             result = await self.subagent_runner.run(
                 request=SubagentTaskRequest(role=role, task=task, context=context),
@@ -287,6 +302,7 @@ class AsyncReActOrchestrator(AgentOrchestratorProtocol):
             external,
             diff=_on_diff,
             question=_on_question,
+            ask_person=_ask_person,
             plan=_on_plan,
             subagent=_on_subagent,
             approval=_on_approval,

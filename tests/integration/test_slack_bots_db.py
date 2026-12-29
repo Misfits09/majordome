@@ -46,21 +46,26 @@ def test_bots_are_sealed_isolated_and_listed_for_the_manager() -> None:
                             {"id": created.id},
                         )
                     ).one()
-                listed = {r.id: t for r, t in await store.enabled_bots(owner)}
+                listed = {r.id: t for r, t in (await store.enabled_bots(owner)).ready}
+                await store.save_status("usage_org", created.id, {"state": "error"})
+                await store.save_status("test_org", created.id, {"state": "connected"})
+                reports = await store.statuses("test_org"), await store.statuses("usage_org")
                 current_tenant_org_id.set("usage_org")
-                unscoped = await store.enabled_bots(manager)
-                return created, mine, theirs, tuple(stored), listed, unscoped
+                unscoped = (await store.enabled_bots(manager)).ready
+                return created, mine, theirs, tuple(stored), listed, unscoped, reports
             finally:
                 await store.delete("test_org", created.id)
                 await owner.close()
 
-        created, mine, theirs, stored, listed, unscoped = client.portal.call(scenario)
+        created, mine, theirs, stored, listed, unscoped, reports = client.portal.call(scenario)
 
     assert created.bot_token_fingerprint == "xox...alue"  # type: ignore[attr-defined]
     assert created.id in mine  # type: ignore[attr-defined, operator]
     assert theirs == []
     assert all(BOT_TOKEN not in str(v) and APP_TOKEN not in str(v) for v in stored)
     assert listed[created.id] == SlackTokens(BOT_TOKEN, APP_TOKEN)  # type: ignore[attr-defined, index]
+    ours, others = reports  # type: ignore[misc]
+    assert ours[created.id] == {"state": "connected"} and created.id not in others  # type: ignore[attr-defined, index, operator]
     assert created.id not in [r.id for r, _ in unscoped], (  # type: ignore[attr-defined, union-attr]
         "on the application connection, another organization's bots stay hidden"
     )

@@ -74,6 +74,16 @@ class WorkspaceQuotaGate(Protocol):
     def counters(self) -> dict[str, int]: ...
 
 
+# What fails because of the platform. A model somebody chose, a harness they did not connect
+# or a spent limit is theirs to change: refusing their next request would not help.
+PLATFORM_FAILURES = frozenset({"", "provider", "sandbox", "internal"})
+
+
+def failure_scope(team_id: str, user_id: str | None, channel_id: str) -> str:
+    """Whose failures count together: one person's never pause their colleagues."""
+    return f"{team_id}:{user_id or channel_id}"
+
+
 @dataclass
 class _FailureStreak:
     consecutive_failures: int = 0
@@ -85,7 +95,7 @@ class FailureTracker:
     """Per-scope consecutive-failure circuit breaker.
 
     After ``threshold`` failures in a row a scope is refused for ``cooldown_seconds``;
-    the window then resets so a transient outage does not permanently mute a workspace.
+    the window then resets so a transient outage does not permanently mute anyone.
     The scope map is an LRU with a hard ceiling, so it cannot grow without bound.
     """
 

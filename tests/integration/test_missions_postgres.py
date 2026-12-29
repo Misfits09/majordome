@@ -13,6 +13,7 @@ from dataclasses import replace
 import pytest
 from api.db.models import OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
+from api.services.mission_admission import RunQueue
 from api.services.mission_delayed import DelayedRunStore
 from api.services.mission_records import RunStore
 from api.services.missions import MissionStore
@@ -99,6 +100,8 @@ async def test_replicas_racing_for_a_due_mission_start_it_once(
     assert reread is not None and reread.next_run_at is not None
     assert reread.next_run_at > time.time()
     assert not [m for m in await store.claim_due(admin_db) if m.id == mission.id]
+    # A claimed occurrence nobody started is started later: by the next test's own scheduler.
+    assert await store.delete(org, mission.id)
 
 
 async def test_the_last_run_is_recorded_under_the_tenant(
@@ -127,11 +130,18 @@ async def test_replicas_racing_for_a_due_delayed_run_start_it_once(
     due = await store.add(mission, event, user, int(time.time()) - 1)
     later = await store.add(mission, event, user, int(time.time()) + 3600)
 
-    batches = await asyncio.gather(*(store.claim_due(admin_db) for _ in range(6)))
-    mine = [r for batch in batches for r in batch if r.mission_id == mission.id]
+    assert (await store.startable(admin_db))[(org, mission.id)] == [due.id]
+    kept = await store.get(org, due.id)
+    assert kept is not None and kept.event == event and kept.fallback_owner == user
 
-    assert [r.id for r in mine] == [due.id]
-    assert mine[0].event == event and mine[0].fallback_owner == user
+    run = MissionRun(due.id, org, mission.id, "s", "webhook", started_at=int(time.time()))
+    admitted = await asyncio.gather(
+        *(
+            RunQueue(app_db).admit(mission, run, event, {}, user, replaces=False, from_queue=True)
+            for _ in range(6)
+        )
+    )
+    assert sorted(a.status for a in admitted) == ["duplicate"] * 5 + ["started"]
     assert [r.id for r in await store.of_mission(org, mission.id)] == [later.id]
 
 
@@ -175,6 +185,8 @@ async def test_a_gate_mission_and_its_runs_notes_survive_the_database(
     gate = await store.create(
         replace(
             _mission(org, user, "Gate"),
+            scope="org",
+            user_id=None,
             mode="review",
             full_review=True,
             triggers=(MissionTrigger("github_pr", TriggerFilter(topics=("sandbox-internal",))),),

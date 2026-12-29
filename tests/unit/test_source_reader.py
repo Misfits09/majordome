@@ -31,6 +31,8 @@ def _github(monkeypatch: pytest.MonkeyPatch, routes: dict[str, Any]) -> list[htt
         if answer is None:
             return httpx.Response(404, json={"message": "Not Found"})
         status, body = answer
+        if isinstance(status, str):  # a redirect: (status, location)
+            return httpx.Response(int(status), headers={"location": body})
         if isinstance(body, bytes):
             return httpx.Response(status, content=body)
         return httpx.Response(status, json=body)
@@ -240,3 +242,80 @@ async def test_a_member_source_without_a_linked_account_says_how_to_fix_it() -> 
 
     with pytest.raises(SourceReadError, match="reconnect it"):
         await SourceAccess(None, None).reader(source)
+
+
+async def test_a_renamed_repository_is_read_where_github_redirects_on_its_own_host_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _github(
+        monkeypatch,
+        {
+            "GET /repos/old/name": ("301", f"{API}/repositories/7"),
+            "GET /repositories/7": (200, {"id": 7, "full_name": "new/name"}),
+            "GET /repos/old/name/commits/main": ("301", "https://elsewhere.invalid/steal"),
+        },
+    )
+    reader = GitHubSourceReader(API, "https://github.com", "old/name", "tok")
+
+    identity = await reader.identity()
+    assert (identity.id, identity.full_name) == ("7", "new/name")
+    with pytest.raises(SourceReadError):
+        await reader.resolve("main")
+    assert {request.url.host for request in seen} == {"api.github.com"}, "the token stays home"
+
+
+async def test_a_pin_is_that_commit_and_a_change_to_it_targets_the_main_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pin, other = "a" * 40, "b" * 40
+    seen = _github(
+        monkeypatch,
+        {
+            f"GET /repos/acme/skills/commits/{pin}": (200, {"sha": other}),
+            "GET /repos/acme/skills": (200, {"id": 1, "default_branch": "trunk"}),
+        },
+    )
+    reader = GitHubSourceReader(API, "https://github.com", "acme/skills", "tok")
+    with pytest.raises(SourceReadError, match="not a commit"):
+        await reader.resolve(pin)  # a branch carrying the SHA as its name is not the commit
+
+    writer = GitHubSourceWriter(API, "https://github.com", "acme/skills", "tok")
+    with pytest.raises(SourceReadError):
+        await writer.propose_file_change(
+            base=pin, path="p", content="c", expected_blob_id="b", branch="x", title="t", body=""
+        )
+    assert seen[-1].url.path == "/repos/acme/skills/git/ref/heads/trunk"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["https://gitlab.com/acme/skills", "git@gitlab.com:acme/skills.git", "https://x.io/a/b"],
+)
+def test_the_same_path_on_another_host_is_not_read_from_github(raw: str) -> None:
+    with pytest.raises(ValueError, match="another host"):
+        normalise_repository(raw)
+    assert normalise_repository("https://ghe.acme.io/a/b", "https://ghe.acme.io") == "a/b"
+
+
+async def test_an_app_source_asks_for_its_repository_by_id_once_it_is_known() -> None:
+    asked: list[dict[str, Any]] = []
+
+    class Engine:
+        async def get_github_access_token(self, **kwargs: Any) -> str:
+            asked.append(kwargs)
+            return "tok"
+
+    access = SourceAccess(Engine(), None)
+    for repository_id in ("", "4242"):
+        await access.reader(
+            ExternalSource(
+                id="s",
+                org_id="o",
+                name="n",
+                repository="acme/skills",
+                ref="main",
+                repository_id=repository_id,
+            )
+        )
+    assert asked[0]["repositories"] == ["skills"] and "repository_ids" not in asked[0]
+    assert asked[1]["repository_ids"] == [4242] and "repositories" not in asked[1]

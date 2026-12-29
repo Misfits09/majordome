@@ -52,7 +52,7 @@ services:
 
   # Fetches the image sandboxes start from, then ends: the first task does not wait for it.
   sandbox-image:
-    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.19.2}
+    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
     entrypoint: ["true"]
     restart: "no"
     network_mode: none
@@ -63,7 +63,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.19.2}
+    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.20.0}
     restart: unless-stopped
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-eval-mcp-runner-token-0123456789}
@@ -90,7 +90,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.19.2}
+    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.20.0}
     restart: unless-stopped
     environment:
       MAJORDOME_DEV_LOGIN: "true"
@@ -103,6 +103,8 @@ services:
       MAJORDOME_ALLOW_LIMITED_MAINTENANCE: ${MAJORDOME_ALLOW_LIMITED_MAINTENANCE:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-console}
+      # Slack guests and people of other organizations (Slack Connect): refuse or allow.
+      SLACK_EXTERNAL_PEOPLE: ${SLACK_EXTERNAL_PEOPLE:-refuse}
       DEFAULT_SANDBOX_DRIVER: docker
       # Uploaded files: on the attachments_data volume, or in an S3-compatible bucket when one
       # is named (doc/install/configuration.md).
@@ -114,6 +116,10 @@ services:
       MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE: ${MAJORDOME_ATTACHMENTS_S3_ADDRESSING_STYLE:-}
       MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID: ${MAJORDOME_ATTACHMENTS_S3_ACCESS_KEY_ID:-}
       MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY: ${MAJORDOME_ATTACHMENTS_S3_SECRET_ACCESS_KEY:-}
+      # What a followed repository may bring per skill and per source.
+      MAJORDOME_SKILL_SOURCE_MAX_FILES: ${MAJORDOME_SKILL_SOURCE_MAX_FILES:-50}
+      MAJORDOME_SKILL_SOURCE_MAX_BYTES: ${MAJORDOME_SKILL_SOURCE_MAX_BYTES:-5000000}
+      MAJORDOME_SKILL_SOURCE_MAX_SKILLS: ${MAJORDOME_SKILL_SOURCE_MAX_SKILLS:-500}
       # Security defaults and their switches back (doc/install/configuration.md).
       MAJORDOME_HARNESS_MCP_PEER_CHECK: ${MAJORDOME_HARNESS_MCP_PEER_CHECK:-true}
       MAJORDOME_CHAT_LINK_ACCESS: ${MAJORDOME_CHAT_LINK_ACCESS:-public}
@@ -122,7 +128,7 @@ services:
       SANDBOX_KEEP_TERMINAL_PROCESSES: ${SANDBOX_KEEP_TERMINAL_PROCESSES:-false}
       SANDBOX_FILE_TOOLS_AS_ROOT: ${SANDBOX_FILE_TOOLS_AS_ROOT:-false}
       DOCKER_SNAPSHOT_HELPER_IMAGE: ${DOCKER_SNAPSHOT_HELPER_IMAGE:-alpine:3.20}
-      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.19.2}
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       NEXTAUTH_URL: http://localhost:${MAJORDOME_PORT:-7070}
       # "deterministic" answers without calling a model: the smoke test of this file uses it.
@@ -144,12 +150,17 @@ services:
       MAJORDOME_EGRESS_PROXY_IMAGE: ${MAJORDOME_EGRESS_PROXY_IMAGE:-}
       # An image with python3 and iptables for the sandboxes' firewall; built once when unset.
       MAJORDOME_NETWORK_GATE_IMAGE: ${MAJORDOME_NETWORK_GATE_IMAGE:-}
+      # GitHub Enterprise Server: https://ghe.example.com/api/v3 (empty: github.com).
+      GITHUB_API_URL: ${GITHUB_API_URL:-}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING: ${GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG: ${MAJORDOME_WEBHOOK_SHARED_SECRET_ANY_ORG:-false}
       MAJORDOME_WEBHOOK_ORG_ID: ${MAJORDOME_WEBHOOK_ORG_ID:-}
+      # "allow": personal missions may report required checks again (only shared ones do).
+      MAJORDOME_PERSONAL_MISSION_CHECKS: ${MAJORDOME_PERSONAL_MISSION_CHECKS:-}
+      GITHUB_TRIGGER_LABEL: ${GITHUB_TRIGGER_LABEL:-ai-fix}
       # The deployment's own GitLab and Bitbucket access, which team and organization missions use.
       # It serves every organization unless FORGE_TOKENS_ORG_ID names one.
       GITLAB_URL: ${GITLAB_URL:-}
@@ -186,6 +197,12 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       # "False" downloads LiteLLM's current model price table at each start.
       LITELLM_LOCAL_MODEL_COST_MAP: ${LITELLM_LOCAL_MODEL_COST_MAP:-True}
+      # Microsoft Teams (off without an app id). TEAMS_ALLOWED_TENANT_IDS: the tenants the bot
+      # works for, comma separated, "*" for any; empty means TEAMS_TENANT_ID only.
+      TEAMS_APP_ID: ${TEAMS_APP_ID:-}
+      TEAMS_APP_PASSWORD: ${TEAMS_APP_PASSWORD:-}
+      TEAMS_TENANT_ID: ${TEAMS_TENANT_ID:-}
+      TEAMS_ALLOWED_TENANT_IDS: ${TEAMS_ALLOWED_TENANT_IDS:-}
     volumes:
       # Local Docker driver requires Docker socket access. In production Kubernetes driver (DEFAULT_SANDBOX_DRIVER=k8s), no host socket is mounted.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -207,7 +224,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.frontend
-    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.19.2}
+    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.20.0}
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8000

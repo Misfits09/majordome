@@ -23,14 +23,17 @@ from api.services.harness.credentials import SUBSCRIPTION_KIND
 from api.services.mission_records import RunStore
 from api.services.model_credentials import StoredCredential, shared_credential_store
 from api.services.slack_link import linked_slack_user
-from api.turns.failure import FAILED_ANSWER_PREFIX, LAST_TURN_ERROR_KEY
+from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.automation import Mission, MissionRun
 from specifications.interfaces.harness import HARNESS_PROVIDERS, HARNESS_TITLES
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 
 logger = logging.getLogger(__name__)
 
 NO_ANSWER = "The run ended without an answer."
+# The kind of failure, and the run status, of a result that could not be delivered.
+DELIVERY_FAILED = "delivery_failed"
 _PROVIDER_TITLES = {provider: HARNESS_TITLES[kind] for kind, provider in HARNESS_PROVIDERS.items()}
 
 
@@ -103,13 +106,22 @@ def run_principal(mission: Mission) -> str:
     return mission.run_as or mission.user_id or ""
 
 
-async def _first_failure(app: FastAPI, mission: Mission, run: MissionRun) -> bool:
+async def _first_failure(
+    app: FastAPI, mission: Mission, run: MissionRun, error_kind: str | None
+) -> bool:
+    """Whether the run before this one did not fail the same way."""
     runs = await RunStore(getattr(app.state, "db_manager", None)).of_mission(
-        mission.org_id, mission.id, limit=5
+        mission.org_id, mission.id, limit=10
     )
     earlier = [r for r in runs if r.id != run.id and r.started_at <= run.started_at]
-    previous = next((r for r in earlier if r.status != "running"), None)
-    return previous is None or previous.status != "failed"
+    failed = DELIVERY_FAILED if error_kind == DELIVERY_FAILED else "failed"
+    # Only a run whose deliveries are over says whether results get through; one that never
+    # worked says nothing about whether the mission does.
+    over: tuple[str, ...] = ("delivered", DELIVERY_FAILED)
+    if error_kind != DELIVERY_FAILED:
+        over = (*over, "completed", "failed", "cancelled")
+    previous = next((r for r in earlier if r.status in over), None)
+    return previous is None or previous.status != failed
 
 
 async def alert_text(
@@ -120,7 +132,7 @@ async def alert_text(
         credential = await _credential_alert(app, mission)
         if credential is not None:
             return credential or None
-    if not await _first_failure(app, mission, run):
+    if not await _first_failure(app, mission, run, error_kind):
         return None
     return f":warning: *{mission.name}* failed: {error[:500]}"
 

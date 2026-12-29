@@ -30,7 +30,8 @@ from tests.support.real_app import (
     stubbed_client,
     tenant,
 )
-from tests.unit.test_branch_publisher import SimulatedGitHub, git
+from tests.support.simulated_github import SimulatedGitHub
+from tests.unit.test_branch_publisher import git
 from tests.unit.test_default_publish_flow import sandbox
 
 __all__ = ["client", "sandbox", "tenant"]
@@ -322,8 +323,15 @@ def test_the_cockpit_commits_pushes_and_opens_the_pull_request(
             return httpx.Response(201, json=pulls[-1])
         if path.endswith("/pulls"):
             return httpx.Response(200, json=pulls)
-        if path.endswith("/check-runs"):
-            return httpx.Response(200, json={"check_runs": []})
+        nothing_ran = {
+            "/check-runs": "check_runs",
+            "/check-suites": "check_suites",
+            "/status": "statuses",
+            "/actions/runs": "workflow_runs",
+        }
+        for ending, listed in nothing_ran.items():
+            if path.endswith(ending):
+                return httpx.Response(200, json={listed: []})
         if path.endswith("/graphql") and b"reviewThreads" in request.content:
             threads = {"pullRequest": {"reviewThreads": {"nodes": []}}}
             return httpx.Response(200, json={"data": {"repository": threads}})
@@ -378,6 +386,11 @@ def test_the_cockpit_commits_pushes_and_opens_the_pull_request(
     pushed = client.post(f"{base}/push", headers=tenant.owner)
     assert pushed.json()["ok"] is True, pushed.text
     assert git(bare, "log", "-1", "--format=%s", "feat/from-the-cockpit") == "feat: add"
+    # A wait for CI is then about this commit, as after the agent's own push.
+    record = tenant.run(client, lambda: app.state.session_store.get_session(session_id, tenant.org))
+    assert record.metadata["pushed_heads"] == {
+        "acme/widgets@feat/from-the-cockpit": git(bare, "rev-parse", "feat/from-the-cockpit")
+    }
     opened = client.post(f"{base}/pull-request", json={"title": "Add it"}, headers=tenant.owner)
     assert opened.json()["ok"] is True and opened.json()["url"], opened.text
 

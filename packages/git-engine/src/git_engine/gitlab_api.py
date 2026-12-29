@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 
 from git_engine.forge_http import MAX_PAGES, call, json_of
+from specifications.interfaces.automation import marked_comment
 from specifications.interfaces.git_host import (
     ChangeDetails,
     CiJob,
@@ -41,6 +42,14 @@ _CHANGE_STATES = {"open": "opened", "merged": "merged", "closed": "closed"}
 # written ("2026-12-13T09:56:24.070100Z 01O "), and where a folded section starts and ends.
 _LINE_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z \d\d[OE][+ ]?", re.M)
 _SECTION = re.compile(r"section_(?:start|end):\d+:[^\r\n]*\r(?:\x1b\[0K)?")
+
+
+def _job_state(job: dict[str, Any]) -> str:
+    status = str(job.get("status"))
+    # A manual job the pipeline waits for has not passed: somebody still has to approve it.
+    if status == "manual" and job.get("allow_failure") is False:
+        return "pending"
+    return JOB_STATES.get(status, "pending")
 
 
 def _plain_trace(text: str) -> str:
@@ -142,6 +151,8 @@ class GitLabApi:
     ) -> httpx.Response:
         # A bearer token, not PRIVATE-TOKEN: httpx drops it when a log redirects to a storage host.
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if method == "POST" and path.endswith(("/notes", "/discussions")) and body:
+            body = {**body, "body": marked_comment(str(body.get("body") or ""))}
         return await call(
             "GitLab", method, f"{self.api_url}{path}", headers=headers, params=params, body=body
         )
@@ -213,6 +224,28 @@ class GitLabApi:
 
     async def change(self, repository: str, number: int, token: str) -> ChangeDetails:
         return _change(await self._request("GET", self._mr(repository, number), token))
+
+    async def find_change(self, repository: str, branch: str, token: str) -> ChangeDetails | None:
+        found = await self._request(
+            "GET",
+            f"{_project(repository)}/merge_requests",
+            token,
+            params={"source_branch": branch, "state": "all", "per_page": LIST_SIZE},
+        )
+        changes = [_change(item) for item in found or []]
+        return next((c for c in changes if c.state == "open"), changes[0] if changes else None)
+
+    async def conflicted(self, repository: str, number: int, token: str) -> bool | None:
+        raw = await self._request(
+            "GET",
+            self._mr(repository, number),
+            token,
+            # GitLab only works this out again when somebody asks.
+            params={"with_merge_status_recheck": "true"},
+        )
+        if str(raw.get("merge_status")) in ("unchecked", "checking", "cannot_be_merged_recheck"):
+            return None
+        return bool(raw.get("has_conflicts"))
 
     async def change_files(self, repository: str, number: int, token: str) -> list[FileChange]:
         return [_file(f) for f in await self._all(f"{self._mr(repository, number)}/diffs", token)]
@@ -312,11 +345,19 @@ class GitLabApi:
         if not pipelines:
             return []
         found = await self._all(f"{project}/pipelines/{pipelines[0]['id']}/jobs", token)
-        return [
+        if not found and pipelines[0].get("status") == "failed":
+            # A configuration GitLab refused: the pipeline failed before it had any job.
+            return [CiJob("", "pipeline", "failure", str(pipelines[0].get("web_url") or ""))]
+        overall = []
+        if len(found) >= MAX_PAGES * PER_PAGE:
+            # Not every job was read: the pipeline's own status speaks for the rest.
+            state = JOB_STATES.get(str(pipelines[0].get("status")), "pending")
+            overall = [CiJob("", "pipeline", state, str(pipelines[0].get("web_url") or ""))]
+        return overall + [
             CiJob(
                 id=str(job["id"]),
                 name=f"{job.get('stage')}/{job.get('name')}",
-                state=JOB_STATES.get(str(job.get("status")), "pending"),
+                state=_job_state(job),
                 url=str(job.get("web_url") or ""),
             )
             for job in found

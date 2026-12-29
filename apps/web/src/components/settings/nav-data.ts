@@ -101,7 +101,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { href: "/settings/user/profile", label: "Profile", icon: User },
       { href: "/settings/user/preferences", label: "Preferences", icon: SlidersHorizontal },
       { href: "/settings/github", label: "Git identity", icon: GitPullRequest },
-      { href: "/settings/chat", label: "Chat accounts", icon: MessagesSquare },
+      { href: "/settings/chat", label: "Chat accounts", icon: MessagesSquare, owners: ["me", "org"] },
       { href: "/settings/user/api-tokens", label: "API tokens", icon: Webhook },
     ],
   },

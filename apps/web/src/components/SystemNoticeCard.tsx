@@ -37,11 +37,12 @@ const Banner: React.FC<{
   );
 };
 
-const Pill: React.FC<{ kind: string; tone: "neutral" | "amber" | "rose"; icon: React.ReactNode; text: string }> = ({
+const Pill: React.FC<{ kind: string; tone: "neutral" | "amber" | "rose"; icon: React.ReactNode; text: string; href?: string | null }> = ({
   kind,
   tone,
   icon,
   text,
+  href,
 }) => {
   const palette = {
     neutral: "border-surface-border bg-surface-card/40 text-neutral-700 dark:text-neutral-400",
@@ -53,10 +54,34 @@ const Pill: React.FC<{ kind: string; tone: "neutral" | "amber" | "rose"; icon: R
       <div className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 font-mono text-[12px] ${palette}`}>
         {icon}
         <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+        {href && (
+          <a href={href} target="_blank" rel="noopener noreferrer" className="shrink-0 underline underline-offset-2 hover:text-foreground">
+            Open
+          </a>
+        )}
       </div>
     </div>
   );
 };
+
+/** A line whose last word is an address: the text, and the address as a link beside it. */
+const TRAILING_ADDRESS = /^([\s\S]*\S)\s+(https:\/\/\S+)$/;
+
+const FORGE_EVENT = /^(GitHub|GitLab|Bitbucket) \S+: /;
+
+/** An event the platform tells in one line, such as activity on a followed pull request. */
+export function EventPill({ line }: { line: string }) {
+  const [, text, address] = TRAILING_ADDRESS.exec(line) ?? [null, line, null];
+  return (
+    <Pill
+      kind="info"
+      tone="neutral"
+      icon={<Info className={iconClass} aria-hidden="true" />}
+      text={text}
+      href={address}
+    />
+  );
+}
 
 const iconClass = "h-3.5 w-3.5 shrink-0";
 
@@ -105,6 +130,8 @@ function NoticeCard({ notice, text }: { notice: SystemNotice; text: string }) {
 /** A system message restored from history, which is text only. */
 function LegacyCard({ content }: { content: string }) {
   const text = withoutLeadingEmoji(content);
+  // Named first: a check or a comment may hold any of the words older notices are told by.
+  if (FORGE_EVENT.test(content)) return <EventPill line={content} />;
   switch (legacyNoticeKind(content)) {
     case "compaction":
       return <CompactionCard content={content} />;
@@ -123,7 +150,7 @@ function LegacyCard({ content }: { content: string }) {
     case "step_limit":
       return <Pill kind="step_limit" tone="amber" icon={<Zap className={iconClass} aria-hidden="true" />} text={text} />;
     default:
-      return <Pill kind="info" tone="neutral" icon={<Info className={iconClass} aria-hidden="true" />} text={text} />;
+      return <EventPill line={text} />;
   }
 }
 
