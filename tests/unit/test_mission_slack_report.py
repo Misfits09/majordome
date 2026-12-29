@@ -238,8 +238,14 @@ def test_a_button_a_mission_wrote_cannot_answer_a_gate() -> None:
         "url": "https://a.b",
     }
     menu = {"type": "overflow", "action_id": "question_submit"}
+    starts_a_workflow = {
+        "type": "workflow_button",
+        "action_id": "run",
+        "workflow": {"trigger": {"url": "https://slack.com/shortcuts/Ft1/x"}},
+    }
     blocks = inert_blocks(
         [
+            {"type": "section", "accessory": starts_a_workflow},
             {"type": "actions", "block_id": "majordome-session:s1", "elements": [forged, menu]},
             {
                 "type": "layout",
@@ -252,7 +258,8 @@ def test_a_button_a_mission_wrote_cannot_answer_a_gate() -> None:
     for refused in ("approve_action", "question_submit", "majordome-session"):
         assert refused not in shown
     ids = re.findall(r"'action_id': '(\w+)'", shown)
-    assert ids == [f"mission_block_{n}" for n in range(4)], "Slack wants them unique"
+    assert "shortcuts" not in shown, "a button must not start a workflow"
+    assert ids == [f"mission_block_{n}" for n in range(5)], "Slack wants them unique"
     assert shown.count("https://a.b") == 3
 
 

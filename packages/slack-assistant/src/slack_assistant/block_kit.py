@@ -3,6 +3,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from slack_sdk.errors import SlackApiError
+
 from specifications.interfaces.agent import FileDiff, InteractiveQuestion
 
 SLACK_TEXT_BLOCK_LIMIT = 2800
@@ -441,9 +443,28 @@ def inert_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         kept = {k: clean(v) for k, v in value.items() if k not in ("action_id", "block_id")}
         if "action_id" in value or value.get("type") == "button":
             kept["action_id"] = f"{CUSTOM_ACTION_ID}_{next(counter)}"
+        if value.get("type") == "workflow_button":
+            # It starts a Slack workflow with inputs the agent chose; without it Slack refuses.
+            kept.pop("workflow", None)
         return kept
 
     return [clean(block) for block in blocks]
+
+
+_INVALID_BLOCKS_ERRORS = frozenset(
+    {"invalid_blocks", "invalid_blocks_format", "invalid_arguments", "msg_blocks_too_long"}
+)
+_MAX_REFUSAL_CHARS = 1000
+
+
+def blocks_refusal(err: SlackApiError) -> str | None:
+    """Why Slack found a message's blocks invalid (it names the faulty block and field), or
+    ``None`` when the error is about something else."""
+    error = err.response.get("error")
+    if error not in _INVALID_BLOCKS_ERRORS:
+        return None
+    reasons = (err.response.get("response_metadata") or {}).get("messages") or []
+    return "; ".join([str(error), *map(str, reasons)])[:_MAX_REFUSAL_CHARS]
 
 
 _PULL_REQUEST = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")

@@ -184,7 +184,10 @@ def _summarise(name: str, arguments: dict[str, Any]) -> str:
             break
         if value := arguments.get(key):
             text = str(value)
-    text = text or json.dumps(arguments, default=str, sort_keys=True)
+    if not text:
+        # Nested values last: a long one must not push the target of the call out of the summary.
+        ordered = sorted(arguments, key=lambda k: (isinstance(arguments[k], list | dict), k))
+        text = json.dumps({key: arguments[key] for key in ordered}, default=str)
     text = f"{name}: {text}"
     if len(text) > MAX_DESCRIPTION_CHARS:
         return text[: MAX_DESCRIPTION_CHARS - 1] + "…"

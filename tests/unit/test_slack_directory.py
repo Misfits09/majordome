@@ -206,6 +206,15 @@ def test_slack_reads_need_no_approval_and_sends_are_publications() -> None:
     assert need is not None and need.action_type == "slack_send_message"
 
 
+def test_long_blocks_do_not_hide_from_the_approver_where_a_message_goes() -> None:
+    blocks = [{"type": "markdown", "text": "filler " * 500}]
+    call = {"blocks": blocks, "channel": "C_EVERYONE", "text": "Weekly report"}
+    need = approval_needed("ask", "slack_send_message", call)
+    assert need is not None
+    assert "C_EVERYONE" in need.description and "Weekly report" in need.description
+    assert "filler" in need.description
+
+
 def test_the_directory_tools_join_the_slack_toolset() -> None:
     from agent_core.tools.registry import ToolRegistry
 
