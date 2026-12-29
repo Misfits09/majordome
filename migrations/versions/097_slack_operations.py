@@ -1,7 +1,7 @@
 """How each Slack bot is doing, and indexes for who a Slack user is and which threads are theirs.
 
 Revision ID: 097_slack_operations
-Revises: 094_recall_without_vectors
+Revises: 096_mcp_tool_review
 """
 
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "097_slack_operations"
-down_revision: str | None = "094_recall_without_vectors"
+down_revision: str | None = "096_mcp_tool_review"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

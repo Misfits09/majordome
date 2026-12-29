@@ -1,7 +1,7 @@
 """Runs that wait for their turn, and calls whose run has not started yet.
 
 Revision ID: 098_mission_run_queue
-Revises: 094_recall_without_vectors
+Revises: 097_slack_operations
 Create Date: 2026-12-29 10:00:00.000000
 
 ``mission_delayed_runs`` also keeps the runs that wait for another one to end: ``queued_at`` (epoch
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "098_mission_run_queue"
-down_revision: str | None = "094_recall_without_vectors"
+down_revision: str | None = "097_slack_operations"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
