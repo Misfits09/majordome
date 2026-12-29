@@ -103,6 +103,20 @@ class McpMemberTokenStore:
             )
             return bool(getattr(result, "rowcount", 0))
 
+    async def all_for_server(self, org_id: str, server_id: str) -> list[dict[str, Any]]:
+        """Every member's tokens for a server, to revoke them before they are forgotten."""
+        if self._db is None:
+            return [
+                dict(tokens)
+                for (org, server, _), tokens in self._memory.items()
+                if org == org_id and server == server_id
+            ]
+        async with self._db.session(tenant_org_id=org_id) as session:
+            result = await session.execute(
+                select(McpMemberTokenModel.tokens).where(McpMemberTokenModel.server_id == server_id)
+            )
+            return [dict(tokens or {}) for tokens in result.scalars()]
+
     async def delete_for_server(self, org_id: str, server_id: str) -> int:
         """Forget every member's tokens for a server whose connection changed."""
         if self._db is None:

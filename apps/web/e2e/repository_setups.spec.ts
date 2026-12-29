@@ -17,8 +17,11 @@ test.describe("Repository setups", () => {
 
     await row.getByRole("button", { name: "Edit" }).click();
     await page.getByTestId("setup-command").fill("make base && make mocks");
+    await expect(page.getByTestId("setup-required")).not.toBeChecked();
+    await page.getByTestId("setup-required").check();
     await page.getByTestId("setup-save").click();
     await expect(row).toContainText("make mocks");
+    await expect(row).toContainText("required");
 
     await row.getByRole("button", { name: "Delete the setup of acme/e2e-services" }).click();
     await expect(row).toHaveCount(0);

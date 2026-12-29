@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { openNew } from "./support/resources";
+import { openNew, openRow } from "./support/resources";
 
 /**
  * The form must send credentials in the shape the API reads; it used to send a flat payload the
@@ -132,4 +132,36 @@ test("a header provided by the caller stores no value", async ({ page }) => {
   expect(response.status(), await response.text()).toBe(200);
   const saved = (await response.json()) as { id: string; caller_values: string[] };
   expect(saved.caller_values).toEqual(["Authorization"]);
+});
+
+test("sharing a signed-in server disconnects the account unless it is kept", async ({ page }) => {
+  const server = {
+    id: "srv-mail", name: "Mailbox", transport: "http", endpoint_or_command: "https://mail.example/mcp",
+    scope: "user", user_id: "usr_admin", auth_type: "oauth2", status: "connected", oauth_status: "connected",
+    tools_count: 0, tools: [],
+  };
+  let kept: boolean | undefined;
+  await page.route(/\/v1\/mcp\/servers$/, async (route) => {
+    if (route.request().method() === "POST") {
+      kept = route.request().postDataJSON().keep_account;
+      return route.fulfill({ json: { ...server, scope: "org" } });
+    }
+    await route.fulfill({ json: [server] });
+  });
+  await page.route(/\/v1\/ownership\/preview$/, (route) =>
+    route.fulfill({ json: { audience: "Everyone in the organization", allowed: true, reason: "", problems: [] } })
+  );
+
+  await page.goto("/settings/mcp");
+  await openRow(page, "mcp", "Mailbox");
+  await page.getByRole("button", { name: "Edit Mailbox" }).click();
+  const keep = page.getByRole("checkbox", { name: /Keep the signed-in account/ });
+  await expect(keep).toHaveCount(0);
+  await page.getByTestId("mcp-owner").selectOption("org");
+  await expect(keep).not.toBeChecked();
+  await keep.check();
+  await page.getByTestId("mcp-save-label").click();
+  await page.getByTestId("confirm-accept").click();
+
+  await expect.poll(() => kept).toBe(true);
 });

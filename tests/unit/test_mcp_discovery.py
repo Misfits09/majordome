@@ -144,3 +144,13 @@ async def test_a_registration_the_server_rejects_is_reported() -> None:
     found = await discover(SERVER, client=http)
     with pytest.raises(DiscoveryError, match="registration failed"):
         await register_client(found, "https://majordome.example/cb", client=http)
+
+
+async def test_metadata_that_names_another_issuer_is_refused() -> None:
+    routes = _full_server()
+    url = f"{AUTH}/.well-known/oauth-authorization-server"
+    foreign = json.loads(routes[url].content) | {"issuer": "https://elsewhere.example.com"}
+    routes[url] = httpx2.Response(200, json=foreign)
+
+    with pytest.raises(DiscoveryError, match="another issuer"):
+        await discover(SERVER, client=_client(**routes))

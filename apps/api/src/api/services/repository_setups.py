@@ -14,17 +14,24 @@ modules can be downloaded.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
 import time
 import uuid
+import weakref
 from fnmatch import fnmatchcase
 from typing import Any
+from urllib.parse import urlsplit
 
+from agent_core.context import current_execution_ctx
+from agent_core.tool_slot import uncounted
+from agent_core.tools.live_output import current_live_output
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from api.db.models import RepositorySetupModel
+from api.services.git_gateway_env import ROUTE_PREFIX, forge_web_urls, gateway_url
 from api.services.repo_setup import SetupPlan, run_setup
 from specifications.interfaces.agent import FolderSetupOutcome
 from specifications.interfaces.sandbox import SandboxDriverProtocol
@@ -44,7 +51,10 @@ class RepositorySetup(BaseModel):
 
     id: str = Field(default="", description="Identifier; empty to create")
     repository: str = Field(
-        ..., min_length=3, max_length=255, description="owner/name, or a pattern such as acme/*"
+        ...,
+        min_length=3,
+        max_length=255,
+        description="owner/name (with a GitLab group's subgroups), or a pattern such as acme/*",
     )
     folder: str = Field(
         default="",
@@ -57,6 +67,11 @@ class RepositorySetup(BaseModel):
     )
     timeout_seconds: int = Field(default=900, ge=10, le=MAX_SETUP_SECONDS)
     enabled: bool = Field(default=True)
+    blocks_on_failure: bool = Field(
+        default=False,
+        description="Refuse the agent's commands in the folder when this setup fails; "
+        "otherwise they run with a warning",
+    )
     updated_at: int = Field(default=0, description="Last change, epoch seconds")
 
 
@@ -68,6 +83,7 @@ def _to_model(row: RepositorySetupModel) -> RepositorySetup:
         command=row.command,
         timeout_seconds=row.timeout_seconds,
         enabled=row.enabled,
+        blocks_on_failure=bool(row.blocks_on_failure),
         updated_at=row.updated_at,
     )
 
@@ -96,6 +112,7 @@ class RepositorySetupStore:
             "command": setup.command,
             "timeout_seconds": setup.timeout_seconds,
             "enabled": setup.enabled,
+            "blocks_on_failure": setup.blocks_on_failure,
             "updated_at": now,
         }
         if self._db is None:
@@ -151,15 +168,39 @@ def matching_folders(
 
 
 async def repository_of(driver: SandboxDriverProtocol, session_id: str, root: str) -> str:
-    """``owner/name`` of the repository checked out at ``root``, from its origin remote."""
+    """The path (``owner/name``, ``group/sub/name``) of the repository checked out at ``root``,
+    from its origin remote."""
     result = await driver.exec_command(
         session_id, "git remote get-url origin", workdir=root, timeout_seconds=10
     )
-    url = (result.stdout or "").strip().removesuffix(".git")
-    if result.exit_code != 0 or "/" not in url:
-        return ""
-    owner_name = url.replace(":", "/").split("/")[-2:]
-    return "/".join(owner_name).lower()
+    return remote_path(result.stdout or "") if result.exit_code == 0 else ""
+
+
+def remote_path(url: str) -> str:
+    """The repository a remote's address names, whole: a GitLab subgroup is part of it."""
+    address = url.strip().rstrip("/").removesuffix(".git")
+    gateway = f"{gateway_url()}{ROUTE_PREFIX}/"
+    if address.startswith(gateway):
+        parts = address.removeprefix(gateway).split("/")
+        # Another forge than GitHub is reached under its own segment of the gateway.
+        if len(parts) > 2 and parts[0] in forge_web_urls():
+            del parts[0]
+    elif "://" in address:
+        parts = urlsplit(address).path.split("/")
+    else:
+        # ``git@host:owner/name``
+        parts = address.partition(":")[2].split("/")
+    path = [part for part in parts if part]
+    return "/".join(path).lower() if len(path) >= 2 else ""
+
+
+# One setup of a folder at a time: the commands of a step start together.
+_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
+
+_WHO = (
+    "It is not run again for now. Only an organization administrator can change it "
+    "(Settings > Sandboxes > Repository setups)."
+)
 
 
 async def prepare_folder(
@@ -171,36 +212,62 @@ async def prepare_folder(
 ) -> FolderSetupOutcome | None:
     """Run the setups that apply to a command in ``folder`` and have not run yet.
 
-    Returns what ran (or what failed, with its output: the command then does not run), or
-    ``None`` when nothing applied or everything had already run.
+    Returns what ran or failed (a command only stays away from a folder whose failed setup
+    requires success), or ``None`` when nothing applied or everything had already run.
     """
     if not setups or not folder.startswith(f"{WORKSPACE}/"):
         return None
-    relative = folder[len(WORKSPACE) + 1 :]
-    name, _, inside = relative.partition("/")
+    name, _, inside = folder[len(WORKSPACE) + 1 :].partition("/")
     root = posixpath.join(WORKSPACE, name)
     repository = await repository_of(driver, session_id, root)
     notes: list[str] = []
+    ok, pending = True, False
     for setup, sub in matching_folders(setups, repository, inside) if repository else []:
         directory = posixpath.join(root, sub) if sub else root
-        plan = SetupPlan(source=SOURCE, command=setup.command)
-        started = time.monotonic()
-        ok, output = await run_setup(
-            driver,
-            session_id,
-            plan,
-            directory,
-            timeout_seconds=setup.timeout_seconds,
-            trusted_env=dict(agent_env or {}),
-        )
-        where = posixpath.relpath(directory, WORKSPACE)
-        if output == "already done":
-            continue
-        if not ok:
-            return FolderSetupOutcome(
-                f"[Setup of {where} failed (the {SOURCE}): your command did not run. Fix the "
-                f"setup before building or testing there]\n{output}",
-                ok=False,
-            )
-        notes.append(f"[Setup of {where} ran ({int(time.monotonic() - started)} s)]")
-    return FolderSetupOutcome("\n".join(notes), ok=True) if notes else None
+        lock = _locks.setdefault((session_id, directory), asyncio.Lock())
+        # Waiting for another command's setup is no more this command's time than running it.
+        async with uncounted(setup.timeout_seconds), lock:
+            note, failed = await _set_up(driver, session_id, setup, directory, agent_env)
+        if note:
+            notes.append(note)
+        pending = pending or failed
+        ok = ok and not (failed and setup.blocks_on_failure)
+    return FolderSetupOutcome("\n".join(notes), ok=ok, pending=pending) if notes else None
+
+
+async def _set_up(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    setup: RepositorySetup,
+    directory: str,
+    agent_env: dict[str, str] | None,
+) -> tuple[str, bool]:
+    """(what to tell the agent, whether the setup has not succeeded) for one folder."""
+    ctx = current_execution_ctx.get()
+    failures = ctx.failed_setups if ctx is not None else {}
+    plan = SetupPlan(source=SOURCE, command=setup.command)
+    where = posixpath.relpath(directory, WORKSPACE)
+    effect = (
+        "your command did not run, as this setup requires success"
+        if setup.blocks_on_failure
+        else "your command runs without it, so building or testing there may fail for that reason"
+    )
+    if failures.get(directory) == plan.fingerprint:
+        return f"[Setup of {where} failed earlier and was not run again: {effect}.]", True
+    if live := current_live_output.get():
+        live.announce(f"[Running the setup of {where} ({SOURCE})...]")
+    started = time.monotonic()
+    ok, output = await run_setup(
+        driver,
+        session_id,
+        plan,
+        directory,
+        timeout_seconds=setup.timeout_seconds,
+        trusted_env=dict(agent_env or {}),
+    )
+    if ok:
+        failures.pop(directory, None)
+        ran = f"[Setup of {where} ran ({int(time.monotonic() - started)} s)]"
+        return "" if output == "already done" else ran, False
+    failures[directory] = plan.fingerprint
+    return f"[Setup of {where} failed (the {SOURCE}): {effect}. {_WHO}]\n{output}", True

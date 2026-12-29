@@ -8,6 +8,7 @@ import re
 import shlex
 from collections.abc import Awaitable, Callable, Iterable
 from fnmatch import fnmatch
+from functools import partial
 from typing import Any, ClassVar, cast
 
 from fastmcp import FastMCP
@@ -23,7 +24,7 @@ from sandbox_driver.workspace import (
 
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import awaiting_read, put_in_effect
-from agent_core.own_tree import in_own_tree
+from agent_core.own_tree import command_in_own_tree, in_own_tree
 from agent_core.permissions import (
     ACTION_CLASSIFIED_TOOLS,
     READ_TOOLS,
@@ -41,6 +42,7 @@ from agent_core.standing import put_skill_in_effect
 from agent_core.tool_loading import ESSENTIAL_TOOLS, MCP_PREFIX, server_of, with_companions
 from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
+from agent_core.tools.external_files import keeping_files
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.gate_repository import repository_of_folder
 from agent_core.tools.schema import definition_from_tool
@@ -65,6 +67,9 @@ logger = logging.getLogger(__name__)
 CodeSearchCallback = Callable[[str, str, str, str | None], Awaitable[str]]
 
 # Tools that run commands in a folder: the organization's setup for that folder runs first.
+# ``cd folder`` before the work: the command runs there, however the two are joined.
+_ENTERS_FOLDER = re.compile(r"""\s*cd\s+(["']?)([A-Za-z0-9_./@+-]+)\1[ \t]*(?:&&|;|\n)""")
+
 FOLDER_COMMAND_TOOLS = frozenset(
     {"bash_exec", "run_tests", "build", "lint", "typecheck", "package_manager", "process_start"}
 )
@@ -433,6 +438,15 @@ class ToolRegistry:
         if not self._driver or not session_id:
             return None
         return self._driver, session_id
+
+    async def _file_target(self, name: str) -> tuple[SandboxDriverProtocol, str] | None:
+        """The sandbox a borrowed tool's files are written to, started for them if need be."""
+        ctx = current_execution_ctx.get()
+        target = self._sandbox_target(name)
+        if target is None or (ctx is not None and not ctx.policy.sandbox_enabled):
+            return None
+        await self._ensure_sandbox(target[1])
+        return target
 
     def _plan_mode_blocked(self, name: str, arguments: dict[str, Any]) -> bool:
         """Whether a tool call must be rejected because the session is in plan mode."""
@@ -897,11 +911,11 @@ class ToolRegistry:
         folder = await self._command_folder(ctx.session_id, arguments)
         if not folder or folder in ctx.prepared_folders:
             return None
-        ctx.prepared_folders.add(folder)
-        outcome = await prepare(ctx.session_id, folder)
-        if outcome is not None and not outcome.ok:
-            ctx.prepared_folders.discard(folder)  # fixed setups are tried again
-        return cast("FolderSetupOutcome | None", outcome)
+        outcome = cast("FolderSetupOutcome | None", await prepare(ctx.session_id, folder))
+        # Marked only once set up: a call cancelled or failed here leaves it to the next one.
+        if outcome is None or not outcome.pending:
+            ctx.prepared_folders.add(folder)
+        return outcome
 
     async def _command_folder(self, session_id: str, arguments: dict[str, Any]) -> str:
         """Where a command tool will run: the folder it names, else the active repository."""
@@ -909,11 +923,18 @@ class ToolRegistry:
         raw = next((str(value).strip() for value in named if value), "")
         active = self._active_repository()
         if not raw:
-            return workspace_path(active) if active else ""
-        if active and not raw.startswith("/") and self._driver is not None:
-            # Which of the two folders it means is read from the workspace.
-            await self._ensure_sandbox(session_id)
-        return await self.resolve_path(session_id, raw)
+            folder = workspace_path(active) if active else WORKSPACE
+        else:
+            if active and not raw.startswith("/") and self._driver is not None:
+                # Which of the two folders it means is read from the workspace.
+                await self._ensure_sandbox(session_id)
+            folder = await self.resolve_path(session_id, raw)
+        # A command may start with ``cd``: it runs there, so that folder's setups apply.
+        command = command_in_own_tree(str(arguments.get("command") or ""))
+        while entered := _ENTERS_FOLDER.match(command):
+            folder = posixpath.normpath(posixpath.join(folder, entered.group(2)))
+            command = command[entered.end() :]
+        return "" if folder == WORKSPACE else in_own_tree(folder)
 
     async def _run_hooks(
         self, event: str, name: str, arguments: dict[str, Any], result: str | None = None
@@ -1103,7 +1124,8 @@ class ToolRegistry:
         arguments = self._normalize_arguments(name, arguments)
         provider = self._external_provider()
         if provider is not None and provider.owns(name):
-            return await provider.call(name, arguments)
+            with keeping_files(partial(self._file_target, name)):
+                return await provider.call(name, arguments)
         result = await self._mcp.call_tool(name, arguments)
         if hasattr(result, "content") and result.content:
             first = result.content[0]

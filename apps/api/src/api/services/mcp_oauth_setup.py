@@ -68,6 +68,9 @@ async def settle_oauth(
     settled = dict(auth)
     settled["oauth_authorization_url"] = found.authorization_url
     settled["oauth_token_url"] = found.token_url
+    settled["oauth_issuer"] = found.issuer
+    settled["oauth_iss_required"] = found.iss_required
+    settled["oauth_revocation_url"] = found.revocation_url
     if found.resource:
         settled["oauth_resource"] = found.resource
     if not settled.get("oauth_scopes"):

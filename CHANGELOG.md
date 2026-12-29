@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
 - `git`: only the session's own commits are signed or re-created on publication; commits of other people and of branches already on GitHub keep their hashes.
 - `git`: `git_open_pr` can open the pull request in the repository a fork came from.
+- MCP: results keep images, files, links and structured data; servers' resources, prompts, progress, changed tool lists and questions to you are supported. Long tool lists are read whole (up to 500 tools).
+- MCP: the suggested command servers name a package version; the Filesystem, Git, Kubernetes and SigNoz suggestions, which could not work on the MCP runner or ran the latest release, are gone.
+- Repository setups: a failed setup now warns and lets the command run, instead of refusing it, and is not run again in the same turn. Tick **Require success** on a setup to keep refusing.
+- Repository setups are matched against a repository's whole path. A setup for a GitLab subgroup written with its last two parts (`sub/repo`, `sub/*`) no longer runs: write it as `group/sub/repo` or `group/sub/*`.
 
 ### Fixed
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
@@ -36,9 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`: the GitHub App's installation is found whatever the case of the account's name, and the member's account is used on a fork the App does not cover.
 - `git`: `git_open_pr` returns the pull request a branch already has instead of failing, lets the App open it when the member's account may not, and says when the branch was published although the pull request was refused.
 - `git`: a wait for CI after `git_open_pr`, or after the cockpit's push and pull request buttons, is about the commit that was just published.
+- MCP accounts are renewed one request at a time and during a turn, and are no longer disconnected every hour when the provider gives no expiry; signing in with another account no longer brings the first one back.
+- A failed MCP call that may already have acted is not sent a second time.
+- A refused or cancelled MCP sign-in returns to the settings page with the reason, and a sign-in address that already has a query works.
+- Repository setups no longer count against the command's time limit, run once when several commands start together, apply to commands that start with `cd`, and match GitLab subgroups.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
+- Members can probe only the MCP servers they see and may change.
+- A shared MCP server's tool whose description or parameters changed is withheld until whoever manages the server accepts it (setting **Changed MCP tools**: `warn` to only be told). Tool descriptions and schemas are bounded.
+- Sharing an MCP server more widely disconnects the account it is signed in with unless you choose to keep it.
+- MCP sign-in checks which authorization server answers, and accounts that are removed or replaced are revoked where the provider allows it.
 
 ## [0.19.2] - 2026-12-29
 

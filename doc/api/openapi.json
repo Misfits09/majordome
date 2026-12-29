@@ -16,6 +16,20 @@
         "title": "AcceptInviteRequest",
         "type": "object"
       },
+      "AcceptMcpToolChanges": {
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Tool name to the fingerprint seen, for each changed tool to accept",
+            "title": "Changed",
+            "type": "object"
+          }
+        },
+        "title": "AcceptMcpToolChanges",
+        "type": "object"
+      },
       "ActiveContextModel": {
         "properties": {
           "limit": {
@@ -1982,6 +1996,12 @@
               }
             ],
             "title": "Id"
+          },
+          "keep_account": {
+            "default": false,
+            "description": "Keep the server's signed-in account when this save shares it with more people; it is disconnected otherwise.",
+            "title": "Keep Account",
+            "type": "boolean"
           },
           "name": {
             "title": "Name",
@@ -5308,6 +5328,38 @@
         "title": "McpAuthInput",
         "type": "object"
       },
+      "McpChangedTool": {
+        "description": "A tool that no longer says what was accepted.",
+        "properties": {
+          "description": {
+            "description": "What it says now",
+            "title": "Description",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Sent back to accept exactly this version",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parameters": {
+            "description": "Its parameters now, as JSON schema",
+            "title": "Parameters",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "parameters",
+          "fingerprint"
+        ],
+        "title": "McpChangedTool",
+        "type": "object"
+      },
       "McpHeaderInput": {
         "properties": {
           "caller_provided": {
@@ -5580,6 +5632,17 @@
             ],
             "title": "Team Id"
           },
+          "tool_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpToolChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What changed since the tools were accepted, if anything"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/McpToolItem"
@@ -5591,6 +5654,12 @@
             "default": 0,
             "title": "Tools Count",
             "type": "integer"
+          },
+          "tools_truncated": {
+            "default": false,
+            "description": "The server offers more tools than are read",
+            "title": "Tools Truncated",
+            "type": "boolean"
           },
           "transport": {
             "default": "stdio",
@@ -5617,12 +5686,67 @@
         "title": "McpServerResponseModel",
         "type": "object"
       },
+      "McpToolChanges": {
+        "description": "How a server's tools differ from the ones accepted.",
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/McpChangedTool"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "title": "McpToolChanges",
+        "type": "object"
+      },
       "McpToolItem": {
         "properties": {
+          "annotations": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the server declares of the tool (left out of listings)",
+            "title": "Annotations"
+          },
           "description": {
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of the tool as the server listed it (left out of listings)",
+            "title": "Fingerprint"
           },
           "input_schema": {
             "anyOf": [
@@ -7689,6 +7813,12 @@
       "RepositorySetup": {
         "description": "How to prepare a folder of a repository before the agent works there.",
         "properties": {
+          "blocks_on_failure": {
+            "default": false,
+            "description": "Refuse the agent's commands in the folder when this setup fails; otherwise they run with a warning",
+            "title": "Blocks On Failure",
+            "type": "boolean"
+          },
           "command": {
             "description": "Bash commands, run in that folder",
             "maxLength": 8000,
@@ -7715,7 +7845,7 @@
             "type": "string"
           },
           "repository": {
-            "description": "owner/name, or a pattern such as acme/*",
+            "description": "owner/name (with a GitLab group's subgroups), or a pattern such as acme/*",
             "maxLength": 255,
             "minLength": 3,
             "title": "Repository",
@@ -18780,20 +18910,58 @@
         "parameters": [
           {
             "in": "query",
-            "name": "code",
-            "required": true,
+            "name": "state",
+            "required": false,
             "schema": {
+              "default": "",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "default": "",
               "title": "Code",
               "type": "string"
             }
           },
           {
             "in": "query",
-            "name": "state",
-            "required": true,
+            "name": "error",
+            "required": false,
             "schema": {
-              "title": "State",
+              "default": "",
+              "title": "Error",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_description",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error Description",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "iss",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Iss"
             }
           }
         ],
@@ -19206,7 +19374,7 @@
     },
     "/v1/mcp/servers/{server_id}/probe": {
       "post": {
-        "description": "Probe an MCP server and refresh its discovered tools.\n\nA server where every member signs in is probed with the caller's own account.",
+        "description": "Probe an MCP server and refresh its discovered tools.\n\nOnly for a server the caller sees, and a caller who may write: probing connects with the\nserver's stored credentials, and starts a command server. A server where every member signs\nin is probed with the caller's own account.",
         "operationId": "probe_mcp_server_v1_mcp_servers__server_id__probe_post",
         "parameters": [
           {
@@ -19242,6 +19410,59 @@
           }
         },
         "summary": "Probe Mcp Server",
+        "tags": [
+          "MCP"
+        ]
+      }
+    },
+    "/v1/mcp/servers/{server_id}/tools/accept": {
+      "post": {
+        "description": "Accept what changed tools say now, as seen (whoever may manage the server).\n\nA tool that changed again since is left to be looked at again. The tools added and removed\nare acknowledged.",
+        "operationId": "accept_mcp_tool_changes_v1_mcp_servers__server_id__tools_accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptMcpToolChanges"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerResponseModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Mcp Tool Changes",
         "tags": [
           "MCP"
         ]

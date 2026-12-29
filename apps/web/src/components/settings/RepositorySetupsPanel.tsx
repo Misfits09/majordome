@@ -14,9 +14,10 @@ interface RepositorySetup {
   command: string;
   timeout_seconds: number;
   enabled: boolean;
+  blocks_on_failure: boolean;
 }
 
-const EMPTY: RepositorySetup = { id: "", repository: "", folder: "", command: "", timeout_seconds: 900, enabled: true };
+const EMPTY: RepositorySetup = { id: "", repository: "", folder: "", command: "", timeout_seconds: 900, enabled: true, blocks_on_failure: false };
 
 /**
  * How the organization prepares folders of its repositories: commands the platform runs once per
@@ -73,6 +74,7 @@ export const RepositorySetupsPanel: React.FC = () => {
                     {setup.repository}
                     {setup.folder ? ` / ${setup.folder}` : " (root)"}
                     {!setup.enabled && <span className="ml-2 text-neutral-500">disabled</span>}
+                    {setup.blocks_on_failure && <span className="ml-2 text-neutral-500">required</span>}
                   </p>
                   <pre className="mt-1 whitespace-pre-wrap font-mono text-[12px] text-neutral-600 dark:text-neutral-400">
                     {setup.command}
@@ -127,6 +129,18 @@ export const RepositorySetupsPanel: React.FC = () => {
             />
           )}
         </Field>
+        <label className="flex items-start gap-2 text-xs text-foreground">
+          <input
+            type="checkbox"
+            data-testid="setup-required"
+            checked={draft.blocks_on_failure}
+            onChange={(e) => setDraft({ ...draft, blocks_on_failure: e.target.checked })}
+          />
+          <span>
+            Require success: the agent&apos;s commands there are refused when this setup fails. Otherwise they run with a
+            warning.
+          </span>
+        </label>
         <div className="flex items-center gap-2">
           <Button
             variant="primary"

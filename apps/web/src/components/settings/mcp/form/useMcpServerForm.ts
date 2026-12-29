@@ -59,6 +59,11 @@ export function useMcpServerForm({ owner: initialOwner, owners, confirmMove, isA
   const { scope } = ownerFields(owner);
   // A team's or the organization's server is shared: each member may connect their own account.
   const shared = scope !== "user";
+  // Saving it for more people disconnects the account it is signed in with, unless it is kept.
+  const [keepAccount, setKeepAccount] = useState(false);
+  const from = editing ? ownerKey(editing) : owner;
+  const sharesAccount =
+    editing?.oauth_status === "connected" && editing.oauth_mode !== "member" && owner !== from && owner !== "me" && from !== "org";
   const steps: Step[] = editing ? ["connection", "auth", "tools"] : ["preset", "connection", "auth", "tools"];
   const [step, setStep] = useState<Step>(steps[0]);
   const [preset, setPreset] = useState<McpPreset | null>(null);
@@ -193,6 +198,7 @@ export function useMcpServerForm({ owner: initialOwner, owners, confirmMove, isA
         ...ownerFields(owner),
         guidance: guidance.trim() || undefined,
         auth: auth.buildAuth(isCommand),
+        keep_account: sharesAccount && keepAccount,
       });
       if (!res.ok) {
         const err: { detail?: string } = await res.json().catch(() => ({}));
@@ -213,6 +219,9 @@ export function useMcpServerForm({ owner: initialOwner, owners, confirmMove, isA
     owner,
     owners,
     setOwner,
+    sharesAccount,
+    keepAccount,
+    setKeepAccount,
     isAdmin,
     editing,
     steps,

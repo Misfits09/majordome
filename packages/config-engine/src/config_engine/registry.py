@@ -999,6 +999,18 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
     ),
     "mcp": (
         _spec(
+            "changed_tools",
+            "enum",
+            "block",
+            "org",
+            "apps/api/src/api/services/mcp_turn.py",
+            "What happens to a tool of an organization or team server whose description or "
+            "parameters changed since they were accepted: `block` withholds it until a manager "
+            "accepts it, `warn` keeps offering it and only shows the change.",
+            choices=("block", "warn"),
+            label="Changed MCP tools",
+        ),
+        _spec(
             "allowed_transports",
             "list",
             ["sse", "http", "stdio"],

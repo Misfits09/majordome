@@ -1480,8 +1480,11 @@ to the victim's server (or the reverse). A sign-in whose tools cannot be listed 
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
-| code | query | yes | string |
-| state | query | yes | string |
+| state | query | no | string |
+| code | query | no | string |
+| error | query | no | string |
+| error_description | query | no | string |
+| iss | query | no | string |
 
 **Responses:** `200`
 
@@ -1522,6 +1525,7 @@ Register or update an MCP server, securely encrypting secrets with AES-256-GCM.
 | team_id | string | no |  |
 | auth | McpAuthInput | no |  |
 | tools | list of McpToolItem | no |  |
+| keep_account | boolean | no | Keep the server's signed-in account when this save shares it with more people; it is disconnected otherwise. |
 
 **Responses:** `200`
 
@@ -1611,13 +1615,36 @@ Generate RFC 9728 / PKCE authorization redirect URL for an MCP server.
 
 Probe an MCP server and refresh its discovered tools.
 
-A server where every member signs in is probed with the caller's own account.
+Only for a server the caller sees, and a caller who may write: probing connects with the
+server's stored credentials, and starts a command server. A server where every member signs
+in is probed with the caller's own account.
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | server_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/mcp/servers/{server_id}/tools/accept`
+
+Accept what changed tools say now, as seen (whoever may manage the server).
+
+A tool that changed again since is left to be looked at again. The tools added and removed
+are acknowledged.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| server_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| changed | object | no | Tool name to the fingerprint seen, for each changed tool to accept |
 
 **Responses:** `200`
 
@@ -2611,11 +2638,12 @@ Create a repository setup, or update one (with its ``id``).
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | id | string | no | Identifier; empty to create |
-| repository | string | yes | owner/name, or a pattern such as acme/* |
+| repository | string | yes | owner/name (with a GitLab group's subgroups), or a pattern such as acme/* |
 | folder | string | no | Folder inside the repository, or a pattern such as * for each top-level folder; empty for the repository's root |
 | command | string | yes | Bash commands, run in that folder |
 | timeout_seconds | integer | no |  |
 | enabled | boolean | no |  |
+| blocks_on_failure | boolean | no | Refuse the agent's commands in the folder when this setup fails; otherwise they run with a warning |
 | updated_at | integer | no | Last change, epoch seconds |
 
 **Responses:** `200`

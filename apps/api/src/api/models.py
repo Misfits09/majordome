@@ -441,6 +441,12 @@ class McpToolItem(BaseModel):
         description="The tool's JSON input schema: stored so a command server is offered "
         "without starting it (left out of server listings)",
     )
+    fingerprint: str | None = Field(
+        default=None, description="Of the tool as the server listed it (left out of listings)"
+    )
+    annotations: dict[str, bool] | None = Field(
+        default=None, description="What the server declares of the tool (left out of listings)"
+    )
 
 
 class ValidateMcpServerRequest(BaseModel):
@@ -481,6 +487,30 @@ class McpRunnerStatus(BaseModel):
     detail: str = ""
 
 
+class McpChangedTool(BaseModel):
+    """A tool that no longer says what was accepted."""
+
+    name: str
+    description: str = Field(..., description="What it says now")
+    parameters: str = Field(..., description="Its parameters now, as JSON schema")
+    fingerprint: str = Field(..., description="Sent back to accept exactly this version")
+
+
+class McpToolChanges(BaseModel):
+    """How a server's tools differ from the ones accepted."""
+
+    changed: list[McpChangedTool] = Field(default_factory=list)
+    added: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+
+
+class AcceptMcpToolChanges(BaseModel):
+    changed: dict[str, str] = Field(
+        default_factory=dict,
+        description="Tool name to the fingerprint seen, for each changed tool to accept",
+    )
+
+
 class McpServerResponseModel(BaseModel):
     id: str
     name: str
@@ -497,6 +527,12 @@ class McpServerResponseModel(BaseModel):
     tools_count: int = 0
     last_probed: str = ""
     tools: list[McpToolItem] = Field(default_factory=list)
+    tool_changes: McpToolChanges | None = Field(
+        default=None, description="What changed since the tools were accepted, if anything"
+    )
+    tools_truncated: bool = Field(
+        default=False, description="The server offers more tools than are read"
+    )
     # Masked previews for write-only credentials
     has_api_key: bool = False
     api_key_fingerprint: str | None = None
@@ -560,6 +596,13 @@ class CreateMcpServerRequest(BaseModel):
     team_id: str | None = None
     auth: McpAuthInput = Field(default_factory=McpAuthInput)
     tools: list[McpToolItem] = Field(default_factory=list)
+    keep_account: bool = Field(
+        default=False,
+        description=(
+            "Keep the server's signed-in account when this save shares it with more people; "
+            "it is disconnected otherwise."
+        ),
+    )
 
 
 class SubagentConfigModel(BaseModel):

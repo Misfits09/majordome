@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from api.services.mcp_runtime import McpServerTarget, McpToolProvider, build_targets
 from config_engine.crypto import CredentialCipher
 
@@ -69,13 +70,20 @@ class _FakeClient:
         self.owner = owner
 
     async def list_tools(self) -> Any:
-        return SimpleNamespace(
-            tools=[
-                SimpleNamespace(name="echo", description="Echo", input_schema={"type": "object"})
-            ]
+        echo = SimpleNamespace(
+            name="echo",
+            description="Echo",
+            input_schema={"type": "object"},
+            annotations=self.owner.annotations,
         )
+        return SimpleNamespace(tools=[echo])
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def send_ping(self) -> None:
+        if self.owner.dead:
+            self.owner.dead = False
+            raise ConnectionResetError("the server went away")
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], **_: Any) -> Any:
         self.owner.calls += 1
         if self.owner.fail_next > 0:
             self.owner.fail_next -= 1
@@ -89,6 +97,9 @@ class _Connector:
         self.closed = 0
         self.calls = 0
         self.fail_next = 0
+        # The kept connection stops answering; the next one is fine.
+        self.dead = False
+        self.annotations: dict[str, bool] | None = None
 
     @asynccontextmanager
     async def __call__(self, target: McpServerTarget) -> AsyncIterator[_FakeClient]:
@@ -132,16 +143,37 @@ async def test_one_connection_serves_the_listing_and_every_call_of_a_turn() -> N
     assert connector.closed == 1
 
 
-async def test_a_dropped_connection_is_reopened_once_and_the_call_succeeds() -> None:
+async def test_a_connection_that_died_is_reopened_before_the_call_goes_out() -> None:
+    connector = _Connector()
+    provider = await _provider(connector)
+    connector.dead = True
+    assert (await provider.call("mcp__weather__echo", {})).startswith("ok")
+    assert (connector.opened, connector.closed, connector.calls) == (2, 1, 1)
+
+
+async def test_a_call_that_failed_after_it_left_is_not_sent_again() -> None:
     connector = _Connector()
     provider = await _provider(connector)
     connector.fail_next = 1
+    result = await provider.call("mcp__weather__echo", {})
+    assert "may have taken effect" in result
+    assert connector.calls == 1
+
+
+@pytest.mark.parametrize("hint", ["read_only_hint", "idempotent_hint"])
+async def test_a_tool_that_may_safely_run_twice_is_sent_again(hint: str) -> None:
+    connector = _Connector()
+    connector.annotations = {hint: True}
+    provider = await _provider(connector)
+    connector.fail_next = 1
     assert (await provider.call("mcp__weather__echo", {})).startswith("ok")
-    assert connector.opened == 2 and connector.closed == 1
+    assert connector.calls == 2
+    assert provider.read_only("mcp__weather__echo") == (hint == "read_only_hint")
 
 
 async def test_a_server_that_keeps_failing_reports_the_error_instead_of_looping() -> None:
     connector = _Connector()
+    connector.annotations = {"read_only_hint": True}
     provider = await _provider(connector)
     connector.fail_next = 5
     result = await provider.call("mcp__weather__echo", {})

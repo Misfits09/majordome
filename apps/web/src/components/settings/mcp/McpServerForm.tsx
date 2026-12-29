@@ -116,6 +116,15 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({ owner, owners, con
       {form.step !== "preset" && (
         <OwnerSelect testId="mcp-owner" value={form.owner} options={form.owners} onChange={form.setOwner} />
       )}
+      {form.sharesAccount && (
+        <label className="flex items-start gap-2 text-xs text-foreground">
+          <input type="checkbox" checked={form.keepAccount} onChange={(e) => form.setKeepAccount(e.target.checked)} />
+          <span>
+            Keep the signed-in account: everyone who can use the server will act as it. Otherwise this save
+            disconnects it.
+          </span>
+        </label>
+      )}
       <CurrentStep form={form} />
       {form.formError && (
         <p role="alert" data-testid="mcp-form-error" className="text-xs text-rose-600 dark:text-rose-400">

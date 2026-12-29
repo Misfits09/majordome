@@ -806,6 +806,7 @@ class TurnRunner:
         self.state.mcp_tools = mcp.provider
         self.state.mcp_needs_sign_in = mcp.needs_sign_in
         self.state.mcp_unavailable = mcp.unavailable
+        self.state.mcp_notices = mcp.notices
         self.state.skill_texts = await skill_texts_for(
             req.db_mgr, session, ctx.binding.skill_ids, agent_team
         )

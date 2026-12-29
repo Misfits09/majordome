@@ -381,6 +381,10 @@ class RepositorySetupModel(Base):
         Integer, nullable=False, default=900, server_default="900"
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The agent's commands are refused when it fails, instead of running with a warning.
+    blocks_on_failure: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
@@ -826,6 +830,10 @@ class McpServerEntityModel(Base):
     status: Mapped[str] = mapped_column(String(50), default="connected")
     last_probed: Mapped[str] = mapped_column(String(100), default="Just now")
     is_builtin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The tools as accepted and what has changed since (``api.services.mcp_review``).
+    tool_review: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default="{}"
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )

@@ -238,5 +238,5 @@ def child_callbacks(
         diff=_ignore_diff if isolated else callbacks.diff,
     )
     if not frame.can_ask_user:
-        child = replace(child, question=refuse_question, approval=refuse_approval)
+        child = replace(child, question=refuse_question, ask_person=None, approval=refuse_approval)
     return child

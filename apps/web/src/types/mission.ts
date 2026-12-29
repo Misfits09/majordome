@@ -530,6 +530,13 @@ export interface McpAuthConfig {
   basic_password?: string;
 }
 
+/** How a server's tools differ from the ones accepted. */
+export interface McpToolChanges {
+  changed: { name: string; description: string; parameters: string; fingerprint: string }[];
+  added: string[];
+  removed: string[];
+}
+
 export interface McpServerConfig {
   id: string;
   name: string;
@@ -564,6 +571,9 @@ export interface McpServerConfig {
   /** Of those, the ones the signed-in member has set. */
   member_env_set?: string[];
   has_oauth_secret?: boolean;
+  tool_changes?: McpToolChanges | null;
+  /** The server offers more tools than are read. */
+  tools_truncated?: boolean;
   /** Non-secret connection settings, so an edit starts from what is stored. */
   header_name?: string | null;
   header_prefix?: string | null;

@@ -134,7 +134,7 @@ export function useMcpAuthFields(editing: McpServerConfig | undefined, shared: b
         member_override: v.memberOverride ?? false,
       })),
     );
-    setInstallCommand(chosen.install ?? "");
+    setInstallCommand("");
     patchOauth({ authorizationUrl: "", tokenUrl: "", scopes: "" });
   };
 

@@ -237,8 +237,23 @@ async def _execution_context(
         # A turn snapshots the workspace before its first change so a person can rewind it. The
         # calling agent keeps its own history, and a snapshot before every call would be noise.
         checkpointed=True,
+        failed_setups=_setup_failures(record.session_id),
     )
     return exec_ctx, scope
+
+
+# A CLI agent has no turn to remember a failed setup for: it is kept this long instead.
+_SETUP_RETRY_SECONDS = 900
+_failed_setups: dict[str, tuple[float, dict[str, str]]] = {}
+
+
+def _setup_failures(session_id: str) -> dict[str, str]:
+    """The session's failed setups, forgotten in time so they are attempted again."""
+    now = time.monotonic()
+    for held, (since, _) in list(_failed_setups.items()):
+        if now - since > _SETUP_RETRY_SECONDS:
+            del _failed_setups[held]
+    return _failed_setups.setdefault(session_id, (now, {}))[1]
 
 
 async def _sandbox_type(

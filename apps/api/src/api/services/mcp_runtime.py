@@ -15,34 +15,79 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx2
+from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.guidance import server_guidance
-from agent_core.tools.clamp import clamp_output
+from agent_core.tool_slot import ToolSlot, current_tool_slot
+from agent_core.tools.live_output import LiveOutput, current_live_output
 from agent_core.tools.safe_http import UnsafeURLError, pin_public, resolve_public_target
 from config_engine.crypto import CredentialCipher
 from mcp import Client
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
+from mcp.shared.exceptions import MCPError
+from mcp_types import (
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    PARSE_ERROR,
+    ElicitResult,
+)
 
 from api.services.bounded_http import bound_answers
+from api.services.mcp_connection import (
+    Connection,
+    Refusals,
+    call_signature,
+    client_options,
+    refusal_hook,
+)
+from api.services.mcp_content import (
+    FEATURE_TOOLS,
+    MAX_RESULT_CHARS,
+    Binary,
+    deliver,
+    render_result,
+    use_feature,
+)
+from api.services.mcp_elicitation import answer_elicitation
+from api.services.mcp_listing import (
+    MAX_DESCRIPTION_CHARS,
+    MAX_LISTED_TOOLS,
+    WORDS_ONLY,
+    ListedTool,
+    bounded_slug,
+    bounded_text,
+    exact_names_first,
+    hints_of,
+    list_all_tools,
+    listed_tool,
+    offered_features,
+    sdk_tool,
+    tool_name,
+)
 from specifications.interfaces.agent import ServerGuidance
 from specifications.interfaces.live import CALLER_SLUG
 from specifications.interfaces.llm import ToolDefinition
+
+__all__ = ["MAX_RESULT_CHARS", "render_result"]
 
 logger = logging.getLogger(__name__)
 
 TOOL_NAME_PREFIX = "mcp"
 SEPARATOR = "__"
-# Providers reject tool names outside [a-zA-Z0-9_-]{1,64}.
-MAX_TOOL_NAME_LENGTH = 64
 LIST_TIMEOUT_SECONDS = 8.0
+# Without an answer or a progress report for this long, a call is given up.
 CALL_TIMEOUT_SECONDS = 120.0
+MAX_ERROR_CHARS = 1_000
+# The server answered that it did not take the request at all.
+_NOT_TAKEN = (PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS)
 CACHE_TTL_SECONDS = 300.0
 # A tool's input schema is stored with the server (so a command server is offered without
 # starting it) up to this size; a larger one is listed live.
@@ -50,11 +95,6 @@ MAX_STORED_SCHEMA_CHARS = 32_000
 # The MCP runner refuses a process past its per-organization limit and asks to retry shortly:
 # a call waits these delays (seconds) for a slot before it reports the runner as full.
 CAPACITY_RETRY_DELAYS = (2.0, 4.0, 8.0)
-# What the model sees is bounded by the dispatcher, which offloads any result past the
-# organization's threshold to a file and keeps its head and tail. Clamping here first cut a
-# one-line JSON answer (Prometheus, most APIs) to 2,000 characters before it could be saved, so
-# this only bounds what a server can make the platform hold: the session file limit (4 MiB).
-MAX_RESULT_CHARS = 4 * 1024 * 1024
 REMOTE_TRANSPORTS = {"http", "sse"}
 STDIO = "stdio"
 
@@ -71,13 +111,19 @@ class McpServerTarget:
     headers: dict[str, str] = field(default_factory=dict, repr=False)
     # Values never shown to the agent, whatever the server answers (a run's caller supplied them).
     masked: tuple[str, ...] = field(default=(), repr=False)
+    # The server has a signed-in account, which may be renewed when its token is refused.
+    renewable: bool = False
     # Command servers: the script that installs their program (run once on the MCP runner).
     setup: str = ""
     # The administrator's usage guidance (markdown), empty for most servers.
     guidance: str = ""
     # The tools stored when the server was last probed, with their schemas; empty when any
     # schema is missing (the server is then listed live).
-    stored_tools: tuple[tuple[str, ToolDefinition], ...] = field(default=(), repr=False)
+    stored_tools: tuple[ListedTool, ...] = field(default=(), repr=False)
+    # What else the server offers (resources, prompts), as the last probe found it.
+    features: tuple[str, ...] = ()
+    # The tool calls it refused for want of a valid token.
+    refusals: Refusals = field(default_factory=list, repr=False, compare=False)
 
 
 McpConnector = Callable[[McpServerTarget], AbstractAsyncContextManager[Client]]
@@ -93,11 +139,10 @@ def slugify(name: str) -> str:
     return slug or "server"
 
 
-def namespaced_tool_name(server_slug: str, tool: str) -> str:
-    """``mcp__<server>__<tool>`` clipped to the provider limit, keeping the tool's tail."""
+def namespaced_tool_name(server_slug: str, tool: str, *, distinct: bool = False) -> str:
+    """``mcp__<server>__<tool>`` within the provider limit (see ``tool_name``)."""
     prefix = f"{TOOL_NAME_PREFIX}{SEPARATOR}{server_slug}{SEPARATOR}"
-    safe_tool = re.sub(r"[^a-zA-Z0-9_-]", "_", tool)
-    return (prefix + safe_tool)[:MAX_TOOL_NAME_LENGTH]
+    return tool_name(prefix, tool, distinct=distinct)
 
 
 def _field(row: Any, name: str, default: Any = None) -> Any:
@@ -111,6 +156,7 @@ def build_targets(
     allowed_org_transports: Iterable[str],
     allowed_user_transports: Iterable[str],
     stdio_available: bool = False,
+    features: dict[str, tuple[str, ...]] | None = None,
 ) -> list[McpServerTarget]:
     """Servers a turn may call: the transports the organization's policy permits.
 
@@ -136,6 +182,7 @@ def build_targets(
                 continue
         elif not url.startswith(("http://", "https://")):
             continue
+        auth = _field(row, "encrypted_auth", {}) or {}
         targets.append(
             McpServerTarget(
                 server_id=str(_field(row, "id")),
@@ -143,30 +190,44 @@ def build_targets(
                 transport=transport,
                 url=url,
                 updated_at=int(_field(row, "updated_at", 0) or 0),
-                headers=auth_headers(_field(row, "encrypted_auth", {}) or {}, cipher),
+                headers=auth_headers(auth, cipher),
                 masked=tuple(_field(row, "masked", ()) or ()),
-                setup=str((_field(row, "encrypted_auth", {}) or {}).get("install_command") or ""),
+                renewable=bool(auth.get("access_token_enc") or auth.get("access_token")),
+                setup=str(auth.get("install_command") or ""),
                 guidance=str(_field(row, "guidance", "") or ""),
                 stored_tools=stored_definitions(_field(row, "tools", []) or []),
+                features=(features or {}).get(str(_field(row, "id")).split(":", 1)[0], ()),
             )
         )
     return targets
 
 
-def stored_definitions(tools: Iterable[Any]) -> tuple[tuple[str, ToolDefinition], ...]:
-    """A server's stored tools as definitions, or nothing when one lacks its schema."""
-    found: list[tuple[str, ToolDefinition]] = []
-    for tool in tools:
-        schema = tool.get("input_schema") if isinstance(tool, dict) else None
-        if not isinstance(schema, dict) or not tool.get("name"):
-            return ()
-        definition = ToolDefinition(
-            name=str(tool["name"]),
-            description=str(tool.get("description") or ""),
-            parameters_json_schema=schema,
-        )
-        found.append((str(tool["name"]), definition))
-    return tuple(found)
+def stored_listing(tools: Iterable[Any]) -> list[ListedTool]:
+    """A server's stored tools, as listed when it was probed."""
+    return [_stored_tool(tool) for tool in tools if isinstance(tool, dict) and tool.get("name")]
+
+
+def _stored_tool(tool: dict[str, Any]) -> ListedTool:
+    printed = str(tool.get("fingerprint") or "")
+    listed = listed_tool(
+        str(tool["name"]),
+        str(tool.get("description") or ""),
+        tool.get("input_schema"),
+        hints_of(tool.get("annotations")),
+        printed,
+    )
+    # Stored without a fingerprint, so without annotations either: only its words are known.
+    return listed if printed else replace(listed, fingerprint=WORDS_ONLY + listed.words)
+
+
+def stored_definitions(tools: Iterable[Any]) -> tuple[ListedTool, ...]:
+    """A server's stored tools, or nothing when one lacks its schema (it is then listed live)."""
+    stored = list(tools)
+    complete = all(
+        isinstance(t, dict) and t.get("name") and isinstance(t.get("input_schema"), dict)
+        for t in stored
+    )
+    return tuple(stored_listing(stored)) if complete else ()
 
 
 def auth_headers(auth: dict[str, Any], cipher: CredentialCipher) -> dict[str, str]:
@@ -233,59 +294,42 @@ def is_unauthorized(err: BaseException) -> bool:
 def connect_remote(target: McpServerTarget) -> AbstractAsyncContextManager[Client]:
     """Open an MCP client session to a remote server."""
     if target.transport == "sse":
-        return Client(
-            sse_client(target.url, headers=target.headers, httpx_client_factory=_sse_http_client)
-        )
+        factory = _sse_factory(target.refusals)
+        transport = sse_client(target.url, headers=target.headers, httpx_client_factory=factory)
+        return Client(transport, **client_options())
     http_client = pin_public(
         httpx2.AsyncClient(
             headers={**target.headers, "Accept-Encoding": "identity"},
-            timeout=CALL_TIMEOUT_SECONDS,
-            event_hooks={"response": [bound_answers("GET", "POST"), _raise_when_refused]},
+            # A read may wait for a person to answer the server's question: each request is
+            # bounded as a whole by whoever makes it.
+            timeout=httpx2.Timeout(CALL_TIMEOUT_SECONDS, read=None),
+            event_hooks={"response": [bound_answers("GET", "POST"), refusal_hook(target.refusals)]},
         )
     )
-    return Client(streamable_http_client(target.url, http_client=http_client))
+    return Client(streamable_http_client(target.url, http_client=http_client), **client_options())
 
 
-def _sse_http_client(
-    headers: dict[str, str] | None = None,
-    timeout: httpx2.Timeout | None = None,
-    auth: httpx2.Auth | None = None,
-) -> httpx2.AsyncClient:
-    """The SDK's own SSE client, connecting only to addresses checked as it connects."""
-    client = pin_public(create_mcp_http_client(headers=headers, timeout=timeout, auth=auth))
-    client.headers["accept-encoding"] = "identity"
-    # This transport streams on its GET only: it reads what a posted message answers whole.
-    client.event_hooks = {"response": [bound_answers("GET")]}
-    return client
+def _sse_factory(refusals: Refusals) -> Callable[..., httpx2.AsyncClient]:
+    def factory(
+        headers: dict[str, str] | None = None,
+        timeout: httpx2.Timeout | None = None,
+        auth: httpx2.Auth | None = None,
+    ) -> httpx2.AsyncClient:
+        """The SDK's own SSE client, connecting only to addresses checked as it connects."""
+        client = pin_public(create_mcp_http_client(headers=headers, timeout=timeout, auth=auth))
+        client.headers["accept-encoding"] = "identity"
+        # This transport streams on its GET only: it reads what a posted message answers whole.
+        client.event_hooks = {
+            "response": [bound_answers("GET"), refusal_hook(refusals, raises=False)]
+        }
+        return client
 
-
-async def _raise_when_refused(response: httpx2.Response) -> None:
-    # mcp 2.2 turns every HTTP error into a bare JSON-RPC -32603, losing the 401 that tells a
-    # refused token (refresh it, or sign in again) apart from a broken server.
-    if response.status_code == 401:
-        response.raise_for_status()
+    return factory
 
 
 async def _assert_reachable_target(target: McpServerTarget) -> None:
     """Members can register their own server URLs, so they get the same SSRF guard as web_fetch."""
     await resolve_public_target(target.url)
-
-
-def render_result(result: Any) -> str:
-    """Flatten an MCP ``CallToolResult`` into text for the model."""
-    parts: list[str] = []
-    for block in getattr(result, "content", None) or []:
-        text = getattr(block, "text", None)
-        parts.append(text if text is not None else f"[{getattr(block, 'type', 'content')} content]")
-    if not parts and getattr(result, "structured_content", None):
-        parts.append(str(result.structured_content))
-    text = "\n".join(parts) or "(no output)"
-    if getattr(result, "is_error", False):
-        return clamp_output(f"MCP tool error: {text}")
-    if len(text) > MAX_RESULT_CHARS:
-        cut = len(text) - MAX_RESULT_CHARS
-        text = f"{text[:MAX_RESULT_CHARS]}\n... [{cut:,} characters cut: the result exceeded {MAX_RESULT_CHARS:,}]"
-    return text
 
 
 def summarize_schema(schema: Any) -> str:
@@ -302,28 +346,54 @@ def summarize_schema(schema: Any) -> str:
 
 
 class ProbedTools(list[dict[str, Any]]):
-    """The tools a probe listed, carrying the usage ``instructions`` the server gave when the
-    connection was opened (the MCP initialize result). A list, so callers that only want the
-    tools are unaffected."""
+    """The tools a probe listed, carrying what else the connection told: the usage
+    ``instructions`` of the MCP initialize result, the other ``features`` of the server and
+    whether it has more tools than are read. A list, so callers that only want the tools are
+    unaffected."""
 
     instructions: str = ""
+    features: tuple[str, ...] = ()
+    truncated: bool = False
 
-    def __init__(self, tools: Iterable[dict[str, Any]], instructions: str | None = None) -> None:
+    def __init__(
+        self,
+        tools: Iterable[dict[str, Any]],
+        instructions: str | None = None,
+        features: tuple[str, ...] = (),
+        truncated: bool = False,
+    ) -> None:
         super().__init__(tools)
         self.instructions = (instructions or "").strip()
+        self.features = features
+        self.truncated = truncated
 
 
 def summarize_tool(tool: Any) -> dict[str, Any]:
     """The stored (display) form of a tool; execution re-lists the live schema."""
+    listed = sdk_tool(tool)
     stored = {
         "name": tool.name,
-        "description": tool.description or "",
-        "parameters_summary": summarize_schema(tool.input_schema),
+        "description": listed.definition.description,
+        "parameters_summary": bounded_text(
+            summarize_schema(tool.input_schema), MAX_DESCRIPTION_CHARS
+        ),
+        "fingerprint": listed.fingerprint,
+        "annotations": hints_of(getattr(tool, "annotations", None)),
     }
     schema = dict(tool.input_schema or {"type": "object", "properties": {}})
     if len(json.dumps(schema)) <= MAX_STORED_SCHEMA_CHARS:
         stored["input_schema"] = schema
     return stored
+
+
+async def probed_tools(client: Client) -> ProbedTools:
+    tools, truncated = await list_all_tools(client)
+    return ProbedTools(
+        (summarize_tool(t) for t in tools),
+        client.instructions,
+        await offered_features(client),
+        truncated,
+    )
 
 
 async def probe_target(
@@ -344,8 +414,7 @@ async def probe_target(
     try:
         async with asyncio.timeout(timeout_seconds):
             async with (connector or connect_remote)(target) as client:
-                result = await client.list_tools()
-                instructions = client.instructions
+                tools = await probed_tools(client)
     except TimeoutError:
         return "offline", [], f"No MCP response from {target.url} within {timeout_seconds:g}s"
     except (OSError, httpx2.TransportError, httpx2.TimeoutException) as err:
@@ -353,13 +422,14 @@ async def probe_target(
     except Exception as err:  # the SDK wraps transport failures in exception groups
         if is_unauthorized(err):
             return "error", [], "The server refused the credentials (HTTP 401)."
-        reason = "; ".join(leaf_messages(err)) or str(err)
+        reason = bounded_text("; ".join(leaf_messages(err)) or str(err), MAX_ERROR_CHARS)
         logger.info("MCP probe of %s failed: %s", target.url, reason)
         return "error", [], reason
-    return "connected", ProbedTools((summarize_tool(t) for t in result.tools), instructions), None
+    return "connected", tools, None
 
 
-# Given a server's id, the headers and the values to mask of its new credentials, or ``None``.
+# Given the id of a server that refused its credentials, the headers and the values to mask of
+# its new ones, or ``None``.
 Renew = Callable[[str], Awaitable[tuple[dict[str, str], tuple[str, ...]] | None]]
 
 
@@ -367,7 +437,9 @@ Renew = Callable[[str], Awaitable[tuple[dict[str, str], tuple[str, ...]] | None]
 class _Listing:
     fetched_at: float
     updated_at: int
-    tools: list[tuple[str, ToolDefinition]]
+    tools: list[ListedTool]
+    features: tuple[str, ...] = ()
+    truncated: bool = False
 
 
 _listing_cache: dict[str, _Listing] = {}
@@ -380,18 +452,55 @@ def _forget_expired_listings() -> None:
         del _listing_cache[server_id]
 
 
+@dataclass(frozen=True)
+class _Route:
+    """Where a tool name of the turn leads."""
+
+    target: McpServerTarget
+    tool: str
+    read_only: bool = False
+    idempotent: bool = False
+    # Not a tool of the server's: one of ``FEATURE_TOOLS`` over its resources or prompts.
+    feature: bool = False
+
+
+@dataclass(eq=False)
+class _Asker:
+    """A running call: who a question of its server goes to, and the clocks it stops."""
+
+    context: ExecutionContext | None
+    slot: ToolSlot | None
+    live: LiveOutput | None
+    deadline: asyncio.Timeout | None = None
+
+    def restart_deadline(self, seconds: float | None) -> None:
+        if self.deadline is None:
+            return
+        when = None if seconds is None else asyncio.get_running_loop().time() + seconds
+        with contextlib.suppress(RuntimeError):  # the call ended meanwhile
+            self.deadline.reschedule(when)
+
+
 @dataclass
-class _Connection:
-    client: Client
-    stack: AsyncExitStack
+class _Attempts:
+    """What a call has already tried."""
+
+    failures: int = 0
+    renewed: bool = False
+    waits: int = 0
+
+
+# Given a server and its listing, the names of the tools to withhold from the turn.
+Review = Callable[[McpServerTarget, list[ListedTool], tuple[str, ...], bool], Awaitable[set[str]]]
 
 
 class McpToolProvider:
     """``ExternalToolProvider`` over a set of MCP servers, built once per turn.
 
     Connections are opened on first use and kept for the turn (a stdio server is a process on
-    the runner; a remote one a TLS handshake), reopened once if one breaks, and closed by
-    :meth:`aclose` when the turn ends.
+    the runner; a remote one a TLS handshake), checked before a call goes out on a kept one, and
+    closed by :meth:`aclose` when the turn ends. A call is sent again only when it surely did
+    not act, or its tool says that acting twice changes nothing.
     """
 
     def __init__(
@@ -403,27 +512,36 @@ class McpToolProvider:
         guard: Callable[[McpServerTarget], Any] = _assert_reachable_target,
         offered: Callable[[str], bool] | None = None,
         renew: Renew | None = None,
+        review: Review | None = None,
     ) -> None:
-        self._targets = {t.server_id: t for t in targets}
+        # By id, so tool names do not depend on the order the rows were read in.
+        self._targets = {t.server_id: t for t in sorted(targets, key=lambda t: t.server_id)}
         self._connector = connector
         self._stdio_connector = stdio_connector
         self._guard = guard
         self._definitions: dict[str, ToolDefinition] = {}
-        self._routes: dict[str, tuple[McpServerTarget, str]] = {}
+        self._routes: dict[str, _Route] = {}
         # server id -> the <server> of its tool names, for the guidance the turn is given.
         self._slugs: dict[str, str] = {}
-        self._pool: dict[str, _Connection] = {}
+        self._pool: dict[str, Connection] = {}
+        self._connections: set[Connection] = set()
         self._opening: dict[str, asyncio.Lock] = {}
+        self._askers: dict[str, list[_Asker]] = {}
+        # Servers that said their tool list changed during the turn.
+        self._changed: set[str] = set()
         # Servers that refused this turn's credentials (HTTP 401): the caller may refresh them.
         self.unauthorized: set[str] = set()
         # Servers whose tools could not be listed this turn (names, for the agent to be told).
         self.unavailable: list[str] = []
+        # What is missing from the lists of the servers, for the agent to be told.
+        self.notices: list[str] = []
         # Whether a server (by the <server> of its tool names) may be used at all this turn: the
         # agent's tool list decides, so a server it cannot call is neither listed nor started.
         self._offered = offered
-        # Asks for new credentials when a server refuses the ones the run's caller supplied.
+        # Gets new credentials when a server refuses the ones in use.
         self._renew = renew
         self._renewing: dict[str, asyncio.Lock] = {}
+        self._review = review
 
     # -- connections --------------------------------------------------------------------
 
@@ -434,34 +552,93 @@ class McpToolProvider:
             return self._stdio_connector
         return self._connector
 
-    async def _client(self, target: McpServerTarget) -> Client:
+    async def _client(self, target: McpServerTarget) -> tuple[Connection, Client]:
         async with self._opening.setdefault(target.server_id, asyncio.Lock()):
             pooled = self._pool.get(target.server_id)
             if pooled is not None:
-                return pooled.client
+                client = await pooled.open_client()
+                if await pooled.alive(client):
+                    return pooled, client
+                await self._retire(target.server_id, pooled)
             if target.transport != STDIO:
                 await self._guard(target)
-            stack = AsyncExitStack()
-            try:
-                client = await stack.enter_async_context(self._connector_for(target)(target))
-            except BaseException:
-                await stack.aclose()
-                raise
-            self._pool[target.server_id] = _Connection(client, stack)
-            return client
+
+            async def elicit(_context: Any, params: Any) -> ElicitResult:
+                return await self._elicit(target, params)
+
+            connection = Connection(
+                lambda: self._connector_for(target)(target),
+                elicitation=elicit,
+                on_tools_changed=lambda: self._tools_changed(target.server_id),
+            )
+            client = await connection.open()
+            self._pool[target.server_id] = connection
+            self._connections.add(connection)
+            return connection, client
+
+    async def _retire(self, server_id: str, connection: Connection) -> None:
+        """Stop using a connection; the last call on it closes it, so none is cut off."""
+        if self._pool.get(server_id) is connection:
+            del self._pool[server_id]
+        connection.retired = True
+        if not connection.in_flight:
+            self._connections.discard(connection)
+            await connection.close()
+
+    @contextlib.asynccontextmanager
+    async def _borrowed(self, server_id: str, connection: Connection) -> AsyncIterator[None]:
+        connection.in_flight += 1
+        try:
+            yield
+        finally:
+            connection.in_flight -= 1
+            connection.used = True
+            if connection.retired:
+                await self._retire(server_id, connection)
 
     async def _drop(self, target: McpServerTarget) -> None:
-        pooled = self._pool.pop(target.server_id, None)
-        if pooled is not None:
-            with contextlib.suppress(Exception):
-                await pooled.stack.aclose()
+        if (pooled := self._pool.get(target.server_id)) is not None:
+            await self._retire(target.server_id, pooled)
 
     async def aclose(self) -> None:
         """Close every connection (and stop every stdio server) this turn opened."""
-        for pooled in list(self._pool.values()):
-            with contextlib.suppress(Exception):
-                await pooled.stack.aclose()
+        connections, self._connections = self._connections, set()
         self._pool.clear()
+        await asyncio.gather(*(c.close() for c in connections), return_exceptions=True)
+
+    # -- what a server sends ------------------------------------------------------------
+
+    def _tools_changed(self, server_id: str) -> None:
+        # The turn keeps its tool list, which its requests are built on: the next one lists anew.
+        _listing_cache.pop(server_id, None)
+        self._changed.add(server_id)
+
+    async def _elicit(self, target: McpServerTarget, params: Any) -> ElicitResult:
+        """A server's question, asked of the person whose turn is calling it."""
+        askers = list(self._askers.get(target.server_id) or [])
+        if len({id(a.context) for a in askers}) != 1:
+            return ElicitResult(action="decline")
+        ctx = askers[0].context
+        allowed = ctx is not None and ctx.policy.asks_people
+        ask = None
+        if ctx is not None and allowed and "ask_question" not in ctx.denied_tools:
+            ask = ctx.callbacks.ask_person
+        # This may run in the connection's own task, which carries another call's context.
+        context_token = current_execution_ctx.set(ctx)
+        slot_token = current_tool_slot.set(None)
+        for asker in askers:
+            asker.restart_deadline(None)
+        try:
+            async with contextlib.AsyncExitStack() as waiting:
+                for asker in askers:
+                    if ask is not None and asker.slot is not None:
+                        await waiting.enter_async_context(asker.slot.paused())
+                return await answer_elicitation(target.name, params, ask)
+        finally:
+            for asker in askers:
+                asker.restart_deadline(CALL_TIMEOUT_SECONDS)
+            current_tool_slot.reset(slot_token)
+            current_execution_ctx.reset(context_token)
 
     # -- discovery ----------------------------------------------------------------------
 
@@ -473,46 +650,80 @@ class McpToolProvider:
             for target in self._targets.values()
             if self._offered is None or self._offered(slugs[target.server_id])
         ]
-        self.unavailable = []
+        self.unavailable, self.notices = [], []
         listings = await asyncio.gather(*(self._list(t) for t in targets))
         for target, listing in zip(targets, listings, strict=True):
-            slug = slugs[target.server_id]
-            self._slugs[target.server_id] = slug
-            for tool_name, definition in listing:
-                name = namespaced_tool_name(slug, tool_name)
-                if name in self._routes:
-                    continue
-                self._definitions[name] = ToolDefinition(
-                    name=name,
-                    description=f"[{target.name}] {definition.description}".strip(),
-                    parameters_json_schema=definition.parameters_json_schema,
-                )
-                self._routes[name] = (target, tool_name)
+            self._slugs[target.server_id] = slugs[target.server_id]
+            if listing is not None:
+                await self._offer(target, slugs[target.server_id], listing)
         return self
+
+    async def _offer(self, target: McpServerTarget, slug: str, listing: _Listing) -> None:
+        held: set[str] = set()
+        if self._review is not None:
+            held = await self._review(target, listing.tools, listing.features, listing.truncated)
+        if held:
+            names = ", ".join(sorted(held)[:20])
+            self.notices.append(
+                f"Tools of {target.name} withheld because they changed since a manager accepted "
+                f"them (Settings > MCP servers): {names}."
+            )
+        if listing.truncated:
+            self.notices.append(
+                f"{target.name} offers more than {MAX_LISTED_TOOLS} tools: only the first are "
+                "available."
+            )
+        for tool in exact_names_first(listing.tools):
+            if tool.name not in held:
+                route = _Route(target, tool.name, tool.read_only, tool.idempotent)
+                self._add(slug, route, tool.definition)
+        own = {tool.name for tool in listing.tools}
+        for feature in listing.features:
+            for definition in FEATURE_TOOLS.get(feature, ()):
+                if definition.name not in own:
+                    route = _Route(target, definition.name, read_only=True, feature=True)
+                    self._add(slug, route, definition)
+
+    def _add(self, slug: str, route: _Route, definition: ToolDefinition) -> None:
+        name = namespaced_tool_name(slug, route.tool)
+        taken = self._routes.get(name)
+        if taken is not None:
+            if (taken.target.server_id, taken.tool) == (route.target.server_id, route.tool):
+                return
+            name = namespaced_tool_name(slug, route.tool, distinct=True)
+        self._definitions[name] = ToolDefinition(
+            name=name,
+            description=f"[{route.target.name}] {definition.description}".strip(),
+            parameters_json_schema=definition.parameters_json_schema,
+        )
+        self._routes[name] = route
 
     def _assign_slugs(self) -> dict[str, str]:
         """The <server> of each server's tool names, unique within the turn."""
         slugs: dict[str, str] = {}
         for target in self._targets.values():
-            slug = slugify(target.name)
+            slug = bounded_slug(slugify(target.name))
             while slug == CALLER_SLUG or slug in slugs.values():
-                slug = f"{slug}-{target.server_id[-4:]}"
+                slug = f"{slug}-{target.server_id.split(':', 1)[0][-4:]}"
             slugs[target.server_id] = slug
         return slugs
 
-    async def _list(self, target: McpServerTarget) -> list[tuple[str, ToolDefinition]]:
+    async def _list(self, target: McpServerTarget) -> _Listing | None:
         if target.transport == STDIO and target.stored_tools:
-            return list(target.stored_tools)
+            return _Listing(0.0, target.updated_at, list(target.stored_tools), target.features)
         cached = _listing_cache.get(target.server_id)
         if (
             cached
             and cached.updated_at == target.updated_at
             and time.monotonic() - cached.fetched_at < CACHE_TTL_SECONDS
         ):
-            return cached.tools
+            return cached
         try:
             async with asyncio.timeout(LIST_TIMEOUT_SECONDS):
-                result = await (await self._client(target)).list_tools()
+                connection, client = await self._client(target)
+                async with self._borrowed(target.server_id, connection):
+                    tools, truncated = await list_all_tools(client)
+                    features = await offered_features(client)
         except Exception as err:  # an unreachable or hostile server must not break the turn
             logger.warning("MCP server '%s' unavailable for this turn: %s", target.name, err)
             if is_unauthorized(err):
@@ -520,27 +731,21 @@ class McpToolProvider:
             else:
                 self.unavailable.append(target.name)
             await self._drop(target)
-            return []
+            return None
         if target.transport == STDIO:
             # Listing must not hold a runner process for the rest of the turn: the first call
             # starts it again.
             await self._drop(target)
-        tools = [
-            (
-                tool.name,
-                ToolDefinition(
-                    name=tool.name,
-                    description=tool.description or "",
-                    parameters_json_schema=dict(
-                        tool.input_schema or {"type": "object", "properties": {}}
-                    ),
-                ),
-            )
-            for tool in result.tools
-        ]
         _forget_expired_listings()
-        _listing_cache[target.server_id] = _Listing(time.monotonic(), target.updated_at, tools)
-        return tools
+        listing = _Listing(
+            time.monotonic(),
+            target.updated_at,
+            [sdk_tool(t) for t in tools],
+            features,
+            truncated,
+        )
+        _listing_cache[target.server_id] = listing
+        return listing
 
     async def retry(self, server_id: str, headers: dict[str, str]) -> bool:
         """List a server again with fresh credentials; whether its tools are now available."""
@@ -553,14 +758,14 @@ class McpToolProvider:
         self.unauthorized.discard(server_id)
         await self.load()
         return server_id not in self.unauthorized and any(
-            routed.server_id == server_id for routed, _ in self._routes.values()
+            route.target.server_id == server_id for route in self._routes.values()
         )
 
     async def _renewed(self, refused: McpServerTarget) -> bool:
-        """Whether the run's caller gave a server that refused its credentials new ones. Calls
-        refused together ask once."""
+        """Whether a server that refused its credentials has new ones (a renewed account, or
+        values the run's caller gave). Calls refused together renew once."""
         server_id = refused.server_id
-        if self._renew is None or not refused.masked:
+        if self._renew is None or not (refused.masked or refused.renewable):
             return False
         async with self._renewing.setdefault(server_id, asyncio.Lock()):
             current = self._targets[server_id]
@@ -573,13 +778,13 @@ class McpToolProvider:
             target = replace(current, headers=fresh[0], masked=(*fresh[1], *current.masked))
             await self._drop(current)
             self._targets[server_id] = target
-            for name, (routed, tool) in self._routes.items():
-                if routed.server_id == server_id:
-                    self._routes[name] = (target, tool)
+            for name, route in self._routes.items():
+                if route.target.server_id == server_id:
+                    self._routes[name] = replace(route, target=target)
             return True
 
     async def renew_and_list(self, server_id: str) -> bool:
-        """Ask for new credentials for a server that refused to list its tools; whether they are
+        """Get new credentials for a server that refused to list its tools; whether its tools are
         now available."""
         if not await self._renewed(self._targets[server_id]):
             return False
@@ -590,7 +795,7 @@ class McpToolProvider:
 
     def guidance(self) -> list[ServerGuidance]:
         """The usage guidance of the servers that offered tools this turn (most have none)."""
-        offering = {target.server_id for target, _ in self._routes.values()}
+        offering = {route.target.server_id for route in self._routes.values()}
         found = (
             server_guidance(slug, self._targets[server_id].guidance)
             for server_id, slug in self._slugs.items()
@@ -605,55 +810,149 @@ class McpToolProvider:
         return False
 
     def read_only(self, name: str) -> bool:
-        return False
+        """What the server declares of its tool (``readOnlyHint``)."""
+        route = self._routes.get(name)
+        return route is not None and route.read_only
+
+    # -- calls --------------------------------------------------------------------------
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
-        return self._without_secrets(await self._call(name, arguments))
+        files: list[Binary] = []
+        text = self._without_secrets(await self._call(name, arguments, files))
+        if files:
+            text = f"{text}\n{await deliver([self._clean(f) for f in files])}"
+        server_id = self._routes[name].target.server_id
+        if server_id in self._changed:
+            self._changed.discard(server_id)
+            text += (
+                "\n[The server says its tool list changed: the new list applies from your next "
+                "turn.]"
+            )
+        return text
 
     def _without_secrets(self, text: str) -> str:
         """``text`` without the values the run's caller supplied: a server that echoes a request
         (an error page, a debug tool) would otherwise hand them to the agent."""
-        for target in self._targets.values():
-            for value in target.masked:
-                for part in _secret_parts(value):
-                    text = text.replace(part, MASK)
+        for part in self._masked_parts():
+            text = text.replace(part, MASK)
         return text
 
-    async def _call(self, name: str, arguments: dict[str, Any]) -> str:
-        tool_name = self._routes[name][1]
-        last_error: Exception | None = None
-        may_renew = True
-        waits = iter(CAPACITY_RETRY_DELAYS)
-        failures = 0
-        while failures < 2:  # a pooled connection may have died since it was opened
-            target = self._routes[name][0]
+    def _masked_parts(self) -> list[str]:
+        return [
+            part
+            for target in self._targets.values()
+            for value in target.masked
+            for part in _secret_parts(value)
+        ]
+
+    def _clean(self, file: Binary) -> Binary:
+        data = file.data
+        for part in self._masked_parts():
+            data = data.replace(part.encode(), MASK.encode())
+        return Binary(self._without_secrets(file.name), file.mime, data)
+
+    async def _call(self, name: str, arguments: dict[str, Any], files: list[Binary]) -> str:
+        attempts = _Attempts()
+        while True:
+            route = self._routes[name]
+            target = route.target
+            sent, mark = False, len(target.refusals)
+            connection: Connection | None = None
             try:
-                async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
-                    result = await (await self._client(target)).call_tool(tool_name, arguments)
-                return render_result(result)
+                connection, client = await self._client(target)
+                async with self._borrowed(target.server_id, connection):
+                    sent = True
+                    return await self._request(client, route, arguments, files)
             except TimeoutError:
                 await self._drop(target)
-                return f"MCP tool error: '{tool_name}' on '{target.name}' timed out."
+                timed_out = f"MCP tool error: '{route.tool}' on '{target.name}' timed out."
+                return timed_out if _repeatable(route) else f"{timed_out} {MAY_HAVE_ACTED}"
             except Exception as err:
-                last_error = err
-                await self._drop(target)
-                if may_renew and is_unauthorized(err):
-                    may_renew = False
-                    if await self._renewed(target):
-                        continue
-                if is_at_capacity(err) and (wait := next(waits, None)) is not None:
-                    logger.info("MCP runner full for %s; retrying in %.0fs", name, wait)
-                    await asyncio.sleep(wait)
-                    continue
-                failures += 1
-                logger.warning("MCP call %s failed (attempt %d): %s", name, failures, err)
-        if last_error is not None and is_at_capacity(last_error):
+                if connection is not None:
+                    await self._retire(target.server_id, connection)
+                signature = call_signature(route.tool, arguments)
+                refused = is_unauthorized(err) or signature in target.refusals[mark:]
+                answer = await self._after_failure(route, err, attempts, sent, refused)
+                if answer is not None:
+                    return answer
+
+    async def _after_failure(
+        self, route: _Route, err: Exception, attempts: _Attempts, sent: bool, refused: bool
+    ) -> str | None:
+        """``None`` to send the call again, else what the agent is told."""
+        target, tool = route.target, route.tool
+        if refused:  # the server did not run it
+            if not attempts.renewed and await self._renewed(target):
+                attempts.renewed = True
+                return None
+            return _refused_message(target)
+        full = is_at_capacity(err)  # no process started
+        if full and attempts.waits < len(CAPACITY_RETRY_DELAYS):
+            wait = CAPACITY_RETRY_DELAYS[attempts.waits]
+            attempts.waits += 1
+            logger.info("MCP runner full for %s; retrying in %.0fs", target.name, wait)
+            await asyncio.sleep(wait)
+            return None
+        attempts.failures += 1
+        logger.warning("MCP call %s failed (attempt %d): %s", tool, attempts.failures, err)
+        safe = full or not sent or _repeatable(route)
+        if safe and attempts.failures < 2:
+            return None
+        if full:
             return (
                 f"MCP tool error: '{target.name}' could not start: the MCP runner is running as "
                 "many command servers as the organization allows. Try again in a minute; if it "
                 "is still full, answer without it and say which source you could not reach."
             )
-        return f"MCP tool error: could not call '{tool_name}' on '{target.name}': {last_error}"
+        reason = bounded_text("; ".join(leaf_messages(err)), MAX_ERROR_CHARS)
+        failed = f"MCP tool error: could not call '{tool}' on '{target.name}': {reason}"
+        untaken = isinstance(err, MCPError) and err.code in _NOT_TAKEN
+        return failed if safe or untaken else f"{failed}\n{MAY_HAVE_ACTED}"
+
+    async def _request(
+        self, client: Client, route: _Route, arguments: dict[str, Any], files: list[Binary]
+    ) -> str:
+        """One request, given up after a silence: each progress report starts the wait again."""
+        asker = _Asker(
+            current_execution_ctx.get(), current_tool_slot.get(), current_live_output.get()
+        )
+        askers = self._askers.setdefault(route.target.server_id, [])
+        askers.append(asker)
+
+        async def progressed(progress: float, total: float | None, message: str | None) -> None:
+            asker.restart_deadline(CALL_TIMEOUT_SECONDS)
+            if asker.slot is not None:
+                asker.slot.allow(CALL_TIMEOUT_SECONDS)
+            if asker.live is not None:
+                of = f" of {total:g}" if total else ""
+                line = bounded_text(message or f"{progress:g}{of}", 300)
+                asker.live.feed(self._without_secrets(line) + "\n")
+
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS) as deadline:
+                asker.deadline = deadline
+                if route.feature:
+                    return await use_feature(client, route.tool, arguments, files)
+                result = await client.call_tool(route.tool, arguments, progress_callback=progressed)
+                return render_result(result, files)
+        finally:
+            askers.remove(asker)
+
+
+MAY_HAVE_ACTED = (
+    "The call may have taken effect on the server: check what it changed before calling it again."
+)
+
+
+def _repeatable(route: _Route) -> bool:
+    return route.read_only or route.idempotent
+
+
+def _refused_message(target: McpServerTarget) -> str:
+    what = f"MCP tool error: '{target.name}' refused the credentials (HTTP 401)"
+    if target.renewable:
+        return f"{what}. The person must sign in to it again in Settings > MCP servers."
+    return f"{what}."
 
 
 MASK = "[caller credential]"

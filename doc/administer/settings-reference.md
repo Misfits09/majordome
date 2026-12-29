@@ -120,6 +120,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
+| `changed_tools` | Organization | `block` / `warn` | `block` | What happens to a tool of an organization or team server whose description or parameters changed since they were accepted: `block` withholds it until a manager accepts it, `warn` keeps offering it and only shows the change. |
 | `allowed_transports` | Organization | list | `['sse', 'http', 'stdio']` | MCP transports administrators may register. |
 | `user_allowed_transports` | Organization | list | `['sse', 'http']` | MCP transports members may register for themselves. |
 | `max_user_servers` | Organization | min 0, max 100 | `10` | Maximum personal MCP servers per member. |
