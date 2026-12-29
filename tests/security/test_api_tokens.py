@@ -421,9 +421,10 @@ def test_tokens_are_isolated_by_row_level_security() -> None:
 def test_an_open_socket_obeys_what_its_token_may_do_now(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    started: list[str] = []
+    started: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        "api.turns.tasks._spawn_background_turn", lambda **kw: started.append(kw["prompt"])
+        "api.turns.tasks._spawn_background_turn",
+        lambda **kw: started.append((kw["session_id"], kw["prompt"])),
     )
     org, alice, admin = _ids()
     created = _create_guest(client, org, admin) if kind == "guest" else _create(client, org, alice)
@@ -450,7 +451,8 @@ def test_an_open_socket_obeys_what_its_token_may_do_now(
         answer = ws.receive_json()
 
     assert answer["type"] == "error"
-    assert started == []
+    # Start-up also resumes turns that other tests left interrupted in the shared database.
+    assert [prompt for sid, prompt in started if sid == session["session_id"]] == []
 
 
 @needs_postgres

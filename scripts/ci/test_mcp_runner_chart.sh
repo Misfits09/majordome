@@ -16,7 +16,12 @@ trap cleanup EXIT
 
 k3d cluster create "$CLUSTER" --kubeconfig-update-default=false --kubeconfig-switch-context=false --no-lb --wait --timeout 180s >/dev/null
 k3d kubeconfig get "$CLUSTER" > "$KUBECONFIG"
-k3d image import majordome-mcp-runner:dev -c "$CLUSTER" >/dev/null
+# k3d exits 0 when the copy into the node is cut short, so ask the node for the image.
+import_image() {
+    k3d image import majordome-mcp-runner:dev -c "$CLUSTER" >/dev/null
+    docker exec "k3d-$CLUSTER-server-0" crictl inspecti majordome-mcp-runner:dev >/dev/null 2>&1
+}
+import_image || import_image || { echo "the image could not be imported into k3d" >&2; exit 1; }
 kubectl create namespace "$NS" >/dev/null
 
 helm template rc deploy/helm/platform -n "$NS" -f "$VALUES" \
