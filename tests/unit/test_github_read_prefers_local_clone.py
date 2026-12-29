@@ -20,7 +20,7 @@ async def _registry(driver: FakeSandboxDriver, started: bool) -> ToolRegistry:
 
 
 def _clone_listing(driver: FakeSandboxDriver, origin: str) -> None:
-    driver.script_command("remote get-url", ExecResult(0, f"/workspace/api/ {origin}\n", "", 1))
+    driver.script_command("remote.origin.url", ExecResult(0, f"/workspace/api/ {origin}\n", "", 1))
 
 
 async def _read(registry: ToolRegistry, **arguments: object) -> str:

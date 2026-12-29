@@ -981,6 +981,8 @@ class GitPolicy:
     # (installation id, account login) pairs the organization mapped; the only GitHub App
     # installations a bot-authored push or pull request may use.
     app_installations: tuple[tuple[int, str], ...] = ()
+    # Whether the organization lets the App act on ``owner/name`` (``None``: on any repository).
+    app_may_act_on: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
     # ``False``: the turn reads the forge but may not change it (push, open a pull request,
     # write through the GitHub tools), whatever credential it could get. A mission run without
     # ``github_write`` is one.

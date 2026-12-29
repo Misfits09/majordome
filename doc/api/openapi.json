@@ -22061,7 +22061,7 @@
     },
     "/v1/sessions/{session_id}/changes/revert": {
       "post": {
-        "description": "Put one file back as it was at the base (or delete it when it did not exist then).",
+        "description": "Put one file back as it was at the base (or delete it when it did not exist then).\nRefused (409) while a turn runs.",
         "operationId": "revert_changed_file_v1_sessions__session_id__changes_revert_post",
         "parameters": [
           {
@@ -22118,7 +22118,7 @@
     },
     "/v1/sessions/{session_id}/changes/revert-hunk": {
       "post": {
-        "description": "Undo one changed region of a file; the rest of the file is kept.",
+        "description": "Undo one changed region of a file; the rest of the file is kept. Refused (409) while a\nturn runs.",
         "operationId": "revert_changed_hunk_v1_sessions__session_id__changes_revert_hunk_post",
         "parameters": [
           {
@@ -22269,7 +22269,7 @@
     },
     "/v1/sessions/{session_id}/checkpoints/rewind": {
       "post": {
-        "description": "Restore the workspace to a checkpoint the platform created. The current state is saved as\na checkpoint first; when it cannot be, nothing changes.",
+        "description": "Restore the workspace to a checkpoint the platform created. The current state is saved as\na checkpoint first; when it cannot be, nothing changes. Refused (409) while a turn runs.",
         "operationId": "rewind_to_checkpoint_v1_sessions__session_id__checkpoints_rewind_post",
         "parameters": [
           {

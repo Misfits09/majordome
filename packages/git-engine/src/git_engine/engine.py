@@ -15,21 +15,25 @@ from urllib.parse import quote
 
 import httpx
 import jwt
-from sandbox_driver.workspace import resolve_repository_dir
+from sandbox_driver.workspace import resolve_repository_dir, switch_branch_command
 
 from git_engine.bitbucket import BitbucketHost
 from git_engine.config import GitEngineSettings
 from git_engine.github_triggers import parse_github_trigger, payload_installation
 from git_engine.gitlab import GitLabHost
 from git_engine.mentions import addresses_agent
-from git_engine.publish import BranchPublisher, OtherForge, PublishError
+from git_engine.publish import BranchPublisher, OtherForge, PublishError, installation_on
+from git_engine.pull_requests import open_github_pull_request
 from git_engine.trailers import format_commit_message
 from specifications.interfaces.automation import TriggerEvent
 from specifications.interfaces.git import (
     CommitSpec,
     GitEngineProtocol,
+    NothingToCommitError,
+    OpenedPullRequest,
     PublishResult,
     PublishSpec,
+    PullRequestSpec,
     PushEvent,
     RepoEvent,
     WebhookTrigger,
@@ -38,6 +42,11 @@ from specifications.interfaces.git_host import FORGE_LABELS, ForgeApiProtocol
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
+
+COMMIT_TIMEOUT_SECONDS = 900
+_NOTHING_TO_COMMIT = "majordome:nothing-to-commit"
+# A merge that changes no file is still to be committed.
+_NOTHING_STAGED = 'git diff --cached --quiet && [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ]'
 
 # A person with access to more than a thousand installations of one App is not expected.
 MAX_INSTALLATION_PAGES = 10
@@ -49,10 +58,9 @@ _TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 def pick_installation(installations: Sequence[tuple[int, str]], repo: str | None) -> int | None:
     """The mapped installation to use for ``owner/name``: the one on that owner's account, else
     the only one there is; ``None`` when none is mapped or the choice would be a guess."""
-    owner = (repo or "").split("/", 1)[0].lower()
-    for installation_id, login in installations:
-        if owner and login.lower() == owner:
-            return installation_id
+    installation = installation_on(installations, repo or "")
+    if installation is not None:
+        return installation
     return installations[0][0] if len(installations) == 1 else None
 
 
@@ -132,9 +140,11 @@ class GitEngine(GitEngineProtocol):
         # repository used to `git init` /workspace and swallow the real clone as a gitlink.
         repository = await resolve_repository_dir(self.driver, session_id, spec.path or None)
 
-        async def run(command: str) -> ExecResult:
+        async def run(command: str, timeout_seconds: int = 120) -> ExecResult:
             assert self.driver is not None
-            return await self.driver.exec_command(session_id, command, workdir=repository)
+            return await self.driver.exec_command(
+                session_id, command, workdir=repository, timeout_seconds=timeout_seconds
+            )
 
         # The caller's (policy-resolved) identity, else this deployment's own bot.
         committer_name = spec.committer_name or self.settings.bot_author_name
@@ -146,10 +156,15 @@ class GitEngine(GitEngineProtocol):
             f"git config user.email {shlex.quote(committer_email)}"
         )
         if spec.branch:
-            checkout = await run(f"git checkout -B {shlex.quote(spec.branch)}")
+            checkout = await run(switch_branch_command(spec.branch))
             if checkout.exit_code != 0:
-                raise RuntimeError(f"git checkout failed: {checkout.stderr.strip()}")
-        await run("git add -A")
+                raise RuntimeError(
+                    f"nothing was committed: could not switch to {spec.branch}: "
+                    f"{checkout.stderr.strip()}"
+                )
+        staged = await run("git add -A")
+        if staged.exit_code != 0:
+            raise RuntimeError(f"git add failed: {staged.stderr.strip()}")
 
         # Never signed here: the sandbox holds no key. ``gpg_key`` commits are signed on the
         # platform when the branch is published (``host_repo.HostRepository.resign``).
@@ -158,12 +173,18 @@ class GitEngine(GitEngineProtocol):
             f"GIT_AUTHOR_EMAIL={shlex.quote(author_email)} "
         )
         amend = " --amend" if spec.amend else ""
-        res = await run(
-            f"{env_prefix}git commit{amend} --no-gpg-sign -m {shlex.quote(formatted_message)}"
-        )
-        if res.exit_code != 0 and "nothing to commit" not in res.stdout + res.stderr:
-            raise RuntimeError(f"git commit failed (exit {res.exit_code}): {res.stderr}")
-        return (await run("git rev-parse HEAD")).stdout.strip()
+        commit = f"{env_prefix}git commit{amend} --no-gpg-sign -m {shlex.quote(formatted_message)}"
+        if not spec.amend:
+            commit = f"if {_NOTHING_STAGED}; then echo {_NOTHING_TO_COMMIT}; else {commit}; fi"
+        # The repository's own hooks run here, and may lint or test the change.
+        res = await run(commit, timeout_seconds=COMMIT_TIMEOUT_SECONDS)
+        if res.exit_code != 0:
+            said = "\n".join(part for part in (res.stdout.strip(), res.stderr.strip()) if part)
+            raise RuntimeError(f"git commit failed (exit {res.exit_code}): {said}")
+        head = (await run("git rev-parse HEAD")).stdout.strip()
+        if res.stdout.strip() == _NOTHING_TO_COMMIT:
+            raise NothingToCommitError(head)
+        return head
 
     def generate_app_jwt(self) -> str:
         """Generates an RS256 JWT for GitHub App authentication valid for 10 minutes."""
@@ -358,18 +379,10 @@ class GitEngine(GitEngineProtocol):
         if not self.driver:
             raise PublishError("There is no sandbox to publish from.")
 
-        async def mint_app_token(repository: str, installation_id: int | None) -> str | None:
-            return await self.get_github_access_token(
-                repo=repository,
-                permissions={"contents": "write", "pull_requests": "write"},
-                repositories=[repository.rsplit("/", 1)[-1]],
-                installation_id=installation_id,
-            )
-
         publisher = BranchPublisher(
             self.driver,
             self.settings.github_api_url,
-            mint_app_token,
+            self._mint_write_token,
             git_base_url=self.settings.git_base_url or None,
             others=tuple(
                 OtherForge(kind, forge.web_url, forge.git_login)
@@ -378,80 +391,42 @@ class GitEngine(GitEngineProtocol):
         )
         return await publisher.publish(session_id, spec)
 
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target_branch: str | None = None,
-        token: str | None = None,
-        installations: Sequence[tuple[int, str]] = (),
-        publish: PublishSpec | None = None,
-    ) -> str:
-        """Push the working branch and open a pull request through the GitHub REST API.
-
-        ``token`` (a member's own token) takes precedence over the GitHub App. When no
-        credential is available, or GitHub refuses the request, this raises: a pull request
-        URL is never invented.
-        """
-        spec = publish or PublishSpec(
-            token=token, installations=tuple(installations), default_branch=target_branch or "main"
+    async def _mint_write_token(self, repository: str, installation_id: int | None) -> str | None:
+        """An App token that can publish to ``repository``, and to no other."""
+        return await self.get_github_access_token(
+            repo=repository,
+            permissions={"contents": "write", "pull_requests": "write"},
+            repositories=[repository.rsplit("/", 1)[-1]],
+            installation_id=installation_id,
         )
-        published = await self.publish_branch(session_id, spec)
-        base = target_branch or published.default_branch or spec.default_branch
-        owner_repo, current_branch = published.repository, published.branch
-        if published.forge != "github":
-            label = FORGE_LABELS[published.forge]
-            forge_token = spec.forge_tokens.get(published.forge)
-            if not forge_token:
-                raise RuntimeError(f"No {label} credential is available: add a {label} token")
-            change = await self.forges[published.forge].open_change_request(
-                owner_repo,
-                head=current_branch,
-                base=base,
-                title=title,
-                body=body,
-                token=forge_token,
-            )
-            logger.info("Opened a change request on %s: %s", label, change.url)
-            return change.url
 
-        resolved_token = token or await self.get_github_access_token(
-            repo=owner_repo,
-            permissions={"pull_requests": "write", "contents": "write"},
-            installation_id=pick_installation(installations, owner_repo),
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest:
+        """Open a pull request for a published branch through the forge's API, or find the one it
+        already has. A pull request URL is never invented: this raises instead."""
+        if published.forge == "github":
+            opened = await open_github_pull_request(
+                self.settings.github_api_url, published, publish, request, self._mint_write_token
+            )
+            logger.info("Pull request %s: %s", "opened" if opened.created else "found", opened.url)
+            return opened
+        if request.repository and request.repository != published.repository:
+            raise RuntimeError("Opening it in another repository is available on GitHub only")
+        label = FORGE_LABELS[published.forge]
+        token = publish.forge_tokens.get(published.forge)
+        if not token:
+            raise RuntimeError(f"No {label} credential is available: add a {label} token")
+        change = await self.forges[published.forge].open_change_request(
+            published.repository,
+            head=published.branch,
+            base=request.base or published.default_branch or publish.default_branch,
+            title=request.title,
+            body=request.body,
+            token=token,
         )
-        if not resolved_token:
-            raise RuntimeError(
-                "No GitHub credential is available: link a personal token or configure the GitHub App"
-            )
-
-        headers = {
-            "Authorization": f"Bearer {resolved_token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-        api_url = f"{self.settings.github_api_url.rstrip('/')}/repos/{owner_repo}/pulls"
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                api_url,
-                headers=headers,
-                json={
-                    "title": title,
-                    "body": body,
-                    "head": current_branch,
-                    "base": base,
-                },
-            )
-        if resp.status_code not in (200, 201):
-            raise RuntimeError(
-                f"GitHub refused the pull request ({resp.status_code}): {resp.text[:300]}"
-            )
-        html_url: str = resp.json().get("html_url", "")
-        if not html_url:
-            raise RuntimeError("GitHub accepted the pull request but returned no URL")
-        logger.info("Opened GitHub PR: %s", html_url)
-        return html_url
+        logger.info("Opened a change request on %s: %s", label, change.url)
+        return OpenedPullRequest(change.url)
 
     async def handle_webhook(
         self,

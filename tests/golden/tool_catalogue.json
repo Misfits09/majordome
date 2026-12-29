@@ -2126,11 +2126,11 @@
           "type": "boolean"
         },
         "branch": {
-          "description": "Optional branch to create/checkout before committing.",
+          "description": "Branch to commit on: checked out, or created if new.",
           "type": "string"
         },
         "co_authors": {
-          "description": "Optional co-author names to credit.",
+          "description": "Co-authors to credit, each 'Name <email>'.",
           "items": {
             "type": "string"
           },
@@ -2256,6 +2256,10 @@
         },
         "target_branch": {
           "description": "Base branch to merge into (default: the repository's).",
+          "type": "string"
+        },
+        "target_repository": {
+          "description": "owner/name to open it in, when origin is your fork of it.",
           "type": "string"
         },
         "title": {

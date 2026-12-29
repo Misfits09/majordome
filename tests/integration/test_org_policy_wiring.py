@@ -14,7 +14,13 @@ from config_engine.cascading import image_is_allowed
 from fastapi.testclient import TestClient
 
 from specifications.interfaces.agent import GitPolicy
-from specifications.interfaces.git import SigningMode
+from specifications.interfaces.git import (
+    OpenedPullRequest,
+    PublishResult,
+    PublishSpec,
+    PullRequestSpec,
+    SigningMode,
+)
 
 ORG = "policy_org"
 ADMIN = {"X-Tenant-Org-Id": ORG, "X-Tenant-User-Id": "admin_user", "X-User-Role": "admin"}
@@ -70,19 +76,17 @@ class _Engine:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
 
-    async def push_and_open_pr(
-        self,
-        session_id: str,
-        title: str,
-        body: str,
-        target_branch: str | None = None,
-        token: str | None = None,
-        installations: tuple[tuple[int, str], ...] = (),
-        publish: Any = None,
-    ) -> str:
+    async def publish_branch(self, session_id: str, spec: PublishSpec) -> PublishResult:
+        return PublishResult(
+            "o/r", "feat/x", "abc123", "git_push", 1, default_branch=spec.default_branch
+        )
+
+    async def open_pull_request(
+        self, published: PublishResult, publish: PublishSpec, request: PullRequestSpec
+    ) -> OpenedPullRequest:
         # The base is the repository's own default branch; the setting is only its fallback.
-        self.calls.append((target_branch or publish.default_branch, token))
-        return "https://github.com/o/r/pull/1"
+        self.calls.append((request.base or published.default_branch, request.token))
+        return OpenedPullRequest("https://github.com/o/r/pull/1")
 
 
 @pytest.mark.asyncio

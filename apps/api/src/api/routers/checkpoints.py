@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sandbox_driver.workspace import RepositoryNotFoundError, resolve_repository_dir
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.routers.rewind import between_turns
 from api.services.session_support import active_repository_of
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import SessionStoreProtocol
@@ -127,17 +128,18 @@ async def rewind_to_checkpoint(
     session_id: str, body: RewindRequest, request: Request
 ) -> RewoundCheckpoint:
     """Restore the workspace to a checkpoint the platform created. The current state is saved as
-    a checkpoint first; when it cannot be, nothing changes."""
+    a checkpoint first; when it cannot be, nothing changes. Refused (409) while a turn runs."""
     driver, folder = _require_workspace(
         await _running_workspace(session_id, request, require_write=True)
     )
-    known = {c.name for c in await git_tools.list_checkpoints(driver, session_id, folder)}
-    if body.reference not in known:
-        # Only checkpoints, never an arbitrary ref: this endpoint is a rewind, not a reset tool.
-        raise HTTPException(status_code=404, detail="Checkpoint not found")
-    restored, detail = await git_tools.restore_checkpoint(
-        driver, session_id, body.reference, folder, "hard" if body.mode == "hard" else "files"
-    )
+    async with between_turns(request.app.state, session_id):
+        known = {c.name for c in await git_tools.list_checkpoints(driver, session_id, folder)}
+        if body.reference not in known:
+            # Only checkpoints, never an arbitrary ref: this is a rewind, not a reset tool.
+            raise HTTPException(status_code=404, detail="Checkpoint not found")
+        restored, detail = await git_tools.restore_checkpoint(
+            driver, session_id, body.reference, folder, "hard" if body.mode == "hard" else "files"
+        )
     if not restored:
         raise HTTPException(status_code=500, detail=f"The restore failed. {detail}")
     return RewoundCheckpoint(reference=body.reference, mode=body.mode, saved_as=detail)

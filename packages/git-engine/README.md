@@ -7,8 +7,8 @@ The **Git Engine** governs all repository interactions, branch management, commi
 ## 1. Features
 * **Co-Author Attribution:** Automatically appends standard Git trailers (`Co-authored-by: Name <email>`) honoring human engineers and the Majordome Bot.
 * **Cryptographic Commit Signing:**
-  * **GitHub App API Mode:** Uses GitHub App installation credentials for official GitHub **Verified** badges.
-  * **GPG Key Mode:** Injects and configures GPG signing inside the isolated sandbox (`git commit -S`).
+  * **GitHub App API Mode:** creates the branch's new commits again through GitHub's Git Data API, which signs them as the App, whatever they hold (merges, modes, links, submodules); the branch moves once, at the end.
+  * **GPG Key Mode:** re-creates the session's own commits signed with the member's key, on the platform; the key never enters a sandbox.
 * **GitHub Webhook Ingestion:**
   * Validates HMAC SHA-256 signatures with constant-time equality check.
   * Listens to `issues.labeled` (`ai-fix`) and `issue_comment.created` (`@Majordome`).

@@ -962,6 +962,14 @@ export class MissionWebSocket {
         break;
       }
 
+      case "checkpoint_failed": {
+        const text =
+          `No checkpoint could be saved of ${String(payload.path ?? "the workspace")}, so the changes ` +
+          `that follow cannot be undone from here: ${String(payload.reason ?? "unknown reason")}`;
+        store.appendFlightLog(noticeEntry(`checkpoint-${eventKey}`, { kind: "info", text }, eventTime));
+        break;
+      }
+
       case "budget_warning": {
         const spent = Number(payload.spent ?? 0);
         const amount = Number(payload.amount ?? 0);

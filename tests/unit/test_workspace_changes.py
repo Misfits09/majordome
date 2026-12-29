@@ -247,6 +247,25 @@ async def test_reverting_to_the_turn_snapshot_keeps_the_earlier_work(
     assert (work / "keep.txt").read_text() == "before the turn\n"
 
 
+async def test_one_change_is_undone_in_a_file_with_windows_line_endings(
+    repo: tuple[pathlib.Path, _Running],
+) -> None:
+    work, driver = repo
+    # A form feed is no line end for git either.
+    lines = [b"first\x0c\r\n", *(b"line %d\r\n" % n for n in range(2, 20)), b"last\r\n"]
+    (work / "dos.txt").write_bytes(b"".join(lines))
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "a Windows file")
+    edited = [b"FIRST\x0c\r\n", *lines[1:-1], b"LAST\r\n"]
+    (work / "dos.txt").write_bytes(b"".join(edited))
+
+    first, last = await changes.file_hunks(driver, SESSION, REPO, "turn", "dos.txt")  # type: ignore[arg-type]
+    assert (first.added, first.removed, last.added, last.removed) == (1, 1, 1, 1)
+    await changes.revert_hunk(driver, SESSION, REPO, "turn", "dos.txt", 0)  # type: ignore[arg-type]
+
+    assert (work / "dos.txt").read_bytes() == b"".join([lines[0], *edited[1:]])
+
+
 # -- the HTTP routes ---------------------------------------------------------------------
 
 OWNER = {"X-Tenant-Org-Id": "test_org", "X-Tenant-User-Id": "chg_owner", "X-User-Role": "developer"}
@@ -387,3 +406,37 @@ async def test_a_link_shows_where_it_leads_and_never_what_is_there(
 
     await changes.revert_file(driver, SESSION, REPO, "session", "note")  # type: ignore[arg-type]
     assert not (work / "note").is_symlink() and (home / "private.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "action, body",
+    [
+        ("changes/revert", {"repository": REPO, "path": "keep.txt"}),
+        ("changes/revert-hunk", {"repository": REPO, "path": "keep.txt", "index": 0}),
+        ("checkpoints/rewind", {"reference": "majordome-checkpoint-1", "mode": "files"}),
+    ],
+)
+async def test_nothing_is_undone_under_a_working_agent(
+    client: TestClient,
+    api_session: str,
+    repo: tuple[pathlib.Path, _Running],
+    action: str,
+    body: dict[str, object],
+) -> None:
+    work, driver = repo
+    git(work, "stash", "-q")
+    await git_tools.git_checkpoint(driver, api_session, workdir=REPO)  # type: ignore[arg-type]
+    git(work, "stash", "pop", "-q")
+    url = f"/v1/sessions/{api_session}/{action}"
+
+    async with app.state.session_write_locks.lock(api_session):  # a turn is running
+        refused = client.post(url, json=body, headers=OWNER)
+        during = (work / "keep.txt").read_text()
+        stranger = client.post(url, json=body, headers=VIEWER)
+    done = client.post(url, json=body, headers=OWNER)
+
+    assert refused.status_code == 409 and "turn is running" in refused.json()["detail"]
+    assert during == "edited\n", "the agent keeps the file it is working on"
+    assert stranger.status_code == 403, "who may not write is not told what runs"
+    assert done.status_code == 200, done.text
+    assert (work / "keep.txt").read_text() == "one\ntwo\nthree\n"

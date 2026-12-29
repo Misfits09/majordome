@@ -1,14 +1,17 @@
 """Publishing a branch from a sandbox: the one place that holds write credentials.
 
 The sandbox holds no credential. It only works out what to publish (with plain git, its fetches
-going through the read-only git gateway) and packs the branch's new commits into a bundle. The
-platform imports that bundle into a throwaway repository (``host_repo.HostRepository``) and,
-by ``PublishSpec.signing_mode``:
+going through the read-only git gateway) and packs the branch's new commits, those no remote
+branch has, into a bundle. The platform imports that bundle into a throwaway repository
+(``host_repo.HostRepository``) and, by ``PublishSpec.signing_mode``:
 
-* ``GITHUB_APP``: replays the commits through GitHub's GraphQL ``createCommitOnBranch``
-  mutation, which GitHub signs (verified as the App, or as the member with their own token);
+* ``GITHUB_APP``: creates the commits again through GitHub's API (``github_commits``), which signs
+  them, then moves the branch once;
 * ``GPG_KEY`` with a key: re-creates them signed with the member's key, then pushes;
 * otherwise: pushes them as they are.
+
+Other people's commits are neither re-created nor signed: they keep their hashes, so a branch
+that merged another still contains it.
 
 When the published commits differ from the sandbox's (re-created), the sandbox's branch is moved
 onto them, keeping uncommitted work. Nothing the agent can configure in the sandbox (hooks,
@@ -17,36 +20,45 @@ credential helpers, push URLs, ``insteadOf``) takes part in the push.
 
 from __future__ import annotations
 
-import base64
 import re
 import shlex
 import uuid
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
 from urllib.parse import urlparse
 
-import httpx
 from sandbox_driver.blobs import BlobTooLargeError, read_bytes
 from sandbox_driver.workspace import RepositoryNotFoundError, resolve_repository_dir
 
 from git_engine.config import github_web_url
+from git_engine.github_commits import GitHubCommits, NewCommit, PublishError
 from git_engine.host_repo import HostGitError, HostRepository
 from git_engine.trailers import format_commit_message
-from specifications.interfaces.git import CoAuthor, PublishResult, PublishSpec, SigningMode
+from specifications.interfaces.git import (
+    PublishResult,
+    PublishSpec,
+    SigningMode,
+    is_valid_branch,
+)
 from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.sandbox import ExecResult, SandboxDriverProtocol
 
-API_TIMEOUT_SECONDS = 30.0
+__all__ = [
+    "AppTokenMinter",
+    "BranchPublisher",
+    "OtherForge",
+    "PublishError",
+    "github_write_credential",
+    "installation_on",
+    "repository_of",
+]
+
 SANDBOX_TIMEOUT_SECONDS = 300
-# createCommitOnBranch takes the file contents inline; stay well under GitHub's request limit.
-MAX_COMMIT_PAYLOAD_BYTES = 20 * 1024 * 1024
 MAX_BUNDLE_BYTES = 200 * 1024 * 1024
-SYMLINK_MODE, SUBMODULE_MODE, EXECUTABLE_MODE = "120000", "160000", "100755"
+MAX_NAMED_PEOPLE = 3
 _SLUG_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
 _PATH = re.compile(rf"^/?({_SLUG_PART})/({_SLUG_PART}?)(?:\.git)?/?$")
 _NESTED_PATH = re.compile(rf"^/?({_SLUG_PART}(?:/{_SLUG_PART})*)/({_SLUG_PART}?)(?:\.git)?/?$")
-_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 AppTokenMinter = Callable[[str, int | None], Awaitable[str | None]]
 
@@ -70,33 +82,32 @@ def _is_credential_failure(output: str) -> bool:
     return any(marker in lowered for marker in _CREDENTIAL_FAILURE_MARKERS)
 
 
-class PublishError(RuntimeError):
-    """The branch could not be published; the message says why and what to do."""
-
-
-@dataclass(frozen=True)
-class _FileChange:
-    status: str  # "A", "M" or "D"
-    path: str
-    mode: str
-    blob: str
-
-
 @dataclass(frozen=True)
 class _Plan:
-    """What is published: the commits after ``base`` (empty: the whole history)."""
+    """What is published: the commits up to ``head`` that no remote branch has, parents first."""
 
-    base: str
-    commits: list[str]
-    created: bool
-    # Remote head a forced push may replace (``--force-with-lease``), when it is not an ancestor.
-    lease: str | None = None
+    head: str
+    commits: tuple[NewCommit, ...]
+    # Where the remote branch is; empty: it does not exist yet.
+    remote: str = ""
+    # ``remote`` is not an ancestor and may be replaced (``--force-with-lease``).
+    forced: bool = False
+    # A branch with no commit of its own is not worth creating.
+    nothing: bool = False
 
+    @property
+    def created(self) -> bool:
+        return not self.remote
 
-def graphql_url(api_url: str) -> str:
-    """GitHub.com serves GraphQL beside the REST API; Enterprise Server under ``/api/graphql``."""
-    base = api_url.rstrip("/")
-    return base[: -len("/v3")] + "/graphql" if base.endswith("/api/v3") else f"{base}/graphql"
+    @property
+    def lease(self) -> str | None:
+        return self.remote if self.forced else None
+
+    @property
+    def bases(self) -> list[str]:
+        """The published commits the new ones are built on."""
+        new = {commit.sha for commit in self.commits}
+        return sorted({p for commit in self.commits for p in commit.parents if p not in new})
 
 
 def repository_of(remote_url: str, host: str = "github.com", *, nested: bool = False) -> str:
@@ -121,9 +132,17 @@ def repository_of(remote_url: str, host: str = "github.com", *, nested: bool = F
 
 
 def _validated_branch(branch: str) -> str:
-    if not _BRANCH.match(branch) or ".." in branch or branch.endswith((".lock", "/", ".")):
+    if not is_valid_branch(branch):
         raise PublishError(f"'{branch}' is not a branch name that can be published.")
     return branch
+
+
+def _hash(text: str) -> str:
+    """A commit's hash as the sandbox printed it. The agent controls the sandbox, and this goes on
+    the command line of the platform's own git, where ``--upload-pack=...`` would run a program."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text):
+        raise PublishError("git gave no usable commit in the sandbox.")
+    return text
 
 
 class _Sandbox:
@@ -147,9 +166,9 @@ class _Sandbox:
     async def fetch_branch(self, branch: str, *, required: bool) -> bool:
         """Bring one remote branch into ``origin/<branch>``; whether it exists on the remote.
 
-        An explicit refspec, because ``clone_repository`` makes a single-branch clone whose fetch
-        configuration only tracks the default branch. A branch that no longer exists on the
-        remote (deleted after its pull request merged) leaves no stale tracking ref behind.
+        An explicit refspec, because a shallow clone's fetch configuration tracks one branch. A
+        branch that no longer exists on the remote (deleted after its pull request merged) leaves
+        no stale tracking ref behind.
         """
         quoted = shlex.quote(branch)
         command = f"git fetch --quiet origin +refs/heads/{quoted}:refs/remotes/origin/{quoted}"
@@ -178,10 +197,10 @@ class _Sandbox:
             await self.run(f"git update-ref -d refs/remotes/origin/{quoted}")
         return False
 
-    async def bundle(self, base: str) -> bytes:
+    async def bundle(self, plan: _Plan) -> bytes:
         path = f"/tmp/majordome-publish-{uuid.uuid4().hex}.bundle"
         try:
-            exclude = f" ^{shlex.quote(base)}" if base else ""
+            exclude = "".join(f" ^{base}" for base in plan.bases)
             await self.git(f"git bundle create --quiet {path} HEAD{exclude}")
             return await read_bytes(self.driver, self.session_id, path, max_bytes=MAX_BUNDLE_BYTES)
         except BlobTooLargeError as err:
@@ -270,59 +289,67 @@ class BranchPublisher:
         remote = await sandbox.git("git config --get remote.origin.url")
         target = self._target(remote)
         repository = repository_of(remote, target.host, nested=target.kind != "github")
-        plan = await self._plan(sandbox, branch, spec)
-        default_branch = await self._default_branch(sandbox, spec.default_branch)
-        replays = spec.signing_mode == SigningMode.GITHUB_APP and target.kind == "github"
-        via = "github_api" if replays else "git_push"
-        if not plan.commits:
-            return PublishResult(
-                repository,
-                branch,
-                plan.base,
-                via,
-                commits=0,
-                default_branch=default_branch,
-                forge=target.kind,
-            )
-        if replays:
-            await self._refuse_merges(sandbox, plan.base)
-        token, notice = await self._write_token(repository, spec, target)
-        notices = [notice] if notice else []
-        rewritten: list[tuple[str, str]] = []
-        git_user, git_password = target.git_login(token)
-        bundle = await sandbox.bundle(plan.base)
+        if spec.identities:
+            # Whatever identity this clone commits with is the session's too (an older setting,
+            # one the project asks for).
+            configured = await sandbox.run("git config user.email")
+            here = configured.stdout.strip().lower()
+            spec = replace(spec, identities=(*spec.identities, here) if here else spec.identities)
+        by_api = spec.signing_mode == SigningMode.GITHUB_APP and target.kind == "github"
+        plan = await self._plan(sandbox, branch, spec, by_api=by_api)
+        result = PublishResult(
+            repository,
+            branch,
+            plan.remote,
+            "github_api" if by_api else "git_push",
+            default_branch=await self._default_branch(sandbox, spec.default_branch),
+            forge=target.kind,
+            moved=False,
+        )
+        if plan.nothing or plan.head == plan.remote:
+            return result
+        credential = await self._write_credential(repository, spec, target)
+        result.notices += [credential.notice] if credential.notice else []
         try:
-            async with HostRepository(
-                f"{target.base_url}/{repository}.git", git_password, basic_user=git_user
-            ) as host:
-                if plan.base:
-                    await host.fetch_base(plan.base)
-                tip = await host.import_bundle(bundle)
-                if replays:
-                    head = await self._replay(
-                        host, repository, branch, plan, token, notices, spec.co_authors, rewritten
-                    )
+            async with (
+                HostRepository(
+                    f"{target.base_url}/{repository}.git", credential.password, credential.user
+                ) as host,
+                self._github_commits(repository, credential, target) as github,
+            ):
+                if plan.commits:
+                    if plan.bases:
+                        await host.fetch_commits(plan.bases)
+                    if await host.import_bundle(await sandbox.bundle(plan)) != plan.head:
+                        raise PublishError(f"{branch} changed while it was published; try again.")
                 else:
-                    head = await self._push(host, branch, plan, spec, tip, notices, rewritten)
+                    await host.fetch_commits([plan.head])
+                if not by_api and plan.remote not in ("", *plan.bases):
+                    # Moved past commits it did not have (it follows main): git needs the way
+                    # from one to the other to see that nothing is lost.
+                    await host.fetch_history(plan.bases or [plan.head], since=plan.remote)
+                publication = _Publication(host, github, plan, spec, result)
+                if by_api:
+                    await publication.through_api()
+                else:
+                    await publication.by_push()
         except HostGitError as err:
             raise PublishError(str(err)) from err
-        if head != plan.commits[-1]:
+        result.moved, result.commits = True, len(plan.commits)
+        if result.head_sha != plan.head:
             await sandbox.resync(branch)
         else:
             await sandbox.fetch_branch(branch, required=False)
         if plan.created:
-            notices.append(f"Created the branch {branch} on {target.label}.")
-        return PublishResult(
-            repository,
-            branch,
-            head,
-            via,
-            commits=len(plan.commits),
-            notices=notices,
-            rewritten=rewritten,
-            default_branch=default_branch,
-            forge=target.kind,
-        )
+            result.notices.append(f"Created the branch {branch} on {target.label}.")
+        return result
+
+    def _github_commits(
+        self, repository: str, credential: _Credential, target: _Target
+    ) -> GitHubCommits:
+        # Another forge's credential never goes to GitHub: nothing asks for its commits there.
+        token = credential.password if target.kind == "github" else ""
+        return GitHubCommits(self._api_url, repository, token, as_app=credential.as_app)
 
     async def _repository_dir(self, session_id: str, spec: PublishSpec) -> str:
         try:
@@ -337,104 +364,63 @@ class BranchPublisher:
             raise PublishError("No branch is checked out (detached HEAD); create or switch to one.")
         return branch
 
-    async def _plan(self, sandbox: _Sandbox, branch: str, spec: PublishSpec) -> _Plan:
-        """The base the new commits build on, the commits, and whether the branch is new."""
-        quoted = shlex.quote(branch)
-        if await sandbox.fetch_branch(branch, required=False):
-            remote = await sandbox.git(f"git rev-parse refs/remotes/origin/{quoted}")
+    async def _plan(
+        self, sandbox: _Sandbox, branch: str, spec: PublishSpec, *, by_api: bool
+    ) -> _Plan:
+        """What the remote does not have yet, and how its branch moves."""
+        exists = await sandbox.fetch_branch(branch, required=False)
+        # A branch merged and deleted on the forge must not pass for one that holds its commits.
+        await sandbox.run("git remote prune origin")
+        head = _hash(await sandbox.git("git rev-parse HEAD"))
+        if exists:
+            remote = _hash(
+                await sandbox.git(f"git rev-parse refs/remotes/origin/{shlex.quote(branch)}")
+            )
             ancestor = await sandbox.run(f"git merge-base --is-ancestor {remote} HEAD")
-            if ancestor.exit_code == 0:
-                return await self._commits(sandbox, remote, created=False)
-            if not spec.force_with_lease:
+            if ancestor.exit_code != 0 and not spec.force_with_lease:
                 raise PublishError(
                     f"origin/{branch} has commits this branch does not: fetch and rebase "
                     f"(git rebase origin/{branch}), then publish again."
                 )
-            base = await self._detect_base(sandbox, branch, spec, fallback=remote)
-            plan = await self._commits(sandbox, base, created=False)
-            return _Plan(plan.base, plan.commits, created=False, lease=remote)
+            commits = await self._new_commits(sandbox)
+            return _Plan(head, commits, remote, forced=ancestor.exit_code != 0)
         default = await self._default_branch(sandbox, spec.default_branch)
-        if not await sandbox.fetch_branch(default, required=False):
-            # An empty repository (just created on GitHub): the whole branch is new.
-            if spec.signing_mode == SigningMode.GITHUB_APP:
-                raise PublishError(
-                    f"The repository has no {default} branch yet, and GitHub-signed commits "
-                    "can only be added to an existing branch. Create the repository with an "
-                    "initial commit (a README) on GitHub, then publish again."
-                )
-            return await self._commits(sandbox, "", created=True)
-        base = await self._detect_base(
-            sandbox, branch, spec, fallback=f"refs/remotes/origin/{shlex.quote(default)}"
-        )
-        return await self._commits(sandbox, base, created=True)
-
-    async def _candidate_base_branches(
-        self, sandbox: _Sandbox, branch: str, spec: PublishSpec
-    ) -> list[str]:
-        candidates: list[str] = []
-        upstream_res = await sandbox.run(
-            f"git rev-parse --abbrev-ref {shlex.quote(branch)}@{{upstream}}"
-        )
-        if upstream_res.exit_code == 0:
-            up = upstream_res.stdout.strip().removeprefix("origin/")
-            if up and up != branch:
-                candidates.append(up)
-        default = await self._default_branch(sandbox, spec.default_branch)
-        for name in (
-            default,
-            spec.default_branch,
-            "main",
-            "master",
-            "beta",
-            "develop",
-            "dev",
-            "staging",
-        ):
-            if name and name not in candidates and name != branch:
-                candidates.append(name)
-        remote_refs = await sandbox.run(
-            "git for-each-ref --format=%(refname:strip=3) refs/remotes/origin/"
-        )
-        if remote_refs.exit_code == 0:
-            for line in remote_refs.stdout.splitlines():
-                ref = line.strip()
-                if ref and ref != "HEAD" and ref != branch and ref not in candidates:
-                    candidates.append(ref)
-        return candidates
-
-    async def _detect_base(
-        self, sandbox: _Sandbox, branch: str, spec: PublishSpec, fallback: str = ""
-    ) -> str:
-        candidates = await self._candidate_base_branches(sandbox, branch, spec)
-        best_base = ""
-        for name in candidates:
-            res = await sandbox.run(f"git merge-base HEAD refs/remotes/origin/{shlex.quote(name)}")
-            if res.exit_code != 0 or not res.stdout.strip():
-                continue
-            mb = res.stdout.strip()
-            if not best_base:
-                best_base = mb
-                continue
-            if mb == best_base:
-                continue
-            is_anc = await sandbox.run(
-                f"git merge-base --is-ancestor {shlex.quote(best_base)} {shlex.quote(mb)}"
+        has_default = await sandbox.fetch_branch(default, required=False)
+        if by_api and not await sandbox.git("git for-each-ref --count=1 refs/remotes/origin/"):
+            # An empty repository (just created on GitHub) takes a push, but no API call.
+            raise PublishError(
+                f"The repository has no {default} branch yet, and GitHub-signed commits "
+                "can only be added to an existing branch. Create the repository with an "
+                "initial commit (a README) on GitHub, then publish again."
             )
-            if is_anc.exit_code == 0:
-                best_base = mb
-        if best_base:
-            return best_base
-        if fallback:
-            res = await sandbox.run(f"git merge-base HEAD {fallback}")
-            if res.exit_code == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        return ""
+        commits = await self._new_commits(sandbox)
+        if commits or not has_default:
+            return _Plan(head, commits)
+        contained = await sandbox.run(
+            f"git merge-base --is-ancestor HEAD refs/remotes/origin/{shlex.quote(default)}"
+        )
+        return _Plan(head, commits, nothing=contained.exit_code == 0)
 
-    @staticmethod
-    async def _commits(sandbox: _Sandbox, base: str, *, created: bool) -> _Plan:
-        span = f"{shlex.quote(base)}..HEAD" if base else "HEAD"
-        listed = await sandbox.git(f"git rev-list --reverse {span}")
-        return _Plan(base, listed.split(), created)
+    async def _new_commits(
+        self, sandbox: _Sandbox, *, unshallowed: bool = False
+    ) -> tuple[NewCommit, ...]:
+        """One command however many branches the remote has: thousands, in a large repository."""
+        listed = await sandbox.git(
+            "git -c log.showSignature=false log --reverse --topo-order --format='%H|%P|%ce' "
+            "HEAD --not --remotes=origin --"
+        )
+        commits = []
+        for line in listed.splitlines():
+            sha, parents, email = line.split("|", 2)
+            commits.append(NewCommit(_hash(sha), tuple(map(_hash, parents.split())), email.lower()))
+        if any(not commit.parents for commit in commits) and not unshallowed:
+            shallow = await sandbox.run("git rev-parse --is-shallow-repository")
+            if shallow.stdout.strip() == "true":
+                # The oldest commit of a shallow clone only looks like the first of the project:
+                # published so, the branch would lose its history.
+                await sandbox.git("git fetch --quiet --unshallow origin")
+                return await self._new_commits(sandbox, unshallowed=True)
+        return tuple(commits)
 
     @staticmethod
     async def _default_branch(sandbox: _Sandbox, configured: str) -> str:
@@ -443,278 +429,184 @@ class BranchPublisher:
         name = result.stdout.strip().removeprefix("origin/")
         return name if result.exit_code == 0 and name else configured
 
-    @staticmethod
-    async def _refuse_merges(sandbox: _Sandbox, base: str) -> None:
-        span = f"{shlex.quote(base)}..HEAD" if base else "HEAD"
-        if await sandbox.git(f"git rev-list --merges {span}"):
-            raise PublishError(
-                "The branch contains merge commits, which GitHub-signed publishing cannot "
-                "replay. Rebase onto the base branch (git rebase) and publish again."
-            )
-
-    async def _write_token(
+    async def _write_credential(
         self, repository: str, spec: PublishSpec, target: _Target
-    ) -> tuple[str, str | None]:
+    ) -> _Credential:
         """The credential to publish with, and a notice when it is not the usual one."""
-        if target.kind != "github":
-            token = spec.forge_tokens.get(target.kind)
-            if not token:
-                raise PublishError(
-                    f"No {target.label} credential can write to {repository}: add a {target.label} "
-                    "token under Settings > Git identity."
-                )
-            return token, None
-        if spec.token:
-            return spec.token, None
-        installation = next(
-            (i for i, login in spec.installations if repository.startswith(f"{login}/")), None
-        )
-        token = await self._mint_app_token(repository, installation)
-        if token:
-            return token, None
-        if spec.fallback_token:
-            return spec.fallback_token, (
-                "Published with your GitHub account: no GitHub App installation can write to "
-                f"{repository} (map the App's installation to your organization under Settings > "
-                "GitHub to have the App publish instead)."
+        if target.kind == "github":
+            return await github_write_credential(repository, spec, self._mint_app_token)
+        token = spec.forge_tokens.get(target.kind)
+        if not token:
+            raise PublishError(
+                f"No {target.label} credential can write to {repository}: add a {target.label} "
+                "token under Settings > Git identity."
             )
+        user, password = target.git_login(token)
+        return _Credential(password, user)
+
+
+@dataclass(frozen=True)
+class _Credential:
+    password: str
+    user: str = "x-access-token"
+    # The GitHub App's own token, not a person's.
+    as_app: bool = False
+    notice: str = ""
+
+
+def installation_on(installations: Sequence[tuple[int, str]], repository: str) -> int | None:
+    """The mapped installation on the account of ``owner/name``. GitHub's names ignore case."""
+    owner = repository.split("/", 1)[0].lower()
+    return next((i for i, login in installations if owner and login.lower() == owner), None)
+
+
+async def github_write_credential(
+    repository: str, spec: PublishSpec, mint_app_token: AppTokenMinter
+) -> _Credential:
+    """What changes ``repository`` on GitHub: the member's token when it is chosen, else the App's
+    where the organization lets it act, else the member's."""
+    if spec.token:
+        return _Credential(spec.token)
+    allowed = spec.app_may_act_on is None or spec.app_may_act_on(repository)
+    if allowed:
+        token = await mint_app_token(repository, installation_on(spec.installations, repository))
+        if token:
+            return _Credential(token, as_app=True)
+    if spec.fallback_token:
+        why = (
+            f"no GitHub App installation can write to {repository} (map the App's installation to "
+            "your organization under Settings > GitHub to have the App publish instead)"
+            if allowed
+            else f"your organization does not let its GitHub App act on {repository}"
+        )
+        return _Credential(
+            spec.fallback_token, notice=f"Published with your GitHub account: {why}."
+        )
+    if not allowed:
         raise PublishError(
-            f"No GitHub credential can write to {repository}. The GitHub App gave no token (is its "
-            "installation mapped to your organization under Settings > GitHub, with 'Contents: "
-            "Read & write' on the repository?) and you have no linked GitHub account: link one "
+            f"Your organization does not let its GitHub App act on {repository} (Settings > "
+            "GitHub, the App's repositories), and you have no linked GitHub account: link one "
             "under Settings > Git & version control."
         )
+    raise PublishError(
+        f"No GitHub credential can write to {repository}. The GitHub App gave no token (is its "
+        "installation mapped to your organization under Settings > GitHub, with 'Contents: "
+        "Read & write' on the repository?) and you have no linked GitHub account: link one "
+        "under Settings > Git & version control."
+    )
 
-    async def _push(
-        self,
-        host: HostRepository,
-        branch: str,
-        plan: _Plan,
-        spec: PublishSpec,
-        tip: str,
-        notices: list[str],
-        rewritten: list[tuple[str, str]],
-    ) -> str:
-        if spec.signing_mode == SigningMode.GPG_KEY and spec.signing_key is not None:
-            mapped = await host.resign(plan.commits, spec.signing_key)
-            rewritten.extend((sha, mapped[sha]) for sha in plan.commits)
-            tip = mapped[plan.commits[-1]]
-            notices.append("Signed with your GPG key on publication.")
-        await host.push(branch, lease=plan.lease)
-        return tip
 
-    async def _replay(
-        self,
-        host: HostRepository,
-        repository: str,
-        branch: str,
-        plan: _Plan,
-        token: str,
-        notices: list[str],
-        co_authors: tuple[CoAuthor, ...] = (),
-        rewritten: list[tuple[str, str]] | None = None,
-    ) -> str:
-        staging_branch: str | None = None
-        if plan.lease:
-            # Replaying directly on the PR branch requires setting the branch ref to plan.base
-            # first, which causes GitHub to observe head == base (0 commits) and auto-close the PR!
-            # Replay onto an ephemeral staging branch instead, then atomically update the real
-            # branch ref to the final new head.
-            staging_branch = f"majordome-staging/{branch}-{uuid.uuid4().hex[:8]}"
-            await self._rest(
-                "POST",
-                f"/repos/{repository}/git/refs",
-                token,
-                {"ref": f"refs/heads/{staging_branch}", "sha": plan.base},
-            )
-            replay_branch = staging_branch
-        elif plan.created:
-            await self._rest(
-                "POST",
-                f"/repos/{repository}/git/refs",
-                token,
-                {"ref": f"refs/heads/{branch}", "sha": plan.base},
-            )
-            replay_branch = branch
-        else:
-            replay_branch = branch
+@dataclass
+class _Publication:
+    """The platform's side of one publication, once the commits are in its own repository."""
 
-        head = plan.base
-        try:
-            for sha in plan.commits:
-                head = await self._create_commit(
-                    host, repository, replay_branch, sha, head, token, notices, co_authors
-                )
-                if rewritten is not None:
-                    rewritten.append((sha, head))
-            if staging_branch is not None:
-                if plan.lease:
-                    ref_data = await self._rest(
-                        "GET",
-                        f"/repos/{repository}/git/refs/heads/{branch}",
-                        token,
-                    )
-                    current_sha = (ref_data.get("object") or {}).get("sha")
-                    if current_sha and current_sha != plan.lease:
-                        raise PublishError(
-                            f"Refusing force-push: {branch} moved on GitHub from {plan.lease[:7]} "
-                            f"to {str(current_sha)[:7]} concurrently; fetch and rebase before publishing."
-                        )
-                await self._rest(
-                    "PATCH",
-                    f"/repos/{repository}/git/refs/heads/{branch}",
-                    token,
-                    {"sha": head, "force": True},
-                )
-        except Exception:
-            if plan.created:
-                try:
-                    await self._rest(
-                        "DELETE",
-                        f"/repos/{repository}/git/refs/heads/{branch}",
-                        token,
-                    )
-                except Exception:
-                    pass
-            raise
-        finally:
-            if staging_branch is not None:
-                try:
-                    await self._rest(
-                        "DELETE",
-                        f"/repos/{repository}/git/refs/heads/{staging_branch}",
-                        token,
-                    )
-                except Exception:
-                    pass
-        return head
+    host: HostRepository
+    github: GitHubCommits
+    plan: _Plan
+    spec: PublishSpec
+    result: PublishResult
 
-    async def _create_commit(
-        self,
-        host: HostRepository,
-        repository: str,
-        branch: str,
-        sha: str,
-        expected_head: str,
-        token: str,
-        notices: list[str],
-        co_authors: tuple[CoAuthor, ...] = (),
-    ) -> str:
-        additions: list[dict[str, str]] = []
-        deletions: list[dict[str, str]] = []
-        size = 0
-        for change in await self._changes(host, sha):
-            if change.status == "D":
-                deletions.append({"path": change.path})
-                continue
-            self._check_representable(change, notices)
-            encoded = base64_text(await host.blob(change.blob))
-            size += len(encoded)
-            if size > MAX_COMMIT_PAYLOAD_BYTES:
-                raise PublishError(
-                    f"Commit {sha[:8]} is too large to publish through GitHub's API "
-                    f"(over {MAX_COMMIT_PAYLOAD_BYTES // (1024 * 1024)} MB of file contents). "
-                    "Split it into smaller commits."
-                )
-            additions.append({"path": change.path, "contents": encoded})
-        message = format_commit_message(
-            await host.text("log", "-1", "--format=%B", sha), list(co_authors)
+    async def through_api(self) -> None:
+        """Every new commit created again by GitHub; the branch moves when they all exist."""
+        ours, others = await self._whose()
+        for tip in self._tips(others):
+            # GitHub's API would make them commits of the App: they go as they are.
+            await self.host.publish_from(tip.sha)
+            await self.host.push(self.github.temporary_branch())
+        published: dict[str, str] = {}
+        for commit in ours:
+            parents = [published.get(parent, parent) for parent in commit.parents]
+            message = await self._credited_message(commit.sha)
+            published[commit.sha] = await self.github.create(self.host, commit, parents, message)
+            self.result.rewritten.append((commit.sha, published[commit.sha]))
+        self._finish(published)
+        await self.github.move(
+            self.result.branch,
+            self.result.head_sha,
+            created=self.plan.created,
+            lease=self.plan.lease,
         )
-        headline, _, body = message.partition("\n")
-        return await self._graphql(
-            token,
-            {
-                "branch": {"repositoryNameWithOwner": repository, "branchName": branch},
-                "message": {"headline": headline.strip(), "body": body.strip()},
-                "fileChanges": {"additions": additions, "deletions": deletions},
-                "expectedHeadOid": expected_head,
-            },
-        )
+        self.result.unsigned = self.github.unsigned
+        if self.github.unsigned:
+            self.result.notices.append(
+                f"GitHub did not sign {self.github.unsigned} of these commits: it signs merges, "
+                "links, submodules and executable files for a GitHub App only, not for a "
+                "person's account."
+            )
+
+    async def by_push(self) -> None:
+        key = self.spec.signing_key
+        published: dict[str, str] = {}
+        if self.spec.signing_mode == SigningMode.GPG_KEY and key is not None:
+            ours, _ = await self._whose()
+            if ours:
+                published = await self.host.resign([commit.sha for commit in ours], key)
+                self.result.rewritten.extend(published.items())
+                self.result.notices.append("Signed with your GPG key on publication.")
+        self._finish(published)
+        await self.host.publish_from(self.result.head_sha)
+        await self.host.push(self.result.branch, lease=self.plan.lease)
+
+    def _finish(self, published: dict[str, str]) -> None:
+        self.result.head_sha = published.get(self.plan.head, self.plan.head)
+
+    async def _whose(self) -> tuple[list[NewCommit], list[NewCommit]]:
+        """The session's own commits with those built on them (made here, then), and the ones
+        someone else made that GitHub does not have: those are neither signed nor re-created."""
+        known = await self._known_to_github() if self.result.forge == "github" else set()
+        ours: dict[str, NewCommit] = {}
+        others: list[NewCommit] = []
+        for commit in self.plan.commits:
+            if any(parent in ours for parent in commit.parents) or not (
+                commit.sha in known or self._is_someone_elses(commit)
+            ):
+                ours[commit.sha] = commit
+            elif commit.sha not in known:
+                others.append(commit)
+        if others:
+            people = ", ".join(sorted({c.committer_email for c in others})[:MAX_NAMED_PEOPLE])
+            self.result.notices.append(
+                f"{len(others)} commit(s) made by someone else ({people[:200]}) were published as "
+                "they are, without a new signature."
+            )
+        return list(ours.values()), others
 
     @staticmethod
-    def _check_representable(change: _FileChange, notices: list[str]) -> None:
-        if change.mode in (SYMLINK_MODE, SUBMODULE_MODE):
-            kind = "symbolic link" if change.mode == SYMLINK_MODE else "submodule"
-            raise PublishError(
-                f"{change.path} is a {kind}, which GitHub's signed-commit API cannot create. "
-                "Remove it from the commit, or ask an administrator to use GPG signing."
-            )
-        if change.status in ("A", "M") and change.mode == EXECUTABLE_MODE:
-            notices.append(
-                f"{change.path} was published without its executable bit (GitHub's API cannot "
-                "set it); run `chmod +x` and commit again if it must be executable."
-            )
+    def _tips(commits: list[NewCommit]) -> list[NewCommit]:
+        built_on = {parent for commit in commits for parent in commit.parents}
+        return [commit for commit in commits if commit.sha not in built_on]
 
-    @staticmethod
-    async def _changes(host: HostRepository, sha: str) -> list[_FileChange]:
-        raw = await host.text(
-            "diff-tree", "-r", "--no-renames", "--no-commit-id", "--raw", "-z", sha
-        )
-        fields = raw.split("\0")
-        changes: list[_FileChange] = []
-        for meta, path in zip(fields[0::2], fields[1::2], strict=False):
-            parts = meta.lstrip(":").split()
-            if len(parts) < 5:
-                continue
-            _, new_mode, _, new_blob, status = parts[:5]
-            if status not in ("A", "M", "D"):
-                raise PublishError(
-                    f"{path}: a '{status}' change cannot be replayed through GitHub's API."
-                )
-            changes.append(_FileChange(status, path, new_mode, new_blob))
-        return changes
+    def _is_someone_elses(self, commit: NewCommit) -> bool:
+        return bool(self.spec.identities) and commit.committer_email not in self.spec.identities
 
-    async def _headers(self, token: str) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Majordome",
-        }
+    async def _known_to_github(self) -> set[str]:
+        """New commits GitHub has although no branch the sandbox tracks does: another branch
+        fetched by name, a pull request's head. Asked, newest first, only for the ones that were
+        merged in or carry another committer; a commit GitHub has comes with its ancestors."""
+        by_sha = {commit.sha: commit for commit in self.plan.commits}
+        own_line, tip = set(), by_sha.get(self.plan.head)
+        while tip is not None:
+            own_line.add(tip.sha)
+            tip = by_sha.get(tip.parents[0]) if tip.parents else None
+        known: set[str] = set()
+        for commit in reversed(self.plan.commits):
+            if commit.sha not in known:
+                merged = commit.sha not in own_line
+                if not (merged or self._is_someone_elses(commit)):
+                    continue
+                if not await self.github.has(commit.sha):
+                    continue
+                known.add(commit.sha)
+            known.update(parent for parent in commit.parents if parent in by_sha)
+        return known
 
-    async def _rest(
-        self, method: str, path: str, token: str, body: dict[str, object] | None = None
-    ) -> Any:
-        async with httpx.AsyncClient(timeout=API_TIMEOUT_SECONDS) as client:
-            response = await client.request(
-                method, f"{self._api_url}{path}", headers=await self._headers(token), json=body
-            )
-        if response.status_code not in (200, 201, 204):
-            raise PublishError(_describe_failure(response))
-        return response.json() if response.content else {}
-
-    async def _graphql(self, token: str, commit_input: dict[str, object]) -> str:
-        query = (
-            "mutation($input: CreateCommitOnBranchInput!) {"
-            " createCommitOnBranch(input: $input) { commit { oid } } }"
-        )
-        async with httpx.AsyncClient(timeout=API_TIMEOUT_SECONDS) as client:
-            response = await client.post(
-                graphql_url(self._api_url),
-                headers=await self._headers(token),
-                json={"query": query, "variables": {"input": commit_input}},
-            )
-        payload = response.json() if response.content else {}
-        if response.status_code != 200 or payload.get("errors"):
-            detail = "; ".join(e.get("message", "") for e in payload.get("errors") or []) or (
-                _describe_failure(response)
-            )
-            raise PublishError(f"GitHub refused the commit: {detail}")
-        oid = ((payload.get("data") or {}).get("createCommitOnBranch") or {}).get("commit", {})
-        if not oid.get("oid"):
-            raise PublishError("GitHub did not return the new commit.")
-        return str(oid["oid"])
-
-
-def base64_text(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
-
-
-def _describe_failure(response: httpx.Response) -> str:
-    text = response.text.strip()[:300]
-    if response.status_code in (401, 403, 404):
-        return (
-            f"GitHub answered {response.status_code}: the credential cannot write to this "
-            f"repository (the GitHub App needs 'Contents: Read & write'). {text}"
-        )
-    return f"GitHub answered {response.status_code}: {text}"
+    async def _credited_message(self, sha: str) -> str:
+        """The commit's message, crediting the member, and its author when that is someone else:
+        GitHub makes the App the author of what it signs."""
+        credited = list(self.spec.co_authors)
+        author = await self.host.author_of(sha)
+        is_app = author.email.endswith("[bot]@users.noreply.github.com")
+        if self.spec.identities and author.email.lower() not in self.spec.identities and not is_app:
+            credited.append(author)
+        message = await self.host.text("log", "-1", "--format=%B", sha)
+        return format_commit_message(message, credited)

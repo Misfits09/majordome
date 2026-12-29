@@ -513,22 +513,12 @@ _LEGACY_CLEANUP = (
 )
 
 
-# A raw ``git push`` is refused with the way forward: commits leave the sandbox through the
-# ``git_push`` tool, which publishes from the platform with the organization's signing policy.
-# The sandbox holds no credential that could push anyway (the git gateway serves reads only);
-# the hook only makes the refusal say what to do.
-_PUSH_GUARD_HOOK = (
-    "#!/bin/sh\n"
-    "echo \"Direct 'git push' is not available in this workspace. Commit, then call the "
-    "git_push tool (or git_open_pr to also open the pull request): it publishes with the "
-    "organization's signing policy.\" >&2\n"
-    "exit 1\n"
-)
-_PUSH_GUARD_SETUP = (
-    'mkdir -p "$HOME/.majordome/hooks" && '
-    f'printf %b {shlex.quote(_PUSH_GUARD_HOOK)} > "$HOME/.majordome/hooks/pre-push" && '
-    'chmod +x "$HOME/.majordome/hooks/pre-push" && '
-    'git config --global core.hooksPath "$HOME/.majordome/hooks"'
+# Earlier versions refused a raw ``git push`` with a global ``core.hooksPath``. Git then ignored
+# every hook of a repository, and ``pre-commit install`` refuses to run while it is set. The git
+# gateway refuses the push itself, and says what to do. Only the platform's own value is removed.
+_LEGACY_PUSH_GUARD_CLEANUP = (
+    "git config --global --unset-all core.hooksPath '/[.]majordome/hooks$'; "
+    'rm -rf "$HOME/.majordome/hooks"; true'
 )
 
 
@@ -570,11 +560,11 @@ async def inject_git_credentials_into_sandbox(
                 f"git config --global user.email {shlex.quote(bundle.author_email)}",
                 "git config --global init.defaultBranch main",
                 INCLUDE_SETUP,
-                _PUSH_GUARD_SETUP,
             ]
         )
         result = await driver.exec_command(
-            session_id, f"{setup}; {_LEGACY_CLEANUP}; {_LEGACY_SIGNING_CLEANUP}"
+            session_id,
+            f"{setup}; {_LEGACY_CLEANUP}; {_LEGACY_SIGNING_CLEANUP}; {_LEGACY_PUSH_GUARD_CLEANUP}",
         )
         if result.exit_code != 0:
             logger.warning(

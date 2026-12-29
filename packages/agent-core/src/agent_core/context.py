@@ -167,6 +167,8 @@ class ExecutionContext:
     # a subagent working in its parent's tree: they share one snapshot.
     checkpoint_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     checkpoint_owner: ExecutionContext | None = None
+    # Folders whose snapshot failed, which the person was told once in the turn.
+    checkpoint_failures: set[str] = field(default_factory=set)
     # Which models failed during the turn, shared with its subagents' contexts.
     provider_health: ProviderHealth = field(default_factory=ProviderHealth)
     # Shell commands this turn that a dedicated tool covers (see ``tools/shell_intent.py``).

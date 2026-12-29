@@ -15,7 +15,7 @@ from agent_core.argument_redaction import redact_arguments, redact_value
 from agent_core.decisions import GATE_SETTLED
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
-from agent_core.tools.git_tools import parse_pull_request_url
+from agent_core.tools.git_tools import PUBLISHED_WITHOUT_PULL_REQUEST, parse_pull_request_url
 from agent_core.turn_end import ANSWER_KEPT, COST_LIMIT_STATUS
 
 from api.services import outbound_webhooks
@@ -98,7 +98,9 @@ async def _pull_request_opened(ctx: TurnContext, pull: tuple[str, int], result: 
 def published_result(result: object) -> bool:
     """Whether a publishing tool's result says a branch or pull request left the sandbox."""
     text = str(result or "")
-    return text.startswith(("Published ", "Pushed ", "Pull request opened"))
+    return text.startswith(
+        ("Published ", "Pushed ", "Pull request opened", PUBLISHED_WITHOUT_PULL_REQUEST)
+    )
 
 
 class TokenCoalescer:
@@ -223,6 +225,7 @@ class TurnEventHandlers:
             "tool_completed": self._tool_completed,
             "file_diff": self._file_diff,
             "instructions_cut": self._instructions_cut,
+            "checkpoint_failed": self._checkpoint_failed,
             "command_output": self._command_output,
             "interactive_question": self._interactive_question,
             GATE_SETTLED: self._gate_settled,
@@ -519,6 +522,9 @@ class TurnEventHandlers:
         payload = self._scrubbed(event.payload)
         self.ctx.trace.record_file_diff(payload)
         await self._publish(EventType.FILE_DIFF, payload)
+
+    async def _checkpoint_failed(self, event: AgentEvent) -> None:
+        await self._publish(EventType.CHECKPOINT_FAILED, event.payload)
 
     async def _instructions_cut(self, event: AgentEvent) -> None:
         await self._publish(EventType.INSTRUCTIONS_CUT, event.payload)

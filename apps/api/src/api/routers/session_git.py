@@ -4,6 +4,7 @@ commit / push / open-PR buttons that publish exactly as the agent would for the 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -16,6 +17,7 @@ from api.auth.session_lookup import SessionCaller, session_for_request
 from api.services.agent_access import AgentAccessDenied
 from api.services.audit import AuditService
 from api.services.github_read_access import clean_repository, github_read_access
+from api.services.github_watches import remember_pushed_head
 from api.services.personas import get_persona
 from api.services.session_git import (
     SessionGit,
@@ -24,6 +26,7 @@ from api.services.session_git import (
     session_git,
 )
 from api.services.session_support import active_repository_of
+from api.turns.events import published_result
 from specifications.interfaces.events import EventType, SessionEvent
 
 logger = logging.getLogger(__name__)
@@ -164,10 +167,14 @@ async def _act(
     if driver is None:
         raise HTTPException(status_code=409, detail="This deployment has no sandboxes.")
     resolved, folder, repository = await _resolved(request, caller)
-    summary = await _run(action, payload, driver, engine, session_id, folder, resolved)
-    ok = not summary.startswith("Error")
-    opened = "Pull request opened: "
-    url = summary.removeprefix(opened).strip() if summary.startswith(opened) else ""
+    store, org = state.session_store, caller.record.tenant_org_id
+
+    async def published(target: str, repo: str, branch: str, sha: str) -> None:
+        await store.mutate_session(target, org, remember_pushed_head(repo, branch, sha))
+
+    summary = await _run(action, payload, driver, engine, session_id, folder, resolved, published)
+    ok = not summary.startswith(("Error", "Nothing to commit"))
+    url = git_tools.pull_request_url(summary)
     await _record(request, caller, action, repository, summary, url, ok)
     return GitActionResult(action=action, ok=ok, summary=summary[:SUMMARY_CHARS], url=url)
 
@@ -180,6 +187,7 @@ async def _run(
     session_id: str,
     folder: str,
     resolved: SessionGit,
+    published: Callable[[str, str, str, str], Awaitable[None]],
 ) -> str:
     policy = resolved.policy
     if action == "commit":
@@ -194,7 +202,9 @@ async def _run(
             workdir=folder,
         )
     if action == "push":
-        return await git_tools.git_push(session_id, None, False, engine, policy=policy, path=folder)
+        return await git_tools.git_push(
+            session_id, None, False, engine, policy=policy, path=folder, published=published
+        )
     return await git_tools.git_open_pr(
         driver,
         session_id,
@@ -204,6 +214,7 @@ async def _run(
         engine,
         policy=policy,
         path=folder,
+        published=published,
     )
 
 
@@ -217,7 +228,7 @@ async def _record(
     ok: bool,
 ) -> None:
     record = caller.record
-    if ok and action != "commit":
+    if action != "commit" and published_result(summary):
         await AuditService(getattr(request.app.state, "db_manager", None)).record_git_publish(
             org_id=record.tenant_org_id,
             actor_user_id=caller.user_id,

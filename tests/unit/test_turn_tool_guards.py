@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,7 +12,6 @@ from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
 from api.services.artifacts import InMemoryArtifactStore
 from api.turns.callbacks import _make_artifact_callbacks
-from git_engine.publish import BranchPublisher, PublishError, _Plan
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import APPROVAL_GRANTED_PREFIX
@@ -119,38 +117,3 @@ async def test_exit_plan_mode_only_clears_on_approval() -> None:
         assert ctx.plan_mode is False
     finally:
         current_execution_ctx.reset(token)
-
-
-@pytest.mark.asyncio
-async def test_github_replay_lease_mismatch_refuses_force_push() -> None:
-    """C4: GitHub replay refuses to force-push if remote branch moved concurrently from lease."""
-    engine = BranchPublisher(
-        driver=FakeSandboxDriver(),
-        api_url="https://api.github.com",
-        mint_app_token=AsyncMock(return_value="token"),
-    )
-    host = AsyncMock()
-    plan = _Plan(base="base123", commits=("c1", "c2"), created=False, lease="expected_lease_sha")
-
-    async def mock_rest(method: str, path: str, token: str, body: Any = None) -> Any:
-        if method == "POST" and "refs" in path:
-            return {"ref": path}
-        if method == "GET" and "refs/heads/feature" in path:
-            return {"object": {"sha": "concurrent_remote_sha"}}
-        return {}
-
-    engine._rest = mock_rest  # type: ignore[assignment]
-    engine._create_commit = AsyncMock(return_value="new_head_sha")  # type: ignore[assignment]
-
-    with pytest.raises(PublishError) as exc_info:
-        await engine._replay(
-            host=host,
-            repository="org/repo",
-            branch="feature",
-            plan=plan,
-            token="ghp_test",
-            notices=[],
-        )
-
-    assert "Refusing force-push" in str(exc_info.value)
-    assert "concurrently" in str(exc_info.value)

@@ -315,6 +315,13 @@ class InstructionsCutPayload(TypedDict):
     limit: int
 
 
+class CheckpointFailedPayload(TypedDict):
+    """A repository whose state could not be saved before the agent changed it."""
+
+    path: str
+    reason: str
+
+
 class SpendLimitPayload(TypedDict):
     """A spend limit as the member sees it (``budget_warning``)."""
 
@@ -524,6 +531,7 @@ PAYLOAD_TYPES: dict[EventType, Any] = {
     EventType.ARTIFACT_UPDATED: ArtifactUpdatedPayload,
     EventType.BUDGET_WARNING: SpendLimitPayload,
     EventType.INSTRUCTIONS_CUT: InstructionsCutPayload,
+    EventType.CHECKPOINT_FAILED: CheckpointFailedPayload,
     EventType.BUDGET_BLOCKED: BudgetBlockedPayload,
     EventType.AGENT_ACCESS_DENIED: AgentAccessDeniedPayload,
     EventType.PLAN_DECIDED: PlanDecidedPayload,

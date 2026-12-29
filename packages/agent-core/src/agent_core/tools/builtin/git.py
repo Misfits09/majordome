@@ -116,10 +116,10 @@ def _register_git_change_tools(registry: "ToolRegistry") -> None:
         message: Annotated[str, Field(description="Commit message.")],
         branch: Annotated[
             str | None,
-            Field(description="Optional branch to create/checkout before committing."),
+            Field(description="Branch to commit on: checked out, or created if new."),
         ] = None,
         co_authors: Annotated[
-            list[str] | None, Field(description="Optional co-author names to credit.")
+            list[str] | None, Field(description="Co-authors to credit, each 'Name <email>'.")
         ] = None,
         path: RepositoryPath = None,
         amend: Annotated[
@@ -246,6 +246,10 @@ def _register_git_publish_tools(registry: "ToolRegistry") -> None:
         target_branch: Annotated[
             str | None, Field(description="Base branch to merge into (default: the repository's).")
         ] = None,
+        target_repository: Annotated[
+            str | None,
+            Field(description="owner/name to open it in, when origin is your fork of it."),
+        ] = None,
         path: RepositoryPath = None,
     ) -> str:
         resolved = await _repository(registry, "git_open_pr", path)
@@ -262,6 +266,8 @@ def _register_git_publish_tools(registry: "ToolRegistry") -> None:
             registry._git_engine,
             policy=registry._git_policy(),
             path=folder,
+            target_repository=target_repository,
+            published=registry._turn_callback("branch_published"),
         )
         follow = registry._turn_callback("github_watch")
         if follow and (pull := git_tools.parse_pull_request_url(result)):

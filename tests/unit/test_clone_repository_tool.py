@@ -50,9 +50,6 @@ async def test_a_repository_is_cloned_into_its_own_folder_and_described() -> Non
         in command
     )
     assert "ALREADY_CLONED" in command, "an existing clone is fetched, not an error"
-    assert "config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'" in command, (
-        "heals single-branch clones on refresh"
-    )
     assert "&& ( git rev-parse" in command, "the summary must be gated by the clone's success"
 
 
@@ -68,12 +65,10 @@ async def test_branch_and_folder_are_honoured_and_quoted() -> None:
 
 
 async def test_an_existing_clone_is_reported_as_refreshed() -> None:
-    driver = _Driver(
-        clone=ExecResult(0, "ALREADY_CLONED\nmain\nabc1234 Initial\n--- top level\nsrc\n", "", 1)
-    )
+    driver = _Driver(clone=ExecResult(0, "ALREADY_CLONED https://github.com/acme/api.git\n", "", 1))
 
     assert (await clone_repository(driver, "s", "acme/api")).startswith(
-        "Already cloned (fetched the latest) acme/api"
+        "Already cloned acme/api in /workspace/api (fetched the latest)"
     )
 
 
@@ -176,9 +171,7 @@ async def test_a_fresh_clone_brings_the_repositorys_own_instructions_once() -> N
     assert "[Project Instructions - from `/workspace/api/AGENTS.md`]" in fresh
     assert "make test" in fresh
 
-    driver.clone = ExecResult(
-        0, "ALREADY_CLONED\nmain\nabc1234 Initial\n--- top level\nsrc\n", "", 1
-    )
+    driver.clone = ExecResult(0, "ALREADY_CLONED https://github.com/acme/api.git\n", "", 1)
     repeat = await clone_repository(driver, "s", "acme/api")
     assert "Already cloned" in repeat and "Project Instructions" not in repeat
 
@@ -232,7 +225,10 @@ async def test_clone_fetches_all_branches_and_heals_old_clones(tmp_path: Path) -
             if command.startswith("command -v git"):
                 return ExecResult(0, "/usr/bin/git", "", 1)
             mapped = command.replace("/workspace", str(tmp_path / "workspace"))
-            mapped = mapped.replace("https://github.com/acme/repo.git", str(origin))
+            mapped = mapped.replace(
+                "git clone",
+                f"git -c url.{origin}.insteadOf=https://github.com/acme/repo.git clone",
+            )
             rc, out, err = await _run_cmd("bash", "-c", mapped)
             return ExecResult(rc, out, err, 1)
 
@@ -260,6 +256,16 @@ async def test_clone_fetches_all_branches_and_heals_old_clones(tmp_path: Path) -
         "main",
         str(origin),
         str(single_target),
+    )
+    await _run_cmd(
+        "git", "config", "remote.origin.url", "https://github.com/acme/repo.git", cwd=single_target
+    )
+    await _run_cmd(
+        "git",
+        "config",
+        f"url.{origin}.insteadOf",
+        "https://github.com/acme/repo.git",
+        cwd=single_target,
     )
     # Before healing, origin/beta fails
     code_before, _, _ = await _run_cmd("git", "-C", str(single_target), "rev-parse", "origin/beta")

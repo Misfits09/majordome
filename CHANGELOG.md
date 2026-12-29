@@ -19,10 +19,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 
 ### Changed
+- `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
+- `git`: only the session's own commits are signed or re-created on publication; commits of other people and of branches already on GitHub keep their hashes.
+- `git`: `git_open_pr` can open the pull request in the repository a fork came from.
 
 ### Fixed
+- `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
+- `git`: a repository's own hooks run in the sandbox again, and `pre-commit install` works.
+- `api`: undoing a file, one change, or restoring a checkpoint is refused while the agent is working, instead of changing files under it.
+- `api`: one change can be undone in a file with Windows line endings.
+- `git`: the checkpoint taken before the agent's first change is fast in large repositories, and the conversation says when one could not be saved.
+- `git`: a commit that holds no change is reported as such instead of naming the previous commit; committing on an existing branch keeps its commits; a co-author without an e-mail address is refused instead of dropped.
+- `git`: cloning a repository whose name is already taken in the workspace (a fork beside its origin) no longer returns the other one; a requested branch is checked out in an existing clone, or the agent is told why not, and a failed refresh is reported.
+- `git`: the agent is told when a repository keeps files in Git LFS, which the sandbox does not download.
+- `git`: a branch built on any other branch publishes only its own commits, quickly in repositories with thousands of branches; a branch that only follows `main`, or was renamed, is published too.
+- `git`: the GitHub App's installation is found whatever the case of the account's name, and the member's account is used on a fork the App does not cover.
+- `git`: `git_open_pr` returns the pull request a branch already has instead of failing, lets the App open it when the member's account may not, and says when the branch was published although the pull request was refused.
+- `git`: a wait for CI after `git_open_pr`, or after the cockpit's push and pull request buttons, is about the commit that was just published.
 
 ### Security
+- `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
 
 ## [0.19.2] - 2026-12-29
 

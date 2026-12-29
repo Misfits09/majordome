@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 
+import httpx
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
@@ -22,7 +23,13 @@ from httpx import ASGITransport, AsyncClient
 from llm_gateway.gateway import LiteLLMGateway
 from sandbox_driver.docker_driver import DockerSandboxDriver
 
-from specifications.interfaces.git import CoAuthor, CommitSpec, SigningMode
+from specifications.interfaces.git import (
+    CoAuthor,
+    CommitSpec,
+    PublishSpec,
+    PullRequestSpec,
+    SigningMode,
+)
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
 
 
@@ -189,26 +196,12 @@ async def test_git_and_webhook_interoperability(
             )
             assert setup.exit_code == 0, setup.stderr
 
-            class _PullResponse:
-                status_code = 201
-                text = "{}"
-
-                def json(self) -> dict[str, str]:
-                    return {"html_url": f"https://github.com/{repo_name}/pull/7"}
-
-            class _StubClient:
-                def __init__(self, **_: object) -> None: ...
-
-                async def __aenter__(self) -> "_StubClient":
-                    return self
-
-                async def __aexit__(self, *exc: object) -> None:
-                    return None
-
-                async def post(self, *_: object, **__: object) -> _PullResponse:
-                    return _PullResponse()
-
-            monkeypatch.setattr("git_engine.engine.httpx.AsyncClient", _StubClient)
+            real_client = httpx.AsyncClient
+            pull = {"html_url": f"https://github.com/{repo_name}/pull/7"}
+            github_api = httpx.MockTransport(lambda _: httpx.Response(201, json=pull))
+            monkeypatch.setattr(
+                httpx, "AsyncClient", lambda **kwargs: real_client(transport=github_api, **kwargs)
+            )
             # The platform pushes from its own side: "GitHub" for it is an empty repository on
             # this host, as for a repository just created on GitHub.
             github = tmp_path / "github"
@@ -218,14 +211,19 @@ async def test_git_and_webhook_interoperability(
                 subprocess.run, ["git", "init", "-q", "--bare", str(hosted)], check=True
             )
             git_engine.settings.git_base_url = f"file://{github}"
-            pr_url = await git_engine.push_and_open_pr(
-                session_id=expected_session_id,
-                title=f"Fix division bug (#{issue_number})",
-                body="Automated PR resolving ZeroDivisionError.",
-                target_branch="main",
-                token="member-token",
+            member = PublishSpec(token="member-token")
+            on_github = await git_engine.publish_branch(expected_session_id, member)
+            opened = await git_engine.open_pull_request(
+                on_github,
+                member,
+                PullRequestSpec(
+                    title=f"Fix division bug (#{issue_number})",
+                    body="Automated PR resolving ZeroDivisionError.",
+                    base="main",
+                    token="member-token",
+                ),
             )
-            assert pr_url == f"https://github.com/{repo_name}/pull/7"
+            assert opened.url == f"https://github.com/{repo_name}/pull/7"
             branch = f"agent/issue-{issue_number}-fix"
             published = await asyncio.to_thread(
                 subprocess.run,

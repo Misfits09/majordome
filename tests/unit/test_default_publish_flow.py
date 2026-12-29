@@ -17,13 +17,13 @@ import httpx
 import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.tools.registry import ToolRegistry
-from git_engine import publish as publish_module
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 
 from specifications.interfaces.agent import GitPolicy, TurnPolicy
 from tests.support.local_git_driver import LocalGitDriver
-from tests.unit.test_branch_publisher import SimulatedGitHub, git
+from tests.support.simulated_github import SimulatedGitHub
+from tests.unit.test_branch_publisher import git
 
 
 @pytest.fixture
@@ -60,10 +60,10 @@ async def sandbox(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     driver = LocalGitDriver(workspace, tmp_path / "shim")
     driver.home = home
 
-    github = SimulatedGitHub(bare, tmp_path / "scratch")
+    github = SimulatedGitHub(tmp_path / "remotes")
     real = httpx.AsyncClient
     monkeypatch.setattr(
-        publish_module.httpx,
+        httpx,
         "AsyncClient",
         lambda **kwargs: real(transport=httpx.MockTransport(github.handler), **kwargs),
     )
@@ -112,9 +112,9 @@ async def test_clone_commit_then_git_push_publishes_with_the_members_account_whe
 
     assert result.startswith("Published 1 commit(s) to acme/widgets@feat/majordome-x"), result
     assert "Published with your GitHub account" in result
-    assert set(github.tokens) == {"Bearer gho_member"}
+    assert github.tokens == {"Bearer gho_member"}
     assert git(bare, "log", "-1", "--format=%an|%s", "refs/heads/feat/majordome-x") == (
-        "widgets-app[bot]|feat: add a"
+        "Octo Cat|feat: add a"
     )
 
 

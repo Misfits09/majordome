@@ -357,7 +357,7 @@ async def test_pushing_through_the_gateway_is_refused(rig: Rig) -> None:
     )
 
     assert pushed.returncode != 0
-    assert "403" in pushed.stderr
+    assert "403" in pushed.stderr and "git_push tool" in pushed.stderr, "the way forward is named"
     bare = rig.github.root / "acme/widgets.git"
     created = await asyncio.to_thread(
         subprocess.run,

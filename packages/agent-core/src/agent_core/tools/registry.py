@@ -584,6 +584,8 @@ class ToolRegistry:
             # The call goes on, so a snapshot taken at the next one holds its change already.
             ctx.checkpoint_label = "late"
             logger.warning("No automatic checkpoint for %s: %s", session_id, err)
+            if not ctx.checkpoint_failures:
+                git_tools.announce_no_checkpoint("/workspace", str(err))
 
     async def checkpoint_turn(self) -> None:
         """Snapshot every repository before the turn changes anything (an external harness's

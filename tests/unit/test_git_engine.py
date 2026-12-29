@@ -13,8 +13,6 @@ from git_engine.trailers import format_commit_message, parse_co_authors
 from specifications.interfaces.git import (
     CoAuthor,
     CommitSpec,
-    PublishResult,
-    PublishSpec,
     SigningMode,
 )
 from specifications.interfaces.sandbox import ExecResult
@@ -254,94 +252,6 @@ async def test_webhook_issue_comment_created() -> None:
     assert trigger.prompt_text == "@Majordome please run pytest and fix failing tests."
 
 
-def _pr_engine(settings: GitEngineSettings) -> GitEngine:
-    """An engine whose publication succeeds; publishing itself is tested with real git in
-    ``test_branch_publisher.py``, these tests are about the pull request."""
-    engine = GitEngine(driver=AsyncMock(), settings=settings)
-
-    async def published(session_id: str, spec: PublishSpec) -> PublishResult:
-        return PublishResult("myorg/custom-repo", "feat/auth-patch", "abc123", "git_push", 1)
-
-    engine.publish_branch = published  # type: ignore[method-assign]
-    return engine
-
-
-class _FakeResponse:
-    def __init__(self, status_code: int, payload: dict[str, object]) -> None:
-        self.status_code = status_code
-        self._payload = payload
-        self.text = json.dumps(payload)
-
-    def json(self) -> dict[str, object]:
-        return self._payload
-
-
-def _patch_github(
-    monkeypatch: pytest.MonkeyPatch, response: _FakeResponse
-) -> list[dict[str, object]]:
-    calls: list[dict[str, object]] = []
-
-    class _Client:
-        def __init__(self, **_: object) -> None: ...
-
-        async def __aenter__(self) -> "_Client":
-            return self
-
-        async def __aexit__(self, *exc: object) -> None:
-            return None
-
-        async def post(
-            self, url: str, headers: dict[str, str], json: dict[str, object]
-        ) -> _FakeResponse:
-            calls.append({"url": url, "headers": headers, "json": json})
-            return response
-
-    monkeypatch.setattr("git_engine.engine.httpx.AsyncClient", _Client)
-    return calls
-
-
-@pytest.mark.asyncio
-async def test_pr_without_any_credential_is_an_error_not_a_fabricated_link() -> None:
-    engine = _pr_engine(GitEngineSettings())
-    with pytest.raises(RuntimeError, match="No GitHub credential"):
-        await engine.push_and_open_pr("s", "title", "body", "main")
-
-
-@pytest.mark.asyncio
-async def test_pr_uses_the_members_token_and_returns_the_real_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = _patch_github(
-        monkeypatch,
-        _FakeResponse(201, {"html_url": "https://github.com/myorg/custom-repo/pull/42"}),
-    )
-    engine = _pr_engine(GitEngineSettings())
-    url = await engine.push_and_open_pr("s", "title", "body", "develop", token="members-own-token")
-    assert url.endswith("/pull/42")
-    assert calls[0]["headers"]["Authorization"] == "Bearer members-own-token"  # type: ignore[index]
-    assert calls[0]["json"]["base"] == "develop"  # type: ignore[index]
-
-
-@pytest.mark.asyncio
-async def test_pr_surfaces_a_github_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_github(monkeypatch, _FakeResponse(422, {"message": "Validation Failed"}))
-    engine = _pr_engine(GitEngineSettings())
-    with pytest.raises(RuntimeError, match="422"):
-        await engine.push_and_open_pr("s", "title", "body", token="members-own-token")
-
-
-@pytest.mark.asyncio
-async def test_pr_requires_a_github_origin_remote() -> None:
-    driver = AsyncMock()
-    driver.exec_command.side_effect = [
-        ExecResult(exit_code=0, stdout="/workspace\n", stderr="", duration_ms=1),  # toplevel
-        ExecResult(exit_code=0, stdout="b\n", stderr="", duration_ms=1),
-        ExecResult(exit_code=1, stdout="", stderr="", duration_ms=1),  # no origin url
-    ]
-    with pytest.raises(RuntimeError, match="origin"):
-        await GitEngine(driver=driver, settings=GitEngineSettings()).push_and_open_pr("s", "t", "b")
-
-
 def test_generate_app_jwt_validity() -> None:
     from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives import serialization
@@ -473,25 +383,3 @@ async def test_webhook_for_a_repository_outside_the_allowlist_is_ignored() -> No
         {"action": "labeled", "label": {"name": "ai-fix"}, "repository": {"full_name": "evil/repo"}}
     ).encode("utf-8")
     assert await engine.handle_webhook(body, {"X-GitHub-Event": "issues"}) is None
-
-
-@pytest.mark.asyncio
-async def test_pr_goes_to_the_repositorys_own_default_branch_unless_a_base_is_named(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = _patch_github(
-        monkeypatch, _FakeResponse(201, {"html_url": "https://github.com/o/r/pull/9"})
-    )
-    engine = _pr_engine(GitEngineSettings())
-
-    async def published(session_id: str, spec: PublishSpec) -> PublishResult:
-        return PublishResult(
-            "myorg/custom-repo", "feat/x", "abc", "git_push", 1, default_branch="develop"
-        )
-
-    engine.publish_branch = published  # type: ignore[method-assign]
-
-    await engine.push_and_open_pr("s", "t", "b", token="own")
-    await engine.push_and_open_pr("s", "t", "b", "release", token="own")
-
-    assert [call["json"]["base"] for call in calls] == ["develop", "release"]  # type: ignore[index]

@@ -94,9 +94,13 @@ async def _maybe_auto_checkpoint(
 ) -> None:
     if op := git_tools.classify_risky_git_operation(command):
         try:
-            await git_tools.git_checkpoint(driver, session_id, label=f"auto-{op}", workdir=workdir)
-        except Exception:
-            pass
+            said = await git_tools.git_checkpoint(
+                driver, session_id, label=f"auto-{op}", workdir=workdir
+            )
+        except Exception as err:
+            said = f"Error: {err}"
+        if said.startswith("Error:"):
+            git_tools.announce_no_checkpoint(workdir, said)
 
 
 # A plain folder after a leading `cd`: no variables, globs, quotes or other shell syntax.

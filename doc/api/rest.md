@@ -726,6 +726,7 @@ The changed regions of one file, to undo them one at a time.
 ### `POST /v1/sessions/{session_id}/changes/revert`
 
 Put one file back as it was at the base (or delete it when it did not exist then).
+Refused (409) while a turn runs.
 
 **Parameters**
 
@@ -745,7 +746,8 @@ Put one file back as it was at the base (or delete it when it did not exist then
 
 ### `POST /v1/sessions/{session_id}/changes/revert-hunk`
 
-Undo one changed region of a file; the rest of the file is kept.
+Undo one changed region of a file; the rest of the file is kept. Refused (409) while a
+turn runs.
 
 **Parameters**
 
@@ -832,7 +834,7 @@ Snapshot the workspace now (including uncommitted work).
 ### `POST /v1/sessions/{session_id}/checkpoints/rewind`
 
 Restore the workspace to a checkpoint the platform created. The current state is saved as
-a checkpoint first; when it cannot be, nothing changes.
+a checkpoint first; when it cannot be, nothing changes. Refused (409) while a turn runs.
 
 **Parameters**
 
