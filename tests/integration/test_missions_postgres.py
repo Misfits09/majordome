@@ -183,6 +183,8 @@ async def test_a_gate_mission_and_its_runs_notes_survive_the_database(
     gate = await store.create(
         replace(
             _mission(org, user, "Gate"),
+            scope="org",
+            user_id=None,
             mode="review",
             full_review=True,
             triggers=(MissionTrigger("github_pr", TriggerFilter(topics=("sandbox-internal",))),),

@@ -133,7 +133,7 @@ async def test_a_refused_mutation_is_judged_by_its_fields_not_its_text(session: 
         repository="acme/app",
     )
     await turn.github_api(
-        graphql='mutation { addComment(input: {body: "updateRepository Webhook"}) { x } }',
+        graphql='mutation { addDiscussionComment(input: {body: "updateRepository"}) { x } }',
         repository="acme/app",
     )
 

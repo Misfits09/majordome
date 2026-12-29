@@ -28,6 +28,7 @@ from git_engine.gitlab import GitLabHost, GitLabSettings
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import TurnCallbacks
+from specifications.interfaces.automation import unmarked_comment
 
 GITLAB = "https://gitlab.example.com/group/sub/app"
 BITBUCKET = "https://bitbucket.org/acme/app"
@@ -198,7 +199,7 @@ async def test_a_comment_on_an_unchanged_line_is_kept_in_the_review(
          "body": "Two things.", "review_comments": comments},
     )  # fmt: skip
     assert "1 inline; 1 on lines the diff does not change" in said
-    assert posted[0] == "about 2"
+    assert unmarked_comment(posted[0]) == "about 2"
     assert "Changes requested" in posted[1] and "`a.py:99` about 99" in posted[1]
 
 

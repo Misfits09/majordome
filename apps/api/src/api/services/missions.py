@@ -34,6 +34,7 @@ from api.db.models import (
 )
 from api.db.session import DatabaseSessionManager
 from api.services.client_address import parse_network
+from api.services.mission_checks import may_report_check
 from api.services.mission_delayed import DelayedRunStore, row_of, scheduled_run
 from api.services.mission_schedule import MissionError as MissionError
 from api.services.mission_schedule import check_schedule, next_firing
@@ -263,6 +264,11 @@ def _check_delivery(mission: Mission, delivery: Delivery) -> None:
 
 
 def _check_check(mission: Mission, delivery: Delivery) -> None:
+    if not may_report_check(mission):
+        raise MissionError(
+            "A check can be required to merge: only a team's or the organization's mission "
+            "reports one. Change the owner, or drop the check."
+        )
     if not any(t.source == "github_pr" for t in mission.triggers):
         raise MissionError(
             "A check is reported on a pull request's commit: it needs a GitHub pull request trigger."
@@ -769,6 +775,36 @@ class MissionStore:
 
         columns = ("enabled", "next_run_at", "updated_at")
         return await self._change(org_id, mission_id, columns, turn)
+
+    async def block(self, org_id: str, mission_id: str, status: str) -> None:
+        """Switch the mission off and say why where its latest run's status shows."""
+
+        values: dict[str, Any] = {"enabled": False, "next_run_at": None, "last_status": status}
+        if self._db is None:
+            held = self._memory.get(mission_id)
+            if held is not None and held[0].org_id == org_id:
+                self._memory[mission_id] = (replace(held[0], **values), held[1])
+            return
+        async with self._db.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                update(MissionModel)
+                .where(MissionModel.id == mission_id, MissionModel.org_id == org_id)
+                .values(**values)
+            )
+
+    async def note_status(self, org_id: str, mission_id: str, session_id: str, status: str) -> None:
+        """What the latest run, in ``session_id``, has come to since it ended."""
+        if self._db is None:
+            held = self._memory.get(mission_id)
+            if held is not None and held[0].last_session_id == session_id:
+                self._memory[mission_id] = (replace(held[0], last_status=status), held[1])
+            return
+        async with self._db.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                update(MissionModel)
+                .where(MissionModel.id == mission_id, MissionModel.last_session_id == session_id)
+                .values(last_status=status)
+            )
 
     async def set_secret(self, org_id: str, mission_id: str, which: str, stored: str) -> bool:
         """Replace one of the mission's secrets; ``False`` when it has none by that name."""

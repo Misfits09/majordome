@@ -77,6 +77,7 @@ SEALING_CALLS: dict[str, tuple[int, set[str]]] = {
     "services/model_credentials.py:rotate": (1, {_MODEL}),
     "services/model_credentials.py:update": (2, {_MODEL}),
     "services/outbound_webhooks.py:create_webhook": (1, {"outbound_webhooks.secret_encrypted"}),
+    "services/outbound_webhooks.py:rotate_secret": (1, {"outbound_webhooks.secret_encrypted"}),
     # Seals again what is already in the declared columns.
     "services/resealing.py:again": (1, set()),
     "services/run_credentials.py:seal": (1, {_RUN}),

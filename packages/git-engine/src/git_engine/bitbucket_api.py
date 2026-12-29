@@ -11,6 +11,7 @@ import httpx
 
 from git_engine.forge_http import MAX_PAGES, PAGE_SIZE, call, json_of
 from git_engine.gitlab_api import with_unplaced
+from specifications.interfaces.automation import marked_comment
 from specifications.interfaces.git_host import (
     ChangeDetails,
     CiJob,
@@ -236,7 +237,7 @@ class BitbucketApi:
             "POST",
             f"{self._pr(repository, number)}/comments",
             token,
-            {"content": {"raw": body}, **extra},
+            {"content": {"raw": marked_comment(body)}, **extra},
         )
         return made if isinstance(made, dict) else {}
 

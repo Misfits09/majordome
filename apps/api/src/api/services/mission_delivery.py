@@ -48,18 +48,20 @@ from api.services.git_gateway_env import github_api_url_of
 from api.services.github_installations import installations_for_org
 from api.services.live.records import LiveCallStore, LiveRunStore
 from api.services.live.wake import wake_of
-from api.services.mission_alerts import RunFailure, alert_owner, failure_of
+from api.services.mission_alerts import DELIVERY_FAILED, RunFailure, alert_owner, failure_of
 from api.services.mission_checks import (
     CHECK_KEY,
     IN_PROGRESS_SUMMARY,
     IN_PROGRESS_TITLE,
     checks_commit,
     details_url,
+    may_report_check,
     no_verdict,
     of_another_run,
     verdict,
 )
 from api.services.mission_delayed import postpone_run, retry_id_of
+from api.services.mission_outcomes import outcome_of, reconcile, status_of
 from api.services.mission_records import (
     MISSION_TOOLSET,
     REVIEWED_SHA_KEY,
@@ -312,6 +314,7 @@ async def settle_failure(
     checked = await _fail_check(app, mission, run, item, reason)
     runs = RunStore(getattr(app.state, "db_manager", None))
     await runs.finish(run.org_id, run.id, status, checked, error=error, error_kind=failure.kind)
+    await _bring_up_to_date(app, run.org_id, run.id)
     await _forget_credentials(app, run)
     if mission is None:
         return status
@@ -430,6 +433,7 @@ async def _end_without_result(
         await _forget_review(app, run, item)
     checked = await _fail_check(app, mission, run, item, reason)
     await RunStore(_db(app)).finish(run.org_id, run.id, status, checked, error=reason)
+    await _bring_up_to_date(app, run.org_id, run.id)
     await _forget_credentials(app, run)
 
 
@@ -571,8 +575,10 @@ async def _queue(
         stored = _stored(
             {"id": mission.id, "name": mission.name}, target, run, item, payload, pull_requests
         )
+        if error:
+            stored["shortfall"] = error
         await _insert(app, mission.org_id, row_id, run.id, delivery.kind, stored, now)
-        queued.append(_Queued(delivery, row_id=row_id, error=error))
+        queued.append(_Queued(delivery, row_id=row_id))
     return queued
 
 
@@ -619,12 +625,9 @@ async def _send_and_settle(
             result = {"kind": one.delivery.kind, "status": one.status, "error": one.error}
             results.append({**result, "url": one.url} if one.url else result)
             continue
-        status = await attempt(app, mission.org_id, one.row_id)
-        error = await _error_of(app, mission.org_id, one.row_id)
-        if one.error and status == "delivered":
-            # Sent, but not what the run was asked for: the check reported failure for it.
-            status, error = "failed", one.error
-        results.append({"kind": one.delivery.kind, "status": status, "error": error})
+        await attempt(app, mission.org_id, one.row_id)
+        row = await _load(app, mission.org_id, one.row_id)
+        results.append(outcome_of(row) if row else {"kind": one.delivery.kind, "status": "gone"})
     return await _settle(app, mission, run, results, result_for_caller)
 
 
@@ -635,21 +638,47 @@ async def _settle(
     results: list[dict[str, str]],
     result_for_caller: dict[str, Any] | None,
 ) -> str:
-    sent = [r for r in results if r["status"] != "skipped"]
-    if not sent:
-        status = "completed"
-    elif all(r["status"] == "delivered" for r in sent):
-        status = "delivered"
-    elif any(r["status"] == "pending" for r in sent):
-        status = "completed"
-    else:
-        status = "delivery_failed"
+    status = status_of(results)
     await RunStore(_db(app)).finish(
         mission.org_id, run.id, status, results, result=result_for_caller
     )
     await _forget_credentials(app, run)
     await mission_store(app).mark_run(mission.org_id, mission.id, run.session_id, status)
+    if status == "delivery_failed":
+        await _alert_undelivered(app, mission, run.id)
+    else:
+        # A retry may have ended one while the others were still being sent.
+        await _bring_up_to_date(app, mission.org_id, run.id)
     return status
+
+
+async def _bring_up_to_date(app: FastAPI, org_id: str, run_id: str) -> None:
+    """Show on the run, its mission and to its owner what its deliveries have come to."""
+    failed = await reconcile(_db(app), list(_memory.values()), org_id, run_id)
+    found = await RunStore(_db(app)).get(org_id, run_id)
+    if found is None or found[0].status == "running":
+        return
+    run = found[0]
+    mission = await mission_store(app).get(org_id, run.mission_id)
+    if mission is None:
+        return
+    latest = await RunStore(_db(app)).of_mission(org_id, mission.id, limit=1)
+    # Runs of one second have no order between them.
+    if latest and latest[0].started_at <= run.started_at:
+        await mission_store(app).note_status(org_id, mission.id, run.session_id, run.status)
+    if failed:
+        await _alert_undelivered(app, mission, run.id)
+
+
+async def _alert_undelivered(app: FastAPI, mission: Mission, run_id: str) -> None:
+    found = await RunStore(_db(app)).get(mission.org_id, run_id)
+    if found is None:
+        return
+    run = found[0]
+    lost = [f"{d['kind']}: {d.get('error') or 'not sent'}" for d in run.deliveries
+            if d["status"] == "failed"]  # fmt: skip
+    error = f"the result was not delivered ({'; '.join(lost)})"
+    await alert_owner(app, mission, run, error, DELIVERY_FAILED)
 
 
 # -- attempts --------------------------------------------------------------------------------
@@ -724,13 +753,16 @@ async def attempt(app: FastAPI, org_id: str, row_id: str) -> str:
     if not await _claim(app, row):
         return "pending"
     try:
-        await _SENDERS[row["kind"]](app, org_id, row["payload"])
+        await _SENDERS[row["kind"]](app, org_id, {**row["payload"], "delivery_id": row["id"]})
         error = ""
     except DeliveryError as err:
         error = str(err)
     except Exception as err:
         error = f"{type(err).__name__}: {err}"[:500]
-    return await _record(app, row, error)
+    status = await _record(app, row, error)
+    if status != "pending":
+        await _bring_up_to_date(app, org_id, str(row["run_id"]))
+    return status
 
 
 # Each organization's share of a round of retries, and of what runs at once: one whose targets
@@ -823,16 +855,29 @@ async def _send_chat(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None
         raise DeliveryError("Slack refused the message (channel not allowed, or bot not in it).")
 
 
+_WEBHOOK_ITEM_FIELDS = (
+    "source",
+    "repository",
+    "number",
+    "key",
+    "url",
+    "head_sha",
+    "actor",
+)
+
+
 async def _send_webhook(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
     mission_id = str(payload["mission"]["id"])
     sealed = (await mission_store(app).secrets(org_id, mission_id)).get("webhook")
     if not sealed:
         raise DeliveryError("The webhook's signing secret is missing; save the mission again.")
+    item = payload["item"]
     body = json.dumps(
         {
             "mission": payload["mission"],
             "run": payload["run"],
-            "item": payload["item"],
+            # What the run is about, never what the platform keeps about it (its owner).
+            "item": {key: item[key] for key in _WEBHOOK_ITEM_FIELDS if key in item},
             "output": payload["output"],
         },
         separators=(",", ":"),
@@ -846,6 +891,8 @@ async def _send_webhook(app: FastAPI, org_id: str, payload: dict[str, Any]) -> N
             "Content-Type": "application/json",
             "User-Agent": "Majordome-Missions/1",
             "X-Majordome-Event": "mission.result",
+            # The same on every attempt: a receiver recognises a retry by it.
+            "X-Majordome-Delivery": str(payload["delivery_id"]),
             "X-Majordome-Timestamp": str(timestamp),
             "X-Majordome-Signature": sign(_cipher.decrypt(str(sealed)), timestamp, body),
         },
@@ -967,6 +1014,7 @@ async def _send_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> Non
         raise DeliveryError(
             "A check is reported on a GitHub pull request's commit: the run has none."
         )
+    await _require_shared_for_check(app, org_id, payload)
     access = await _github_access(app, org_id, repository)
     output = await _still_true(access, repository, item, payload["output"])
     opened = item.get(CHECK_KEY)
@@ -983,13 +1031,24 @@ async def _send_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> Non
     )
 
 
+async def _require_shared_for_check(app: FastAPI, org_id: str, payload: dict[str, Any]) -> None:
+    """Missions saved before a personal one was refused a check, and results queued for them."""
+    mission = await mission_store(app).get(org_id, str(payload["mission"]["id"]))
+    # A deleted mission's owner is unknown: it still fails its check, and passes none.
+    gone_passing = mission is None and payload["output"].get("conclusion") == "success"
+    if gone_passing or (mission is not None and not may_report_check(mission)):
+        raise DeliveryError(
+            "A personal mission reports no check: give it to a team or the organization."
+        )
+
+
 async def open_check_run(
     app: FastAPI, mission: Mission, event: TriggerEvent, session_id: str, run_id: str
 ) -> None:
     """Report the mission's check as running on the event's commit, and keep its id for the
     run's end. Best effort: a check that could not be opened is created completed at the end."""
     delivery = check_delivery(mission)
-    if delivery is None or not checks_commit(event):
+    if delivery is None or not checks_commit(event) or not may_report_check(mission):
         return
     name = check_name_of(delivery)
     try:

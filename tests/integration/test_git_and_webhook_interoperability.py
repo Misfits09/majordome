@@ -7,6 +7,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import time
 import uuid
 
 import httpx
@@ -16,11 +17,12 @@ from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.repository import ensure_git_available
 from api.events import AsyncIOEventBus
 from api.main import app
+from api.services.mission_records import RunStore
+from api.services.waits import get_wait_store
 from api.store import InMemorySessionStore
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 from httpx import ASGITransport, AsyncClient
-from llm_gateway.gateway import LiteLLMGateway
 from sandbox_driver.docker_driver import DockerSandboxDriver
 
 from specifications.interfaces.git import (
@@ -31,6 +33,7 @@ from specifications.interfaces.git import (
     SigningMode,
 )
 from specifications.interfaces.sandbox import SandboxStatus, WorkspaceSpec
+from tests.turn_harness import ScriptedModel
 
 
 def _sandbox_image() -> str:
@@ -61,7 +64,8 @@ async def test_git_and_webhook_interoperability(
 
     # 1. Prepare environment and drivers
     driver = DockerSandboxDriver(default_image=image)
-    llm_gateway = LiteLLMGateway()
+    # Scripted: the runs must end on their own, without a provider or the network.
+    llm_gateway = ScriptedModel()
     tool_registry = ToolRegistry(driver=driver)
     orchestrator = AsyncReActOrchestrator(gateway=llm_gateway, registry=tool_registry)
     event_bus = AsyncIOEventBus()
@@ -76,6 +80,9 @@ async def test_git_and_webhook_interoperability(
     )
     git_engine = GitEngine(driver=driver, settings=git_settings)
 
+    # The application is shared by the whole suite: no database or wait store another test left.
+    monkeypatch.setattr(app.state, "db_manager", None, raising=False)
+    monkeypatch.setattr(app.state, "wait_store", get_wait_store(None), raising=False)
     app.state.sandbox_driver = driver
     app.state.llm_gateway = llm_gateway
     app.state.tool_registry = tool_registry
@@ -248,6 +255,13 @@ async def test_git_and_webhook_interoperability(
             assert session_rec is not None
             session_rec.sandbox_status = SandboxStatus.HIBERNATED
             await session_store.update_session(session_rec)
+
+            # A follow-up waits in line while its item's run works: that run is over first.
+            runs = RunStore(None)
+            deadline = time.monotonic() + 60
+            while await runs.open_of("default_org", data["mission_id"]):
+                assert time.monotonic() < deadline, "the first run never ended"
+                await asyncio.sleep(0.1)
 
             # Send follow-up issue comment
             comment_payload = json.dumps(

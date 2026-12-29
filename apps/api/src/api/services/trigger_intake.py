@@ -4,11 +4,11 @@ and whether this delivery was already handled.
 Forge webhooks carry no Majordome identity: the organization is the one that mapped the installation
 the event came through (only an unmapped installation falls back to ``MAJORDOME_WEBHOOK_ORG_ID``).
 Every enabled mission with a trigger that takes the event starts a run, each claimed once per
-delivery in ``webhook_deliveries`` (unique per organization, source and delivery), so several
+delivery id and once per signed body in ``webhook_deliveries`` (unique per organization, source and delivery), so several
 replicas receiving the same delivery start each run once. A claim is settled once its run has
 started or waits: one whose start failed may be taken again, by the forge's redelivery, under the
-same run id. An organization with no mission on forge events keeps the deployment's built-in one
-(``built_in_missions``), run as the event's author.
+same run id. An organization with no team or organization mission switched on for a forge's events
+keeps the deployment's built-in one (``built_in_missions``), run as the event's author.
 """
 
 from __future__ import annotations
@@ -82,15 +82,30 @@ async def missions_for(app: FastAPI, org_id: str, event: TriggerEvent) -> list[M
     store = mission_store(app)
     stored = await store.all_for(org_id)
     configured = [m for m in stored if not is_built_in(m)]
-    on_events = [m for m in configured if any(t.source not in OWN_SOURCES for t in m.triggers)]
     # An author the payload says nothing about is asked for only once a mission would take it.
     wanted = replace(event, trusted=True) if event.unverified_author else event
-    if on_events:
-        return _taking(on_events, wanted)
+    taking = _taking(configured, wanted)
+    forge = event.source.split("_", 1)[0]
+    if any(_replaces_built_in(m, forge) for m in configured):
+        return taking
     # Stored, its own triggers decide: an administrator may have changed them.
     if len(stored) == len(configured) and not _taking([built_in_mission(org_id)], wanted):
-        return []
-    return _taking([await ensure_built_in(store, org_id)], wanted)
+        return taking
+    return taking + _taking([await ensure_built_in(store, org_id)], wanted)
+
+
+def _replaces_built_in(mission: Mission, forge: str) -> bool:
+    """Whether the organization has its own answer to this forge's events: a team's or the
+    organization's mission that is on. One member's, or one switched off, takes nothing away
+    from everybody else."""
+    return (
+        mission.enabled
+        and mission.scope != "user"
+        and any(
+            t.source not in OWN_SOURCES and t.source.split("_", 1)[0] == forge
+            for t in mission.triggers
+        )
+    )
 
 
 def _taking(missions: list[Mission], event: TriggerEvent) -> list[Mission]:
@@ -152,14 +167,14 @@ async def receive_trigger_event(
 async def _start_for(
     app: FastAPI, mission: Mission, event: TriggerEvent, org_id: str, forge: str, author: str
 ) -> RunOutcome:
-    """The run one mission starts of the event, once per delivery."""
+    """The run one mission starts of the event, once per delivery id and once per signed body."""
     db_mgr = getattr(app.state, "db_manager", None)
-    claim = f"{mission.id}:{event.delivery_id}" if event.delivery_id else ""
-    if not await claim_delivery(db_mgr, org_id, forge, claim, starting=True):
+    claims = await _claim_both(db_mgr, org_id, forge, mission.id, event)
+    if claims is None:
         return RunOutcome("duplicate", mission_id=mission.id)
     # The same delivery is the same run: one taken again after its server stopped finds it.
-    digest = hashlib.sha256(f"{org_id}:{forge}:{claim}".encode()).hexdigest()
-    run_id = f"run_{digest[:24]}" if claim else ""
+    digest = hashlib.sha256(f"{org_id}:{forge}:{''.join(claims[:1])}".encode()).hexdigest()
+    run_id = f"run_{digest[:24]}" if claims else ""
     taken = event_for(mission, event) or event
     kept = False
     try:
@@ -169,7 +184,27 @@ async def _start_for(
         kept = not outcome.refused
         return outcome
     finally:
-        await settle_delivery(db_mgr, org_id, forge, claim, kept)
+        for claim in claims:
+            await settle_delivery(db_mgr, org_id, forge, claim, kept)
+
+
+async def _claim_both(
+    db_mgr: Any, org_id: str, forge: str, mission_id: str, event: TriggerEvent
+) -> list[str] | None:
+    """What the mission holds the event by (its delivery id, the digest of its signed body), or
+    ``None`` when either was taken: a copy sent under another id is the same event."""
+    wanted = [
+        f"{mission_id}:{event.delivery_id}" if event.delivery_id else "",
+        f"{mission_id}:body:{event.body_digest}" if event.body_digest else "",
+    ]
+    held: list[str] = []
+    for claim in filter(None, wanted):
+        if not await claim_delivery(db_mgr, org_id, forge, claim, starting=True):
+            for mine in held:
+                await settle_delivery(db_mgr, org_id, forge, mine, False)
+            return None
+        held.append(claim)
+    return held
 
 
 async def claim_delivery(

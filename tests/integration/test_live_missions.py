@@ -20,8 +20,8 @@ from api.db.store import ResumableTurn
 from api.events_shared import PostgresEventBus, asyncpg_dsn
 from api.routers.live_missions import router as live_router
 from api.routers.mcp_servers import router as mcp_router
-from api.services import mcp_runtime, mcp_turn, missions, trigger_intake
-from api.services.live import lifecycle
+from api.services import mcp_runtime, mcp_turn, mission_owner, missions, trigger_intake
+from api.services.live import lifecycle, wake
 from api.services.live.records import LiveCallStore, LiveRunStore
 from api.services.mission_records import RunStore
 from api.services.mission_settling import settle_ended_runs
@@ -371,7 +371,9 @@ async def _two_replicas(
     await again.resume(second["resume_token"])
     done = await again.next("run.completed")
     assert (done["status"], done["result"]) == ("delivered", {"summary": "Deployed."})
-    assert len(here.model.requests) == 2, "the stopped turn asked its model nothing more"
+    # Named by what each step was asked last: a third says what woke the stopped turn.
+    asked_last = [str(r.messages[-1].content)[-200:] for r in here.model.requests]
+    assert len(asked_last) == 2, f"the stopped turn asked its model nothing more: {asked_last}"
 
 
 async def test_a_call_opened_again_by_its_caller_gets_a_new_ticket_for_the_same_run(
@@ -480,3 +482,61 @@ async def test_a_mission_switched_off_opens_no_live_run(deployment: MissionDeplo
         address = f"{mission['live_path']}/{mission['inbound_url_secret']}"
         assert (await admin.post(address, json={"tools": [ASK]})).status_code == 409
     assert LiveRunStore._MEMORY == {}
+
+
+async def test_a_caller_that_is_gone_is_not_answered_for_before_its_turn_is_stopped(
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The waiting tool looks at its call often: it must not find it given up before the Stop.
+    monkeypatch.setattr(wake, "POLL_SECONDS", 0.05)
+    mission = await _open(deployment, {**LIVE, "resume_minutes": 0})
+    deployment.model.steps = [CALL]
+    orchestrator = deployment.state.orchestrator
+    cancel = orchestrator.cancel_turn
+
+    async def slow_stop(session_id: str, **kwargs: Any) -> None:
+        # A Stop that travels to another replica takes its time.
+        await asyncio.sleep(0.5)
+        await cancel(session_id, **kwargs)
+
+    monkeypatch.setattr(orchestrator, "cancel_turn", slow_stop)
+    caller = LiveCaller(deployment.app)
+    run_id = (await caller.start((await _ticket(deployment, mission))["ticket"]))["run_id"]
+    await caller.next("tool.call")
+    await caller.leave()
+
+    deadline = time.monotonic() + 12
+    runs = RunStore(None)
+    while (found := await runs.get(deployment.org, run_id)) is None or not found[0].finished_at:
+        assert time.monotonic() < deadline, found
+        await asyncio.sleep(0.1)
+    assert len(deployment.model.requests) == 1, "the model was asked again for a caller who left"
+    assert await LiveCallStore(None).open_of(deployment.org, run_id) == []
+
+
+async def test_a_paused_run_does_not_go_on_as_an_owner_who_may_no_longer_write(
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mission = await _open(deployment, LIVE, scope="user")
+    deployment.model.steps = [CALL]
+    caller = LiveCaller(deployment.app)
+    first = await caller.start((await _ticket(deployment, mission))["ticket"])
+    await caller.next("tool.call")
+    await caller.leave()
+    run_id = first["run_id"]
+    await _until(lambda: LiveRunStore._MEMORY[run_id].state == "paused")
+    await deployment.quiet()
+    asked = len(deployment.model.requests)
+
+    async def read_only(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(mission_owner, "member_may_write", read_only)
+    back = LiveCaller(deployment.app)
+    back.send({"type": "resume", "resume_token": first["resume_token"]})
+    await back.next("closed")
+    await deployment.quiet()
+
+    assert back.close_code == 4401
+    assert len(deployment.model.requests) == asked
+    assert LiveRunStore._MEMORY[run_id].state == "paused"

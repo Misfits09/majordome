@@ -273,10 +273,17 @@ test.describe("Missions", () => {
     await expect(page.getByTestId("mission-full-review")).toBeDisabled();
     await page.getByTestId("mission-step-deliver").click();
 
-    const created = page.waitForResponse((res) => res.url().endsWith("/v1/missions") && res.request().method() === "POST");
+    // One person's own mission may not answer for a required check.
+    await page.getByTestId("mission-owner").selectOption("me");
+    await page.getByTestId("mission-save").click();
+    await expect(page.getByTestId("mission-form")).toContainText("only a team's or the organization's mission reports one");
+    await page.getByTestId("mission-owner").selectOption("org");
+
+    const created = page.waitForResponse(
+      (res) => res.url().endsWith("/v1/missions") && res.request().method() === "POST" && res.ok(),
+    );
     await page.getByTestId("mission-save").click();
     const response = await created;
-    expect(response.status()).toBe(200);
     const body = (await response.json()) as {
       triggers: { filter: { topics: string[] } }[];
       full_review: boolean;

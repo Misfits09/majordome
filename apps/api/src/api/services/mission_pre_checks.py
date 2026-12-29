@@ -34,6 +34,7 @@ from api.services.opened_repositories import (
     opened_entries,
     run_repositories,
 )
+from api.services.outside_text import outside_block
 from api.services.sandbox_network import NETWORK_ACCESS_KEY
 from api.services.session_purge import purge_session
 from specifications.interfaces.automation import (
@@ -225,6 +226,8 @@ def pre_check_note(results: list[dict[str, Any]], event: TriggerEvent, base_sha:
         )
         output = str(result.get("output") or "").strip()
         lines.append(
-            f"- `{result.get('name')}` {outcome}" + (f":\n```\n{output}\n```" if output else ".")
+            f"- `{result.get('name')}` {outcome}"
+            # Already clamped; printed by the pull request's own code.
+            + (f":\n{outside_block('its output', output, len(output))}" if output else ".")
         )
     return "\n".join(lines)

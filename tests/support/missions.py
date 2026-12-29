@@ -105,8 +105,8 @@ class MissionDeployment:
             id="",
             org_id=self.org,
             instructions="Do it",
-            scope="org",
             **{
+                "scope": "org",
                 "name": "Nightly",
                 "triggers": (MissionTrigger("schedule", schedule="0 3 * * *"),),
                 "deliveries": (Delivery("chat", channel="C0123ABCD"),),

@@ -12,6 +12,7 @@ import hmac
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -222,10 +223,10 @@ def _comment(body: str) -> Any:
         "x-github-delivery": uuid.uuid4().hex,
     }
 
-    async def read() -> bytes:
-        return payload
+    async def stream() -> AsyncIterator[bytes]:
+        yield payload
 
-    return SimpleNamespace(body=read, headers=headers, query_params={})
+    return SimpleNamespace(stream=stream, headers=headers, query_params={})
 
 
 async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follows_it_only(

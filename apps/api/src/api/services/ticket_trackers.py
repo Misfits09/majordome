@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
@@ -23,6 +24,8 @@ from specifications.interfaces.automation import TriggerEvent
 logger = logging.getLogger(__name__)
 
 TRACKER_TIMEOUT_SECONDS = 10.0
+# Longer than a tracker retries a delivery, shorter than it is remembered (a day).
+MAX_DELIVERY_AGE_SECONDS = 7 * 3600
 # A comment is a summary with a link, never the whole answer.
 MAX_COMMENT_CHARS = 3000
 TICKET_SOURCE_KEY = "trigger_source"
@@ -49,14 +52,18 @@ def _verify(
 def linear_event(
     body: bytes, headers: dict[str, str], secret: str | None = None
 ) -> TriggerEvent | None:
-    """A Linear issue created or labelled (``Linear-Signature``: hex HMAC-SHA256 of the body)."""
+    """A Linear issue created, or a label added to one (``Linear-Signature``: hex HMAC-SHA256 of
+    the body, whose ``webhookTimestamp`` says when it was sent)."""
     lowered = {k.lower(): v for k, v in headers.items()}
     _verify("LINEAR_WEBHOOK_SECRET", body, lowered.get("linear-signature"), own=secret)
     payload = _json(body)
+    _check_age(payload)
     data = payload.get("data") or {}
     if payload.get("type") != "Issue" or payload.get("action") not in ("create", "update"):
         return None
-    labels = tuple(str(label.get("name") or "") for label in data.get("labels") or [])
+    labels = _linear_labels(payload, data)
+    if labels is None:
+        return None
     return TriggerEvent(
         source="linear_issue",
         delivery_id=str(lowered.get("linear-delivery") or ""),
@@ -76,7 +83,8 @@ def linear_event(
 def jira_event(
     body: bytes, headers: dict[str, str], secret: str | None = None
 ) -> TriggerEvent | None:
-    """A Jira issue created or updated (``X-Hub-Signature: sha256=<hex>`` of the body)."""
+    """A Jira issue created, or a label added to one (``X-Hub-Signature: sha256=<hex>`` of the
+    body)."""
     lowered = {k.lower(): v for k, v in headers.items()}
     _verify(
         "JIRA_WEBHOOK_SECRET",
@@ -90,6 +98,10 @@ def jira_event(
         return None
     issue = payload.get("issue") or {}
     fields = issue.get("fields") or {}
+    if payload.get("webhookEvent") == "jira:issue_created":
+        labels = tuple(str(label) for label in fields.get("labels") or [])
+    elif not (labels := _jira_added_labels(payload)):
+        return None  # an assignee, a comment or a description: nobody asked for another run
     base = os.getenv("JIRA_BASE_URL", "").rstrip("/")
     key = str(issue.get("key") or "")
     return TriggerEvent(
@@ -98,12 +110,42 @@ def jira_event(
         key=key,
         title=str(fields.get("summary") or ""),
         body=_jira_text(fields.get("description")),
-        labels=tuple(str(label) for label in fields.get("labels") or []),
+        labels=labels,
         url=f"{base}/browse/{key}" if base and key else "",
         action=str(payload.get("webhookEvent") or "").split(":")[-1],
         actor=str((payload.get("user") or {}).get("displayName") or "jira"),
         trusted=True,
     )
+
+
+def _check_age(payload: dict[str, Any]) -> None:
+    """Refuse a signed delivery sent long ago: a captured one stays valid for ever otherwise,
+    and the record of the deliveries already taken lasts a day."""
+    sent = payload.get("webhookTimestamp")
+    if isinstance(sent, int | float) and abs(time.time() - sent / 1000) > MAX_DELIVERY_AGE_SECONDS:
+        raise TrackerSignatureError("The webhook is too old.")
+
+
+def _linear_labels(payload: dict[str, Any], data: dict[str, Any]) -> tuple[str, ...] | None:
+    """The labels a new issue has, or those an update added; ``None`` for any other update."""
+    labels = data.get("labels") or []
+    if payload.get("action") == "create":
+        return tuple(str(label.get("name") or "") for label in labels)
+    before = (payload.get("updatedFrom") or {}).get("labelIds")
+    if before is None:
+        return None
+    added = tuple(str(x.get("name") or "") for x in labels if x.get("id") not in before)
+    return added or None
+
+
+def _jira_added_labels(payload: dict[str, Any]) -> tuple[str, ...]:
+    """The labels an update added, from its changelog (Jira labels hold no space)."""
+    added: list[str] = []
+    for change in (payload.get("changelog") or {}).get("items") or []:
+        if change.get("field") == "labels":
+            before = set(str(change.get("fromString") or "").split())
+            added += [x for x in str(change.get("toString") or "").split() if x not in before]
+    return tuple(added)
 
 
 def _jira_text(description: Any) -> str:

@@ -24,6 +24,7 @@ from api.services.live.records import LiveCallStore, LiveRun, LiveRunStore
 from api.services.live.wake import wake_of
 from api.services.mission_delayed import event_from_json, event_json
 from api.services.mission_delivery import end_run, mission_store
+from api.services.mission_owner import OWNER_BLOCKED, owner_may_run
 from api.services.mission_records import START_FAILED, RunStore
 from api.services.mission_runs import start_run
 from api.services.mission_sessions import stop_session
@@ -209,6 +210,7 @@ async def resume(app: FastAPI, resume_token: str, connection_id: str) -> tuple[L
     org_id, run_id = read_token(resume_token)
     store = LiveRunStore(_db(app))
     await _until_paused(store, org_id, run_id)
+    await _require_owner(app, store, org_id, run_id)
     token, was_paused = "", False
 
     def take(run: LiveRun, status: str) -> tuple[LiveRun, str] | None:
@@ -239,6 +241,16 @@ async def resume(app: FastAPI, resume_token: str, connection_id: str) -> tuple[L
     if was_paused:
         await _work_on(app, run, CONTINUE_PROMPT, synthetic=True)
     return run, token
+
+
+async def _require_owner(app: FastAPI, store: LiveRunStore, org_id: str, run_id: str) -> None:
+    """A paused run of a personal mission goes on as its owner: only while they still may."""
+    run = await store.get(org_id, run_id) if run_id else None
+    if run is None or run.state == "over":
+        return
+    mission = await mission_store(app).get(org_id, run.mission_id)
+    if mission is not None and not await owner_may_run(_db(app), mission):
+        raise LiveError(OWNER_BLOCKED)
 
 
 async def _until_paused(store: LiveRunStore, org_id: str, run_id: str) -> None:
@@ -337,8 +349,10 @@ async def pause(app: FastAPI, org_id: str, run_id: str, connection_id: str) -> N
 async def _finish_pausing(app: FastAPI, run: LiveRun) -> None:
     token = current_tenant_org_id.set(run.org_id)
     try:
-        await LiveCallStore(_db(app)).cancel_open(run.org_id, run.run_id)
+        # Stopped first: a call given up while the Stop is still on its way (to another replica)
+        # is an answer to the waiting tool, and the model would be asked to go on from it.
         await _stop_work(app, run)
+        await LiveCallStore(_db(app)).cancel_open(run.org_id, run.run_id)
         if run.options.resume_minutes == 0 or not run.resume_token:
             # Nobody can resume it: the caller may not, or was lost before it held a token.
             await _give_up(app, run)

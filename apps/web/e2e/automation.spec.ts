@@ -68,4 +68,62 @@ test.describe("Automation: outbound webhooks", () => {
     await panel.getByTestId("webhook-add").click();
     await expect(panel.getByTestId("webhook-secret")).toContainText("whsec_E2E_SHOWN_ONCE");
   });
+
+  test("a failing webhook's delivery is shown, its webhook repaired and the report sent again", async ({ page }) => {
+    // The receiver is on the internet: the API's answers about it are given here.
+    const hook = {
+      id: "owh_1",
+      url: "https://hooks.example.com/broken",
+      events: ["turn.completed"],
+      description: "",
+      enabled: true,
+      secret_fingerprint: "whs...abcd",
+    };
+    const report = { id: "od_1", event: "turn.completed", status: "failed", attempts: 6, last_error: "HTTP 503", created_at: 1_700_000_000 };
+    const changes: unknown[] = [];
+    await page.route("**/v1/admin/webhooks**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.replace("/v1/admin/webhooks", "");
+      if (request.method() === "PATCH") {
+        const change = request.postDataJSON();
+        changes.push(change);
+        Object.assign(hook, change);
+        await route.fulfill({ json: hook });
+      } else if (path.endsWith("/resend")) {
+        Object.assign(report, { status: "delivered", attempts: 1, last_error: "" });
+        await route.fulfill({ json: report });
+      } else if (path.endsWith("/deliveries")) {
+        await route.fulfill({ json: { deliveries: [report] } });
+      } else if (path.endsWith("/secret")) {
+        await route.fulfill({ json: { ...hook, secret: "whsec_E2E_ROTATED" } });
+      } else {
+        await route.fulfill({ json: { webhooks: [hook] } });
+      }
+    });
+    await page.goto("/settings/org/automation");
+    const item = page.getByTestId("webhook-item");
+    await item.getByTestId("webhook-deliveries").click();
+    const delivery = item.getByTestId("webhook-delivery");
+    await expect(delivery).toContainText("failed");
+    await expect(delivery).toContainText("HTTP 503");
+
+    await item.getByTestId("webhook-edit").click();
+    const panel = page.getByTestId("webhooks-panel");
+    await expect(panel.getByTestId("webhook-url")).toHaveValue("https://hooks.example.com/broken");
+    await panel.getByTestId("webhook-url").fill("https://hooks.example.com/fixed");
+    await panel.getByRole("button", { name: "Save changes" }).click();
+    await expect(item).toContainText("https://hooks.example.com/fixed");
+
+    await item.getByTestId("webhook-rotate").click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "New secret" }).click();
+    await expect(panel.getByTestId("webhook-secret")).toContainText("whsec_E2E_ROTATED");
+
+    await delivery.getByRole("button", { name: "Resend" }).click();
+    await expect(item.getByRole("status")).toHaveText("Delivered.");
+    await expect(delivery).toContainText("delivered");
+
+    await item.getByTestId("webhook-switch").click();
+    await expect(item.getByTestId("webhook-test")).toBeDisabled();
+    expect(changes).toEqual([{ url: "https://hooks.example.com/fixed", events: ["turn.completed"] }, { enabled: false }]);
+  });
 });

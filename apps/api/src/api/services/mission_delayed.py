@@ -36,7 +36,7 @@ def new_run_id() -> str:
     return f"run_{uuid.uuid4().hex[:12]}"
 
 
-_TUPLES = frozenset({"labels", "topics"})
+_TUPLES = frozenset({"labels", "topics", "caller_tools"})
 
 
 def event_json(event: TriggerEvent) -> dict[str, Any]:

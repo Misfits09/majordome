@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 
 from git_engine.forge_http import MAX_PAGES, call, json_of
+from specifications.interfaces.automation import marked_comment
 from specifications.interfaces.git_host import (
     ChangeDetails,
     CiJob,
@@ -150,6 +151,8 @@ class GitLabApi:
     ) -> httpx.Response:
         # A bearer token, not PRIVATE-TOKEN: httpx drops it when a log redirects to a storage host.
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if method == "POST" and path.endswith(("/notes", "/discussions")) and body:
+            body = {**body, "body": marked_comment(str(body.get("body") or ""))}
         return await call(
             "GitLab", method, f"{self.api_url}{path}", headers=headers, params=params, body=body
         )

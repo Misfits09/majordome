@@ -712,11 +712,15 @@ async def validate_mission(body: MissionBody, request: Request) -> MissionValida
     except HTTPException as err:
         found.append(MissionProblem(field="git_repos", message=str(err.detail)))
     mission = _mission_from(body, org_id, None)
-    found += [MissionProblem(field=p.field, message=str(p)) for p in problems(mission)]
+    owner: list[MissionProblem] = []
     try:
         mission = await _owned(request, viewer, mission, body, None)
     except HTTPException as err:
-        found.append(MissionProblem(field="scope", message=str(err.detail)))
+        owner.append(MissionProblem(field="scope", message=str(err.detail)))
+        mission = replace(mission, scope=body.scope)
+    # After the owner: what a mission may deliver depends on whose it is.
+    found += [MissionProblem(field=p.field, message=str(p)) for p in problems(mission)]
+    found += owner
     checks = {
         "agent_id": _check_agent(request, mission, viewer, roles),
         "deliveries": _check_destinations(request, mission),

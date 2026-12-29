@@ -73,6 +73,9 @@ _DENIED_MUTATIONS = re.compile(
     r"Webhook|Secret|Team|Membership|Collaborator|Enterprise|Installation|Environment",
     re.IGNORECASE,
 )
+_COMMENT_MUTATIONS = re.compile(
+    r"^(addComment|addPullRequestReview\w*|submitPullRequestReview)$", re.IGNORECASE
+)
 _CHECK_WRITES = re.compile(rf"^{_REPO}/(check-runs|check-suites|statuses)(/|$)", re.IGNORECASE)
 _CHECK_MUTATIONS = re.compile(r"(create|update|rerequest)(Check|CommitStatus)", re.IGNORECASE)
 _NOT_AVAILABLE = (
@@ -119,6 +122,13 @@ def _graphql_refusal(call: GraphqlCall) -> str | None:
     if any(_DENIED_MUTATIONS.search(name) for name in call.mutations):
         return (
             "That mutation changes settings, access or secrets and is not available to the agent."
+        )
+    if any(_COMMENT_MUTATIONS.match(name) for name in call.mutations):
+        # Only a REST or github_pull_request comment carries the mark that keeps it from
+        # starting the mission that wrote it.
+        return (
+            "Post comments and reviews with github_pull_request (comment, review, "
+            "reply_to_thread) or the REST endpoint, not with a GraphQL mutation."
         )
     if not REPOSITORY_NAME.match(call.repository):
         return "A GraphQL mutation needs the repository it changes (owner/name)."

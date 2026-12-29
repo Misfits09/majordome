@@ -16,6 +16,7 @@ from api.routers.mission_runs import (
     called_mission,
     sealed_credentials,
 )
+from api.services.inbound_body import bounded_body
 from api.services.live.lifecycle import (
     TICKET_SECONDS,
     LiveError,
@@ -25,6 +26,7 @@ from api.services.live.lifecycle import (
 )
 from api.services.mission_calls import Call, authorise, claim, settle_claim
 from api.services.mission_delayed import new_run_id
+from api.services.outside_text import as_input
 from api.sockets.live_socket import LiveSocket
 from specifications.interfaces.automation import LIVE_SOURCE, TriggerEvent
 from specifications.interfaces.live import (
@@ -107,9 +109,7 @@ async def open_live_run(
     WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
     is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
     new ticket for it."""
-    raw = await request.body()
-    if len(raw) > MAX_INBOUND_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="The body is over 64 KB.")
+    raw = await bounded_body(request, MAX_INBOUND_BODY_BYTES)
     call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
     token = current_tenant_org_id.set(org_id)
     try:
@@ -130,7 +130,8 @@ async def open_live_run(
         event = TriggerEvent(
             source=LIVE_SOURCE,
             title=mission.name,
-            body=_about(body, tools),
+            body=as_input(body.input),
+            caller_tools=tuple(f"{CALLER_TOOL_PREFIX}{tool.name}" for tool in tools),
             actor=caller.actor,
             caller_user_id=caller.user_id,
             trusted=True,
@@ -193,15 +194,6 @@ def _check_schema(body: CallerToolBody) -> None:
         raise HTTPException(
             status_code=422, detail=f"{body.name}: not a valid JSON Schema: {err.message}"
         ) from err
-
-
-def _about(body: LiveCallBody, tools: tuple[CallerTool, ...]) -> str:
-    text = json.dumps(body.input, indent=2)[:8000]
-    about = f"A program started this run and stays connected to it. It said:\n```json\n{text}\n```"
-    if not tools:
-        return about
-    names = ", ".join(f"`{CALLER_TOOL_PREFIX}{tool.name}`" for tool in tools)
-    return f"{about}\nIt runs these tools for you: {names}."
 
 
 @router.websocket("/connect")

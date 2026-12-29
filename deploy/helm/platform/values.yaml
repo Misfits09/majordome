@@ -217,6 +217,8 @@ backend:
     # Outbound capability policy (org-configurable). dmPolicy: none | paired | all.
     dmPolicy: "paired" # Who the agent may DM; default paired (linked Majordome users only).
     outboundChannels: "" # CSV of channel ids where missions and web sessions may post/react while the organization lists none; * = where invited.
+  # "allow": personal missions may report required checks again (only shared ones do).
+  personalMissionChecks: ""
   # Additional secret names to mount via envFrom
   extraSecretRefs: []
   # Additional custom environment variables

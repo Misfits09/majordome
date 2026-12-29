@@ -26,10 +26,13 @@ from api.services.github_watches import (
     next_step_hint,
     pushed_head,
 )
+from api.services.mission_owner import member_may_write
+from api.services.outside_text import outside_block
 from api.services.queued_messages import turn_running
 from api.services.settings import effective_settings
 from api.services.waits import SessionWait
 from api.turns.tasks import start_turn_on_session
+from specifications.interfaces.automation import unmarked_comment
 from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git import RepoEvent
@@ -143,6 +146,10 @@ async def deliver_to_watch(
         return True
     wakes = (
         watch.wake
+        # A session that runs as someone who may only read now is shown the event, not woken.
+        and await member_may_write(
+            getattr(state, "db_manager", None), record.tenant_org_id, record.tenant_user_id
+        )
         and not _about_an_older_commit(record.metadata, event)
         and await _is_worth_waking_for(state, record, event)
     )
@@ -223,8 +230,7 @@ async def _wake(
         watch.org_id,
         watch.session_id,
         _WAKE_PREAMBLE
-        + event.summary
-        + _link(event)
+        + outside_block("the forge", event.summary + _link(event))
         + (f"\n{hint}" if hint else "")
         + (_AUTO_FIX if (record.metadata or {}).get(AUTO_FIX_KEY) else "")
         + (_LAST_WAKE if last else ""),
@@ -388,7 +394,7 @@ async def _is_worth_waking_for(state: Any, record: SessionRecord, event: RepoEve
 def _the_agent_wrote(record: SessionRecord, event: RepoEvent) -> bool:
     """Whether the comment or review is one a recent turn of the session posted, whoever's
     account it was posted with."""
-    said = " ".join(event.text.split())
+    said = " ".join(unmarked_comment(event.text).split())
     if not said:
         return False
     acted = [m for m in record.conversation_history or [] if m.tool_calls]

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`:
 - `helm`:
 - Organization settings for Teams, Mattermost and Discord (Settings > Chat accounts): the agent that answers, the channels and group chats the bot answers in, and whether people who have not linked their account may ask.
+- Administrators can change, switch off, test and re-key an outbound webhook, see what became of its reports and send one again, in Settings and through the API.
 
 ### Changed
 - `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
@@ -33,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `missions`: a schedule whose previous run still works is skipped and says so, instead of starting a second run beside it.
 - `slack`: Three failed requests in a row pause only the person whose requests failed, not the whole workspace, and only when Majordome is at fault (the provider, the sandbox, an internal error).
 - `slack`: The `SLACK_CHANNEL_HISTORY_LIMIT` variable (Helm: `backend.slack.channelHistoryLimit`), which nothing read, is gone, and `SLACK_OUTBOUND_CHANNELS` is described as it works: empty means only the conversation the agent works in.
+- The built-in mission is only taken over by a team or organization mission that is switched on for the same forge: a member's own mission, or one switched off, no longer disables it for everybody. **On upgrade**, where a member's own mission answered the `ai-fix` label, the built-in one now starts beside it: give such a mission to a team or the organization to make it the only answer again, or switch the built-in one off once it appears among the missions.
+- A mission's webhook delivery carries an X-Majordome-Delivery id, the same on every attempt, and its item holds only what the run is about: no longer the raw event, the owner's id or internal state.
 
 ### Fixed
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
@@ -113,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An approval now names the repository the call acts in, not the session's active one (a push from
   another folder, a change to another repository), and an approval remembered for a repository no
   longer covers such a call.
+- A live run whose caller is gone is stopped before its pending tool calls are given up, so the model is no longer asked to carry on from them.
+- A large webhook or live input is no longer cut without saying so, nor does it swallow the instructions and tool names after it: the request says what was left out and the whole input is kept in a file in the run's workspace.
+- A follow-up no longer rebases the agent's branch onto the default branch: it only fast-forwards the branch to what was pushed to it, inside the turn.
+- The platform's own comments and reviews no longer start missions: on GitLab (and with a member's own token on GitHub or Bitbucket) a mission's comment started the mission again, without end. They now end with a hidden line that no trigger takes, and agents post comments through the pull request tools or REST, not GraphQL mutations.
+- Jira and Linear missions start when an issue is created or gets a label, not at every edit of a labelled one.
+- A mission delivery that succeeds or gives up after its run ended now updates the run, and a result that could not be delivered marks it as failed and tells the mission's owner once.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
@@ -135,6 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent's messages no longer notify a whole Slack channel (`@channel`, `@here`,
   `@everyone`) unless the organization turns on the new `slack.broadcast_mentions` setting.
   Mattermost messages never do.
+- Text from outside (issue and pull request titles and descriptions, comments, CI names, tickets, webhook and live inputs, pre-check output, followed pull request activity) reaches the agent in a marked, bounded block that it cannot close, and reviews treat text asking for a verdict as a finding.
+- A forge or tracker delivery is also recognised by its signed body, so a captured one sent again under another delivery id starts nothing, and old Linear deliveries are refused.
+- Webhook and live-call routes stop reading a body as soon as it is over their limit (25 MB for forge and tracker webhooks, 64 KB for mission calls).
+- A personal mission stops running once its owner may only read or has left, and is switched off; their sessions are no longer woken by repository events either.
+- Only a team's or the organization's mission reports a required check: a personal one could answer for a check a branch ruleset requires. Nor can the agent in a personal mission's session write check runs or commit statuses through the GitHub API. MAJORDOME_PERSONAL_MISSION_CHECKS=allow switches the old behaviour back.
 
 ## [0.19.2] - 2026-12-29
 

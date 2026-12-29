@@ -122,6 +122,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `GITHUB_WEBHOOK_SECRET` | string | *(Required)* | HMAC secret for `POST /v1/webhooks/github`. Without it every webhook is rejected. |
 | `GITHUB_ALLOWED_REPOS` | string | `None` | Comma-separated fnmatch patterns (`acme/*`) of repositories whose events may start sessions. |
 | `MAJORDOME_WEBHOOK_ORG_ID` | string | `default_org` | Organization that owns sessions started by webhooks. |
+| `MAJORDOME_PERSONAL_MISSION_CHECKS` | enum | *(refused)* | `allow` lets a member's personal mission report a required check with the organization's GitHub App. Otherwise only team and organization missions do. Helm: `backend.personalMissionChecks`. |
 | `MAJORDOME_ALLOW_UNSIGNED_WEBHOOKS` | bool | `false` | Development only: accept webhooks when no secret is configured. Ignored in production. |
 
 ### Kubernetes Sandbox Driver (`K8sSandboxDriver`)

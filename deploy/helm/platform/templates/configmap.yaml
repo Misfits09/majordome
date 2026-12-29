@@ -114,6 +114,7 @@ data:
   FORGE_TOKENS_ORG_ID: {{ .forgeTokensOrgId | default "" | quote }}
   CHAT_BRIDGE_ORG_ID: {{ .chatOrgId | default "" | quote }}
   {{- end }}
+  MAJORDOME_PERSONAL_MISSION_CHECKS: {{ .Values.backend.personalMissionChecks | default "" | quote }}
   K8S_VOLUME_SNAPSHOT_CLASS: {{ .Values.sandbox.snapshots.volumeSnapshotClass | default "" | quote }}
   {{- if and .Values.sandbox .Values.sandbox.inactivity }}
   SANDBOX_INACTIVITY_PAUSE_SECONDS: {{ .Values.sandbox.inactivity.pauseSeconds | default 1800 | quote }}

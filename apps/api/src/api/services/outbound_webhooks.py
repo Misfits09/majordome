@@ -18,7 +18,7 @@ import logging
 import secrets
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from agent_core.tools.safe_http import UnsafeURLError, resolve_public_target, safe_post
@@ -45,10 +45,25 @@ _background: set[asyncio.Task[None]] = set()
 # Without a database (development and tests): webhooks by organization, with their secret.
 _memory: dict[str, dict[str, tuple[OutboundWebhook, str]]] = {}
 _memory_deliveries: list[dict[str, Any]] = []
+# What "send a test" posts; no webhook subscribes to it.
+TEST_EVENT = "webhook.test"
+DELIVERIES_LISTED = 50
 
 
 class OutboundWebhookError(ValueError):
-    """A webhook that cannot be saved as given."""
+    """A webhook that cannot be saved, or called, as asked."""
+
+
+@dataclass(frozen=True)
+class OutboundDelivery:
+    """One report as an administrator sees it: what became of it, never what it said."""
+
+    id: str
+    event: str
+    status: str
+    attempts: int
+    last_error: str
+    created_at: int
 
 
 @dataclass(frozen=True)
@@ -95,23 +110,32 @@ async def _validated_url(url: str) -> str:
     return url
 
 
-async def create_webhook(
-    db_mgr: Any, org_id: str, url: str, events: list[str], description: str = ""
-) -> CreatedWebhook:
+def _checked_events(events: list[str]) -> tuple[str, ...]:
     unknown = sorted(set(events) - set(OUTBOUND_EVENTS))
     if unknown or not events:
         raise OutboundWebhookError(
             f"Events are among {', '.join(OUTBOUND_EVENTS)}"
             + (f"; unknown: {', '.join(unknown)}" if unknown else ".")
         )
+    return tuple(dict.fromkeys(events))
+
+
+def _new_secret() -> str:
+    return f"whsec_{secrets.token_urlsafe(32)}"
+
+
+async def create_webhook(
+    db_mgr: Any, org_id: str, url: str, events: list[str], description: str = ""
+) -> CreatedWebhook:
+    wanted = _checked_events(events)
     if len(await list_webhooks(db_mgr, org_id)) >= MAX_WEBHOOKS_PER_ORG:
         raise OutboundWebhookError(f"An organization has at most {MAX_WEBHOOKS_PER_ORG} webhooks.")
-    secret = f"whsec_{secrets.token_urlsafe(32)}"
+    secret = _new_secret()
     webhook = OutboundWebhook(
         id=f"owh_{uuid.uuid4().hex[:12]}",
         org_id=org_id,
         url=await _validated_url(url),
-        events=tuple(dict.fromkeys(events)),
+        events=wanted,
         secret_fingerprint=CredentialCipher.fingerprint(secret),
         description=description.strip()[:255],
     )
@@ -157,6 +181,148 @@ async def delete_webhook(db_mgr: Any, org_id: str, webhook_id: str) -> bool:
         return bool(getattr(result, "rowcount", 0))
 
 
+async def find_webhook(db_mgr: Any, org_id: str, webhook_id: str) -> OutboundWebhook | None:
+    return next((h for h in await list_webhooks(db_mgr, org_id) if h.id == webhook_id), None)
+
+
+async def update_webhook(
+    db_mgr: Any,
+    org_id: str,
+    webhook_id: str,
+    *,
+    url: str | None = None,
+    events: list[str] | None = None,
+    description: str | None = None,
+    enabled: bool | None = None,
+) -> OutboundWebhook | None:
+    """Change what is given; ``None`` when the organization has no such webhook."""
+    changes: dict[str, Any] = {}
+    if url is not None:
+        changes["url"] = await _validated_url(url)
+    if events is not None:
+        changes["events"] = _checked_events(events)
+    if description is not None:
+        changes["description"] = description.strip()[:255]
+    if enabled is not None:
+        changes["enabled"] = enabled
+    if db_mgr is None:
+        held = _memory.get(org_id, {}).get(webhook_id)
+        if held is None:
+            return None
+        _memory[org_id][webhook_id] = (replace(held[0], **changes), held[1])
+        return _memory[org_id][webhook_id][0]
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        row = await session.get(OutboundWebhookModel, webhook_id)
+        if row is None or row.org_id != org_id:
+            return None
+        for name, value in changes.items():
+            setattr(row, name, list(value) if name == "events" else value)
+        return _from_row(row)
+
+
+async def rotate_secret(db_mgr: Any, org_id: str, webhook_id: str) -> CreatedWebhook | None:
+    """A new signing secret, for what is sent from now on (queued reports included)."""
+    secret = _new_secret()
+    fingerprint = CredentialCipher.fingerprint(secret)
+    if db_mgr is None:
+        held = _memory.get(org_id, {}).get(webhook_id)
+        if held is None:
+            return None
+        hook = replace(held[0], secret_fingerprint=fingerprint)
+        _memory[org_id][webhook_id] = (hook, secret)
+        return CreatedWebhook(hook, secret)
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        row = await session.get(OutboundWebhookModel, webhook_id)
+        if row is None or row.org_id != org_id:
+            return None
+        row.secret_encrypted = CredentialCipher().encrypt(secret)
+        row.secret_fingerprint = fingerprint
+        return CreatedWebhook(_from_row(row), secret)
+
+
+def _listed(row: dict[str, Any]) -> OutboundDelivery:
+    return OutboundDelivery(**{field.name: row[field.name] for field in fields(OutboundDelivery)})
+
+
+async def list_deliveries(db_mgr: Any, org_id: str, webhook_id: str) -> list[OutboundDelivery]:
+    """The webhook's latest reports, newest first."""
+    if db_mgr is None:
+        mine = [
+            d for d in _memory_deliveries if d["org_id"] == org_id and d["webhook_id"] == webhook_id
+        ]
+        return [_listed(d) for d in mine[::-1][:DELIVERIES_LISTED]]
+    model = OutboundDeliveryModel
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        rows = await session.execute(
+            select(*(getattr(model, field.name) for field in fields(OutboundDelivery)))
+            .where(model.org_id == org_id, model.webhook_id == webhook_id)
+            .order_by(model.created_at.desc(), model.id.desc())
+            .limit(DELIVERIES_LISTED)
+        )
+        return [_listed(dict(row._mapping)) for row in rows]
+
+
+async def _sent_now(
+    db_mgr: Any, org_id: str, webhook_id: str, delivery_id: str
+) -> OutboundDelivery | None:
+    await attempt_delivery(db_mgr, org_id, delivery_id)
+    listed = await list_deliveries(db_mgr, org_id, webhook_id)
+    return next((d for d in listed if d.id == delivery_id), None)
+
+
+def _require_on(hook: OutboundWebhook) -> None:
+    if not hook.enabled:
+        raise OutboundWebhookError("The webhook is switched off: switch it on first.")
+
+
+async def send_test(db_mgr: Any, org_id: str, webhook_id: str) -> OutboundDelivery | None:
+    """Post a ``webhook.test`` report now, and say what became of it."""
+    hook = await find_webhook(db_mgr, org_id, webhook_id)
+    if hook is None:
+        return None
+    _require_on(hook)
+    body = {"event": TEST_EVENT, "org_id": org_id, "at": int(time.time()), "data": {}}
+    delivery_id = await _queue(db_mgr, org_id, webhook_id, TEST_EVENT, body)
+    return await _sent_now(db_mgr, org_id, webhook_id, delivery_id)
+
+
+async def resend(
+    db_mgr: Any, org_id: str, webhook_id: str, delivery_id: str
+) -> OutboundDelivery | None:
+    """Send a finished report again, under the same delivery id, with its retries anew."""
+    hook = await find_webhook(db_mgr, org_id, webhook_id)
+    if hook is None:
+        return None
+    _require_on(hook)
+    if not await _reopen(db_mgr, org_id, webhook_id, delivery_id):
+        return None
+    return await _sent_now(db_mgr, org_id, webhook_id, delivery_id)
+
+
+async def _reopen(db_mgr: Any, org_id: str, webhook_id: str, delivery_id: str) -> bool:
+    """Queue a finished report again; ``False`` when the webhook has no such report."""
+    anew = {"status": "pending", "attempts": 0, "next_attempt_at": int(time.time())}
+    pending = OutboundWebhookError("The report is still being sent.")
+    if db_mgr is None:
+        for d in _memory_deliveries:
+            if (d["id"], d["org_id"], d["webhook_id"]) == (delivery_id, org_id, webhook_id):
+                if d["status"] == "pending":
+                    raise pending
+                d.update(anew)
+                return True
+        return False
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        # Locked, so that of two resends one sends it.
+        row = await session.get(OutboundDeliveryModel, delivery_id, with_for_update=True)
+        if row is None or row.org_id != org_id or row.webhook_id != webhook_id:
+            return False
+        if row.status == "pending":
+            raise pending
+        for name, value in anew.items():
+            setattr(row, name, value)
+    return True
+
+
 # -- emitting and sending -----------------------------------------------------------------------
 
 
@@ -186,7 +352,8 @@ async def _queue(
     if db_mgr is None:
         _memory_deliveries.append(
             {"id": delivery_id, "org_id": org_id, "webhook_id": webhook_id, "event": event,
-             "payload": body, "status": "pending", "attempts": 0, "next_attempt_at": now}
+             "payload": body, "status": "pending", "attempts": 0, "next_attempt_at": now,
+             "last_error": "", "created_at": now}
         )  # fmt: skip
         return delivery_id
     async with db_mgr.session(tenant_org_id=org_id) as session:
@@ -249,7 +416,7 @@ async def _load(
     if db_mgr is None:
         found = next((d for d in _memory_deliveries if d["id"] == delivery_id), None)
         hook = _memory.get(org_id, {}).get(str(found["webhook_id"])) if found else None
-        if found is None or hook is None or found["status"] != "pending":
+        if found is None or hook is None or found["status"] != "pending" or not hook[0].enabled:
             return None
         return found, hook[0].url, hook[1]
     now = int(time.time())
@@ -303,9 +470,15 @@ async def _record_attempt(
     return status
 
 
+def _switched_on(delivery: dict[str, Any]) -> bool:
+    hook = _memory.get(delivery["org_id"], {}).get(str(delivery["webhook_id"]))
+    return hook is not None and hook[0].enabled
+
+
 async def retry_due(admin_db: Any, db_mgr: Any, limit: int = 100) -> int:
     """Send again the reports whose next attempt is due (the periodic sweeper). The due rows of
-    every organization are listed on the schema-owner connection; each is sent in its tenant."""
+    every organization are listed on the schema-owner connection; each is sent in its tenant.
+    One of a webhook that is switched off waits without taking a place from the others."""
     if admin_db is None:
         due = [
             (d["org_id"], d["id"])
@@ -313,6 +486,7 @@ async def retry_due(admin_db: Any, db_mgr: Any, limit: int = 100) -> int:
             if d["status"] == "pending"
             and d["attempts"] > 0
             and d["next_attempt_at"] <= time.time()
+            and _switched_on(d)
         ][:limit]
     else:
         async with admin_db.session() as session:
@@ -321,10 +495,16 @@ async def retry_due(admin_db: Any, db_mgr: Any, limit: int = 100) -> int:
                 for row in (
                     await session.execute(
                         select(OutboundDeliveryModel)
+                        .join(
+                            OutboundWebhookModel,
+                            OutboundWebhookModel.id == OutboundDeliveryModel.webhook_id,
+                        )
                         .where(
                             OutboundDeliveryModel.status == "pending",
                             OutboundDeliveryModel.next_attempt_at <= int(time.time()),
+                            OutboundWebhookModel.enabled.is_(True),
                         )
+                        .order_by(OutboundDeliveryModel.next_attempt_at)
                         .limit(limit)
                     )
                 ).scalars()

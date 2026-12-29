@@ -38,6 +38,7 @@ request outcomes (``OUTBOUND_EVENTS``), whatever started them.
 from __future__ import annotations
 
 import fnmatch
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
@@ -77,6 +78,30 @@ REVIEW_SOURCES = frozenset({"github_pr", "gitlab_mr", "bitbucket_pr"})
 COMMENT_SOURCES = frozenset(
     {"github_issue_comment", "github_pr_review_comment", "gitlab_note", "bitbucket_comment"}
 )
+# Ends every comment the platform posts on a forge, and is not rendered there (a link reference
+# definition, which GitHub, GitLab and Bitbucket all hide). A comment that has it asks for nothing:
+# the account that posted it is often a member's own, so its author cannot tell, and a mission
+# whose comment started it again would not end.
+PLATFORM_COMMENT_MARKER = "[//]: # (majordome-agent)"
+# On a line of its own: quoted (``> ...``), it is somebody's reply about the comment.
+_PLATFORM_COMMENT = re.compile(rf"^{re.escape(PLATFORM_COMMENT_MARKER)}[ \t\r]*$", re.MULTILINE)
+
+
+def marked_comment(text: str) -> str:
+    """``text`` as the platform posts it."""
+    if not text.strip() or is_platform_comment(text):
+        return text
+    return f"{text}\n\n{PLATFORM_COMMENT_MARKER}"
+
+
+def is_platform_comment(text: str) -> bool:
+    return _PLATFORM_COMMENT.search(text) is not None
+
+
+def unmarked_comment(text: str) -> str:
+    return _PLATFORM_COMMENT.sub("", text).rstrip()
+
+
 # Events about a pull or merge request or an issue: what a review or a comment is posted on.
 ITEM_SOURCES = REVIEW_SOURCES | COMMENT_SOURCES | {"github_issue_label", "gitlab_issue_label"}
 CI_SOURCES = frozenset(
@@ -433,6 +458,8 @@ class TriggerEvent:
     # The source's id for the delivery (GitHub's X-GitHub-Delivery, ...): one session per event,
     # however many replicas receive it.
     delivery_id: str = ""
+    # SHA-256 of the signed webhook body: the delivery id is not signed.
+    body_digest: str = ""
     repository: str = ""
     # Its https address, on a forge besides GitHub: what the agent clones it by.
     repository_url: str = ""
@@ -456,6 +483,8 @@ class TriggerEvent:
     # The member of the organization who asked for the run (Run now, a trigger members call).
     # Never set from a forge event: its ``actor`` is a login, which may read like a member's id.
     caller_user_id: str = ""
+    # A live run's caller's tools, by the names the agent calls them.
+    caller_tools: tuple[str, ...] = ()
     url: str = ""
     # The event's own verb ("labeled", "synchronize", "created", ...).
     action: str = ""
@@ -627,6 +656,8 @@ def matches(trigger: MissionTrigger, event: TriggerEvent) -> bool:
     """Whether ``trigger`` takes ``event``: same source, and every filter that is set accepts
     it. An untrusted author never starts work, whatever the filter."""
     if trigger.source != event.source or not event.trusted:
+        return False
+    if event.source in COMMENT_SOURCES and is_platform_comment(event.body):
         return False
     rules = trigger.filter
     if rules.repositories and not _any_glob(event.repository, rules.repositories):

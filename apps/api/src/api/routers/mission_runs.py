@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api.db.session import current_tenant_org_id
 from api.routers.missions import managed_mission
+from api.services.inbound_body import bounded_body
 from api.services.mission_calls import Call, access_of, authorise, claim, settle_claim
 from api.services.mission_control import cancel_run, run_again, start_with
 from api.services.mission_credentials import seal_given
@@ -30,6 +31,7 @@ from api.services.mission_delivery import mission_store
 from api.services.mission_records import RunStore
 from api.services.mission_runs import RunOutcome
 from api.services.missions import MissionError
+from api.services.outside_text import as_input
 from api.services.ownership import manageable, request_viewer, visible
 from api.services.run_credentials import Sealed
 from specifications.interfaces.automation import (
@@ -176,9 +178,7 @@ async def inbound_webhook(
     answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
     ``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
     another one of the mission to end."""
-    raw = await request.body()
-    if len(raw) > MAX_INBOUND_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="The body is over 64 KB.")
+    raw = await bounded_body(request, MAX_INBOUND_BODY_BYTES)
     call = Call(raw, url_secret, x_majordome_timestamp, x_majordome_signature, idempotency_key)
     token = current_tenant_org_id.set(org_id)
     try:
@@ -187,7 +187,7 @@ async def inbound_webhook(
         if not mission.enabled:
             return RunResult(status="ignored", reason="The mission is switched off.")
         about, credentials = _read_call(mission, raw)
-        text = json.dumps(about, indent=2)[:8000]
+        text = as_input(about)
         # Before the call is taken: one refused for its credentials can be sent again.
         sealed = await sealed_credentials(request, mission, credentials)
         db_mgr = getattr(request.app.state, "db_manager", None)
@@ -201,7 +201,7 @@ async def inbound_webhook(
     event = TriggerEvent(
         source="webhook",
         title=mission.name,
-        body=f"The mission's webhook was called with:\n```json\n{text}\n```",
+        body=text,
         actor=caller.actor,
         caller_user_id=caller.user_id,
         trusted=True,

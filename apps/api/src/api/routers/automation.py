@@ -3,6 +3,7 @@ request outcome, whatever started it. What starts work on its own is a mission (
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -39,6 +40,29 @@ class CreatedWebhookView(WebhookView):
 
 class WebhookList(BaseModel):
     webhooks: list[WebhookView]
+
+
+class WebhookChange(BaseModel):
+    """What is left out stays as it is."""
+
+    url: str | None = Field(default=None, min_length=9, max_length=2000)
+    events: list[str] | None = Field(default=None, min_length=1)
+    description: str | None = Field(default=None, max_length=255)
+    enabled: bool | None = None
+
+
+class DeliveryView(BaseModel):
+    id: str
+    event: str
+    # pending, delivered, or failed once the last attempt is spent.
+    status: str
+    attempts: int
+    last_error: str
+    created_at: int
+
+
+class DeliveryList(BaseModel):
+    deliveries: list[DeliveryView]
 
 
 async def _audit(
@@ -103,3 +127,94 @@ async def remove_webhook(webhook_id: str, request: Request) -> None:
     ):
         raise HTTPException(status_code=404, detail="Webhook not found")
     await _audit(request, org_id, user_id, "webhook.deleted", {"webhook_id": webhook_id})
+
+
+def _found[T](value: T | None, what: str = "Webhook") -> T:
+    if value is None:
+        raise HTTPException(status_code=404, detail=f"{what} not found")
+    return value
+
+
+@router.patch("/admin/webhooks/{webhook_id}", response_model=WebhookView)
+async def change_webhook(webhook_id: str, body: WebhookChange, request: Request) -> WebhookView:
+    """Change an outbound webhook's address, events or description, or switch it on or off."""
+    org_id, user_id, _ = _require_admin(request)
+    changes = body.model_dump(exclude_none=True)
+    try:
+        changed = await outbound_webhooks.update_webhook(
+            getattr(request.app.state, "db_manager", None), org_id, webhook_id, **changes
+        )
+    except OutboundWebhookError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+    hook = _found(changed)
+    await _audit(
+        request,
+        org_id,
+        user_id,
+        "webhook.updated",
+        {"webhook_id": webhook_id, "url": hook.url, "changed": sorted(changes)},
+    )
+    return _webhook_view(hook)
+
+
+@router.post("/admin/webhooks/{webhook_id}/secret", response_model=CreatedWebhookView)
+async def rotate_webhook_secret(webhook_id: str, request: Request) -> CreatedWebhookView:
+    """Replace the signing secret; the new one is returned once and signs everything from now."""
+    org_id, user_id, _ = _require_admin(request)
+    rotated = _found(
+        await outbound_webhooks.rotate_secret(
+            getattr(request.app.state, "db_manager", None), org_id, webhook_id
+        )
+    )
+    await _audit(request, org_id, user_id, "webhook.secret_rotated", {"webhook_id": webhook_id})
+    return CreatedWebhookView(**_webhook_view(rotated.webhook).model_dump(), secret=rotated.secret)
+
+
+@router.post("/admin/webhooks/{webhook_id}/test", response_model=DeliveryView)
+async def test_webhook(webhook_id: str, request: Request) -> DeliveryView:
+    """Send a ``webhook.test`` report now; the answer says whether it arrived."""
+    org_id, user_id, _ = _require_admin(request)
+    try:
+        sent = await outbound_webhooks.send_test(
+            getattr(request.app.state, "db_manager", None), org_id, webhook_id
+        )
+    except OutboundWebhookError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    delivery = _found(sent)
+    await _audit(request, org_id, user_id, "webhook.tested", {"webhook_id": webhook_id})
+    return DeliveryView(**asdict(delivery))
+
+
+@router.get("/admin/webhooks/{webhook_id}/deliveries", response_model=DeliveryList)
+async def get_webhook_deliveries(webhook_id: str, request: Request) -> DeliveryList:
+    """The webhook's latest reports and what became of them, newest first (kept for a week)."""
+    org_id, _, _ = _require_admin(request)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    _found(await outbound_webhooks.find_webhook(db_mgr, org_id, webhook_id))
+    listed = await outbound_webhooks.list_deliveries(db_mgr, org_id, webhook_id)
+    return DeliveryList(deliveries=[DeliveryView(**asdict(d)) for d in listed])
+
+
+@router.post(
+    "/admin/webhooks/{webhook_id}/deliveries/{delivery_id}/resend", response_model=DeliveryView
+)
+async def resend_webhook_delivery(
+    webhook_id: str, delivery_id: str, request: Request
+) -> DeliveryView:
+    """Send a delivered or failed report again, under the same delivery id."""
+    org_id, user_id, _ = _require_admin(request)
+    try:
+        sent = await outbound_webhooks.resend(
+            getattr(request.app.state, "db_manager", None), org_id, webhook_id, delivery_id
+        )
+    except OutboundWebhookError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    delivery = _found(sent, "Delivery")
+    await _audit(
+        request,
+        org_id,
+        user_id,
+        "webhook.delivery_resent",
+        {"webhook_id": webhook_id, "delivery_id": delivery_id},
+    )
+    return DeliveryView(**asdict(delivery))

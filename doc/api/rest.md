@@ -663,6 +663,27 @@ Add an outbound webhook; its signing secret is returned once.
 
 **Responses:** `201`
 
+### `PATCH /v1/admin/webhooks/{webhook_id}`
+
+Change an outbound webhook's address, events or description, or switch it on or off.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| url | string | no |  |
+| events | list of string | no |  |
+| description | string | no |  |
+| enabled | boolean | no |  |
+
+**Responses:** `200`
+
 ### `DELETE /v1/admin/webhooks/{webhook_id}`
 
 Delete an outbound webhook (its queued reports go with it).
@@ -674,6 +695,55 @@ Delete an outbound webhook (its queued reports go with it).
 | webhook_id | path | yes | string |
 
 **Responses:** `204`
+
+### `GET /v1/admin/webhooks/{webhook_id}/deliveries`
+
+The webhook's latest reports and what became of them, newest first (kept for a week).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/deliveries/{delivery_id}/resend`
+
+Send a delivered or failed report again, under the same delivery id.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+| delivery_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/secret`
+
+Replace the signing secret; the new one is returned once and signs everything from now.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/webhooks/{webhook_id}/test`
+
+Send a ``webhook.test`` report now; the answer says whether it arrived.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| webhook_id | path | yes | string |
+
+**Responses:** `200`
 
 ## Changes
 

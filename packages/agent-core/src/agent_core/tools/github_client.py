@@ -6,11 +6,13 @@ never appears in an argument, a result or an event. Results are compact text the
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from specifications.interfaces.agent import GithubAccess
+from specifications.interfaces.automation import marked_comment
 
 TIMEOUT_SECONDS = 20.0
 MAX_PAGES = 5
@@ -66,6 +68,26 @@ def _is_denial(response: httpx.Response) -> bool:
     return response.status_code in (403, 404) and not limited
 
 
+# Where a comment or a review is posted: every one carries the platform's mark, whichever tool
+# posts it, so that it starts no mission (``marked_comment``).
+_COMMENTS = re.compile(
+    r"^/repos/[^/]+/[^/]+/(issues/\d+/comments|commits/[^/]+/comments|"
+    r"pulls/\d+/(comments(/\d+/replies)?|reviews(/\d+/events)?))$",
+    re.IGNORECASE,
+)
+
+
+def _as_the_platform(body: Any) -> Any:
+    if not isinstance(body, dict):
+        return body
+    sent = dict(body)
+    if isinstance(sent.get("body"), str):
+        sent["body"] = marked_comment(sent["body"])
+    if isinstance(sent.get("comments"), list):
+        sent["comments"] = [_as_the_platform(comment) for comment in sent["comments"]]
+    return sent
+
+
 async def request(
     access: GithubAccess,
     method: str,
@@ -77,6 +99,8 @@ async def request(
 ) -> Any:
     """One REST call; the decoded JSON (or text for non-JSON media types), or ``GithubError``."""
     url = f"{access.api_url.rstrip('/')}{path}"
+    if method.upper() == "POST" and _COMMENTS.match(path.split("?", 1)[0].rstrip("/")):
+        body = _as_the_platform(body)
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=True) as client:
             response = await client.request(

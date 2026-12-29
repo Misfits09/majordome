@@ -24,6 +24,8 @@ REVIEWED_SHA_KEY = "review_last_sha"
 REVIEWED_BASE_KEY = "review_last_base"
 # ``False`` on the session of a mission without GitHub writes: its turns read GitHub only.
 GITHUB_WRITE_KEY = "mission_github_write"
+# The session holds a run of one person's own mission (``mission_checks.checks_refusal_of``).
+PERSONAL_RUN_KEY = "personal_mission"
 # The pull requests the run opened: {"run_id": ..., "urls": [...]}, checked by its delivery.
 PULL_REQUESTS_KEY = "mission_pull_requests"
 # The toolset that carries the ``deliver`` tool into a run that has something to deliver.
