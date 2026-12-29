@@ -236,7 +236,10 @@ async def _send_blocks(*answers: Any, **arguments: Any) -> tuple[str, Any]:
         _policy(outbound_channels=["C_REPORTS"], allowed_tools=["slack_send_message"]),
     )
     post = AsyncMock(side_effect=answers)
-    stack.assistant.app = SimpleNamespace(client=AsyncMock(chat_postMessage=post))  # type: ignore[assignment]
+    # From a public channel: a turn in one Slack does not describe posts nowhere else.
+    described = AsyncMock(return_value={"channel": {"id": THREAD[0], "is_channel": True}})
+    client = AsyncMock(chat_postMessage=post, conversations_info=described)
+    stack.assistant.app = SimpleNamespace(client=client)  # type: ignore[assignment]
     stack.assistant._slack_api_ready = True
     await stack.send()
     return stack.posted(), post
