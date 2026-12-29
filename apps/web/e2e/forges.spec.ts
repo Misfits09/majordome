@@ -71,16 +71,17 @@ test("the agent reads a GitLab review and replies to it once the person approves
 test("the Git tab shows the merge request of the branch the session cloned", async ({ page }) => {
   const config = '[remote "origin"]\n\turl = https://127.0.0.1/acme/billing.git\n';
   await ask(page, call("file_write", { path: "/workspace/.git/config", content: config }), "auto");
-  await expect(page.getByTestId("ignite-button")).toBeVisible();
-  for (const [name, args] of [
-    ["file_write", { path: "/workspace/.git/HEAD", content: "ref: refs/heads/fix/refund\n" }],
-    ["set_active_repository", { path: "/workspace" }],
+  // Each step's own answer: a message sent while the turn runs joins it, and the stubbed model
+  // makes only the call it was asked last.
+  await expect(page.getByText(/wrote \d+ characters to '\/workspace\/\.git\/config'/).first()).toBeVisible();
+  for (const [name, args, answer] of [
+    ["file_write", { path: "/workspace/.git/HEAD", content: "ref: refs/heads/fix/refund\n" }, /wrote \d+ characters to '\/workspace\/\.git\/HEAD'/],
+    ["set_active_repository", { path: "/workspace" }, /is now the active repository/],
   ] as const) {
     await page.getByTestId("instruction-input").fill(call(name, args));
     await page.getByTestId("ignite-button").click();
-    await expect(page.getByTestId("ignite-button")).toBeVisible();
+    await expect(page.getByText(answer).first()).toBeVisible();
   }
-  await expect(page.getByText(/is now the active repository/).first()).toBeVisible();
 
   await page.getByTestId("tab-git").click();
   const panel = page.getByTestId("git-panel");
