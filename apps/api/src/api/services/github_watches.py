@@ -15,6 +15,7 @@ from api.services.outside_text import outside_block
 from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git import is_ci_kind
+from specifications.interfaces.git_host import FORGE_LABELS
 from specifications.interfaces.session import SessionRecord
 
 _T = TypeVar("_T")
@@ -25,6 +26,8 @@ MAX_WAKES_PER_WATCH = 5
 MAX_PENDING_EVENTS = 20
 # On a kept event: it would have started a turn, had one not been running.
 MISSED_KEY = "missed"
+# Of an event's first line, in the conversation.
+MAX_LINE_CHARS = 300
 
 
 @dataclass
@@ -391,6 +394,15 @@ def _write(row: GithubWatchModel, watch: GithubWatch) -> None:
     row.conflict_reported = watch.conflict_reported
 
 
+def event_line(event: GithubEventPayload) -> str:
+    """The event as the conversation shows it to a person: one line, its address at the end."""
+    target = f"{event['repo']}#{event['pr_number']}" if event["pr_number"] else event["repo"]
+    headline = (event["summary"].splitlines() or [""])[0][:MAX_LINE_CHARS]
+    taken = " — the agent is picking it up" if event["woke"] else ""
+    address = f" {event['url']}" if event["url"].startswith("https://") else ""
+    return f"{FORGE_LABELS.get(event['forge'], 'GitHub')} {target}: {headline}{taken}{address}"
+
+
 async def announce_wake_limit(event_bus: Any, watch: GithubWatch, forge: str = "github") -> None:
     """Say in the conversation that the pull request no longer wakes the session."""
     payload = GithubEventPayload(
@@ -407,7 +419,9 @@ async def announce_wake_limit(event_bus: Any, watch: GithubWatch, forge: str = "
         at=int(time.time()),
         woke=False,
         forge=forge,
+        line="",
     )
+    payload["line"] = event_line(payload)
     await event_bus.publish(
         SessionEvent(
             session_id=watch.session_id, event_type=EventType.GITHUB_EVENT, payload=dict(payload)

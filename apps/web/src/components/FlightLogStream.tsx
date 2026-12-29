@@ -16,7 +16,8 @@ import { useCockpitRequest } from "../lib/cockpit-events";
 import { numberTurns } from "../lib/turns";
 import { ActionGroup } from "./ActionGroup";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { SystemNoticeCard } from "./SystemNoticeCard";
+import { EventPill, SystemNoticeCard } from "./SystemNoticeCard";
+import { storedWake } from "../lib/stored-wakes";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TaskChecklist } from "./TaskChecklist";
 import { TurnSummaryCard } from "./TurnSummaryCard";
@@ -377,6 +378,8 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     }
     // USER REQUEST: Simple bubble on the right
     if (item.type === "user") {
+      const wake = storedWake(item.entry.content);
+      if (wake) return <EventPill key={item.entry.id} line={wake} />;
       const { speaker, text } = splitSpeaker(item.entry.content);
       const author = authorOf(item.entry);
       const mine = author !== null && author === currentUserId && !speaker;

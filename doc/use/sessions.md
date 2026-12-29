@@ -67,7 +67,7 @@ The agent hands focused work to **subagents**: a fresh model context with its ow
 
 ## Following a pull request
 
-Ask the agent to wait for CI or a review ("open the PR and tell me when CI is done") and it follows the pull request: CI results, reviews, comments and the merge arrive in the session on their own, and a trusted event wakes the agent to react. A pull request the agent opens is followed automatically: it fixes failed checks and answers reviews and comments, or only those that mention it, [as you choose](/administer/github#sessions-that-follow-a-pull-request). See [Sessions that follow a pull request](/administer/github#sessions-that-follow-a-pull-request) for what an administrator must enable.
+Ask the agent to wait for CI or a review ("open the PR and tell me when CI is done") and it follows the pull request: CI results, reviews, comments and the merge arrive in the session on their own, and a trusted event wakes the agent to react. What woke it stays in the conversation as one line above its answer, with a link. A pull request the agent opens is followed automatically: it fixes failed checks and answers reviews and comments, or only those that mention it, [as you choose](/administer/github#sessions-that-follow-a-pull-request). See [Sessions that follow a pull request](/administer/github#sessions-that-follow-a-pull-request) for what an administrator must enable.
 
 ## Supervision
 

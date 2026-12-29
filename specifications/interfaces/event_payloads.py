@@ -417,6 +417,8 @@ class GithubEventPayload(TypedDict):
     woke: bool
     # The forge it happened on (``git_host.HOST_KINDS``).
     forge: str
+    # The event in one line, as the conversation shows it: live, and stored when it woke the agent.
+    line: str
 
 
 class SandboxStatePayload(TypedDict, total=False):
