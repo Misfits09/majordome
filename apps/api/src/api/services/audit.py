@@ -111,6 +111,8 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "external_source.deleted",
     "external_source.imported",
     "external_source.synced",
+    "external_source.renamed",
+    "skill.restored",
     "external_source.change_proposed",
     # External harnesses: subscriptions and runners changed, and each turn run through one.
     "harness.change",

@@ -23,11 +23,12 @@ export function useSlashMatches(input: string): SlashCommand[] {
     Promise.all([
       fetch("/v1/skills").then((res) => (res.ok ? res.json() : [])).catch(() => []),
       fetch("/v1/skills/starter").then((res) => (res.ok ? res.json() : [])).catch(() => []),
-    ]).then(([own, starter]: [{ name: string; description?: string; runtime?: string }[], { name: string; description: string; enabled: boolean }[]]) => {
+    ]).then(([own, starter]: [{ name: string; description?: string; runtime?: string; overridden_by?: string | null }[], { name: string; description: string; enabled: boolean }[]]) => {
       if (cancelled) return;
       const list: SlashCommand[] = [
         ...(Array.isArray(own) ? own : [])
-          .filter((s) => (s.runtime ?? "text") === "text")
+          // One entry per name: the skill the name loads.
+          .filter((s) => (s.runtime ?? "text") === "text" && !s.overridden_by)
           .map((s) => ({ name: s.name, description: s.description ?? "", builtin: false })),
       ];
       for (const s of Array.isArray(starter) ? starter : []) {

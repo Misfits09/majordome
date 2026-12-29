@@ -14,6 +14,7 @@ import { OwnerScopeNotice } from "../../../components/settings/resources/OwnerSc
 import { listSources, sendJson, shortCommit, type ExternalSource } from "../../../lib/external-sources";
 import { ownerFields, type OwnerKey } from "../../../lib/ownership";
 
+const COMMIT = /^[0-9a-fA-F]{40}$/;
 const STATUS_TONE: Record<ExternalSource["status"], BadgeTone> = { ok: "success", error: "danger", pending: "neutral" };
 const STATUS_LABEL: Record<ExternalSource["status"], string> = { ok: "In sync", error: "Read failed", pending: "Not read yet" };
 
@@ -31,12 +32,16 @@ interface ConnectFormProps {
 /** Connect a repository: which one, which branch, for which owner, read with what. */
 const ConnectForm: React.FC<ConnectFormProps> = ({ creatable, startOwner, onConnected, onCancel }) => {
   const [repository, setRepository] = useState("");
+  const [follow, setFollow] = useState<"branch" | "commit">("branch");
   const [ref, setRef] = useState("main");
   const [name, setName] = useState("");
   const [owner, setOwner] = useState<OwnerKey>(startOwner);
   const [auth, setAuth] = useState<"app" | "member">("app");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const pinned = follow === "commit";
+  const usableRef = !pinned || COMMIT.test(ref.trim());
 
   const submit = async () => {
     setBusy(true);
@@ -65,7 +70,26 @@ const ConnectForm: React.FC<ConnectFormProps> = ({ creatable, startOwner, onConn
             <Input {...control} data-testid="source-repository" placeholder="acme/agent-skills" value={repository} onChange={(e) => setRepository(e.target.value)} />
           )}
         </Field>
-        <Field label="Branch" hint="The branch the skills follow">
+        <Field label="Keep the skills">
+          {(control) => (
+            <Select
+              {...control}
+              data-testid="source-follow"
+              value={follow}
+              onChange={(e) => {
+                setFollow(e.target.value as "branch" | "commit");
+                setRef(e.target.value === "branch" ? "main" : "");
+              }}
+            >
+              <option value="branch">Up to date with a branch</option>
+              <option value="commit">Pinned to a commit</option>
+            </Select>
+          )}
+        </Field>
+        <Field
+          label={pinned ? "Commit SHA *" : "Branch"}
+          hint={pinned ? "The full 40-character SHA; the skills change only when you move the pin" : "The branch the skills follow"}
+        >
           {(control) => <Input {...control} data-testid="source-ref" value={ref} onChange={(e) => setRef(e.target.value)} />}
         </Field>
         <Field label="Name" hint="Shown on the skills it feeds; the repository when empty">
@@ -73,6 +97,13 @@ const ConnectForm: React.FC<ConnectFormProps> = ({ creatable, startOwner, onConn
         </Field>
         <OwnerSelect testId="source-owner" value={owner} options={creatable} onChange={setOwner} label="Owner (who can import from it)" />
       </div>
+      {!pinned && (
+        <p className="flex items-start gap-1.5 text-[12px] text-amber-700 dark:text-amber-400" data-testid="source-branch-warning">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Anyone who can push to this branch changes these skills, scripts included, for everyone who uses them, with no review
+          here. Pin a commit to decide when they change.
+        </p>
+      )}
       {owner === "me" && (
         <Field
           label="Read it with"
@@ -89,10 +120,27 @@ const ConnectForm: React.FC<ConnectFormProps> = ({ creatable, startOwner, onConn
       {error && <p className="text-xs text-rose-600 dark:text-rose-400" role="alert">{error}</p>}
       <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
         <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-        <Button size="sm" variant="primary" data-testid="source-connect-submit" disabled={busy || !repository.trim()} onClick={() => void submit()}>
+        <Button size="sm" variant="primary" data-testid="source-connect-submit" disabled={busy || !repository.trim() || !usableRef} onClick={() => void submit()}>
           Connect and read
         </Button>
       </div>
+    </div>
+  );
+};
+
+/** Moving the pin of a source is how its skills change. */
+const MovePin: React.FC<{ busy: boolean; onMove: (commit: string) => void }> = ({ busy, onMove }) => {
+  const [commit, setCommit] = useState("");
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Field label="Move the pin to" className="w-full max-w-md">
+        {(control) => (
+          <Input {...control} data-testid="source-pin" placeholder="Full commit SHA" value={commit} onChange={(e) => setCommit(e.target.value)} />
+        )}
+      </Field>
+      <Button size="sm" variant="secondary" data-testid="source-pin-move" disabled={busy || !COMMIT.test(commit.trim())} onClick={() => onMove(commit.trim())}>
+        Move pin
+      </Button>
     </div>
   );
 };
@@ -101,8 +149,9 @@ const SourceCard: React.FC<{
   source: ExternalSource;
   onSync: () => void;
   onDelete: () => void;
+  onMovePin: (commit: string) => void;
   busy: boolean;
-}> = ({ source, onSync, onDelete, busy }) => (
+}> = ({ source, onSync, onDelete, onMovePin, busy }) => (
   <li className="space-y-2 rounded-lg border border-border bg-surface-card p-4" data-testid="source-card" data-source-id={source.id}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 space-y-1">
@@ -114,7 +163,7 @@ const SourceCard: React.FC<{
           {source.auth === "member" && <Badge>Your GitHub account</Badge>}
         </div>
         <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-brand hover:underline">
-          {source.repository} · {source.ref}
+          {source.repository} · {source.pinned ? `pinned at ${shortCommit(source.ref)}` : source.ref}
           <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </a>
         <p className="text-xs text-muted-foreground">
@@ -141,6 +190,10 @@ const SourceCard: React.FC<{
         {source.last_error}
       </p>
     )}
+    {(source.attention ?? []).map((line) => (
+      <p key={line} className="text-[12px] text-amber-700 dark:text-amber-400" data-testid="source-attention">{line}</p>
+    ))}
+    {source.pinned && source.can_manage && <MovePin busy={busy} onMove={onMovePin} />}
     {source.notes.map((note) => (
       <p key={note} className="text-[12px] text-amber-700 dark:text-amber-400">{note}</p>
     ))}
@@ -170,6 +223,19 @@ export default function SourcesPage() {
       await load();
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "The source was not synchronised.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const movePin = async (source: ExternalSource, commit: string) => {
+    setBusy(source.id);
+    try {
+      const moved = await sendJson<ExternalSource>(`/v1/external-sources/${source.id}`, "PUT", { ref: commit });
+      setBanner(moved.status === "ok" ? `${source.name} is now pinned at ${shortCommit(commit)}.` : `Read failed: ${moved.last_error}`);
+      await load();
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : "The pin was not moved.");
     } finally {
       setBusy(null);
     }
@@ -232,7 +298,7 @@ export default function SourcesPage() {
       ) : (
         <ul className="space-y-3">
           {visible.map((source) => (
-            <SourceCard key={source.id} source={source} busy={busy === source.id} onSync={() => void sync(source)} onDelete={() => void remove(source)} />
+            <SourceCard key={source.id} source={source} busy={busy === source.id} onSync={() => void sync(source)} onDelete={() => void remove(source)} onMovePin={(commit) => void movePin(source, commit)} />
           ))}
         </ul>
       )}

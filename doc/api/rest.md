@@ -255,6 +255,7 @@ the caller's linked GitHub account (``change_request_url``).
 | :--- | :--- | :--- | :--- |
 | content | string | no | The text to save instead of the proposed one (an edited approval) |
 | note | string | no | A note for the agent |
+| base_version | string | no | The ``current_version`` the edited ``content`` was written against; without it, the target must not have changed since the proposal |
 
 **Responses:** `200`
 
@@ -1067,7 +1068,7 @@ is still connected, with the reason in ``last_error``.
 | :--- | :--- | :--- | :--- |
 | name | string | no | Display name; the repository when empty |
 | repository | string | yes | GitHub repository: owner/name or its URL |
-| ref | string | no | The branch to follow |
+| ref | string | no | A branch, kept up to date, or a full commit SHA, which pins the source |
 | auth | string | no | 'app' (the organization's GitHub App) or 'member' (your linked GitHub account; personal sources only) |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team sources |
@@ -1089,7 +1090,7 @@ Rename a source or change the branch it follows.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | name | string | no | New display name |
-| ref | string | no | New branch to follow |
+| ref | string | no | New branch to follow or commit to pin |
 
 **Responses:** `200`
 
@@ -3579,7 +3580,8 @@ each with the external source it is synchronised with, if any.
 ### `POST /v1/skills`
 
 Create or update a custom prompt skill owned by the caller, one of their teams or the
-organization (moving it needs the right to manage it on both sides).
+organization (moving it needs the right to manage it on both sides). An owner has one skill
+per name: saving a name they use updates it, and renaming onto one is refused (409).
 
 **Request body**
 
@@ -3691,6 +3693,32 @@ Validate skill prompt and readiness.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | test_arguments | object | no | Arguments to invoke skill with |
+
+**Responses:** `200`
+
+### `GET /v1/skills/{skill_id}/versions`
+
+The last versions kept of a skill, latest first: what it held before each change.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| skill_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/skills/{skill_id}/versions/{version_id}/restore`
+
+Put a kept version back, instructions and files (whoever may manage the skill). A skill
+of a source stays linked and takes the repository's content again at the next change.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| skill_id | path | yes | string |
+| version_id | path | yes | string |
 
 **Responses:** `200`
 

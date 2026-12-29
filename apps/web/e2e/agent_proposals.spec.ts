@@ -44,6 +44,16 @@ test("an agent's proposal waits for review and an edited approval saves the revi
 
     await page.getByTestId("proposal-text").fill("You answer data questions, in the asker's language.");
     await page.getByTestId("proposal-note").fill("Shorter.");
+
+    // Someone adds a rule while the reviewer edits: the older approval is refused and shows it.
+    const newer = "You answer data questions.\nAlways answer in English.\nNever run destructive queries.";
+    const changed = await request.post(`${API_URL}/v1/agents`, { data: { ...agent, system_prompt: newer } });
+    expect(changed.ok()).toBeTruthy();
+    await page.getByTestId("proposal-approve").click();
+    await expect(detail.getByRole("alert")).toContainText("changed since");
+    await expect(page.getByTestId("proposal-current")).toHaveValue(newer);
+    await expect(detail.getByTestId("line-diff")).toContainText("Never run destructive queries.");
+
     await page.getByTestId("proposal-approve").click();
     await expect(detail).toBeHidden();
 

@@ -9,6 +9,7 @@ import { OwnerBadge, OwnerSelect } from "../settings/Owner";
 import { SkillSourceBadge, SkillSourceNotice } from "./SkillSourceBadge";
 import { SkillFilesPanel, type SkillFileDraft } from "./SkillFilesPanel";
 import { SourceImportPanel } from "./SourceImportPanel";
+import { SkillVersions } from "./SkillVersions";
 import { ownerFields, ownerKey, type OwnerKey } from "../../lib/ownership";
 import type { MoveTarget } from "../settings/MoveDialog";
 import type { CustomSkillConfig } from "../../types/mission";
@@ -43,6 +44,19 @@ interface Props {
   onImportedFromSource: (names: string[]) => void;
   onProposed: (message: React.ReactNode) => void;
   onError: (message: string) => void;
+}
+
+const OWNED_BY: Record<string, string> = { user: "your personal", team: "your team's", org: "the organization's" };
+
+/** What the skill's name loads for the person, when another skill shares it. */
+function sameName(skill: CustomSkillConfig | null): string {
+  if (skill?.overridden_by) {
+    return `For you, “${skill.name}” loads ${OWNED_BY[skill.overridden_by]} skill of the same name, not this one.`;
+  }
+  if (skill?.overrides?.length) {
+    return `For you, this skill is used instead of ${skill.overrides.map((o) => OWNED_BY[o]).join(" and ")} skill of the same name.`;
+  }
+  return "";
 }
 
 async function detailOf(res: Response, fallback: string): Promise<string> {
@@ -205,6 +219,58 @@ export const SkillEditor: React.FC<Props> = ({
     if (skill) onDeleted(skill);
   };
 
+  // A synchronised skill's content is its repository's; its owner and activation are decided
+  // here, and saved apart from the change being proposed.
+  const saveSettings = async () => {
+    if (!skill || savingRef.current) return;
+    const name = skill.title || skill.name || "";
+    if (storedOwner && !(await confirmMove(name, storedOwner, owner, { kind: "skill", id: skill.id }))) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const res = await fetch("/v1/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: skill.id, title: name, description: skill.description, body: skill.body, is_active: active, ...ownerFields(owner) }),
+      });
+      if (!res.ok) throw new Error(await detailOf(res, "The skill was not saved."));
+      const saved: CustomSkillConfig = await res.json();
+      onSaved(saved, `Updated skill '${saved.title || saved.name}'`);
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : "The skill was not saved.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const restored = (saved: CustomSkillConfig) => {
+    setTitle(saved.title || saved.name || "");
+    setDescription(saved.description);
+    setBody(saved.body);
+    if (saved.source) {
+      setFiles((saved.source.files ?? []).map((path) => ({ path, content: "", executable: false })));
+    } else {
+      setFilesState({ kind: "loading" });
+      setReload((n) => n + 1);
+    }
+    onSaved(saved, `Restored an earlier version of '${saved.title || saved.name}'`);
+  };
+
+  const activation = (
+    <label className="flex items-center gap-2 text-[12px] text-foreground">
+      <input
+        type="checkbox"
+        className={CHECKBOX_CLASS}
+        checked={active}
+        disabled={!editable}
+        data-testid="skill-active"
+        onChange={(e) => setActive(e.target.checked)}
+      />
+      On: agents may load it
+    </label>
+  );
+
   const heading = source ? "Propose a change" : isNew ? "New skill" : editable ? "Edit skill" : "Skill";
 
   return (
@@ -226,6 +292,20 @@ export const SkillEditor: React.FC<Props> = ({
       </div>
 
       {source && <SkillSourceNotice source={source} />}
+      {sameName(skill) && (
+        <p className="text-[12px] text-amber-700 dark:text-amber-400" data-testid="skill-same-name">
+          {sameName(skill)}
+        </p>
+      )}
+      {source && editable && (
+        <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-border p-3">
+          <OwnerSelect testId="skill-owner" value={owner} options={owners} onChange={setOwner} />
+          {activation}
+          <Button size="sm" variant="secondary" onClick={() => void saveSettings()} disabled={saving} data-testid="skill-settings-save">
+            Save owner and activation
+          </Button>
+        </div>
+      )}
       {source && (
         <p className="rounded-lg border border-cyan/30 bg-cyan/5 p-3 text-[12px] text-foreground" data-testid="skill-source-edit-note">
           This skill follows {source.repository} ({source.ref}). Your change is proposed as a pull request on the repository,
@@ -335,19 +415,7 @@ export const SkillEditor: React.FC<Props> = ({
             <SkillFilesPanel files={files} onChange={setFiles} readOnly={!!source || !editable} />
           )}
 
-          {!source && (
-            <label className="flex items-center gap-2 text-[12px] text-foreground">
-              <input
-                type="checkbox"
-                className={CHECKBOX_CLASS}
-                checked={active}
-                disabled={!editable}
-                data-testid="skill-active"
-                onChange={(e) => setActive(e.target.checked)}
-              />
-              On: agents may load it
-            </label>
-          )}
+          {!source && activation}
 
           {editable && (
             <div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
@@ -356,6 +424,15 @@ export const SkillEditor: React.FC<Props> = ({
                 {source ? (saving ? "Opening pull request…" : "Propose change") : saving ? "Saving…" : "Save skill"}
               </Button>
             </div>
+          )}
+          {skill && (
+            <SkillVersions
+              skillId={skill.id}
+              revision={`${skill.updated_at}:${skill.source?.commit ?? ""}`}
+              canRestore={editable}
+              onRestored={restored}
+              onError={onError}
+            />
           )}
         </>
       )}

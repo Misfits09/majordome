@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy import false as sa_false
@@ -746,6 +747,47 @@ class CustomSkillModel(Base):
     )
 
 
+# One name per owner: a skill is saved, proposed against and invoked by its name. ``coalesce``
+# because NULL owners would never collide.
+Index(
+    "uq_custom_skills_owner_name",
+    CustomSkillModel.org_id,
+    CustomSkillModel.scope,
+    func.coalesce(CustomSkillModel.user_id, ""),
+    func.coalesce(CustomSkillModel.team_id, ""),
+    CustomSkillModel.name,
+    unique=True,
+)
+
+
+class CustomSkillVersionModel(Base):
+    """What a skill held before a change, so a person can put it back. Protected by forced RLS;
+    deleting the skill deletes its versions."""
+
+    __tablename__ = "custom_skill_versions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    skill_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("custom_skills.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Orders the versions of one skill (nanoseconds): several changes fall in one second.
+    position: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    files: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
+    )
+    # The repository commit the content came from, when it came from one.
+    commit: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # What replaced it: sync, import, edit, proposal or restore.
+    cause: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class CustomSkillFileModel(Base):
     """A file a skill written here carries, relative to the skill's folder. Protected by forced
     RLS; the skill is the parent, so deleting it deletes its files."""
@@ -1438,6 +1480,9 @@ class ExternalSourceModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     repository: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="", server_default=""
+    )
     ref: Mapped[str] = mapped_column(String(255), nullable=False)
     auth: Mapped[str] = mapped_column(String(16), nullable=False, default="app")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
@@ -1484,6 +1529,9 @@ class ExternalSourceLinkModel(Base):
     digest: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="synced")
     problem: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    deactivated_by_sync: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
     files: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )

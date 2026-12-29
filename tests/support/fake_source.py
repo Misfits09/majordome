@@ -14,8 +14,10 @@ from api.services.source_access import NO_LINKED_ACCOUNT, SourceAccess
 
 from specifications.interfaces.external_sources import (
     ExternalSource,
+    RepositoryIdentity,
     SourceFile,
     SourceReadError,
+    is_commit,
 )
 from specifications.interfaces.git_host import ChangeRequest
 
@@ -47,6 +49,10 @@ class FakeRepository:
     reads: list[str] = field(default_factory=list)
     proposals: list[ProposedChange] = field(default_factory=list)
     error: str = ""
+    repository_id: str = "1001"
+    # path -> how many of its next reads fail as a rate limit would
+    failing: dict[str, int] = field(default_factory=dict)
+    symlinks: tuple[str, ...] = ()
 
     def commit(self, files: dict[str, str | bytes], executable: tuple[str, ...] = ()) -> str:
         """Replace every file of the branch; returns the new commit."""
@@ -74,21 +80,37 @@ class FakeReader:
         self._repo = repo
         self.repository = repo.repository
 
+    async def identity(self) -> RepositoryIdentity:
+        if self._repo.error:
+            raise SourceReadError(self._repo.error)
+        return RepositoryIdentity(self._repo.repository_id, self._repo.repository)
+
     async def resolve(self, ref: str) -> str:
         if self._repo.error:
             raise SourceReadError(self._repo.error)
+        if is_commit(ref) and ref in self._repo.commits:
+            return ref
         if ref != self._repo.branch:
             raise SourceReadError(f"Branch '{ref}' of {self.repository}: it does not exist.")
         return self._repo.head
 
     async def list_files(self, commit: str) -> list[SourceFile]:
         return [
-            SourceFile(path=p, blob_id=blob_id(c), size=len(c), executable=x)
+            SourceFile(
+                path=p,
+                blob_id=blob_id(c),
+                size=len(c),
+                executable=x,
+                symlink=p in self._repo.symlinks,
+            )
             for p, (c, x) in sorted(self._repo.commits[commit].items())
         ]
 
     async def read(self, file: SourceFile) -> bytes:
         self._repo.reads.append(file.path)
+        if self._repo.failing.get(file.path, 0) > 0:
+            self._repo.failing[file.path] -= 1
+            raise SourceReadError(f"{file.path}: GitHub refused it for now (403, rate limit).")
         for files in self._repo.commits.values():
             for path, (content, _) in files.items():
                 if path == file.path and blob_id(content) == file.blob_id:

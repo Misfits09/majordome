@@ -14,6 +14,12 @@ data:
   {{ $name }}: {{ $value | quote }}
   {{- end }}
   {{- end }}
+  {{- range $name := list "MAJORDOME_SKILL_SOURCE_MAX_FILES" "MAJORDOME_SKILL_SOURCE_MAX_BYTES" "MAJORDOME_SKILL_SOURCE_MAX_SKILLS" }}
+  {{- /* int64: an unquoted number of a values file would otherwise print as "5e+07". */}}
+  {{- with index $.Values.backend.env $name }}
+  {{ $name }}: {{ . | int64 | toString | quote }}
+  {{- end }}
+  {{- end }}
   MAJORDOME_DEFAULT_MODEL: {{ .Values.backend.env.MAJORDOME_DEFAULT_MODEL | quote }}
   {{- /* Where the web app lives; Slack threads link to their session there. */}}
   {{- $scheme := "http" }}

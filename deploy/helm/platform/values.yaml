@@ -151,6 +151,10 @@ backend:
     # How many times a task is resumed automatically after a restart interrupted it
     # (0 disables; organizations can also opt out under governance.auto_resume_turns).
     MAJORDOME_TURN_AUTO_RESUME_ATTEMPTS: "2"
+    # What a followed repository may bring: files and bytes per skill, skills per source.
+    MAJORDOME_SKILL_SOURCE_MAX_FILES: "50"
+    MAJORDOME_SKILL_SOURCE_MAX_BYTES: "5000000"
+    MAJORDOME_SKILL_SOURCE_MAX_SKILLS: "500"
     # Knowledge-base ingestion limits per document (characters / embedded chunks).
     MAJORDOME_KB_MAX_DOCUMENT_CHARS: "2000000"
     MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT: "2000"

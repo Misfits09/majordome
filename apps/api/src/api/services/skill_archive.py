@@ -17,7 +17,6 @@ import io
 import posixpath
 import stat
 import zipfile
-import zlib
 from dataclasses import dataclass, field
 
 from api.services.skill_files import (
@@ -91,7 +90,7 @@ def _from_markdown(data: bytes) -> SkillDraft:
 def _from_archive(data: bytes) -> SkillDraft:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as err:
+    except Exception as err:  # also a newer zip version, or a file name that cannot be decoded
         raise SkillImportError("The archive cannot be read as a zip file.") from err
     with archive:
         entries = [info for info in archive.infolist() if not info.is_dir()]
@@ -188,7 +187,9 @@ class _Budget:
         try:
             with archive.open(info) as stream:
                 payload = stream.read(cap + 1)
-        except (zipfile.BadZipFile, zlib.error, EOFError) as err:
+        # Besides a damaged entry: RuntimeError for a password, NotImplementedError for a
+        # compression method, and whatever another decompressor raises.
+        except Exception as err:
             raise SkillImportError(f"{info.filename} cannot be read: {err}") from err
         if len(payload) > cap:
             raise SkillImportError(

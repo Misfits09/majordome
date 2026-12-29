@@ -59,8 +59,18 @@ def _text_field(meta: dict[object, object], key: str) -> str:
     return value.strip()
 
 
+def storable_text(text: str) -> bool:
+    """Whether every store takes ``text``: PostgreSQL refuses a NUL and a lone surrogate, which
+    a YAML escape can write into an otherwise plain document."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in text
+
+
 def parse_skill_markdown(document: str) -> ImportedSkill:
-    if len(document.encode("utf-8")) > MAX_SKILL_DOCUMENT_BYTES:
+    if len(document.encode("utf-8", "replace")) > MAX_SKILL_DOCUMENT_BYTES:
         raise SkillImportError(f"SKILL.md is larger than {MAX_SKILL_DOCUMENT_BYTES // 1024} KiB.")
     match = _FRONT_MATTER.match(document.lstrip("﻿"))
     if match is None:
@@ -78,4 +88,6 @@ def parse_skill_markdown(document: str) -> ImportedSkill:
     if not body:
         raise SkillImportError("SKILL.md has no instructions after the front matter.")
     description = _text_field(meta, "description")[:MAX_SKILL_DESCRIPTION_CHARS]
+    if not (storable_text(description) and storable_text(body)):
+        raise SkillImportError("SKILL.md holds characters that are not text (such as NUL).")
     return ImportedSkill(name=name, description=description, body=body)

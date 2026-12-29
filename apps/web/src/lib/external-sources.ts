@@ -8,6 +8,10 @@ export interface ExternalSource {
   name: string;
   repository: string;
   ref: string;
+  /** `ref` is a commit: nothing moves it. */
+  pinned?: boolean;
+  /** Imported skills that left the repository or cannot be read. */
+  attention?: string[];
   /** `app`: read with the organization's GitHub App; `member`: with its owner's own account. */
   auth: "app" | "member";
   scope: OwnerScope;

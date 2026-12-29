@@ -71,17 +71,33 @@ async def _find_visible_skill(
     allowed_ids: Sequence[str] = (),
     agent_team_id: str | None = None,
 ) -> _VisibleSkill | None:
-    """The org-wide skill, or the caller's own, with this name (never another member's).
+    """The skill the caller runs under this name (never another member's). Of several, their
+    own wins over a team's (the agent's team first) and a team's over the organization's.
 
-    A persona that lists skills may run only those; "not attached" looks exactly like
-    "does not exist" so a restricted persona cannot be used to probe which skills exist.
+    A persona that lists skills may run only those, so the list applies before the order;
+    "not attached" looks exactly like "does not exist" so a restricted persona cannot be used
+    to probe which skills exist.
     """
-    skill = await _lookup_visible_skill(db_mgr, org_id, user_id, name, agent_team_id)
+    skill = await _lookup_visible_skill(db_mgr, org_id, user_id, name, allowed_ids, agent_team_id)
     if skill is None:
         skill = await _starter(db_mgr, org_id, name)
-    if skill is not None and allowed_ids and skill.id not in allowed_ids:
-        return None
+        if skill is not None and allowed_ids and skill.id not in allowed_ids:
+            return None
     return skill
+
+
+_SCOPE_RANK = {"user": 0, "team": 1, "org": 2}
+
+
+def precedence(record: Any, skill_id: str, agent_team_id: str | None) -> tuple[int, int, int, str]:
+    """The order between skills of one name; the smallest is the one used."""
+
+    def field(name: str) -> Any:
+        return record.get(name) if isinstance(record, dict) else getattr(record, name, None)
+
+    scope = str(field("scope") or "org")
+    other_team = scope == "team" and field("team_id") != agent_team_id
+    return _SCOPE_RANK.get(scope, 2), int(other_team), int(field("created_at") or 0), skill_id
 
 
 def starter_id(name: str) -> str:
@@ -101,32 +117,54 @@ async def _starter(db_mgr: Any, org_id: str, name: str) -> _VisibleSkill | None:
     return _VisibleSkill(starter_id(found.name), "text", "", found.body)
 
 
-async def _lookup_visible_skill(
-    db_mgr: Any, org_id: str, user_id: str, name: str, agent_team_id: str | None
-) -> _VisibleSkill | None:
+async def _active_skills(
+    db_mgr: Any,
+    org_id: str,
+    user_id: str,
+    agent_team_id: str | None,
+    name: str | None = None,
+) -> list[tuple[str, Any]]:
+    """``(id, row or record)`` of every active skill the member sees (of one name if given),
+    the preferred one of each name first."""
     viewer = await turn_viewer(db_mgr, org_id, user_id, agent_team_id)
+    found: list[tuple[str, Any]] = []
     if db_mgr is not None:
+        statement = select(CustomSkillModel).where(
+            CustomSkillModel.org_id == org_id,
+            CustomSkillModel.is_active.is_(True),
+            visible_clause(CustomSkillModel, viewer),
+        )
+        if name is not None:
+            statement = statement.where(CustomSkillModel.name == name)
         async with db_mgr.session(tenant_org_id=org_id) as session:
-            result = await session.execute(
-                select(CustomSkillModel).where(
-                    CustomSkillModel.org_id == org_id,
-                    CustomSkillModel.name == name,
-                    CustomSkillModel.is_active.is_(True),
-                    visible_clause(CustomSkillModel, viewer),
-                )
-            )
-            row = result.scalars().first()
-            if row is None:
-                return None
-            return _VisibleSkill(row.id, row.runtime or "text", row.code or "", row.body or "")
-    for skill_id, record in _memory_skills.get(org_id, {}).items():
-        if record["name"] == name and record.get("is_active", True) and visible(record, viewer):
-            return _VisibleSkill(
-                skill_id,
-                record.get("runtime", "text"),
-                record.get("code", ""),
-                record.get("body", ""),
-            )
+            found = [(row.id, row) for row in (await session.execute(statement)).scalars()]
+    else:
+        found = [
+            (skill_id, record)
+            for skill_id, record in _memory_skills.get(org_id, {}).items()
+            if record.get("is_active", True)
+            and visible(record, viewer)
+            and (name is None or record["name"] == name)
+        ]
+    return sorted(found, key=lambda item: precedence(item[1], item[0], agent_team_id))
+
+
+async def _lookup_visible_skill(
+    db_mgr: Any,
+    org_id: str,
+    user_id: str,
+    name: str,
+    allowed_ids: Sequence[str],
+    agent_team_id: str | None,
+) -> _VisibleSkill | None:
+    for skill_id, row in await _active_skills(db_mgr, org_id, user_id, agent_team_id, name):
+        if allowed_ids and skill_id not in allowed_ids:
+            continue
+        if isinstance(row, dict):
+            runtime, code, body = row.get("runtime"), row.get("code"), row.get("body")
+        else:
+            runtime, code, body = row.runtime, row.code, row.body
+        return _VisibleSkill(skill_id, runtime or "text", code or "", body or "")
     return None
 
 
@@ -137,34 +175,21 @@ async def list_visible_skills(
     allowed_ids: Sequence[str] = (),
     agent_team_id: str | None = None,
 ) -> list[tuple[str, str]]:
-    """``(name, description)`` of every skill the member may use, in name order.
+    """``(name, description)`` of every skill the member may use, one per name, in name order.
 
-    Same visibility as ``_find_visible_skill``: organization skills, the caller's teams', the
-    agent's team's and their own, narrowed
-    to the persona's list when it has one. The agent can only run what it knows by name.
+    Same visibility and order as ``_find_visible_skill``: the agent can only run what it knows
+    by name, so what is listed is what a name loads.
     """
-    found: dict[str, tuple[str, str]] = {}
-    viewer = await turn_viewer(db_mgr, org_id, user_id, agent_team_id)
-    if db_mgr is not None:
-        async with db_mgr.session(tenant_org_id=org_id) as session:
-            result = await session.execute(
-                select(CustomSkillModel).where(
-                    CustomSkillModel.org_id == org_id,
-                    CustomSkillModel.is_active.is_(True),
-                    visible_clause(CustomSkillModel, viewer),
-                )
-            )
-            for row in result.scalars():
-                found[row.id] = (row.name, row.description or "")
-    else:
-        for skill_id, record in _memory_skills.get(org_id, {}).items():
-            if record.get("is_active", True) and visible(record, viewer):
-                found[skill_id] = (record["name"], record.get("description", ""))
-    taken = {name for name, _ in found.values()}
+    found: dict[str, str] = {}
+    for skill_id, row in await _active_skills(db_mgr, org_id, user_id, agent_team_id):
+        if allowed_ids and skill_id not in allowed_ids:
+            continue
+        if isinstance(row, dict):
+            found.setdefault(row["name"], row.get("description", ""))
+        else:
+            found.setdefault(row.name, row.description or "")
     for name in await _enabled_starters(db_mgr, org_id):
         starter = starter_skill(name, (name,))
-        if starter is not None and name not in taken:
-            found[starter_id(name)] = (name, starter.description)
-    return sorted(
-        (entry for skill_id, entry in found.items() if not allowed_ids or skill_id in allowed_ids)
-    )
+        if starter is not None and (not allowed_ids or starter_id(name) in allowed_ids):
+            found.setdefault(name, starter.description)
+    return sorted(found.items())

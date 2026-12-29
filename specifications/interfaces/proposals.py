@@ -65,9 +65,25 @@ class ProposalStoreProtocol(ABC):
 
     @abstractmethod
     async def list_for_org(
-        self, org_id: str, *, status: str | None, agent_id: str | None, limit: int
+        self,
+        org_id: str,
+        *,
+        status: str | None,
+        agent_id: str | None,
+        limit: int,
+        offset: int = 0,
     ) -> list[ChangeProposal]:
         """The organization's proposals, newest first, optionally of one status or agent."""
+
+    @abstractmethod
+    async def claim(self, org_id: str, proposal_id: str, user_id: str) -> bool:
+        """Take a pending proposal to decide it, before anything is changed. False when it is
+        decided or someone else holds it: a change is applied by one person only. A claim lapses
+        after a while, so a process that died with it does not hold the proposal for ever."""
+
+    @abstractmethod
+    async def release(self, org_id: str, proposal_id: str, user_id: str) -> None:
+        """Give back a claim whose change failed."""
 
     @abstractmethod
     async def decide(

@@ -211,6 +211,7 @@ class GitEngine(GitEngineProtocol):
         repositories: list[str] | None = None,
         installation_id: int | None = None,
         inherit_permissions: bool = False,
+        repository_ids: list[int] | None = None,
     ) -> str | None:
         """A GitHub App installation token scoped to ``permissions``, or ``None``.
 
@@ -283,9 +284,10 @@ class GitEngine(GitEngineProtocol):
                 payload: dict[str, Any] = (
                     {} if inherit_permissions else {"permissions": token_perms}
                 )
-                if repositories:
-                    # Least privilege: restrict the token to the named repositories.
-                    payload["repositories"] = repositories
+                # Least privilege: restrict the token to the named repositories, by name or by
+                # the permanent id a renamed repository keeps.
+                limits = (("repositories", repositories), ("repository_ids", repository_ids))
+                payload |= {key: named for key, named in limits if named}
 
                 token_res = await client.post(
                     f"{self.settings.github_api_url.rstrip('/')}/app/installations/{installation_id}/access_tokens",

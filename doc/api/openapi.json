@@ -598,6 +598,19 @@
       },
       "ApproveRequest": {
         "properties": {
+          "base_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ``current_version`` the edited ``content`` was written against; without it, the target must not have changed since the proposal",
+            "title": "Base Version"
+          },
           "content": {
             "anyOf": [
               {
@@ -2938,6 +2951,26 @@
             "title": "Name",
             "type": "string"
           },
+          "overridden_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set in the list when the caller's name means another skill: its owner ('user' or 'team')",
+            "title": "Overridden By"
+          },
+          "overrides": {
+            "description": "Set in the list: the owners of the same-named skills this one is used over",
+            "items": {
+              "type": "string"
+            },
+            "title": "Overrides",
+            "type": "array"
+          },
           "runtime": {
             "default": "text",
             "title": "Runtime",
@@ -3310,7 +3343,7 @@
           },
           "ref": {
             "default": "main",
-            "description": "The branch to follow",
+            "description": "A branch, kept up to date, or a full commit SHA, which pins the source",
             "title": "Ref",
             "type": "string"
           },
@@ -3346,6 +3379,14 @@
       },
       "ExternalSourceResponse": {
         "properties": {
+          "attention": {
+            "description": "Imported skills that left the repository or cannot be read, at most 20",
+            "items": {
+              "type": "string"
+            },
+            "title": "Attention",
+            "type": "array"
+          },
           "auth": {
             "title": "Auth",
             "type": "string"
@@ -3400,6 +3441,12 @@
             },
             "title": "Notes",
             "type": "array"
+          },
+          "pinned": {
+            "default": false,
+            "description": "``ref`` is a commit: nothing moves it",
+            "title": "Pinned",
+            "type": "boolean"
           },
           "plugin_count": {
             "default": 0,
@@ -3490,7 +3537,7 @@
                 "type": "null"
               }
             ],
-            "description": "New branch to follow",
+            "description": "New branch to follow or commit to pin",
             "title": "Ref"
           }
         },
@@ -7596,6 +7643,18 @@
             "title": "Created At",
             "type": "integer"
           },
+          "current_content": {
+            "default": "",
+            "description": "While pending: the text the target holds now",
+            "title": "Current Content",
+            "type": "string"
+          },
+          "current_version": {
+            "default": "",
+            "description": "Names ``current_content``; send it as ``base_version`` with an edited approval",
+            "title": "Current Version",
+            "type": "string"
+          },
           "decided_at": {
             "anyOf": [
               {
@@ -10406,7 +10465,7 @@
             "type": "string"
           },
           "status": {
-            "description": "'synced', 'missing' (left the repository) or 'invalid'",
+            "description": "'synced', 'missing' (left the repository), 'invalid' or 'restored' (an earlier version was put back)",
             "title": "Status",
             "type": "string"
           },
@@ -10426,6 +10485,61 @@
           "url"
         ],
         "title": "SkillSourceResponse",
+        "type": "object"
+      },
+      "SkillVersionResponse": {
+        "description": "What a skill held before a change.",
+        "properties": {
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          },
+          "cause": {
+            "description": "What replaced it: sync, import, edit, proposal or restore",
+            "title": "Cause",
+            "type": "string"
+          },
+          "commit": {
+            "default": "",
+            "description": "The repository commit it came from, if any",
+            "title": "Commit",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When it was replaced (epoch seconds)",
+            "title": "Created At",
+            "type": "integer"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "files": {
+            "description": "Paths of its files",
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "cause",
+          "created_at"
+        ],
+        "title": "SkillVersionResponse",
         "type": "object"
       },
       "SkippedSkillFileResponse": {
@@ -25772,7 +25886,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a custom prompt skill owned by the caller, one of their teams or the\norganization (moving it needs the right to manage it on both sides).",
+        "description": "Create or update a custom prompt skill owned by the caller, one of their teams or the\norganization (moving it needs the right to manage it on both sides). An owner has one skill\nper name: saving a name they use updates it, and renaming onto one is refused (409).",
         "operationId": "create_or_update_custom_skill_v1_skills_post",
         "requestBody": {
           "content": {
@@ -26117,6 +26231,105 @@
           }
         },
         "summary": "Test Custom Skill",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/skills/{skill_id}/versions": {
+      "get": {
+        "description": "The last versions kept of a skill, latest first: what it held before each change.",
+        "operationId": "list_skill_versions_v1_skills__skill_id__versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true,
+            "schema": {
+              "title": "Skill Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SkillVersionResponse"
+                  },
+                  "title": "Response List Skill Versions V1 Skills  Skill Id  Versions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Skill Versions",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/skills/{skill_id}/versions/{version_id}/restore": {
+      "post": {
+        "description": "Put a kept version back, instructions and files (whoever may manage the skill). A skill\nof a source stays linked and takes the repository's content again at the next change.",
+        "operationId": "restore_skill_version_v1_skills__skill_id__versions__version_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true,
+            "schema": {
+              "title": "Skill Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomSkillResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Skill Version",
         "tags": [
           "Sessions & Telemetry"
         ]

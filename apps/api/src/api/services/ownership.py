@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import and_, or_
 
 from api.auth.access import _get_request_identity
+from api.auth.roles import require_writer
 from api.services.teams import get_team, viewer_for
 from specifications.interfaces.ownership import (
     OWNER_SCOPES,
@@ -150,3 +151,11 @@ async def request_viewer(request: Request) -> tuple[str, Viewer]:
     org_id, user_id, roles = _get_request_identity(request)
     db_mgr = getattr(request.app.state, "db_manager", None)
     return org_id, await viewer_for(db_mgr, org_id, user_id, roles)
+
+
+async def writing_viewer(request: Request, action: str) -> tuple[str, Viewer]:
+    """``request_viewer`` for a route that changes something: a viewer gets 403. ``action``
+    completes "Viewers cannot ..."."""
+    _, _, roles = _get_request_identity(request)
+    require_writer(roles, action)
+    return await request_viewer(request)

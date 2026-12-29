@@ -879,7 +879,11 @@ class SkillSourceResponse(BaseModel):
     path: str = Field(..., description="The skill's folder in the repository")
     plugin: str | None = Field(default=None, description="The manifest plugin holding it")
     commit: str = ""
-    status: str = Field(..., description="'synced', 'missing' (left the repository) or 'invalid'")
+    status: str = Field(
+        ...,
+        description="'synced', 'missing' (left the repository), 'invalid' or 'restored' (an "
+        "earlier version was put back)",
+    )
     problem: str = ""
     url: str = Field(..., description="The skill's folder on GitHub")
     files: list[str] = Field(default_factory=list, description="Files carried with the skill")
@@ -906,6 +910,28 @@ class CustomSkillResponse(BaseModel):
     files: list[str] = Field(
         default_factory=list, description="Paths of the files carried with the skill"
     )
+    overridden_by: str | None = Field(
+        default=None,
+        description="Set in the list when the caller's name means another skill: its owner "
+        "('user' or 'team')",
+    )
+    overrides: list[str] = Field(
+        default_factory=list,
+        description="Set in the list: the owners of the same-named skills this one is used over",
+    )
+
+
+class SkillVersionResponse(BaseModel):
+    """What a skill held before a change."""
+
+    id: str
+    name: str
+    description: str = ""
+    body: str = ""
+    files: list[str] = Field(default_factory=list, description="Paths of its files")
+    commit: str = Field(default="", description="The repository commit it came from, if any")
+    cause: str = Field(description="What replaced it: sync, import, edit, proposal or restore")
+    created_at: int = Field(description="When it was replaced (epoch seconds)")
 
 
 class SkillChangeRequest(BaseModel):

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`:
 - Organization settings for Teams, Mattermost and Discord (Settings > Chat accounts): the agent that answers, the channels and group chats the bot answers in, and whether people who have not linked their account may ask.
 - Administrators can change, switch off, test and re-key an outbound webhook, see what became of its reports and send one again, in Settings and through the API.
+- `skills`: connecting a repository asks whether to stay up to date with a branch or to pin a commit; a pinned source changes only when its pin is moved.
+- `skills`: each skill keeps its last five versions, restored in one click from its editor (a skill moved to another owner starts a new history).
 
 ### Changed
 - `git`: with GitHub-signed commits, publishing keeps merges, symbolic links, submodules and executable files, and the branch moves once, when every commit exists: a failure midway leaves it as it was. Published with a member's own account instead of the App, such commits go online unsigned, and the tool says so.
@@ -36,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slack`: The `SLACK_CHANNEL_HISTORY_LIMIT` variable (Helm: `backend.slack.channelHistoryLimit`), which nothing read, is gone, and `SLACK_OUTBOUND_CHANNELS` is described as it works: empty means only the conversation the agent works in.
 - The built-in mission is only taken over by a team or organization mission that is switched on for the same forge: a member's own mission, or one switched off, no longer disables it for everybody. **On upgrade**, where a member's own mission answered the `ai-fix` label, the built-in one now starts beside it: give such a mission to a team or the organization to make it the only answer again, or switch the built-in one off once it appears among the missions.
 - A mission's webhook delivery carries an X-Majordome-Delivery id, the same on every attempt, and its item holds only what the run is about: no longer the raw event, the owner's id or internal state.
+- `skills`: of several skills with one name, your own is used first, then your team's, then the organization's, and the editor says which is hidden. An owner has one skill per name: skills that already shared one were renamed with the end of their identifier (none is deleted).
+- `skills`: a skill from a repository is held to the limits of an uploaded one (50 files, 5 MB), and a repository offers at most 500. Set `MAJORDOME_SKILL_SOURCE_MAX_FILES`, `_MAX_BYTES` and `_MAX_SKILLS` to raise them.
+- `proposals`: the page shows the text as it is now and the differences.
 
 ### Fixed
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
@@ -122,6 +127,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The platform's own comments and reviews no longer start missions: on GitLab (and with a member's own token on GitHub or Bitbucket) a mission's comment started the mission again, without end. They now end with a hidden line that no trigger takes, and agents post comments through the pull request tools or REST, not GraphQL mutations.
 - Jira and Linear missions start when an issue is created or gets a label, not at every edit of a labelled one.
 - A mission delivery that succeeds or gives up after its run ended now updates the run, and a result that could not be delivered marks it as failed and tells the mission's owner once.
+- `skills`: one unreadable file or an unexpected error no longer stops a whole repository from synchronising; the skill concerned says why.
+- `skills`: a short GitHub outage or rate limit no longer leaves a skill invalid or without its scripts; it is kept as it was and tried again.
+- `skills`: a moved folder keeps its skill; a skill you switched off stays off when its folder comes back; a synchronised skill can be switched off or moved from its editor.
+- `skills`: a renamed repository is still followed; a skill at a repository's root is offered; symbolic links are no longer carried as text; a URL on another host is refused instead of being read on GitHub.
+- `skills`: password-protected or unusually compressed uploads are refused with the reason; importing the same skill twice at once no longer creates two.
+- `proposals`: approving an edited proposal no longer erases newer changes, two reviewers deciding at once no longer both take effect, and newer proposals of others no longer hide yours.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
@@ -149,6 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webhook and live-call routes stop reading a body as soon as it is over their limit (25 MB for forge and tracker webhooks, 64 KB for mission calls).
 - A personal mission stops running once its owner may only read or has left, and is switched off; their sessions are no longer woken by repository events either.
 - Only a team's or the organization's mission reports a required check: a personal one could answer for a check a branch ruleset requires. Nor can the agent in a personal mission's session write check runs or commit statuses through the GitHub API. MAJORDOME_PERSONAL_MISSION_CHECKS=allow switches the old behaviour back.
+- Viewers can no longer connect repositories, import, change or delete skills, or decide proposals.
 
 ## [0.19.2] - 2026-12-29
 

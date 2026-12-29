@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import base64
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 
-from specifications.interfaces.external_sources import SourceFile, SourceReadError
+from specifications.interfaces.external_sources import (
+    RepositoryIdentity,
+    SourceContentError,
+    SourceFile,
+    SourceReadError,
+    is_commit,
+)
 from specifications.interfaces.git_host import ChangeRequest
 
 GITHUB_TIMEOUT_SECONDS = 15.0
@@ -22,6 +28,12 @@ GITHUB_TIMEOUT_SECONDS = 15.0
 # binary or dataset in a skill folder must not be pulled into the database.
 MAX_FILE_BYTES = 1_000_000
 _EXECUTABLE_MODE = "100755"
+_SYMLINK_MODE = "120000"
+# GitHub answers a renamed or transferred repository with a redirect: 301 and 302 to a read, 307
+# and 308 to anything, which keep the method.
+_READ_REDIRECTS = frozenset({301, 302, 307, 308})
+_WRITE_REDIRECTS = frozenset({307, 308})
+_MAX_REDIRECTS = 3
 _ACCESS_HINT = {
     401: "the credential was refused (expired or revoked)",
     403: "the credential may not read it",
@@ -57,6 +69,27 @@ class _GitHubClient:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
+    async def _request(
+        self, method: str, url: str, body: dict[str, Any] | None, accept: str
+    ) -> httpx.Response:
+        """The answer, following a rename's redirect while it stays on the API's own host (the
+        request carries a token)."""
+        followed = _READ_REDIRECTS if method == "GET" else _WRITE_REDIRECTS
+        home = urlparse(self._api)
+        async with httpx.AsyncClient(timeout=GITHUB_TIMEOUT_SECONDS) as client:
+            for _ in range(_MAX_REDIRECTS + 1):
+                response = await client.request(
+                    method, url, json=body, headers=self._headers(accept)
+                )
+                target = response.headers.get("location", "")
+                if response.status_code not in followed or not target:
+                    break
+                url = urljoin(url, target)
+                there = urlparse(url)
+                if (there.scheme, there.netloc) != (home.scheme, home.netloc):
+                    break
+        return response
+
     async def call(
         self,
         method: str,
@@ -68,19 +101,24 @@ class _GitHubClient:
     ) -> httpx.Response:
         url = f"{self._api}/repos/{self.repository}{path}"
         try:
-            async with httpx.AsyncClient(timeout=GITHUB_TIMEOUT_SECONDS) as client:
-                response = await client.request(
-                    method, url, json=body, headers=self._headers(accept)
-                )
+            response = await self._request(method, url, body, accept)
         except httpx.HTTPError as err:
             raise SourceReadError(f"{what}: GitHub could not be reached ({err}).") from err
-        if response.status_code >= 400:
+        if response.status_code >= 300:
             raise _refusal(response, what)
         return response
 
     async def json(self, method: str, path: str, what: str, **kwargs: Any) -> dict[str, Any]:
         payload = (await self.call(method, path, what, **kwargs)).json()
         return payload if isinstance(payload, dict) else {}
+
+    async def identity(self) -> RepositoryIdentity:
+        found = await self.json("GET", "", f"Repository {self.repository}")
+        return RepositoryIdentity(
+            id=str(found.get("id") or ""),
+            full_name=str(found.get("full_name") or self.repository),
+            default_branch=str(found.get("default_branch") or "main"),
+        )
 
 
 class GitHubSourceReader:
@@ -91,13 +129,18 @@ class GitHubSourceReader:
         self._web = web_url.rstrip("/")
         self._client = _GitHubClient(api_url, repository, token)
 
+    async def identity(self) -> RepositoryIdentity:
+        return await self._client.identity()
+
     async def resolve(self, ref: str) -> str:
-        found = await self._client.json(
-            "GET", f"/commits/{quote(ref, safe='/')}", f"Branch '{ref}' of {self.repository}"
-        )
+        what = f"{'Commit' if is_commit(ref) else 'Branch'} '{ref}' of {self.repository}"
+        found = await self._client.json("GET", f"/commits/{quote(ref, safe='/')}", what)
         sha = str(found.get("sha") or "")
         if not sha:
-            raise SourceReadError(f"Branch '{ref}' of {self.repository} has no commit.")
+            raise SourceReadError(f"{what} has no commit.")
+        # A pin names one commit: a branch or tag that happens to carry that name is not it.
+        if is_commit(ref) and sha.lower() != ref.lower():
+            raise SourceReadError(f"{what} is not a commit of the repository.")
         return sha
 
     async def list_files(self, commit: str) -> list[SourceFile]:
@@ -115,6 +158,7 @@ class GitHubSourceReader:
                 blob_id=str(item.get("sha") or ""),
                 size=int(item.get("size") or 0),
                 executable=item.get("mode") == _EXECUTABLE_MODE,
+                symlink=item.get("mode") == _SYMLINK_MODE,
             )
             for item in tree.get("tree") or []
             if isinstance(item, dict) and item.get("type") == "blob"
@@ -122,7 +166,7 @@ class GitHubSourceReader:
 
     async def read(self, file: SourceFile) -> bytes:
         if file.size > MAX_FILE_BYTES:
-            raise SourceReadError(
+            raise SourceContentError(
                 f"{file.path} is {file.size:,} bytes, over the {MAX_FILE_BYTES:,} read for a file."
             )
         response = await self._client.call(
@@ -153,6 +197,10 @@ class GitHubSourceWriter:
         title: str,
         body: str,
     ) -> ChangeRequest:
+        if is_commit(base):
+            # A source pinned to a commit has no branch of its own: the change goes to the
+            # repository's main one, and the source follows when its pin is moved.
+            base = (await self._client.identity()).default_branch
         head = await self._client.json(
             "GET", f"/git/ref/heads/{quote(base, safe='/')}", f"Branch '{base}'"
         )

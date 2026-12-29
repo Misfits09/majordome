@@ -14,13 +14,15 @@ from pydantic import BaseModel, Field
 
 from api.db.session import DatabaseSessionManager
 from api.services.audit import AuditService
-from api.services.ownership import request_viewer
+from api.services.ownership import request_viewer, writing_viewer
 from api.services.proposals import (
     ProposalError,
     approve,
+    current_text,
     reject,
     reviewable,
     reviewable_one,
+    text_version,
 )
 from specifications.interfaces.proposals import ChangeProposal
 
@@ -59,6 +61,14 @@ class ProposalResponse(BaseModel):
     proposed_content: str = Field(
         default="", description="The text the edits produce (once approved: what was saved)"
     )
+    current_content: str = Field(
+        default="", description="While pending: the text the target holds now"
+    )
+    current_version: str = Field(
+        default="",
+        description="Names ``current_content``; send it as ``base_version`` with an edited "
+        "approval",
+    )
 
 
 class ProposalListResponse(BaseModel):
@@ -72,13 +82,22 @@ class ApproveRequest(BaseModel):
         description="The text to save instead of the proposed one (an edited approval)",
     )
     note: str = Field(default="", max_length=2_000, description="A note for the agent")
+    base_version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The ``current_version`` the edited ``content`` was written against; "
+        "without it, the target must not have changed since the proposal",
+    )
 
 
 class RejectRequest(BaseModel):
     note: str = Field(default="", max_length=2_000, description="Why, for the agent")
 
 
-def _response(proposal: ChangeProposal, *, with_texts: bool) -> ProposalResponse:
+def _response(
+    proposal: ChangeProposal, *, with_texts: bool, current: str | None = None
+) -> ProposalResponse:
+    pending = proposal.status == "pending"
     return ProposalResponse(
         id=proposal.id,
         agent_id=proposal.agent_id,
@@ -91,8 +110,9 @@ def _response(proposal: ChangeProposal, *, with_texts: bool) -> ProposalResponse
         session_id=proposal.session_id,
         requested_by=proposal.requested_by,
         created_at=proposal.created_at,
-        decided_by=proposal.decided_by,
-        decided_at=proposal.decided_at,
+        # While pending these hold the claim of whoever is deciding it, not a decision.
+        decided_by=None if pending else proposal.decided_by,
+        decided_at=None if pending else proposal.decided_at,
         decision_note=proposal.decision_note,
         change_request_url=proposal.change_request_url,
         edits=[ProposalEditModel(old_text=e.old_text, new_text=e.new_text) for e in proposal.edits]
@@ -100,6 +120,8 @@ def _response(proposal: ChangeProposal, *, with_texts: bool) -> ProposalResponse
         else [],
         base_content=proposal.base_content if with_texts else "",
         proposed_content=proposal.proposed_content if with_texts else "",
+        current_content=current or "",
+        current_version=text_version(current) if current is not None else "",
     )
 
 
@@ -129,7 +151,8 @@ async def get_proposal(proposal_id: str, request: Request) -> ProposalResponse:
         found = await reviewable_one(_db(request), org_id, viewer, proposal_id)
     except ProposalError as err:
         raise HTTPException(status_code=err.status_code, detail=err.detail) from err
-    return _response(found, with_texts=True)
+    live = await current_text(_db(request), org_id, found) if found.status == "pending" else None
+    return _response(found, with_texts=True, current=live)
 
 
 @router.post("/proposals/{proposal_id}/approve", response_model=ProposalResponse)
@@ -139,7 +162,7 @@ async def approve_proposal(
     """Save the proposed text (or the caller's edit of it) to the agent or skill. A skill that
     follows an external source is not saved: a pull request is opened on its repository with
     the caller's linked GitHub account (``change_request_url``)."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "decide proposals")
     db_mgr = _db(request)
     try:
         decided = await approve(
@@ -151,6 +174,7 @@ async def approve_proposal(
             note=body.note,
             audit=AuditService(db_mgr),
             state=request.app.state,
+            base_version=body.base_version,
         )
     except ProposalError as err:
         raise HTTPException(status_code=err.status_code, detail=err.detail) from err
@@ -162,7 +186,7 @@ async def reject_proposal(
     proposal_id: str, body: RejectRequest, request: Request
 ) -> ProposalResponse:
     """Refuse the proposal; the agent sees the note with ``list_my_proposals``."""
-    org_id, viewer = await request_viewer(request)
+    org_id, viewer = await writing_viewer(request, "decide proposals")
     db_mgr = _db(request)
     try:
         decided = await reject(

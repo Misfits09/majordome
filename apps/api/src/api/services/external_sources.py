@@ -65,11 +65,21 @@ def _entry_from_json(raw: dict[str, Any]) -> CatalogueEntry:
         document_id=str(raw.get("document_id") or ""),
         digest=str(raw.get("digest") or ""),
         problem=str(raw.get("problem") or ""),
+        unread=bool(raw.get("unread")),
     )
 
 
 # What reading a source changes; never its schedule, name, branch or owner.
-_READ_STATE = ("status", "last_commit", "last_synced_at", "last_error", "catalogue", "updated_at")
+_READ_STATE = (
+    "status",
+    "last_commit",
+    "last_synced_at",
+    "last_error",
+    "catalogue",
+    "updated_at",
+    "repository",
+    "repository_id",
+)
 
 
 def _auth(value: str) -> SourceAuth:
@@ -88,6 +98,7 @@ def _source_columns(source: ExternalSource) -> dict[str, Any]:
         "team_id": source.team_id,
         "name": source.name,
         "repository": source.repository,
+        "repository_id": source.repository_id,
         "ref": source.ref,
         "auth": source.auth,
         "status": source.status,
@@ -108,6 +119,7 @@ def _source_from_row(row: ExternalSourceModel) -> ExternalSource:
         org_id=row.org_id,
         name=row.name,
         repository=row.repository,
+        repository_id=row.repository_id,
         ref=row.ref,
         auth=_auth(row.auth),
         scope=row.scope,
@@ -140,6 +152,7 @@ def _link_columns(link: SourceLink) -> dict[str, Any]:
         "status": link.status,
         "problem": link.problem,
         "files": [asdict(f) for f in link.files],
+        "deactivated_by_sync": link.deactivated_by_sync,
         "created_at": link.created_at,
         "updated_at": link.updated_at,
     }
@@ -167,6 +180,7 @@ def _link_from_row(row: ExternalSourceLinkModel) -> SourceLink:
         ],
         created_at=row.created_at,
         updated_at=row.updated_at,
+        deactivated_by_sync=row.deactivated_by_sync,
     )
 
 

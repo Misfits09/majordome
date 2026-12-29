@@ -8,6 +8,7 @@ who asks: the repository's own review decides, and the skill follows once it is 
 
 from __future__ import annotations
 
+import posixpath
 import re
 import uuid
 from typing import Any
@@ -80,7 +81,7 @@ async def propose_skill_change(
     if wanted == current:
         raise SkillChangeError(422, "The change is the skill as it is.")
     access = source_access(state)
-    path = f"{link.path}/{SKILL_DOCUMENT}"
+    path = posixpath.normpath(posixpath.join(link.path, SKILL_DOCUMENT))
     try:
         writer = await access.writer(org_id, viewer.user_id, source)
         reader = await access.reader(source)

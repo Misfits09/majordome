@@ -54,6 +54,9 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_BRAVE_API_KEY` | secret | – | Brave Search API key, sent as a header only. |
 | `MAJORDOME_TAVILY_API_KEY` | secret | – | Tavily API key, sent as a header only. |
 | `MAJORDOME_WEB_FETCH_PROXY` | url | – | Egress proxy for `web_fetch`. Every hop is still vetted for private/link-local targets, but the address cannot be pinned, so the proxy should enforce its own allowlist. |
+| `MAJORDOME_SKILL_SOURCE_MAX_FILES` | int | `50` | Most files one skill of a [followed repository](/use/skill-sources) may carry. A skill over it is shown with the reason and not imported; one already imported keeps what it had. |
+| `MAJORDOME_SKILL_SOURCE_MAX_BYTES` | int | `5000000` | Most bytes of files one such skill may carry. |
+| `MAJORDOME_SKILL_SOURCE_MAX_SKILLS` | int | `500` | Most skills read from one repository; those already imported come first. |
 | `MAJORDOME_KB_MAX_DOCUMENT_CHARS` | int | `2000000` | Largest knowledge-base document accepted (`413` above it). |
 | `MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | int | `2000` | Most chunks one document may be split into and embedded (`413` above it). |
 | `MAJORDOME_API_RATE_LIMIT_PER_USER` | int | `60` | Per-user API turn rate limit (per minute) on the authenticated path. Counted **per replica**: with N replicas the effective ceiling is up to N times this value. |

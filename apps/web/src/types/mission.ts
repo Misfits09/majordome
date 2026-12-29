@@ -625,8 +625,9 @@ export interface SkillSource {
   path: string;
   plugin: string | null;
   commit: string;
-  /** `missing`: the skill left the repository (it is deactivated); `invalid`: it cannot be read. */
-  status: "synced" | "missing" | "invalid";
+  /** `missing`: the skill left the repository (it is deactivated); `invalid`: it cannot be read;
+   * `restored`: an earlier version was put back. */
+  status: "synced" | "missing" | "invalid" | "restored";
   problem: string;
   url: string;
   files: string[];
@@ -648,6 +649,10 @@ export interface CustomSkillConfig {
   /** Paths of the files the skill carries; their text comes from `GET /v1/skills/{id}/files`. */
   files?: string[];
   source?: SkillSource | null;
+  /** The owner of the same-named skill the person's name loads instead of this one. */
+  overridden_by?: "user" | "team" | null;
+  /** The owners of the same-named skills this one is used over. */
+  overrides?: string[];
 }
 
 export interface KnowledgeBaseConfig {
