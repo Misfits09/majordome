@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
@@ -35,6 +36,17 @@ CATCH_UP_POSTS = 30
 THREAD_POSTS = 20
 # Mattermost's default ``MaxPostSize`` is 16,383 characters; kept below it.
 MAX_MESSAGE_CHARS = 15_000
+
+
+# Mattermost notifies the whole channel for these, wherever they stand in a message's text; no
+# setting of a post turns that off. It trims ``.-_:`` around a word and splits it at ``.-:``, so
+# only a letter or a digit beside one makes it another word.
+_BROADCAST = re.compile(r"(?<![^\W_])@(?=(?:channel|all|here)(?![^\W_]))", re.I)
+
+
+def _quiet(text: str) -> str:
+    """``text`` as it reads, notifying nobody: a zero-width space after the at sign."""
+    return _BROADCAST.sub("@\u200b", text)
 
 
 class MattermostPlatform:
@@ -80,7 +92,7 @@ class MattermostPlatform:
             return False
 
     async def reply(self, conversation_id: str, thread_id: str, text: str) -> str:
-        body = {"channel_id": conversation_id, "message": text, "root_id": thread_id}
+        body = {"channel_id": conversation_id, "message": _quiet(text), "root_id": thread_id}
         made = await send(lambda: self._client.post("/posts", json=body))
         return str(made.raise_for_status().json()["id"])
 
@@ -88,7 +100,7 @@ class MattermostPlatform:
         return f"{self.url}/_redirect/pl/{message.thread_id}"
 
     async def edit(self, conversation_id: str, message_id: str, text: str) -> None:
-        url, body = f"/posts/{message_id}/patch", {"message": text}
+        url, body = f"/posts/{message_id}/patch", {"message": _quiet(text)}
         (await send(lambda: self._client.put(url, json=body))).raise_for_status()
 
     async def message_of(

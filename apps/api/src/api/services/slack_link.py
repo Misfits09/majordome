@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from api.auth.roles import can_write
 from api.db.models import SessionModel, SlackWorkspaceModel, UserModel
 from api.services.memberships import belongs_to, role_in
 
@@ -77,6 +78,16 @@ async def unbind_workspace(db_mgr: Any, team_id: str, org_id: str) -> bool:
         if row is not None:
             await session.delete(row)
     return True
+
+
+async def member_may_write(db_mgr: Any, org_id: str, member_id: str) -> bool:
+    """Whether the member's role lets them change anything (a viewer only reads). Without a
+    database there are no roles."""
+    if not _has_database(db_mgr):
+        return True
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        role = await role_in(session, member_id, org_id)
+    return role is not None and can_write([role])
 
 
 async def find_member(

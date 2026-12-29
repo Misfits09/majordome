@@ -95,6 +95,8 @@ class SlackOrgPolicy:
     live_progress: bool = True
     long_output_to_file: bool = True
     long_output_chars: int = 3500
+    # Let the agent's messages notify a whole channel or user group.
+    broadcast_mentions: bool = False
     # Apply the deployment's blocked tools to linked members' own requests too.
     restrict_linked_members: bool = False
     channel_profiles: Mapping[str, ChannelProfile] = field(default_factory=dict)
@@ -128,6 +130,7 @@ class SlackOrgPolicy:
             live_progress=bool(source.get("live_progress", True)),
             long_output_to_file=bool(source.get("long_output_to_file", True)),
             long_output_chars=int(source.get("long_output_chars") or 3500),
+            broadcast_mentions=bool(source.get("broadcast_mentions", False)),
             restrict_linked_members=bool(source.get("restrict_linked_members", False)),
             channel_profiles=_profiles(source.get("channel_profiles")),
             dm_continue_minutes=max(0, int(source.get("dm_continue_minutes", 60) or 0)),

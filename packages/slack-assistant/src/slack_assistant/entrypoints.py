@@ -24,6 +24,7 @@ from slack_assistant.bot import DEFAULT_COMMAND
 from slack_assistant.failures import ABSENT, SlackFailuresMixin, slack_error_code
 from slack_assistant.gates import SlackGatesMixin
 from slack_assistant.policy import INVITED_CHANNELS
+from slack_assistant.text_limits import without_broadcasts
 from specifications.interfaces.automation import MAX_CHAT_CHARS, SlackBinding
 from specifications.interfaces.session import SessionRecord, SessionSource
 
@@ -49,13 +50,10 @@ MAX_STATUS_ROWS = 8
 THREAD_NOT_OPENED = "⚠️ Slack did not let me post here, so I did not start. Please try again."
 
 
-def channel_type_of(channel_id: str) -> str:
-    """Slack's channel kind from its id prefix (a slash command does not say)."""
-    if channel_id.startswith("D"):
-        return "im"
-    if channel_id.startswith("G"):
-        return "group"
-    return "channel"
+def channel_type_of(channel_id: str) -> str | None:
+    """Slack's channel kind where the id says it (a slash command does not). A private channel
+    or a group DM has the same prefixes as others: Slack is asked."""
+    return "im" if channel_id.startswith("D") else None
 
 
 class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
@@ -135,7 +133,8 @@ class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
             return
         try:
             posted = await self.app.client.chat_postMessage(
-                channel=channel_id, text=f"<@{user_id}> asked {self.bot_name}: {task}"
+                channel=channel_id,
+                text=f"<@{user_id}> asked {self.bot_name}: {without_broadcasts(task)}",
             )
         except Exception as err:
             code = slack_error_code(err)
@@ -232,15 +231,17 @@ class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
         user_id = str(body.get("user_id", ""))
         org_id = await self._workspace_org(str(body.get("team_id", "")) or self.team_id or "")
         self._bind_tenant(org_id)
-        stopped = 0
+        stopped: list[str] = []
         for session_id in await self._running_in(org_id, channel_id):
             if not await self._may_stop(session_id, user_id):
                 continue
             await self._stop_session(session_id, user_id)
-            stopped += 1
+            stopped.append(session_id)
         if not stopped:
             return "You have nothing running in this channel."
-        return f":stop_button: Stopped {stopped} running thread{'s' if stopped != 1 else ''}."
+        count = f"{len(stopped)} running thread{'s' if len(stopped) != 1 else ''}"
+        note = await self._left_running_note(*stopped)
+        return "\n".join(filter(None, [f":stop_button: Stopped {count}.", note]))
 
     async def _connect_text(self, body: dict[str, Any]) -> str:
         """Where to connect the caller's Slack account: Majordome, signed in, through Slack's own
@@ -357,7 +358,10 @@ class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
             logger.warning("Mission report to %s refused by the outbound allowlist", channel_id)
             return False
         verdict = ":white_check_mark: finished" if succeeded else ":warning: failed"
-        body = markdown_to_slack_mrkdwn(head_of(answer.strip() or "(no output)", MAX_CHAT_CHARS))
+        body = markdown_to_slack_mrkdwn(
+            head_of(answer.strip() or "(no output)", MAX_CHAT_CHARS),
+            broadcasts=policy.broadcast_mentions,
+        )
         section = {
             "type": "section",
             "text": {"type": "mrkdwn", "text": f"*{mission_name}* {verdict}\n{body}"[:2900]},
@@ -372,7 +376,8 @@ class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
         try:
             posted = None
             if custom_blocks:
-                laid_out = under(inert_blocks(custom_blocks), str(list(custom_blocks)))
+                safe = inert_blocks(custom_blocks, broadcasts=policy.broadcast_mentions)
+                laid_out = under(safe, str(list(custom_blocks)))
                 posted = await self._post_custom(channel_id, f"{mission_name}: {body}", laid_out)
             if posted is None:
                 posted = await self.app.client.chat_postMessage(
@@ -420,6 +425,7 @@ class SlackEntrypointsMixin(SlackFailuresMixin, SlackGatesMixin):
         if not self._slack_api_ready or not slack_user_id:
             return False
         policy = await self._load_org_policy(self.bot.org_id if self.bot is not None else "")
+        text = without_broadcasts(text)
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
         ]

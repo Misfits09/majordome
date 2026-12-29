@@ -288,12 +288,10 @@ def approval_needed(
 
 def asked_every_time(gated: Collection[str], name: str, arguments: dict[str, Any]) -> bool:
     """Whether the transport gates this call whatever the mode (``TurnPolicy.gated_tools``). Where
-    publishing is gated, so is what the generic GitHub tool changes: it can open a pull request or
-    write a commit as well as the tools named."""
+    publishing is gated, so is every change on the forge: a comment or a review speaks under the
+    member's name as much as a push does, and the generic tool can write anything."""
     return name in gated or (
-        name == "github_api"
-        and not FORGE_PUBLISH_TOOLS.isdisjoint(gated)
-        and changes_forge(name, arguments)
+        not FORGE_PUBLISH_TOOLS.isdisjoint(gated) and changes_forge(name, arguments)
     )
 
 

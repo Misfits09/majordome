@@ -98,8 +98,13 @@ class SlackAssistantState:
     _gate_owners: BoundedCache[str, tuple[str, str | None]]
     _background: set[asyncio.Task[Any]]
     _active_turns: set[str]
+    _question_options: BoundedCache[str, list[str]]
+    _channel_kinds: BoundedCache[str, str]
+    _left_running_fn: Callable[[str], Awaitable[list[str]]] | None
     # Turns their requester stopped from Slack, and who stopped them.
     _stopped_by: BoundedCache[str, str]
+    # The sessions whose events this replica shows in a thread.
+    _watchers: dict[str, asyncio.Task[None]]
     # Turns stopped for another reason (their request was edited or deleted): what to say.
     _stop_notices: BoundedCache[str, str]
     # Assistant threads ("channel:thread") -> the channel the person is viewing.
@@ -172,6 +177,28 @@ class SlackAssistantState:
     ) -> PrivateThread | None:
         raise NotImplementedError
 
+    async def _ask_in_private_thread(
+        self, thread: PrivateThread, text: str, *, team_id: str | None, **request: Any
+    ) -> None:
+        raise NotImplementedError
+
+    # Implemented by the gates mixin; declared so edits and deletions can call it.
+    async def _is_working(self, session_id: str) -> bool:
+        raise NotImplementedError
+
+    async def _stop_theirs(self, session_id: str, user: str) -> bool:
+        raise NotImplementedError
+
+    async def _left_running_note(self, *session_ids: str) -> str:
+        raise NotImplementedError
+
+    async def _stopped_for_good(self, session_id: str) -> str:
+        raise NotImplementedError
+
+    # Implemented by the entry points mixin; declared so a stop can call it.
+    async def _running_in(self, org_id: str, channel_id: str) -> list[str]:
+        raise NotImplementedError
+
     # Implemented by the toolset mixin; declared so the directory tools can call them.
     async def _current_slack_context(self) -> tuple[str, str] | None:
         raise NotImplementedError
@@ -184,6 +211,9 @@ class SlackAssistantState:
 
     # Implemented by the read access mixin; declared so the entrypoints can call it.
     async def _channel_info(self, channel: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def _conversation_kind(self, channel: str) -> str | None:
         raise NotImplementedError
 
     async def _is_public_channel(self, channel: str) -> bool:

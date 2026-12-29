@@ -60,6 +60,8 @@ class Requester:
     owns_session: bool = False
     # The member, of the thread's organization, who publishes as themselves in it.
     publishes_as: str | None = None
+    # A linked member whose role only reads: they publish nothing, as in the web cockpit.
+    read_only: bool = False
 
 
 GUEST = Requester()
@@ -88,6 +90,8 @@ def turn_limits(
         allowed_tools=allowed if policy.readable else frozenset(),
         denied_tools=blocked,
     )
+    if requester.read_only:
+        return limits.for_guest()
     if requester.owns_session:
         if not policy.restrict_linked_members:
             return replace(limits, denied_tools=frozenset())

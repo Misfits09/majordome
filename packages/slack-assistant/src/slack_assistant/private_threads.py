@@ -27,6 +27,7 @@ from slack_assistant.artifacts import head_of
 from slack_assistant.block_kit import with_session
 from slack_assistant.shortcuts import is_stop_request
 from slack_assistant.state import SlackAssistantState
+from slack_assistant.text_limits import without_broadcasts
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
@@ -110,12 +111,6 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         raise NotImplementedError
 
     async def _session_record(self, session_id: str) -> SessionRecord | None:
-        raise NotImplementedError
-
-    async def _may_stop(self, session_id: str, user: str) -> bool:
-        raise NotImplementedError
-
-    async def _stop_session(self, session_id: str, stopped_by: str) -> None:
         raise NotImplementedError
 
     # -- the DM thread -----------------------------------------------------------------------
@@ -271,6 +266,20 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         if is_stop_request(text):
             await self._stop_private_thread(thread, user_id)
             return True
+        await self._ask_in_private_thread(
+            thread,
+            text,
+            team_id=str(event.get("team") or "") or None,
+            files=event.get("files"),
+            message_ts=str(event.get("ts") or "") or None,
+        )
+        return True
+
+    async def _ask_in_private_thread(
+        self, thread: PrivateThread, text: str, *, team_id: str | None, **request: Any
+    ) -> None:
+        """Run what the requester wrote in their DM thread as a request of its private session;
+        ``request`` is the rest of ``process_incoming_request``'s."""
         say = self._private_thread_say(thread)
 
         async def tell(*, text: str, **_: Any) -> Any:
@@ -285,22 +294,23 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
             say_fn=say,
             status_fn=self._private_thread_status(thread),
             ephemeral_fn=tell,
-            user_id=user_id,
-            channel_type=thread.origin_channel_type,
-            team_id=str(event.get("team") or "") or None,
-            files=event.get("files"),
-            message_ts=str(event.get("ts") or "") or None,
+            user_id=thread.slack_user_id,
+            # "channel" is what a mention, which does not say, used to be noted as.
+            channel_type=(
+                None if thread.origin_channel_type == "channel" else thread.origin_channel_type
+            ),
+            team_id=team_id,
             private_thread=thread,
+            **request,
         )
-        return True
 
     async def _stop_private_thread(self, thread: PrivateThread, user_id: str) -> None:
-        if thread.session_id in self._active_turns and await self._may_stop(
-            thread.session_id, user_id
-        ):
-            await self._stop_session(thread.session_id, user_id)
-            return
-        await self._private_thread_say(thread)(text="Nothing of yours is running here.")
+        waited_on = thread.session_id in self._active_turns
+        if not await self._stop_theirs(thread.session_id, user_id):
+            await self._private_thread_say(thread)(text="Nothing of yours is running here.")
+        elif not waited_on:
+            note = await self._stopped_for_good(thread.session_id)
+            await self._private_thread_say(thread)(text=note)
 
     # -- in the channel ----------------------------------------------------------------------
 
@@ -345,5 +355,5 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         await self.app.client.chat_postMessage(
             channel=str(metadata.get("slack_channel_id", "")),
             thread_ts=str(metadata.get("slack_thread_ts", "")),
-            text=f"<@{clicker}> shared an answer:\n{answer}"[:2950],
+            text=f"<@{clicker}> shared an answer:\n{without_broadcasts(answer)}"[:2950],
         )

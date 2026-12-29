@@ -36,7 +36,10 @@ from specifications.interfaces.chat import (
     ChatPolicy,
     IncomingChatMessage,
     ThreadMessage,
+    approval_content,
+    approval_target,
     channel_of,
+    left_running_note,
 )
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.session import PUBLIC_THREAD_KEY, SPEAKER_PREFIX
@@ -71,6 +74,8 @@ _APPROVE = re.compile(r"^\s*(approve|approved|yes)\s*[.!]*\s*$", re.I)
 _REJECT = re.compile(r"^\s*(reject|rejected|no|deny)\s*[.!]*\s*$", re.I)
 # How much of the call to approve a thread shows.
 APPROVAL_SHOWN_CHARS = 500
+# And of what it carries: a comment's text, a pull request's description.
+APPROVAL_CONTENT_CHARS = 1500
 
 
 def turn_overlay(platform: str, member: ChatMember | None, owner: str) -> TurnOverlay:
@@ -151,6 +156,8 @@ class BridgeCallbacks:
     event_bus: EventBusProtocol
     org_id: str
     web_base_url: str = ""
+    # (session id): the background subagents a stop left running, by name.
+    left_running: Callable[[str], Awaitable[list[str]]] | None = None
 
 
 @dataclass
@@ -219,10 +226,7 @@ class ChatBridge:
         restart = message.threadless and _NEW.match(message.text) is not None
         session_id = await self._session_for(message, restart)
         if stop:
-            # A running turn's own message says how it ended; nothing else says a pause is over.
-            outcome = await self.callbacks.stop_turn(session_id, message)
-            if outcome != "running":
-                await self._say(message, _STOP_REPLIES[outcome])
+            await self._stop(session_id, message)
             return
         if await self._answered_gate(session_id, message):
             return
@@ -601,15 +605,46 @@ class ChatBridge:
                 f"\n\nOnly the first {APPROVAL_SHOWN_CHARS} of {len(what)} characters are shown: "
                 f"read all of it {self._in_the_session(turn.session_id)} before you approve."
             )
+        raw = payload.get("arguments")
+        arguments = raw if isinstance(raw, dict) else {}
+        facts = approval_target(
+            str(payload.get("action_type") or ""), payload.get("repository"), arguments
+        )
+        where = " · ".join(f"{label} `{value}`" for label, value in facts)
+        where = f"\n{where}" if where else ""
+        content = "" if payload.get("diff") else approval_content(what, arguments)
+        if content:
+            shown = content[:APPROVAL_CONTENT_CHARS].replace("```", "'''")
+            where += f"\n```\n{shown}\n```"
+        if len(content) > APPROVAL_CONTENT_CHARS:
+            cut += (
+                f"\n\nOnly the first {APPROVAL_CONTENT_CHARS} of {len(content)} characters of what "
+                f"it carries are shown: read all of it {self._in_the_session(turn.session_id)} "
+                "before you approve."
+            )
+        if payload.get("diff"):
+            where += (
+                f"\nRead the change {self._in_the_session(turn.session_id)} before you approve."
+            )
         await self._need(
             turn,
-            f"**Approval needed** ({risk} risk): `{what[:APPROVAL_SHOWN_CHARS]}`{cut}\n\n"
+            f"**Approval needed** ({risk} risk): `{what[:APPROVAL_SHOWN_CHARS]}`{where}{cut}\n\n"
             "Reply **approve** or **reject**.",
         )
 
     def _in_the_session(self, session_id: str) -> str:
         base = self.callbacks.web_base_url.rstrip("/")
         return f"[in Majordome]({base}/chat/{session_id})" if base else "in the Majordome session"
+
+    async def _stop(self, session_id: str, message: IncomingChatMessage) -> None:
+        outcome = await self.callbacks.stop_turn(session_id, message)
+        left: list[str] = []
+        if outcome != "nothing" and self.callbacks.left_running is not None:
+            left = await self.callbacks.left_running(session_id)
+        # A running turn's own message says how it ended; nothing else says a pause is over.
+        said = [_STOP_REPLIES.get(outcome, ""), left_running_note(left)]
+        if text := "\n".join(part for part in said if part):
+            await self._say(message, text)
 
     async def _answered_gate(self, session_id: str, message: IncomingChatMessage) -> bool:
         """Whether the message answered what the session waits for."""

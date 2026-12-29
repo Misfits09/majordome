@@ -13,11 +13,11 @@ from typing import Any
 from api.services.guest_ids import guest_platform as guest_platform
 from api.services.slack_limits import slack_guest_overlay
 from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.chat import SHARED_SLACK_GUEST
 from specifications.interfaces.session import TURN_LIMITS_KEY, SessionRecord, SessionSource
 
 # The people whose limits a session remembers; the longest silent are forgotten (then strictest).
 _REMEMBERED_AUTHORS = 20
-_SHARED_SLACK_GUEST = "slack_global"
 
 SOLE_REASON = (
     "The running work uses another member's own runner or subscription, which runs only their "
@@ -42,7 +42,7 @@ class TurnLimits:
 
 def is_guest(user_id: str | None) -> bool:
     """Whether the id is a chat platform's guest, not a member."""
-    return user_id == _SHARED_SLACK_GUEST or guest_platform(user_id or "") is not None
+    return user_id == SHARED_SLACK_GUEST or guest_platform(user_id or "") is not None
 
 
 def remember(record: SessionRecord, limits: TurnLimits) -> None:

@@ -35,6 +35,7 @@ from api.services.settings import effective_settings
 from api.services.subagent_runs import get_subagent_run_store
 from api.services.waits import SessionWait, claim_unwatched_waits, get_wait_store, settle_waits
 from api.turns.context import TurnContext, TurnRequest
+from api.turns.limits import last_limits
 from api.turns.shared import _background_tasks
 from specifications.interfaces.agent import SUBAGENT_RUN_ACTIVE, WaitOutcome
 from specifications.interfaces.events import EventType, SessionEvent
@@ -383,6 +384,8 @@ async def _check_github_ci_poll(
     repo: str,
     pr_num: int,
     expected_sha: str = "",
+    *,
+    current_head: bool = False,
 ) -> tuple[str, str, bool]:
     """(status, summary, settled) of CI on the commit the session waits for.
 
@@ -404,7 +407,9 @@ async def _check_github_ci_poll(
         head_sha = str(head.get("sha") or "")
         if not head_sha:
             return "", "", False
-        expected = await _expected_head(ctx, repo, str(head.get("ref") or ""), expected_sha)
+        expected = ""
+        if not current_head:
+            expected = await _expected_head(ctx, repo, str(head.get("ref") or ""), expected_sha)
         if is_other_commit(head_sha, expected):
             return (
                 "stale",
@@ -412,7 +417,8 @@ async def _check_github_ci_poll(
                 False,
             )
         verdict = github_verdict(await commit_checks(access, repo, head_sha))
-        if verdict.settled:
+        # A card that only shows where CI stands tells the agent nothing: a wake is still due.
+        if verdict.settled and not current_head:
             await _told(ctx, repo, pr_num, head_sha, verdict)
         if verdict.state == "failed":
             failed = ", ".join(verdict.failed[:5])
@@ -655,23 +661,7 @@ async def _adopt(app: FastAPI, wait: SessionWait) -> None:
     if record is None:
         return
     requester = str(wait.metadata.get("requester") or "") or None
-    ctx = _Adopted(
-        wait.session_id,
-        record,
-        TurnRequest(
-            session_id=wait.session_id,
-            prompt="",
-            orchestrator=state.orchestrator,
-            event_bus=state.event_bus,
-            driver=getattr(state, "sandbox_driver", None),
-            registry=getattr(state, "tool_registry", None),
-            store=state.session_store,
-            git_engine=getattr(state, "git_engine", None),
-            db_mgr=getattr(state, "db_manager", None),
-            author_user_id=requester,
-            session_locks=getattr(state, "session_write_locks", None),
-        ),
-    )
+    ctx = _adopted(app, record, requester)
     target = _stored_target(ctx, wait)
     git_bundle = await _adopted_git(ctx, target) if target.kind in FORGE_TARGETS else None
 
@@ -690,6 +680,41 @@ async def _adopt(app: FastAPI, wait: SessionWait) -> None:
 
     # What CI or a reviewer said while nobody watched is read at once.
     _start_watching(ctx, wait.id, target, git_bundle, follow_up, first_forge_poll=0)
+
+
+def _adopted(app: FastAPI, record: SessionRecord, requester: str | None) -> _Adopted:
+    state = app.state
+    return _Adopted(
+        record.session_id,
+        record,
+        TurnRequest(
+            session_id=record.session_id,
+            prompt="",
+            orchestrator=state.orchestrator,
+            event_bus=state.event_bus,
+            driver=getattr(state, "sandbox_driver", None),
+            registry=getattr(state, "tool_registry", None),
+            store=state.session_store,
+            git_engine=getattr(state, "git_engine", None),
+            db_mgr=getattr(state, "db_manager", None),
+            author_user_id=requester,
+            session_locks=getattr(state, "session_write_locks", None),
+        ),
+    )
+
+
+async def checks_of_head(app: FastAPI, record: SessionRecord, repo: str, number: int) -> str:
+    """What all the checks of a pull request's head commit say together: ``success``,
+    ``failure`` or ``pending``; empty when there is none or GitHub cannot be read."""
+    # A shared thread belongs to a guest: read as the member its last turn published for.
+    last = last_limits(record)
+    publisher = last.overlay.publish_as_user_id if last and last.overlay else None
+    ctx = _adopted(app, record, publisher)
+    target = _Target("ci_status", f"{repo}#{number}", 0, repo=repo, number=number)
+    status, _, _ = await _check_github_ci_poll(
+        ctx, await _adopted_git(ctx, target), repo, number, current_head=True
+    )
+    return {"failed": "failure", "completed": "success", "in_progress": "pending"}.get(status, "")
 
 
 def _stored_target(ctx: _Watching, wait: SessionWait) -> _Target:

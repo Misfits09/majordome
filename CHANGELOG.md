@@ -86,6 +86,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pull requests: the five automatic wake-ups start again when you write in the session or a commit is pushed, and the session says when they are used up.
 - Pull requests: events that arrive together, or on another replica while a turn runs, are all kept and start no extra turn.
 - Pull requests: commit statuses are events, and a followed pull request that now conflicts with its base branch wakes its session (subscribe to the push event).
+- Stop from Slack or a chat bridge now names the background subagents it leaves running.
+- In a thread from before the upgrade where the platform wrote last (a CI report, say), the
+  person who asked can answer and stop again.
+- A Slack pull request card names the published branch whole (`fix/#123`, `feat/c++`,
+  `release/2.x`), including for commits published through GitHub's API.
+- A Slack pull request card no longer says CI passed while another check of the head commit
+  fails or still runs: it shows what all of them say.
+- A mention in a private channel or a group DM is now held to the allowed kinds of conversation
+  instead of being taken for one in a public channel.
+- Editing or deleting a request in a direct message thread runs it again, or stops its turn.
+- Stop from Slack (button, message) now reaches a turn started before a restart, by the platform
+  or on another replica, including in a private DM thread.
+- The generated Slack manifest asks for group DMs and user groups: add `mpim:read`,
+  `usergroups:read` and the `message.mpim` event to existing apps and reinstall them.
+- A long plan, question or approval is now shown in Slack, cut where Slack requires it and with
+  the whole text attached; if Slack refuses it anyway, the thread says where to answer, and the
+  turn keeps being shown.
+- A long answer of a turn that changed files, or one that changed many files, is no longer lost.
+  When Slack refuses an answer, the thread links the session.
+- Long lines and code blocks are split correctly across Slack messages.
+- Long questions and options are no longer cut or dropped, and more than 10 can be ticked.
+- An approval in Slack and in chat bridges names the repository and branch and shows what the call
+  would send (a comment, a description), the button names the action, and Slack attaches the
+  command, text or diff that does not fit.
+- An approval now names the repository the call acts in, not the session's active one (a push from
+  another folder, a change to another repository), and an approval remembered for a repository no
+  longer covers such a call.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
@@ -99,6 +126,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slack`: When an organization's Slack rules cannot be read, the last ones read apply for a short time; without them, no turn starts and the person is told.
 - Teams, Mattermost and Discord guests are now treated as guests when an agent is chosen: they may only use agents explicitly granted to guests, like Slack and API-token guests.
 - A Microsoft Teams bot now refuses messages from a tenant it does not work for, and a token issued for another service address. A multi-tenant bot without `TEAMS_TENANT_ID` or `TEAMS_ALLOWED_TENANT_IDS` answers only linked members; set `TEAMS_ALLOWED_TENANT_IDS=*` (Helm: `integrations.teams.allowedTenantIds`) to accept any tenant as before. **Upgrade note:** `TEAMS_TENANT_ID` must be the tenant's ID, not its domain name (`contoso.onmicrosoft.com`): with a domain the bot still gets its token but now refuses every message.
+- A linked member with the viewer role can no longer make the agent publish or change anything
+  on a forge from Slack.
+- A linked member publishing from a shared thread now approves every change on the forge, comments
+  and reviews included, not only pushes and pull requests.
+- In a Slack thread the agent no longer lists or reads private channels other than the one it is
+  in. With `outbound_channels: ["*"]`, name a private channel there to read it from other threads.
+- The agent's messages no longer notify a whole Slack channel (`@channel`, `@here`,
+  `@everyone`) unless the organization turns on the new `slack.broadcast_mentions` setting.
+  Mattermost messages never do.
 
 ## [0.19.2] - 2026-12-29
 

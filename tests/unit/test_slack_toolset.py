@@ -645,3 +645,34 @@ async def test_a_transcript_names_each_file_and_stays_bounded() -> None:
 
     assert "[file F0: shot0.png, image/png, 4 KB]" in text
     assert text.count("[file ") == MAX_LISTED_FILES and "[and 50 more files]" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dm_policy", ["paired", "all"])
+async def test_a_thread_lists_no_private_conversation_but_its_own(dm_policy: str) -> None:
+    """Everyone in a public thread reads the answer, and ``*`` is every channel the bot is in."""
+    assistant = _assistant(slack_dm_policy=dm_policy)
+    _invited_to(assistant, {**PUBLIC, **PRIVATE, **THREAD})
+    assistant._resolve_slack_policy_fn = AsyncMock(
+        return_value=SlackOrgPolicy(outbound_channels=frozenset({"*"}), dm_policy=dm_policy)
+    )
+
+    async def conversations_list(types: str, **_: Any) -> dict[str, Any]:
+        every = {**PUBLIC, **PRIVATE, **THREAD}
+        private = "private_channel" in types
+        return {"channels": [c for c in every.values() if private or not c.get("is_private")]}
+
+    assistant.app.client.conversations_list = conversations_list
+
+    async def in_thread(channel: str, call: Any) -> Any:
+        assistant._current_slack_context = AsyncMock(  # type: ignore[method-assign]
+            return_value=(channel, "1.0")
+        )
+        return await _as(SHARED, call)
+
+    public = await in_thread("C_PUBLIC", assistant._tool_list_conversations)
+    assert "C_PUBLIC" in public and "G_" not in public
+    assert not await in_thread("C_PUBLIC", lambda: assistant._readable_channel("G_PRIVATE"))
+
+    private = await in_thread("G_THREAD", assistant._tool_list_conversations)
+    assert "G_THREAD" in private and "G_PRIVATE" not in private

@@ -5,13 +5,20 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 from agent_core.context import ExecutionContext, current_execution_ctx
+from agent_core.tools.git_tools import describe_publication
 from agent_core.tools.registry import ToolRegistry
 from api.services.slack_bot_setup import manifest
+from api.turns.limits import TurnLimits, remember
+from api.turns.waits import checks_of_head
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from slack_assistant.assistant import SlackAssistant, _Admitted
 from slack_assistant.block_kit import (
@@ -40,7 +47,8 @@ from slack_assistant.shortcuts import is_stop_request, parse_shortcuts
 from slack_assistant.stream import TurnStream
 from slack_harness import make_slack
 
-from specifications.interfaces.agent import InteractiveQuestion, TurnPolicy
+from specifications.interfaces.agent import InteractiveQuestion, TurnOverlay, TurnPolicy
+from specifications.interfaces.git import PublishResult
 from specifications.interfaces.session import SessionRecord, SessionSource
 
 
@@ -181,6 +189,23 @@ def test_the_manifest_always_receives_channel_messages() -> None:
     )
     events = manifest(record)["settings"]["event_subscriptions"]["bot_events"]
     assert {"message.channels", "message.groups"} <= set(events)
+
+
+def test_the_generated_manifest_asks_for_all_the_documented_one_does() -> None:
+    """Without them Slack refuses to say who is in a group or what a group DM is, and sends
+    none of its messages."""
+    page = (Path(__file__).parents[2] / "doc/administer/slack.md").read_text()
+    documented = yaml.safe_load(page.split("```yaml\n", 1)[1].split("\n```", 1)[0])
+    record = MagicMock(
+        listen_channels=[], handle="bot", name="Bot", respond_in_dms=True, command="/bot"
+    )
+    generated = manifest(record)
+
+    for kind in ("bot", "user"):
+        wanted = set(documented["oauth_config"]["scopes"][kind])
+        assert wanted <= set(generated["oauth_config"]["scopes"][kind]), kind
+    events = documented["settings"]["event_subscriptions"]["bot_events"]
+    assert set(events) <= set(generated["settings"]["event_subscriptions"]["bot_events"])
 
 
 def _policy(**fields: Any) -> AsyncMock:
@@ -336,6 +361,35 @@ async def test_a_gated_tool_asks_even_in_bypass_mode() -> None:
     assert result.startswith("Blocked") and "approval" in result
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "asks"),
+    [
+        ("github_issues", {"action": "comment", "number": 4, "body": "Done."}, True),
+        ("github_pull_request", {"action": "comment", "number": 4, "body": "Done."}, True),
+        ("forge_issues", {"action": "comment", "number": 4, "body": "Done."}, True),
+        ("github_issues", {"repository": "acme/api"}, False),
+        ("github_watch", {"repository": "acme/api", "pull_request": 4}, False),
+    ],
+)
+async def test_where_publishing_needs_approval_so_does_a_comment(
+    tool: str, arguments: dict[str, Any], asks: bool
+) -> None:
+    """A linked member's turn in a shared thread speaks on the forge under their name."""
+    overlay = TurnOverlay().publishing_as("member-ada")
+    policy = replace(TurnPolicy(), permission_mode="bypass", gated_tools=overlay.gated_tools)
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s1")
+    token = current_execution_ctx.set(
+        ExecutionContext(
+            session_id="s1", event_queue=asyncio.Queue(), parent_model="m", policy=policy
+        )
+    )
+    try:
+        result = await registry.call_tool(tool, arguments)
+    finally:
+        current_execution_ctx.reset(token)
+    assert (result.startswith("Blocked") and "approval" in result) is asks, result
+
+
 # -- P8.3 pull request card ---------------------------------------------------------------------
 
 
@@ -344,6 +398,25 @@ def test_a_pull_request_and_branch_are_read_from_tool_results() -> None:
     assert pull_request_of(opened) == ("acme/api", 42, "https://github.com/acme/api/pull/42")
     assert pull_request_of("Error: failed to open pull request") is None
     assert published_branch_of("Pushed acme/api@feat/x. Head: abc.") == "feat/x"
+
+
+@pytest.mark.parametrize(
+    "branch", ["fix/#123", "feat/c++", "dependabot/npm_and_yarn/@types/node-22", "release/2.x"]
+)
+@pytest.mark.parametrize("via", ["git", "github_api"])
+def test_the_card_names_the_branch_that_was_published_whole(branch: str, via: str) -> None:
+    published = PublishResult(
+        "acme/platform/api",
+        branch,
+        head_sha="a" * 40,
+        commits=2,
+        via=via,
+        rewritten=[("b" * 40, "a" * 40)],
+    )
+
+    assert published_branch_of(describe_publication(published)) == branch
+    up_to_date = replace(published, moved=False)
+    assert published_branch_of(describe_publication(up_to_date)) == ""
 
 
 @pytest.mark.parametrize(
@@ -677,4 +750,84 @@ def _record(session_id: str, **metadata: Any) -> SessionRecord:
         title="t",
         source=SessionSource.SLACK,
         metadata=dict(metadata),
+    )
+
+
+def _check_run(number: int, state: str | None) -> dict[str, Any]:
+    """A finished run by its conclusion, an unfinished one by its status (``None``: queued)."""
+    if state in (None, "waiting", "requested"):
+        return {"name": str(number), "status": state or "queued", "conclusion": None}
+    return {"name": str(number), "status": "completed", "conclusion": state}
+
+
+@pytest.mark.parametrize("kind", ["check_suite.completed", "status.completed"])
+@pytest.mark.parametrize(
+    ("runs", "shown"),
+    [
+        (["failure", "success"], "CI failed"),
+        (["success", None], "CI running"),
+        (["success", "skipped"], "CI passed"),
+        (["success", "waiting"], "CI running"),
+        (["success", "requested"], "CI running"),
+        (["success", "startup_failure"], "CI failed"),
+        (None, "CI running"),
+    ],
+)
+async def test_a_pull_request_card_says_what_all_the_checks_of_its_head_say(
+    monkeypatch: pytest.MonkeyPatch, runs: list[str | None] | None, shown: str, kind: str
+) -> None:
+    """One check that passed, reported last, must not paint over one that failed."""
+    asked: list[str] = []
+
+    async def github(access: Any, method: str, path: str, **_: Any) -> dict[str, Any]:
+        asked.append(path)
+        if runs is None:
+            raise RuntimeError("GitHub is down")
+        if path.endswith("/pulls/42"):
+            return {"head": {"sha": "abc1234", "ref": "feat/x"}}
+        if path.endswith("/check-runs"):
+            return {"check_runs": [_check_run(n, state) for n, state in enumerate(runs)]}
+        return {"statuses": []}
+
+    async def access(*_: Any) -> SimpleNamespace:
+        return SimpleNamespace(token="token-invented")
+
+    async def credentials(**asked_for: Any) -> SimpleNamespace:
+        asked.append(asked_for["user_id"])
+        return SimpleNamespace()
+
+    monkeypatch.setattr("agent_core.tools.github_client.request", github)
+    monkeypatch.setattr("api.turns.waits.github_read_access", access)
+    monkeypatch.setattr("api.turns.waits.resolve_session_git_credentials", credentials)
+    assistant = _assistant()
+    assistant._slack_api_ready = True
+    card = PullRequestCard("acme/api", 42, "https://x/pull/42", channel_id="C1", ts="5.0")
+    record = _record("slack_C1_1_0", slack_pr_cards=[card.as_metadata()])
+    remember(record, TurnLimits("member-ada", TurnOverlay().publishing_as("member-ada")))
+    assistant.session_store = _Store(record)  # type: ignore[assignment]
+    assistant.app.client.chat_update = AsyncMock()  # type: ignore[method-assign]
+    app = SimpleNamespace(
+        state=SimpleNamespace(orchestrator=None, event_bus=None, session_store=None)
+    )
+    event = {"kind": kind, "outcome": "success", "repo": "acme/api"}
+
+    await assistant.update_pull_request_cards(
+        "slack_C1_1_0", "org", {**event, "pr_number": 42}, partial(checks_of_head, app)
+    )
+
+    assert "member-ada" in asked, "a shared thread's guest has no GitHub to read with"
+    updates = str(assistant.app.client.chat_update.await_args_list)
+    # A card starts as "CI running": nothing is redrawn while that is still what is known.
+    assert asked and (
+        not assistant.app.client.chat_update.await_count
+        if shown == "CI running"
+        else shown in updates
+    )
+    assert (
+        record.metadata["slack_pr_cards"][0]["ci"]
+        == {
+            "CI failed": "failure",
+            "CI passed": "success",
+            "CI running": "pending",
+        }[shown]
     )

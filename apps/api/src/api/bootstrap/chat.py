@@ -14,6 +14,7 @@ import logging
 import os
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
+from functools import partial
 from typing import Any
 
 from chat_bridges import BridgeCallbacks, ChatBridge, PendingGate
@@ -39,7 +40,7 @@ from api.services.trigger_intake import claim_delivery
 from api.services.waits import get_wait_store
 from api.turns.gates import answer_approval, publish_question_answer, take_stored_question
 from api.turns.limits import guest_platform
-from api.turns.stop import withdraw_what_follows
+from api.turns.stop import subagents_left_running, withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
 from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.chat import (
@@ -407,6 +408,7 @@ class _Callbacks:
             pending_gate=self.pending_gate,
             asked_here=self.asked_here,
             stop_turn=self.stop_turn,
+            left_running=partial(subagents_left_running, self._core.db_manager, self.org_id),
             policy=self.policy,
             known_session=self.known_session,
             ensure_session=self.ensure_session,

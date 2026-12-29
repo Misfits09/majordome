@@ -17,11 +17,13 @@ When your operator has connected one of them, you can ask the agent from it. Eac
 
 The bot posts **Working on it…** and updates that message with the step it is on, then replaces it with the answer and a link to the session. A message sent while it works is taken into account at its next step, unless the work is someone else's that you may not steer: the bot then says so and your message gets a turn of its own.
 
-**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. The result is then posted below your reply. When something needs your approval, reply **approve** (or **yes**) or **reject** (or **no**), as the whole message: a question or a sentence that merely starts with one of these words decides nothing. A call too long for the message is shown cut, with a link to read it all. Only the person who asked can answer (when they asked in the web app and have no linked account here, the thread shows a link instead), and the answer still counts if the server restarted in between.
+**Questions and approvals.** When the agent asks a question, it lists the options: reply with the number of your choice, or with your own answer. The result is then posted below your reply. When something needs your approval, the request names the repository and branch it acts in and shows what it would send, such as a comment's text (read a file change in the session): reply **approve** (or **yes**) or **reject** (or **no**), as the whole message: a question or a sentence that merely starts with one of these words decides nothing. A call too long for the message is shown cut, with a link to read it all. Only the person who asked can answer (when they asked in the web app and have no linked account here, the thread shows a link instead), and the answer still counts if the server restarted in between.
 
 **Work that continues later.** When the agent pauses for CI, a review or a timer, its message says so, and what it does next is posted in the same thread. So is anything else that moves the work on, such as a reviewer's comment on its pull request.
 
-**Stop.** Send `stop` in the thread to stop what you have running there. While the agent is paused, it cancels the wait.
+**No channel-wide mentions.** `@channel`, `@all` and `@here` in the bot's Mattermost messages read as written and notify nobody.
+
+**Stop.** Send `stop` in the thread to stop what you have running there. While the agent is paused, it cancels the wait. Background subagents keep running: the reply names them, and they are stopped from the session in Majordome.
 
 **One-to-one and group chats** on Teams, and direct messages on Discord, have no threads, so their messages continue one session until the chat has been quiet for an hour; a session that still runs or waits for an answer stays. Start a message with `new` to begin another: `new look at the flaky test`. In a group chat this works once nothing is running or waiting there, and only the person who asked answers a question or an approval.
 

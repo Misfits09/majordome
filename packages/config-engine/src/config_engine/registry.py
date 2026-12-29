@@ -1141,6 +1141,16 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             member_override=False,
         ),
         _spec(
+            "broadcast_mentions",
+            "bool",
+            False,
+            "org_default",
+            "packages/slack-assistant/src/slack_assistant/policy.py",
+            "Let the agent's messages notify a whole channel (@channel, @here, @everyone). "
+            "Off, they stay text.",
+            member_override=False,
+        ),
+        _spec(
             "channel_profiles",
             "dict",
             {},

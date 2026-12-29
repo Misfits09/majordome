@@ -19,6 +19,7 @@ from typing import Any
 from agent_core.context import current_execution_ctx
 from slack_sdk.web.async_client import AsyncWebClient
 
+from slack_assistant.policy import INVITED_CHANNELS
 from slack_assistant.session_scope import SlackSessionScopeMixin
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,27 @@ class SlackReadAccessMixin(SlackSessionScopeMixin):
             return {}
         return info if isinstance(info, dict) else {}
 
+    async def _conversation_kind(self, channel: str) -> str | None:
+        """The kind of ``channel`` as Slack's events name it (``channel``, ``group``, ``im``,
+        ``mpim``); None when Slack does not say."""
+        if channel.startswith("D"):
+            return "im"
+        if known := self._channel_kinds.get(channel):
+            return known
+        info = await self._channel_info(channel)
+        if info.get("is_im") is True:
+            kind = "im"
+        elif info.get("is_mpim") is True:
+            kind = "mpim"
+        elif info.get("is_private") is True or info.get("is_group") is True:
+            kind = "group"
+        elif info.get("is_channel") is True:
+            kind = "channel"
+        else:
+            return None
+        self._channel_kinds[channel] = kind
+        return kind
+
     async def _is_public_channel(self, channel: str) -> bool:
         info = await self._channel_info(channel)
         return bool(info.get("is_channel")) and not info.get("is_private")
@@ -74,7 +96,7 @@ class SlackReadAccessMixin(SlackSessionScopeMixin):
         """Whether the agent may read ``channel`` from where it is working."""
         current = await self._current_slack_context()
         if current is not None:
-            if channel == current[0] or await self._outbound_channel_allowed(channel):
+            if channel == current[0] or channel in await self._named_channels():
                 return True
             return await self._is_public_channel(channel)
         if await self._member_token():
@@ -83,6 +105,14 @@ class SlackReadAccessMixin(SlackSessionScopeMixin):
         if channel in self._slack_access().bound_channels:
             return True
         return await self._is_public_channel(channel)
+
+    async def _named_channels(self) -> list[str]:
+        """The channels the organization names in ``outbound_channels`` that a thread's turn
+        may use. ``*`` names none: being invited somewhere private opens it to nobody outside."""
+        named = await self._outbound_allowlist(in_thread=True)
+        return sorted(
+            [c for c in named - {INVITED_CHANNELS} if await self._outbound_channel_allowed(c)]
+        )
 
     async def _read_refusal(self, channel: str) -> str:
         """Why a read of ``channel`` was refused, in terms of the rule that refused it."""

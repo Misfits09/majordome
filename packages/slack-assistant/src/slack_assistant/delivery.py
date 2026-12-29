@@ -256,7 +256,7 @@ class SlackDeliveryMixin(SlackHandoverMixin):
             show = (
                 self._render_question if gate.get("kind") == "question" else self._render_approval
             )
-            await show(dict(gate.get("payload") or {}), view)
+            await self._render_safely(show(dict(gate.get("payload") or {}), view), session_id)
         return view
 
     def _awaited(self, session_id: str) -> bool:
@@ -280,7 +280,7 @@ class SlackDeliveryMixin(SlackHandoverMixin):
                 view.turn_id = str(event.payload.get("turn_id") or "")
         if view is None:
             return None
-        await self._render_event(event, view)
+        await self._render_safely(self._render_event(event, view), session_id)
         if not self._is_terminal(event):
             return view
         await self._read_stored_answer(view)
@@ -292,8 +292,17 @@ class SlackDeliveryMixin(SlackHandoverMixin):
             if not registration.done.done():
                 registration.done.set_result(None)
         else:
-            await self._post_ended(view)
+            await self._render_safely(self._post_ended(view), session_id)
         return None
+
+    @staticmethod
+    async def _render_safely(render: Awaitable[None], session_id: str) -> None:
+        """One event Slack refused must not end the watch: the turn goes on, and so does what
+        the thread is told of it."""
+        try:
+            await render
+        except Exception:
+            logger.exception("Slack could not show a step of %s", session_id)
 
     async def _begin_view(self, message_id: str, session_id: str, org_id: str) -> TurnView | None:
         registration = self._registrations.get(message_id) if message_id else None

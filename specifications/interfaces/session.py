@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
+from .chat import SHARED_SLACK_GUEST, guest_platform
 from .llm import ChatMessage
 from .sandbox import SandboxStatus
 
@@ -151,10 +152,17 @@ def earlier_requester(record: SessionRecord) -> EarlierRequester | None:
     noted = [str(metadata[key]) for key in _EARLIER_REQUESTER_KEYS if metadata.get(key)]
     if not noted:
         return None
-    last = next((m for m in reversed(record.conversation_history) if m.role == "user"), None)
-    if last is None or str(last.content or "").startswith(SPEAKER_PREFIX):
-        return EarlierRequester(noted[0])
-    return EarlierRequester(noted[0], last.author_user_id or record.tenant_user_id)
+    for message in reversed(record.conversation_history):
+        if message.role != "user":
+            continue
+        if str(message.content or "").startswith(SPEAKER_PREFIX):
+            break
+        author = message.author_user_id or record.tenant_user_id
+        # Unprefixed and in a guest's name: the platform wrote it (an event, a goal carrying
+        # on), since a guest cannot sign in to write from the web app.
+        if author != SHARED_SLACK_GUEST and guest_platform(author) is None:
+            return EarlierRequester(noted[0], author)
+    return EarlierRequester(noted[0])
 
 
 def who_may_stop(record: SessionRecord) -> tuple[str, ...]:

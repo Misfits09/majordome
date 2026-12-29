@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
+from slack_assistant.private_threads import PrivateThread
 from slack_assistant.state import SlackAssistantState
 from specifications.interfaces.session import SessionRecord
 
@@ -24,6 +26,17 @@ LAST_REQUEST_CHARS = 4000
 EDIT_NOTICE_PREVIOUS_CHARS = 1000
 # Direct-message conversations remembered for continuation (channel and person -> thread).
 MAX_DM_THREADS = 5000
+
+
+@dataclass(frozen=True)
+class _Request:
+    """A message that is the latest request of a session, and where it was written."""
+
+    session_id: str
+    channel_id: str
+    thread_ts: str
+    # Set when it was written in the requester's private DM thread.
+    private: PrivateThread | None = None
 
 
 class SlackRevisitsMixin(SlackAssistantState):
@@ -98,19 +111,25 @@ class SlackRevisitsMixin(SlackAssistantState):
         found = await self._session_of_request(event, message, ts)
         if found is None:
             return
-        _, channel_id, thread_ts = found
-        user_id = str(message["user"])
+        request: dict[str, Any] = {
+            "message_ts": ts,
+            "edited_from": str(previous.get("text") or ""),
+            "delivery": str((message.get("edited") or {}).get("ts") or event.get("event_ts") or ""),
+        }
+        team_id = str(event.get("team") or message.get("team") or "") or None
+        text = str(message.get("text") or "")
+        if found.private is not None:
+            await self._ask_in_private_thread(found.private, text, team_id=team_id, **request)
+            return
         await self.process_incoming_request(
-            channel_id=channel_id,
-            thread_ts=thread_ts,
-            raw_text=str(message.get("text") or ""),
-            say_fn=self._thread_say(channel_id),
-            user_id=user_id,
+            channel_id=found.channel_id,
+            thread_ts=found.thread_ts,
+            raw_text=text,
+            say_fn=self._thread_say(found.channel_id),
+            user_id=str(message["user"]),
             channel_type=event.get("channel_type"),
-            team_id=str(event.get("team") or message.get("team") or "") or None,
-            message_ts=ts,
-            edited_from=str(previous.get("text") or ""),
-            delivery=str((message.get("edited") or {}).get("ts") or event.get("event_ts") or ""),
+            team_id=team_id,
+            **request,
         )
 
     async def _on_message_deleted(self, event: dict[str, Any]) -> None:
@@ -118,28 +137,36 @@ class SlackRevisitsMixin(SlackAssistantState):
         previous = event.get("previous_message") or {}
         ts = str(event.get("deleted_ts") or previous.get("ts") or "")
         found = await self._session_of_request(event, previous, ts)
-        if found is None or found[0] not in self._active_turns:
+        if found is None or not await self._is_working(found.session_id):
             return
-        session_id = found[0]
-        self._stop_notices[session_id] = "⏹️ Stopped: the request was deleted."
+        self._stop_notices[found.session_id] = "⏹️ Stopped: the request was deleted."
         if self._stop_session_fn is not None:
             # What was queued behind the turn would otherwise start as it ends.
-            await self._stop_session_fn(session_id)
-        await self.orchestrator.cancel_turn(session_id)
+            await self._stop_session_fn(found.session_id)
+        await self.orchestrator.cancel_turn(found.session_id)
 
     async def _session_of_request(
         self, event: dict[str, Any], message: dict[str, Any], ts: str
-    ) -> tuple[str, str, str] | None:
-        """(session, channel, thread) whose latest request is the message ``ts``, when the
-        person who wrote it is the one who started that session's latest turn."""
+    ) -> _Request | None:
+        """The session whose latest request is the message ``ts``, when the person who wrote
+        it is the one who started that session's latest turn."""
         channel_id = str(event.get("channel") or "")
         user_id = str(message.get("user") or "")
         thread_ts = str(message.get("thread_ts") or ts)
         if not (channel_id and user_id and ts and self.session_store is not None):
             return None
-        self._bind_tenant(await self._workspace_org(str(event.get("team") or self.team_id or "")))
-        for private_for in (user_id, None):
-            session_id = self.get_session_id(channel_id, thread_ts, private_for=private_for)
+        team = str(event.get("team") or self.team_id or "")
+        self._bind_tenant(await self._workspace_org(team))
+        thread = await self._private_thread_at(channel_id, thread_ts, team)
+        candidates = (
+            [(thread.session_id, thread)]
+            if thread is not None
+            else [
+                (self.get_session_id(channel_id, thread_ts, private_for=private_for), None)
+                for private_for in (user_id, None)
+            ]
+        )
+        for session_id, private in candidates:
             metadata = _metadata(await self._session_record(session_id))
             request = metadata.get(LAST_REQUEST_KEY)
             if (
@@ -147,7 +174,7 @@ class SlackRevisitsMixin(SlackAssistantState):
                 and request.get("ts") == ts
                 and metadata.get("slack_turn_requester") == user_id
             ):
-                return session_id, channel_id, thread_ts
+                return _Request(session_id, channel_id, thread_ts, private)
         return None
 
     # -- direct messages that continue the last conversation --------------------------------

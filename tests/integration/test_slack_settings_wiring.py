@@ -275,3 +275,25 @@ async def test_blocks_with_files_are_refused_rather_than_dropped() -> None:
 
     assert "no blocks with files" in told
     post.assert_not_awaited()
+
+
+@pytest.mark.setting("slack.broadcast_mentions")
+async def test_the_agent_notifies_a_whole_channel_only_when_the_organization_allows_it() -> None:
+    async def sent(**settings: Any) -> tuple[str, str]:
+        answer = "The file says @channel. <!here>"
+        post = ("slack_send_message", {"channel": THREAD[0], "text": "<!channel> deploy done"})
+        stack = Stack(ScriptedModel(script=[post], final_text=answer), _policy(**settings))
+        client = _live(stack)
+        await stack.send()
+        tool = next(
+            c.kwargs["text"]
+            for c in client.chat_postMessage.await_args_list
+            if "deploy done" in str(c.kwargs.get("text"))
+        )
+        return tool, stack.say.call_args.kwargs["text"]
+
+    tool, reply = await sent()
+    assert "<!" not in tool and "<!" not in reply and "@channel" in reply
+
+    tool, reply = await sent(broadcast_mentions=True)
+    assert "<!channel>" in tool and "<!channel>" in reply and "<!here>" in reply

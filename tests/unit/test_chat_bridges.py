@@ -430,6 +430,8 @@ async def test_only_a_message_that_is_nothing_but_a_decision_decides() -> None:
                 "action_type": "git_push",
                 "command_or_path": long_call,
                 "risk_level": "high",
+                "repository": "acme/api",
+                "arguments": {"branch": "fix/login"},
             },
         )
         asked.set()
@@ -463,6 +465,7 @@ async def test_only_a_message_that_is_nothing_but_a_decision_decides() -> None:
     assert seen["approvals"] == [("a1", True)]
     shown = next(r for r in platform.replies if "Approval needed" in r)
     assert f"of {len(long_call)} characters" in shown
+    assert "Repository `acme/api` · Branch `fix/login`" in shown
     assert f"https://majordome.example/chat/{bridge.session_id_of(_message())}" in shown
 
 
@@ -495,6 +498,32 @@ async def test_a_rate_limited_post_waits_as_long_as_the_platform_asks(
     )
     await MattermostPlatform("https://chat.example", "token", client).edit("c", "p", "done")
     assert waits == [waited] and answers == []
+
+
+_EVERYONE = ("channel", "All", "all", "here")
+
+
+async def test_a_mattermost_post_notifies_no_whole_channel() -> None:
+    """An answer quoting a file that says ``@channel`` must not ping everyone."""
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["message"])
+        return httpx.Response(201, json={"id": "p1"})
+
+    client = httpx.AsyncClient(
+        base_url="https://chat.example/api/v4", transport=httpx.MockTransport(handler)
+    )
+    platform = MattermostPlatform("https://chat.example", "token", client)
+    quoted = "@channel, `@All` and @here. Ask @ada, not ops@all.example _@channel_ .@here -@all:"
+
+    await platform.reply("c", "t", quoted)
+    await platform.edit("c", "p1", quoted)
+
+    for message in sent:
+        assert not any(f"@{name}" in message.replace("ops@all", "") for name in _EVERYONE)
+        assert message.replace("\u200b", "") == quoted, "it reads as it was written"
+        assert "@ada" in message and "ops@all.example" in message
 
 
 async def test_a_platform_that_keeps_failing_is_given_up_on(
@@ -659,3 +688,52 @@ async def test_each_platform_counts_the_files_of_a_message() -> None:
         {"id": "m", "channel_id": "dm", "author": {"id": "u"}, "attachments": [{"id": "f"}]}, take
     )
     assert [message.files for message in took] == [1]
+
+
+@pytest.mark.parametrize("outcome", ["running", "paused", "nothing"])
+async def test_a_stop_from_a_chat_names_the_subagents_it_leaves_running(outcome: str) -> None:
+    async def script(bus: AsyncIOEventBus, session_id: str) -> None:
+        return None
+
+    bridge, platform, _ = _bridge(
+        script,
+        stop_turn=AsyncMock(return_value=outcome),
+        left_running=AsyncMock(return_value=["researcher", "reviewer"]),
+    )
+    bridge._admit = lambda user_id: True  # type: ignore[method-assign]
+
+    await bridge.handle(_message("stop"))
+
+    said = "\n".join(platform.replies)
+    assert ("Still running in the background: researcher, reviewer." in said) is (
+        outcome != "nothing"
+    )
+
+
+@pytest.mark.parametrize("body", ["Please revert this.", "word " * 400 + "LAST WORDS"])
+async def test_a_chat_approval_shows_the_text_the_call_would_post(body: str) -> None:
+    """It is posted under the member's name: what is not shown is said to be read elsewhere."""
+
+    async def script(bus: Any, session_id: str) -> None:
+        await _publish(
+            bus,
+            session_id,
+            EventType.APPROVAL_REQUIRED,
+            {
+                "action_id": "a1",
+                "action_type": "forge_issues",
+                "command_or_path": "forge_issues: comment",
+                "risk_level": "high",
+                "arguments": {"action": "comment", "number": "12", "body": body},
+            },
+        )
+        await _publish(bus, session_id, EventType.STATUS_CHANGED, {"final": True})
+
+    bridge, platform, _ = _bridge(script)
+    platform.max_message_chars = 4000
+    bridge._admit = lambda user_id: True  # type: ignore[method-assign]
+    await bridge.handle(_message())
+
+    shown = next(r for r in [*platform.replies, *platform.edits] if "Approval needed" in r)
+    assert "number: 12" in shown and f"body: {body[:40]}" in shown
+    assert ("characters of what it carries are shown" in shown) is (len(body) > 100)

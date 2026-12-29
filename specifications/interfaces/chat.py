@@ -9,8 +9,9 @@ integration (``slack_assistant``).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 CHAT_PLATFORMS: tuple[str, ...] = ("teams", "mattermost", "discord")
 CHAT_LABELS: dict[str, str] = {
@@ -18,6 +19,66 @@ CHAT_LABELS: dict[str, str] = {
     "mattermost": "Mattermost",
     "discord": "Discord",
 }
+
+
+# A guest member's id starts with the platform it came from.
+GUEST_PLATFORMS: tuple[str, ...] = ("slack", *CHAT_PLATFORMS)
+
+
+# The guest that owns what a whole Slack workspace shares, from before guests had their own ids.
+SHARED_SLACK_GUEST = "slack_global"
+
+
+def guest_platform(user_id: str) -> str | None:
+    """The chat platform a guest's id names; None for a member's."""
+    prefix, separator, _ = user_id.partition(":")
+    return prefix if separator and prefix in GUEST_PLATFORMS else None
+
+
+def approval_target(
+    action_type: str, repository: object, arguments: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    """Where a call to approve acts, as (label, value) pairs: its repository and branch."""
+    facts = [("Repository", str(repository))] if repository else []
+    if branch := arguments.get("branch"):
+        facts.append(("Branch", str(branch)))
+    elif action_type in ("git_push", "git_open_pr"):
+        facts.append(("Branch", "the one checked out"))
+    if base := arguments.get("target_branch"):
+        facts.append(("Into", str(base)))
+    return [(label, value[:200]) for label, value in facts]
+
+
+# Said where a call acts (``approval_target``), not again with what it carries.
+_TARGET_ARGUMENTS = ("repository", "target_repository", "branch", "target_branch")
+
+
+def approval_content(asked: str, arguments: Mapping[str, Any]) -> str:
+    """What a call to approve carries that its one-line summary ``asked`` does not say, as
+    ``name: value`` lines: nobody approves under their name a text they were not shown."""
+    summary = asked.partition(": ")[2]
+    if summary.startswith("{"):
+        return ""  # the summary is the arguments themselves
+    return "\n".join(
+        f"{name}: {value}"
+        for name, value in arguments.items()
+        if name not in _TARGET_ARGUMENTS and value not in (None, "", "null", "[]", "{}", summary)
+    )
+
+
+# How many subagents a Stop names.
+NAMED_SUBAGENTS = 5
+
+
+def left_running_note(subagents: Sequence[str]) -> str:
+    """What a Stop from a chat platform says of the background subagents it leaves running."""
+    if not subagents:
+        return ""
+    # A role is the agent's own words: one line of it each.
+    named = ", ".join(" ".join(name.split())[:60] for name in subagents[:NAMED_SUBAGENTS])
+    if more := len(subagents) - NAMED_SUBAGENTS:
+        named += f" and {more} more" if more > 0 else ""
+    return f"Still running in the background: {named}. Stop them from the session in Majordome."
 
 
 @dataclass(frozen=True)

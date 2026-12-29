@@ -16,6 +16,7 @@ from slack_assistant.artifacts import (
     upload_file,
 )
 from slack_assistant.block_kit import (
+    SLACK_TEXT_BLOCK_LIMIT,
     build_approval_blocks,
     build_diff_blocks,
     build_question_blocks,
@@ -29,10 +30,12 @@ from slack_assistant.cards import (
     pull_request_of,
     wait_notice,
 )
+from slack_assistant.gate_posts import GateFile, approval_view
 from slack_assistant.policy import SlackOrgPolicy
 from slack_assistant.refusals import access_denied_text, budget_blocked_text
 from slack_assistant.state import SlackAssistantState
 from slack_assistant.stream import TurnStream
+from slack_assistant.text_limits import MAX_BLOCKS, without_broadcasts
 from specifications.interfaces.agent import (
     FileDiff,
     InteractiveQuestion,
@@ -369,23 +372,43 @@ class SlackTurnStreamMixin(SlackAssistantState):
             )
             return
         self._gate_owners[question.question_id] = (view.session_id, view.requester_slack_id)
+        self._question_options[question.question_id] = list(question.options)
 
         async def ask(shown: TurnView) -> None:
-            await shown.say_fn(
-                blocks=build_question_blocks(question),
-                text=question.question_text,
-                thread_ts=shown.thread_ts,
+            await self._say_gate(
+                shown,
+                build_question_blocks(question),
+                text=without_broadcasts(question.question_text[:NOTICE_CHARS]),
+                what=f"a question: {question.question_text}",
             )
 
         await self._post_once(view, gate_key(question.question_id), ask)
 
+    async def _say_gate(
+        self, view: TurnView, blocks: list[dict[str, Any]], *, text: str, what: str
+    ) -> None:
+        """Post a question or an approval; refused by Slack, say where it waits instead: a
+        turn must never wait on a message nobody got."""
+        try:
+            await view.say_fn(blocks=blocks, text=text, thread_ts=view.thread_ts)
+        except Exception as err:
+            logger.warning("A gate of %s could not be shown: %s", view.session_id, err)
+            notice = without_broadcasts(what[:NOTICE_CHARS])
+            await view.say_fn(
+                text=f"⏸️ This work waits for {notice}\nI could not show it here: answer "
+                f"{await self._where(view)}.",
+                thread_ts=view.thread_ts,
+            )
+
+    async def _where(self, view: TurnView) -> str:
+        link = self._session_link(await self._load_org_policy(view.org_id), view.session_id)
+        return f"<{link}|in Majordome>" if link else "in Majordome"
+
     async def _say_waits_elsewhere(self, view: TurnView, gate_id: str, what: str) -> None:
         """What the turn waits for, without buttons: the person it is for is nobody Slack knows."""
-        link = self._session_link(await self._load_org_policy(view.org_id), view.session_id)
-        where = f"<{link}|in Majordome>" if link else "in Majordome"
         text = (
-            f"⏸️ This work waits for {what[:NOTICE_CHARS]}\n"
-            f"It was not asked from Slack: the person who asked answers {where}."
+            f"⏸️ This work waits for {without_broadcasts(what[:NOTICE_CHARS])}\n"
+            f"It was not asked from Slack: the person who asked answers {await self._where(view)}."
         )
 
         async def say(shown: TurnView) -> None:
@@ -397,25 +420,56 @@ class SlackTurnStreamMixin(SlackAssistantState):
         if payload.get("policy_decision", "require_human") != "require_human":
             return
         action_id = str(payload.get("action_id", ""))
-        action_type = payload.get("action_type", "action")
+        action_type = str(payload.get("action_type") or "action")
         if view.requester_slack_id is None:
             await self._say_waits_elsewhere(view, action_id, f"an approval ({action_type})")
             return
         self._gate_owners[action_id] = (view.session_id, view.requester_slack_id)
 
         async def ask(shown: TurnView) -> None:
-            await shown.say_fn(
-                blocks=build_approval_blocks(
+            policy = await self._load_org_policy(shown.org_id)
+            where = await self._where(shown)
+            gate = approval_view(
+                payload,
+                attach=policy.long_output_to_file and self._slack_api_ready,
+                where=where,
+            )
+            await self._say_gate(
+                shown,
+                build_approval_blocks(
                     action_id=action_id,
                     title=f"Approval Required — {action_type} "
                     f"({payload.get('risk_level', 'medium')} risk)",
-                    description=payload.get("command_or_path", ""),
+                    description=gate.description,
+                    context=gate.context,
+                    action_type=action_type,
+                    session_id=shown.session_id,
                 ),
                 text=f"Approval required for {action_type}",
-                thread_ts=shown.thread_ts,
+                what=f"an approval ({action_type})",
             )
+            await self._attach_to_gate(shown, gate.files, where)
 
         await self._post_once(view, gate_key(action_id), ask)
+
+    async def _attach_to_gate(
+        self, view: TurnView, files: tuple[GateFile, ...], where: str
+    ) -> None:
+        for file in files:
+            sent = await upload_file(
+                self.app.client,
+                channel_id=view.channel_id,
+                thread_ts=view.thread_ts,
+                filename=file.filename,
+                content=file.content,
+                title=file.title,
+            )
+            if not sent:
+                await view.say_fn(
+                    text=f"I could not attach `{file.filename}`: read it {where} before you "
+                    "approve.",
+                    thread_ts=view.thread_ts,
+                )
 
     async def _render_artifact_created(self, payload: dict[str, Any], view: TurnView) -> None:
         await self._share_artifact(payload, view, "📄 *Artifact created*")
@@ -434,7 +488,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
     async def _post_artifact(self, payload: dict[str, Any], view: TurnView, heading: str) -> None:
         """The deliverable itself, uploaded to the thread when its content came with the event,
         else linked to the session where it opens."""
-        title = str(payload.get("title") or "Deliverable")
+        title = without_broadcasts(str(payload.get("title") or "Deliverable")[:300])
         filename = str(payload.get("filename") or "artifact.md")
         content = payload.get("content")
         if (
@@ -490,30 +544,53 @@ class SlackTurnStreamMixin(SlackAssistantState):
         if view.private:
             await self._keep_private_answer(view.session_id, view.org_id, outcome.text.strip())
         use_files = org_policy.long_output_to_file and self._slack_api_ready
-        footer: list[dict[str, Any]] | None = self._summary_blocks(view)
+        footer = self._summary_blocks(view)
         if view.stream is not None:
             await view.stream.remove()
-        if outcome.diffs:
-            await self._post_changes(
-                view, final_text, use_files and diff_is_large(outcome.diffs), footer or []
-            )
-            footer = None
-        elif final_text and use_files and len(final_text) > org_policy.long_output_chars:
-            await self._post_long_answer(view, final_text, org_policy.long_output_chars)
-        elif final_text:
-            *head, last = chunk_slack_message(markdown_to_slack_mrkdwn(final_text))
-            for chunk in head:
-                await view.say_fn(text=chunk, thread_ts=view.thread_ts)
-            # The summary rides under the answer, not in a message of its own.
+        try:
+            await self._post_answer_and_changes(view, final_text, org_policy, footer)
+        except Exception as err:
+            logger.warning("The answer of %s could not be posted: %s", view.session_id, err)
             await view.say_fn(
-                text=last, blocks=_with_footer(last, footer), thread_ts=view.thread_ts
+                text="⚠️ I could not post all of my answer here: read it "
+                f"{await self._where(view)}.",
+                thread_ts=view.thread_ts,
             )
-            footer = None
         if use_files:
             await self._upload_screenshots(view)
-        if footer:
-            await view.say_fn(blocks=footer, text="Turn summary", thread_ts=view.thread_ts)
         await self._post_pull_request_cards(view)
+
+    async def _post_answer_and_changes(
+        self, view: TurnView, text: str, policy: SlackOrgPolicy, footer: list[dict[str, Any]]
+    ) -> None:
+        use_files = policy.long_output_to_file and self._slack_api_ready
+        long = use_files and len(text) > policy.long_output_chars
+        if view.outcome.diffs:
+            await self._post_changes(view, text, policy, footer)
+        elif long:
+            await self._post_long_answer(view, text, policy)
+            await view.say_fn(blocks=footer, text="Turn summary", thread_ts=view.thread_ts)
+        elif text:
+            await self._post_text(view, text, policy, footer)
+        else:
+            await view.say_fn(blocks=footer, text="Turn summary", thread_ts=view.thread_ts)
+
+    async def _post_text(
+        self,
+        view: TurnView,
+        text: str,
+        policy: SlackOrgPolicy,
+        footer: list[dict[str, Any]] | None,
+    ) -> None:
+        """The answer as messages; the summary rides under the last one, not on its own."""
+        formatted = markdown_to_slack_mrkdwn(text, broadcasts=policy.broadcast_mentions)
+        *head, last = chunk_slack_message(formatted)
+        for chunk in head:
+            await view.say_fn(text=chunk, thread_ts=view.thread_ts)
+        if footer is None:
+            await view.say_fn(text=last, thread_ts=view.thread_ts)
+            return
+        await view.say_fn(text=last, blocks=_with_footer(last, footer), thread_ts=view.thread_ts)
 
     @staticmethod
     def _empty_answer(outcome: TurnOutcome) -> str:
@@ -561,34 +638,35 @@ class SlackTurnStreamMixin(SlackAssistantState):
         """Hook: the assistant posts a card per pull request the turn opened."""
         return None
 
-    async def _post_diffs(self, view: TurnView, as_file: bool) -> None:
-        diffs = view.outcome.diffs
-        if as_file:
-            await upload_file(
-                self.app.client,
-                channel_id=view.channel_id,
-                thread_ts=view.thread_ts,
-                filename="changes.diff",
-                content=combined_diff(diffs),
-                title=f"Changes in {len(diffs)} file(s)",
-            )
-            return
-        await view.say_fn(blocks=build_diff_blocks(diffs), text="Changes", thread_ts=view.thread_ts)
-
     async def _post_changes(
-        self, view: TurnView, summary: str, as_file: bool, footer: list[dict[str, Any]]
+        self, view: TurnView, answer: str, policy: SlackOrgPolicy, footer: list[dict[str, Any]]
     ) -> None:
+        """The answer, then the diffs in the same message when both fit in one."""
         diffs = view.outcome.diffs
-        formatted = markdown_to_slack_mrkdwn(
-            summary or "I have prepared and verified the requested code changes:"
+        use_files = policy.long_output_to_file and self._slack_api_ready
+        heading = answer or "I have prepared and verified the requested code changes:"
+        formatted = markdown_to_slack_mrkdwn(heading, broadcasts=policy.broadcast_mentions)
+        if len(formatted) > SLACK_TEXT_BLOCK_LIMIT:
+            if use_files and len(answer) > policy.long_output_chars:
+                await self._post_long_answer(view, answer, policy)
+            else:
+                await self._post_text(view, answer, policy, None)
+            formatted = f"*Changes in {len(diffs)} file(s)*"
+        room = MAX_BLOCKS - 2 - len(footer)
+        blocks = build_diff_blocks(diffs)
+        attach = use_files and (diff_is_large(diffs) or len(blocks) > room)
+        if attach:
+            blocks = [_section(_listing(diffs))]
+        elif len(blocks) > room:
+            shown = (room - 1) // 2
+            left_out = f"_{len(diffs) - shown} more changed files are not shown: see them "
+            blocks = [*blocks[: 2 * shown], _section(f"{left_out}{await self._where(view)}._")]
+        await view.say_fn(
+            blocks=[_section(formatted), *blocks, *footer],
+            text=formatted,
+            thread_ts=view.thread_ts,
         )
-        blocks: list[dict[str, Any]] = [
-            {"type": "section", "text": {"type": "mrkdwn", "text": formatted}}
-        ]
-        if as_file:
-            listing = "\n".join(f"• `{d.path}` (+{d.additions} -{d.deletions})" for d in diffs[:15])
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": listing}})
-            await view.say_fn(blocks=[*blocks, *footer], text=formatted, thread_ts=view.thread_ts)
+        if attach:
             await upload_file(
                 self.app.client,
                 channel_id=view.channel_id,
@@ -597,14 +675,14 @@ class SlackTurnStreamMixin(SlackAssistantState):
                 content=combined_diff(diffs),
                 title=f"Changes in {len(diffs)} file(s)",
             )
-            return
-        blocks.extend(build_diff_blocks(diffs))
-        await view.say_fn(blocks=[*blocks, *footer], text=formatted, thread_ts=view.thread_ts)
 
-    async def _post_long_answer(self, view: TurnView, text: str, limit: int) -> None:
-        head = markdown_to_slack_mrkdwn(head_of(text, min(limit, 1500)))
-        await view.say_fn(text=head, thread_ts=view.thread_ts)
-        await upload_file(
+    async def _post_long_answer(self, view: TurnView, text: str, policy: SlackOrgPolicy) -> None:
+        head = head_of(text, min(policy.long_output_chars, 1500))
+        await view.say_fn(
+            text=markdown_to_slack_mrkdwn(head, broadcasts=policy.broadcast_mentions),
+            thread_ts=view.thread_ts,
+        )
+        sent = await upload_file(
             self.app.client,
             channel_id=view.channel_id,
             thread_ts=view.thread_ts,
@@ -613,6 +691,11 @@ class SlackTurnStreamMixin(SlackAssistantState):
             title="Full answer",
             comment="The full answer, as it is too long for a message.",
         )
+        if not sent:
+            await view.say_fn(
+                text=f"I could not attach the full answer: read it {await self._where(view)}.",
+                thread_ts=view.thread_ts,
+            )
 
     async def _upload_screenshots(self, view: TurnView) -> None:
         if self._read_file_bytes_fn is None:
@@ -638,6 +721,20 @@ def gate_key(gate_id: str) -> str:
     return f"gate:{gate_id}" if gate_id else ""
 
 
-def _with_footer(text: str, footer: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    section = {"type": "section", "text": {"type": "mrkdwn", "text": text}}
-    return [section, *(footer or [])]
+def _section(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+def _with_footer(text: str, footer: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_section(text), *footer]
+
+
+def _listing(diffs: list[FileDiff]) -> str:
+    """The changed files by name, as many as a section holds."""
+    lines = [
+        f"• `{without_broadcasts(d.path[:150])}` (+{d.additions} -{d.deletions})"
+        for d in diffs[:15]
+    ]
+    if len(diffs) > 15:
+        lines.append(f"• and {len(diffs) - 15} more")
+    return "\n".join(lines)

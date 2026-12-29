@@ -106,6 +106,8 @@ settings:
 | User scopes: `channels:history`, `channels:read`, `files:read`, `groups:history`, `groups:read`, `search:read`, `users:read` | Only for members who connect their own account: the sessions only they see read the channels they are in, their files, and search Slack **as them**. No direct-message, posting or write scope is asked; answers are always posted by the bot. |
 
 > If you add scopes later, reinstall the app so Slack issues a new token.
+> An app created from an earlier generated manifest lacks `mpim:read`, `usergroups:read` and the
+> `message.mpim` event (group DMs and user groups): copy the manifest again and reinstall.
 
 ---
 
@@ -171,6 +173,7 @@ These are the organization's Slack policy. Each bot can choose its own DM policy
 | `web_base_url` | The public address of Majordome, for "Open in Majordome" links (falls back to `MAJORDOME_PUBLIC_URL`). |
 | `live_progress` | Show the step the turn is on in a progress message (one card, updated in place); when the turn ends the progress message is removed and the answer is posted as a new reply, so Slack notifies the thread. Switched off, only Slack's status line shows progress and the answer is posted when the turn ends. Either way, the person who asked can stop a turn with Slack's stop button under the thread (the app must subscribe to `agent_session_stopped`), the bot's command (`/<command> stop`), or a message that only says `stop` (`arrête`, `annule`, `cancel`, `!stop`). A stop also withdraws the messages queued behind the turn and closes its waits, so nothing restarts the work. |
 | `long_output_to_file`, `long_output_chars` | Attach long answers and large diffs as files, and the length that counts as long. |
+| `broadcast_mentions` | Off by default: `@channel`, `@here` and `@everyone` in the agent's messages stay text, so quoting a file or an issue that says one notifies nobody. On: they notify the channel, as before. User group mentions (`<!subteam^ID>`) always notify. |
 | `thread_follow_ups` | What the bot does with a reply that does not mention it, in a channel thread where it already works. `mention` (default): nothing, only a mention starts a turn. `auto`: it answers a reply that reads like a request (keywords, small talk ignored). `classifier`: a classifier model reads the thread's recent messages and the reply and decides whether the reply asks the bot for something or is meant for the other people (a summary of its answer, a discussion); an undecided or failed classification answers nothing. Its decisions are logged under the bot's **Activity** tab as `respond` or `ignore`, and billed like the router's. In every mode, a private session is never continued from the public thread without a mention. |
 | `follow_up_classifier_model` | The model of the `classifier` mode (for example `openrouter/typesafe/jev-latest`, a System One model, or any model with structured output). Empty: the bot's router classifier model, else the organization's default. It must be allowed by the organization's model policy. |
 | `channel_profiles` | Per-channel behaviour (below). |

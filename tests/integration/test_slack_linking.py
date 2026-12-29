@@ -16,6 +16,7 @@ from api.services.slack_link import (
     bind_workspace,
     find_member,
     link_member,
+    member_may_write,
     reset_memory_workspaces,
     unbind_workspace,
     workspace_org,
@@ -148,3 +149,28 @@ async def test_the_connected_account_wins_over_an_address_and_reads_no_other_mem
         f"a_{tag}",
         org,
     )
+
+
+@pytest.mark.asyncio
+async def test_only_a_role_that_may_change_something_lets_a_member_publish(
+    admin_manager: Any,
+) -> None:
+    tag = uuid.uuid4().hex[:8]
+    org = f"sl_org_{tag}"
+    async with admin_manager.session() as session:
+        session.add(OrganizationModel(id=org, name=org, slug=org.replace("_", "-")))
+        await session.flush()
+        for name, role in (("dev", "member"), ("watcher", "viewer")):
+            session.add(
+                UserModel(
+                    id=f"{name}_{tag}",
+                    org_id=org,
+                    email=f"{name}_{tag}@acme.io",
+                    name=name,
+                    role=role,
+                )
+            )
+
+    assert await member_may_write(admin_manager, org, f"dev_{tag}")
+    assert not await member_may_write(admin_manager, org, f"watcher_{tag}")
+    assert not await member_may_write(admin_manager, org, f"nobody_{tag}")

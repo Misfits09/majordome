@@ -15,6 +15,7 @@ from fastmcp import FastMCP
 from fastmcp.tools.function_tool import FunctionTool
 from sandbox_driver.workspace import (
     WORKSPACE,
+    RepositoryNotFoundError,
     list_repositories,
     resolve_project_dir,
     resolve_relative,
@@ -44,7 +45,7 @@ from agent_core.tools import git_tools, github_generic, memory_tools
 from agent_core.tools.builtin import domain_title, register_all
 from agent_core.tools.external_files import keeping_files
 from agent_core.tools.forge import FORGE_TOOLS
-from agent_core.tools.gate_repository import repository_of_folder
+from agent_core.tools.gate_repository import named_repository, repository_of_folder
 from agent_core.tools.schema import definition_from_tool
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
@@ -680,17 +681,26 @@ class ToolRegistry:
         Starts the sandbox only for a call that would start it anyway; remembered per folder
         for the turn, since a folder's ``origin`` does not change under a running turn.
         """
-        if name == "github_api" and (named := github_generic.call_repository(arguments)):
+        if (named := named_repository(name, arguments, self.forge_of)) is not None:
             # The repository the call writes to, not the one the sandbox happens to be in.
             return named
         ctx = current_execution_ctx.get()
         target = self._sandbox_target(name)
-        if ctx is None or target is None or not ctx.active_repository:
+        path = arguments.get("path") if name.startswith("git_") else None
+        if ctx is None or target is None or not (ctx.active_repository or path):
             return ""
-        folder = await self._command_folder(
-            session_id=target[1],
-            arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
-        )
+        if name.startswith("git_"):
+            await self._ensure_sandbox(target[1])
+            try:
+                # The folder the tool will resolve ``path`` to.
+                folder = await self.repository_dir(target[1], path)
+            except RepositoryNotFoundError:
+                return ""
+        else:
+            folder = await self._command_folder(
+                session_id=target[1],
+                arguments=arguments if name in FOLDER_COMMAND_TOOLS else {},
+            )
         if folder in ctx.repository_slugs:
             return ctx.repository_slugs[folder]
         driver, session_id = target

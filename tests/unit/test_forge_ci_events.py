@@ -31,6 +31,7 @@ from api.services.waits import InMemoryWaitStore, SessionWait
 from api.store import InMemorySessionStore
 from api.turns import tasks as turn_tasks
 from api.turns.shared import _background_tasks
+from api.turns.waits import checks_of_head
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 from httpx import ASGITransport, AsyncClient
@@ -192,6 +193,20 @@ async def test_one_result_of_a_commit_wakes_once_however_many_events_report_it(
         await report("success")
 
     assert len(wired.started) == 1 and (await wired.watch()).wakes_used == 1
+
+
+async def test_reading_ci_for_a_card_leaves_its_wake_due(
+    wired: Wired, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Slack card reads the same checks as a wait, but the agent is told nothing by it."""
+    monkeypatch.setattr("api.turns.waits.github_read_access", ci_state.github_read_access)
+    record = await app.state.session_store.get_session("s1", ORG)
+    wired.github.check_runs = [check_run("tests", "failure")]
+
+    assert await checks_of_head(app, record, "acme/api", 7) == "failure"
+    await wired.suite("failure")
+
+    assert len(wired.started) == 1 and "failed: tests" in wired.started[0]
 
 
 async def test_a_failure_wakes_at_once_while_other_workflows_run(wired: Wired) -> None:

@@ -15,6 +15,7 @@ from slack_assistant.directory import MAX_MATCHES, SlackDirectoryMixin, _data, p
 from slack_assistant.files import SlackFilesMixin
 from slack_assistant.policy import INVITED_CHANNELS
 from slack_assistant.session_scope import ScopeUnknownError
+from slack_assistant.text_limits import without_broadcasts
 from slack_assistant.thread_context import (
     build_channel_transcript,
     build_thread_transcript,
@@ -501,15 +502,12 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
     async def _listed_conversations(self, types: str, limit: int) -> list[dict[str, Any]]:
         """What the turn may read, so a listing never invites a read that would be refused."""
         requested = [t.strip() for t in types.split(",") if t.strip()]
-        if await self._current_slack_context() is not None:
-            # Direct-message listings expose who talks to whom; only list them when the
-            # organization lets the agent DM everyone.
-            if await self._dm_policy() != "all":
-                requested = [t for t in requested if t not in ("im", "mpim")]
-            raw = await self.app.client.conversations_list(
-                types=",".join(requested) or "public_channel", limit=limit
+        current = await self._current_slack_context()
+        if current is not None:
+            # Everyone in the thread sees the answer: no other private conversation's name.
+            return await self._public_channels_and(
+                [current[0], *await self._named_channels()], limit
             )
-            return list(raw.get("channels") or [])
         token = await self._member_token()
         if token:
             # The member's channels, read as them; their direct messages are never listed.
@@ -519,15 +517,20 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
                 types=",".join(kinds) or "public_channel", exclude_archived=True, limit=limit
             )
             return list(raw.get("channels") or [])
+        return await self._public_channels_and(sorted(self._slack_access().bound_channels), limit)
+
+    async def _public_channels_and(self, others: list[str], limit: int) -> list[dict[str, Any]]:
+        """The public channels, and ahead of them ``others``, which the turn may also read."""
         raw = await self.app.client.conversations_list(
             types="public_channel", exclude_archived=True, limit=limit
         )
         channels = list(raw.get("channels") or [])
         listed = {str(c.get("id")) for c in channels}
-        for bound in sorted(self._slack_access().bound_channels - listed):
-            info = await self._channel_info(bound)
-            channels.insert(0, info or {"id": bound, "name": "bound channel"})
-        return channels
+        missing = [other for other in dict.fromkeys(others) if other not in listed]
+        described = [
+            await self._channel_info(other) or {"id": other, "name": "channel"} for other in missing
+        ]
+        return described + channels
 
     async def _tool_search(self, query: str, count: int = 20) -> str:
         """Search Slack messages as the member (their own session, connected account)."""
@@ -594,6 +597,9 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
         if not self._slack_api_ready:
             return "Error: Slack API client is not connected."
         try:
+            broadcasts = (await self._turn_policy()).broadcast_mentions
+            if not broadcasts:
+                text = without_broadcasts(text)
             if files:
                 posted = await self._post_files(channel, text, thread_ts, files)
                 await self._audit("slack_send_message", {"channel": channel, "files": len(files)})
@@ -602,7 +608,7 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
                 channel=channel,
                 text=text,
                 thread_ts=thread_ts,
-                blocks=inert_blocks(blocks) if blocks else None,
+                blocks=inert_blocks(blocks, broadcasts=broadcasts) if blocks else None,
             )
             await self._audit("slack_send_message", {"channel": channel, "ts": resp.get("ts")})
             return f"Message posted to {channel} (ts={resp.get('ts')})."
@@ -639,6 +645,8 @@ class SlackToolsetMixin(SlackDirectoryMixin, SlackFilesMixin):
             channel = (opened.get("channel") or {}).get("id")
             if not channel:
                 return f"Error: could not open a DM with {target}."
+            if not (await self._turn_policy()).broadcast_mentions:
+                text = without_broadcasts(text)
             resp = await self.app.client.chat_postMessage(channel=channel, text=text)
             await self._audit(
                 "slack_send_dm", {"user": target, "channel": channel, "ts": resp.get("ts")}

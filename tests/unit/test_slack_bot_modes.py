@@ -600,3 +600,25 @@ async def test_a_web_session_runs_on_its_bound_channels_bot_and_on_the_oldest_ot
     assert "not connected" in stopped.lower() or "no slack" in stopped.lower()
     await oldest.close()
     await newer.close()
+
+
+async def test_stop_in_the_dm_thread_stops_a_turn_no_request_here_waits_on() -> None:
+    assistant = _slack(_bot(response_mode="private"))
+    post = _dm_thread(assistant)
+    await _ask(assistant)
+    session_id = assistant.pipeline.calls[0]["session_id"]  # type: ignore[attr-defined]
+    store = assistant.session_store
+    record = await store.get_session(session_id)  # type: ignore[union-attr]
+    assert record is not None
+    record.is_processing = True
+    await store.update_session(record)  # type: ignore[union-attr]
+    assistant.orchestrator.cancel_turn = AsyncMock()  # type: ignore[method-assign]
+    assistant._stop_session_fn = AsyncMock(return_value=0)
+    stop = {"channel": "D1", "thread_ts": "200.1", "ts": "202.1", "text": "stop"}
+
+    await assistant._on_private_thread_message({**stop, "user": "U2"})
+    assistant.orchestrator.cancel_turn.assert_not_awaited()
+
+    await assistant._on_private_thread_message({**stop, "user": "U1"})
+    assistant.orchestrator.cancel_turn.assert_awaited_once_with(session_id)
+    assert "Stopped" in _in_dm_thread(post)[-1]["text"]

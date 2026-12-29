@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from agent_core.context import current_execution_ctx
@@ -56,6 +57,7 @@ from api.services.slack_link import (
     ensure_slack_guest,
     find_member,
     linked_slack_user,
+    member_may_write,
     slack_guest_id,
     workspace_org,
 )
@@ -65,8 +67,9 @@ from api.services.slack_routing import classify_follow_up, classify_slack_messag
 from api.services.waits import WaitStoreProtocol, get_wait_store
 from api.turns.context import TurnSelection
 from api.turns.gates import _forget_pending_decisions, answer_approval, take_stored_question
-from api.turns.stop import withdraw_what_follows
+from api.turns.stop import subagents_left_running, withdraw_what_follows
 from api.turns.tasks import run_guarded_turn
+from api.turns.waits import checks_of_head
 from specifications.interfaces.agent import TurnOverlay
 from specifications.interfaces.automation import SlackBinding
 from specifications.interfaces.events import EventType, SessionEvent
@@ -151,7 +154,8 @@ class SlackBotManager:
         """Bring the pull request cards of a session's Slack thread up to date (CI, merge)."""
         for assistant in self.for_org(org_id):
             try:
-                if await assistant.update_pull_request_cards(session_id, org_id, event):
+                checks = partial(checks_of_head, self._app)
+                if await assistant.update_pull_request_cards(session_id, org_id, event, checks):
                     return
             except Exception as err:
                 logger.warning("Pull request card update failed for %s: %s", session_id, err)
@@ -318,6 +322,8 @@ def _build_assistant(
         classify_fn=classify_fn,
         follow_up_fn=callbacks.classify_follow_up,
         stop_session_fn=callbacks.stop_session,
+        member_writes_fn=callbacks.member_writes,
+        left_running_fn=callbacks.left_running,
         private_thread_store=(
             SqlPrivateThreads(core.db_manager) if core.db_manager is not None else None
         ),
@@ -466,6 +472,20 @@ class _SlackCallbacks:
         except Exception as err:
             logger.info("No name for member %s: %s", member_id, err)
             return ""
+
+    async def left_running(self, session_id: str) -> list[str]:
+        record = await self._core.session_store.get_session(session_id, include_history=False)
+        if record is None:
+            return []
+        return await subagents_left_running(self._core.db_manager, record.tenant_org_id, session_id)
+
+    async def member_writes(self, org_id: str, member_id: str) -> bool:
+        """A role that cannot be read lets nothing be published."""
+        try:
+            return await member_may_write(self._core.db_manager, org_id, member_id)
+        except Exception as err:
+            logger.warning("Could not read the role of %s: %s", member_id, err)
+            return False
 
     async def guest_user(self, org_id: str, team_id: str, slack_user_id: str | None) -> str:
         """The guest member that owns what an unlinked Slack user (or a shared thread) starts."""
