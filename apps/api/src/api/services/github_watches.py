@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, TypeVar
 
@@ -16,7 +17,10 @@ from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git import is_ci_kind
 from specifications.interfaces.git_host import FORGE_LABELS
+from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
+
+logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
@@ -309,31 +313,30 @@ class GithubWatchStore:
         org_id: str,
         session_id: str,
         on_limit: Callable[[GithubWatch], Awaitable[None]] | None = None,
-    ) -> int:
-        """Events that came while the agent worked and would have woken it: how many, counted as
-        one wake of each watch they are on. They stay pending, for the turn to read; a second
+    ) -> list[dict[str, Any]]:
+        """Events that came while the agent worked and would have woken it, counted as one wake of each watch they are on. They stay pending, for the turn to read; a second
         call finds none. ``on_limit`` hears of a watch that just used its last wake."""
 
-        def claim(current: GithubWatch) -> tuple[int, bool]:
-            due = sum(1 for event in current.pending_events if event.get(MISSED_KEY))
+        def claim(current: GithubWatch) -> tuple[list[dict[str, Any]], bool]:
+            due = [event for event in current.pending_events if event.get(MISSED_KEY)]
             current.pending_events = [
                 {key: value for key, value in event.items() if key != MISSED_KEY}
                 for event in current.pending_events
             ]
             if not due or current.wakes_used >= MAX_WAKES_PER_WATCH:
-                return 0, False
+                return [], False
             current.wakes_used += 1
             return due, current.wakes_used == MAX_WAKES_PER_WATCH
 
-        missed = 0
+        missed: list[dict[str, Any]] = []
         for watch in await self.for_session(org_id, session_id, active_only=False):
             if not any(event.get(MISSED_KEY) for event in watch.pending_events):
                 continue
-            due, last = await self._change(org_id, watch.id, claim) or (0, False)
-            missed += due
+            due, last = await self._change(org_id, watch.id, claim) or ([], False)
+            missed.extend(due)
             if last and on_limit is not None:
                 await on_limit(watch)
-        return missed
+        return sorted(missed, key=lambda event: event.get("at", 0))
 
     async def take_pending(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
         """Events kept for the agent since its last turn (each is returned once)."""
@@ -394,13 +397,30 @@ def _write(row: GithubWatchModel, watch: GithubWatch) -> None:
     row.conflict_reported = watch.conflict_reported
 
 
-def event_line(event: GithubEventPayload) -> str:
-    """The event as the conversation shows it to a person: one line, its address at the end."""
+def event_line(event: Mapping[str, Any]) -> str:
+    """The event (a ``GithubEventPayload``, or one kept for the agent) as the conversation shows it
+    to a person: one line, its address at the end."""
     target = f"{event['repo']}#{event['pr_number']}" if event["pr_number"] else event["repo"]
     headline = (event["summary"].splitlines() or [""])[0][:MAX_LINE_CHARS]
     taken = " — the agent is picking it up" if event["woke"] else ""
     address = f" {event['url']}" if event["url"].startswith("https://") else ""
-    return f"{FORGE_LABELS.get(event['forge'], 'GitHub')} {target}: {headline}{taken}{address}"
+    return (
+        f"{FORGE_LABELS.get(event.get('forge', ''), 'GitHub')} {target}: {headline}{taken}{address}"
+    )
+
+
+async def keep_event_lines(store: Any, record: SessionRecord, lines: Sequence[str]) -> None:
+    """What the agent's next answer is about, above it: nobody wrote the message it answers."""
+    notes = [ChatMessage(role="system", content=line) for line in lines]
+    try:
+        await store.mutate_session(
+            record.session_id,
+            record.tenant_org_id,
+            lambda current: current.conversation_history.extend(notes),
+        )
+    except Exception:
+        # The turn matters more than the note.
+        logger.exception("Could not note what woke %s", record.session_id)
 
 
 async def announce_wake_limit(event_bus: Any, watch: GithubWatch, forge: str = "github") -> None:

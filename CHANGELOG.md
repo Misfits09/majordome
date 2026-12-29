@@ -43,7 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `proposals`: the page shows the text as it is now and the differences.
 
 ### Fixed
-- `web`, `api`: A pull request event that wakes the agent is shown as one line with its link, and no longer as a message from you holding the agent's instructions; the agent no longer takes it for your words either. Messages stored that way before show as the same line.
+- `web`, `api`: A pull request event that wakes the agent is shown as one line with its link, and no longer as a message from you holding the agent's instructions; the agent no longer takes it for your words either. Messages stored that way before show as the same line. The same goes for what arrived while the agent was working.
+- `slack`: The answer of a turn the platform started (a pull request event, a wait that ended) is posted, where the thread could get the previous answer again.
+- An external harness (Claude Code, Codex) whose thread is started again on such a turn is given the last answer too.
+- `missions`: a live run whose caller comes back just as it is being paused goes on, instead of being closed as cancelled now and then.
+- `helm`, `compose`: `GITHUB_TRIGGER_LABEL` reaches the API (Helm: `github.triggerLabel`).
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
 - `git`: a repository's own hooks run in the sandbox again, and `pre-commit install` works.
 - `api`: undoing a file, one change, or restoring a checkpoint is refused while the agent is working, instead of changing files under it.

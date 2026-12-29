@@ -160,6 +160,7 @@ services:
       MAJORDOME_WEBHOOK_ORG_ID: ${MAJORDOME_WEBHOOK_ORG_ID:-}
       # "allow": personal missions may report required checks again (only shared ones do).
       MAJORDOME_PERSONAL_MISSION_CHECKS: ${MAJORDOME_PERSONAL_MISSION_CHECKS:-}
+      GITHUB_TRIGGER_LABEL: ${GITHUB_TRIGGER_LABEL:-ai-fix}
       # The deployment's own GitLab and Bitbucket access, which team and organization missions use.
       # It serves every organization unless FORGE_TOKENS_ORG_ID names one.
       GITLAB_URL: ${GITLAB_URL:-}

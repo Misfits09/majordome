@@ -216,7 +216,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. It opens every organization with a mapped installation: never share it ([why](/administer/forges#webhook-secrets)). |
-| `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on forge events (see Missions). The built-in mission follows a change of this label until someone edits its triggers. |
+| `GITHUB_TRIGGER_LABEL` | string | `ai-fix` | The issue label of the built-in mission of an organization that has no mission on forge events (see Missions). The built-in mission follows a change of this label until someone edits its triggers. Helm: `github.triggerLabel`. |
 | `GITLAB_URL` | string | `https://gitlab.com` | The GitLab the platform works with (gitlab.com or self-hosted): repositories on it are cloned through the git gateway, published and given merge requests. |
 | `GITLAB_WEBHOOK_SECRET` | string | `None` | The deployment's secret token for GitLab webhooks (`POST /v1/webhooks/gitlab`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `GITLAB_TOKEN` | string | `None` | A deployment token used for GitLab repositories when the member added none of their own (Settings > Git identity). |

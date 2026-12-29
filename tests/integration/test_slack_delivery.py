@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from api.turns.tasks import run_guarded_turn
 from test_slack_bolt_contract import BoltStack, payload
 from test_slack_shared_pipeline import _wait_for
 
@@ -73,5 +74,35 @@ async def test_a_thread_another_bot_owns_is_left_to_it(bolt: BoltStack) -> None:
     )
     await bolt.settle()
 
+    assert _answers(bolt, "Fixed it.") == 1
+    bolt.assistant._stop_delivery()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_uses_a_tool_posts_its_own_answer_not_the_one_before(
+    bolt: BoltStack,
+) -> None:
+    session_id, org_id = await _slack_session(bolt)
+    assert _answers(bolt, "Fixed it.") == 1
+    bolt.assistant._start_delivery({org_id})
+    stack = bolt.stack
+    stack.model.script = [("list_files", {"path": "."})]
+    stack.model.final_text = "CI is repaired now."
+
+    await run_guarded_turn(
+        session_id=session_id,
+        prompt="Activity on a pull request you follow.",
+        synthetic_prompt=True,
+        orchestrator=stack.orchestrator,
+        event_bus=stack.bus,
+        driver=None,
+        registry=stack.registry,
+        store=stack.store,
+        concurrency_gate=stack.gate,
+        session_locks=stack.locks,
+        overlay=TurnOverlay(),
+    )
+
+    await _wait_for(lambda: _answers(bolt, "CI is repaired now.") == 1)
     assert _answers(bolt, "Fixed it.") == 1
     bolt.assistant._stop_delivery()

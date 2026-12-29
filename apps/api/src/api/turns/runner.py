@@ -38,7 +38,12 @@ from api.services.git_signing import (
     effective_signing_policy,
     member_signing_for_turn,
 )
-from api.services.github_watches import GithubWatchStore, announce_wake_limit
+from api.services.github_watches import (
+    GithubWatchStore,
+    announce_wake_limit,
+    event_line,
+    keep_event_lines,
+)
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
@@ -1130,7 +1135,11 @@ class TurnRunner:
                 record.metadata = metadata
                 if state.trace is not None:
                     mark_turn_ended(
-                        record, state.trace.trace_id, req.message_id, Outcome.FAILED.value
+                        record,
+                        state.trace.trace_id,
+                        req.message_id,
+                        Outcome.FAILED.value,
+                        answered=True,
                     )
 
             if self._org_id is not None:
@@ -1316,18 +1325,19 @@ class TurnRunner:
         if org is None or outcome is None or not ENDINGS[outcome].answered:
             return False
         limit = functools.partial(announce_wake_limit, req.event_bus)
-        if not await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id, limit):
+        missed = await GithubWatchStore(req.db_mgr).claim_missed(org, req.session_id, limit)
+        if not missed:
             return False
         from api.turns.tasks import owner_overlay, spawn_follow_up
 
         record = await req.store.get_session(req.session_id, include_history=False)
         if record is None:
             return False
+        await keep_event_lines(req.store, record, [event_line(event) for event in missed])
         # Nobody asked for this one: it is the owner's, under the owner's limits.
         started = await spawn_follow_up(
             req,
             MISSED_EVENTS_PROMPT,
-            synthetic_prompt=False,
             author_user_id=None,
             overlay=await owner_overlay(req.db_mgr, record),
         )

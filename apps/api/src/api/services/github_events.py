@@ -24,6 +24,7 @@ from api.services.github_watches import (
     event_line,
     follow_new_head,
     is_other_commit,
+    keep_event_lines,
     next_step_hint,
     pushed_head,
 )
@@ -37,7 +38,6 @@ from specifications.interfaces.automation import unmarked_comment
 from specifications.interfaces.event_payloads import GithubEventPayload
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git import RepoEvent
-from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
@@ -189,7 +189,7 @@ async def deliver_to_watch(
     shown["woke"] = woke
     shown["line"] = event_line(shown)
     if woke:
-        await _keep_in_conversation(state, record, shown["line"])
+        await keep_event_lines(state.session_store, record, [shown["line"]])
     await state.event_bus.publish(
         SessionEvent(
             session_id=watch.session_id,
@@ -207,20 +207,6 @@ async def deliver_to_watch(
     await store.record_delivery(watch, kept, woke=woke, finished=event.ends_watch)
     await _notify_listeners(app, watch.org_id, watch.session_id, dict(shown))
     return woke or missed
-
-
-async def _keep_in_conversation(state: Any, record: SessionRecord, line: str) -> None:
-    """What woke the agent, above its answer: nobody wrote the message its turn answers."""
-    note = ChatMessage(role="system", content=line)
-    try:
-        await state.session_store.mutate_session(
-            record.session_id,
-            record.tenant_org_id,
-            lambda current: current.conversation_history.append(note),
-        )
-    except Exception:
-        # The session is already at work on the event.
-        logger.exception("Could not note what woke %s", record.session_id)
 
 
 async def _wake(

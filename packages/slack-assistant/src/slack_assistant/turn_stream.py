@@ -41,6 +41,7 @@ from specifications.interfaces.agent import (
     InteractiveQuestion,
 )
 from specifications.interfaces.events import EventType, SessionEvent
+from specifications.interfaces.turn_marks import stored_answer
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +241,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
         return event.event_type == EventType.STATUS_CHANGED and bool(event.payload.get("final"))
 
     async def _read_stored_answer(self, view: TurnView) -> None:
-        """The turn's answer as stored: its last assistant message without tool calls."""
+        """The turn's answer as stored, when it left one; else what was streamed stands."""
         if self.session_store is None:
             return
         try:
@@ -248,14 +249,8 @@ class SlackTurnStreamMixin(SlackAssistantState):
         except Exception as err:
             logger.warning("Could not read the answer of %s: %s", view.session_id, err)
             return
-        if record is None:
-            return
-        for message in reversed(record.conversation_history):
-            if message.role == "user":
-                return
-            if message.role == "assistant" and message.content and not message.tool_calls:
-                view.outcome.stored_answer = message.content
-                return
+        if record is not None:
+            view.outcome.stored_answer = stored_answer(record, view.turn_id)
 
     async def _render_event(self, event: SessionEvent, view: TurnView) -> None:
         handler = self._EVENT_RENDERERS.get(event.event_type)

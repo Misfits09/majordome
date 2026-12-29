@@ -43,7 +43,8 @@ def approval_view(payload: dict[str, Any], *, attach: bool, where: str) -> Appro
     content = approval_content(asked, {k: v for k, v in arguments.items() if k != attached})
     description, whole = _described(asked, "" if diff else content)
     files = _files(asked, arguments, diff, whole)
-    cut = any(_CUT_MARK in str(value) for value in arguments.values()) or "…" in arguments
+    shown = (asked, diff, *arguments.values())
+    cut = any(_CUT_MARK in str(value) for value in shown) or "…" in arguments
     notes = [line] if (line := _target(action, payload.get("repository"), arguments)) else []
     if files and attach:
         notes.append(f"Attached below: {', '.join(file.filename for file in files)}.")

@@ -60,6 +60,7 @@ from specifications.interfaces.session import (
     turn_author,
     who_may_stop,
 )
+from specifications.interfaces.turn_marks import stored_answer as latest_answer
 
 logger = logging.getLogger(__name__)
 
@@ -380,12 +381,7 @@ class _Callbacks:
     async def stored_answer(self, session_id: str) -> str | None:
         self._bind()
         record = await self._core.session_store.get_session(session_id)
-        for message in reversed(record.conversation_history if record else []):
-            if message.role == "user":
-                return None
-            if message.role == "assistant" and message.content and not message.tool_calls:
-                return message.content
-        return None
+        return latest_answer(record) if record else None
 
     async def still_working(self, session_id: str) -> bool:
         self._bind()

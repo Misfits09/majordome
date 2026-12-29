@@ -9,6 +9,7 @@ integration (``slack_assistant``).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -53,12 +54,21 @@ def approval_target(
 _TARGET_ARGUMENTS = ("repository", "target_repository", "branch", "target_branch")
 
 
+def _is_arguments(summary: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the summary is the arguments themselves, as JSON. Compared, not guessed: the agent
+    chooses the words of a summary, such as a title."""
+    try:
+        return bool(json.loads(summary) == json.loads(json.dumps(dict(arguments), default=str)))
+    except ValueError:
+        return False
+
+
 def approval_content(asked: str, arguments: Mapping[str, Any]) -> str:
     """What a call to approve carries that its one-line summary ``asked`` does not say, as
     ``name: value`` lines: nobody approves under their name a text they were not shown."""
     summary = asked.partition(": ")[2]
-    if summary.startswith("{"):
-        return ""  # the summary is the arguments themselves
+    if _is_arguments(summary, arguments):
+        return ""
     return "\n".join(
         f"{name}: {value}"
         for name, value in arguments.items()

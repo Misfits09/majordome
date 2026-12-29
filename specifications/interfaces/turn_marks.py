@@ -17,7 +17,10 @@ CURRENT_TURN_KEY = "current_turn"
 OPEN_GATES_KEY = "open_gates"
 # Why the latest turn failed: ``{kind, error, at}``.
 LAST_TURN_ERROR_KEY = "last_turn_error"
-MAX_GATE_TEXT = 4000
+# A backstop: what a gate shows is bounded where it is made (``MAX_APPROVAL_DIFF_CHARS``, a plan's
+# limits). Said when it cuts, since a person approves what they read here.
+MAX_GATE_TEXT = 40_000
+_GATE_CUT = f"\n… (cut at {MAX_GATE_TEXT} characters)"
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,8 @@ class LatestTurn:
     started_at: int = 0
     ended: str = ""
     ended_at: int = 0
+    # Whether the last assistant entry of the history is its answer; None in an older record.
+    answered: bool | None = None
 
 
 def _metadata(record: SessionRecord) -> dict[str, Any]:
@@ -45,6 +50,7 @@ def latest_turn(record: SessionRecord) -> LatestTurn | None:
         started_at=int(raw.get("started_at") or 0),
         ended=str(raw.get("ended") or ""),
         ended_at=int(raw.get("ended_at") or 0),
+        answered=bool(raw["answered"]) if "answered" in raw else None,
     )
 
 
@@ -61,10 +67,10 @@ def mark_turn_begun(record: SessionRecord, turn_id: str, message_id: str | None)
 
 
 def mark_turn_ended(
-    record: SessionRecord, turn_id: str, message_id: str | None, outcome: str
+    record: SessionRecord, turn_id: str, message_id: str | None, outcome: str, *, answered: bool
 ) -> None:
     """Written with the turn's answer, before its closing event: who finds the turn still open
-    here will hear that event."""
+    here will hear that event. ``answered`` when the last assistant entry is its answer."""
     known = latest_turn(record)
     started_at = known.started_at if known is not None and known.id == turn_id else 0
     metadata = _metadata(record)
@@ -74,9 +80,28 @@ def mark_turn_ended(
         "started_at": started_at or int(time.time()),
         "ended": outcome,
         "ended_at": int(time.time()),
+        "answered": answered,
     }
     metadata.pop(OPEN_GATES_KEY, None)
     record.metadata = metadata
+
+
+def stored_answer(record: SessionRecord, turn_id: str = "") -> str | None:
+    """The answer of the session's latest turn (of ``turn_id``, when given) as stored; ``None``
+    when it left none. Never an earlier turn's: one the platform started has no message of a
+    person before its answer that would tell them apart."""
+    turn = latest_turn(record)
+    marked = turn is not None and turn.answered is not None
+    if turn is not None and turn_id and turn.id != turn_id:
+        return None
+    if marked and turn is not None and not turn.answered:
+        return None
+    for message in reversed(record.conversation_history):
+        if message.role == "assistant" and (marked or not message.tool_calls):
+            return message.content or None
+        if message.role == "user" and not marked:
+            return None
+    return None
 
 
 def open_gates(record: SessionRecord) -> dict[str, dict[str, Any]]:
@@ -87,7 +112,12 @@ def open_gates(record: SessionRecord) -> dict[str, dict[str, Any]]:
 
 def keep_gate(record: SessionRecord, gate_id: str, kind: str, payload: dict[str, Any]) -> None:
     """Written before the gate's event, for the same reason."""
-    shown = {k: v[:MAX_GATE_TEXT] if isinstance(v, str) else v for k, v in payload.items()}
+    shown = {
+        k: v[: MAX_GATE_TEXT - len(_GATE_CUT)] + _GATE_CUT
+        if isinstance(v, str) and len(v) > MAX_GATE_TEXT
+        else v
+        for k, v in payload.items()
+    }
     gates = {**open_gates(record), gate_id: {"kind": kind, "payload": shown}}
     record.metadata = {**_metadata(record), OPEN_GATES_KEY: gates}
 

@@ -24,7 +24,7 @@ from api.services import mcp_runtime, mcp_turn, mission_owner, missions, trigger
 from api.services.live import lifecycle, wake
 from api.services.live.records import LiveCallStore, LiveRunStore
 from api.services.mission_records import RunStore
-from api.services.mission_settling import settle_ended_runs
+from api.services.mission_settling import run_turn_ended, settle_ended_runs
 from api.services.run_credentials import RunCredentialStore
 from api.turns.tasks import resume_claimed_turn
 
@@ -227,6 +227,32 @@ async def test_a_caller_that_answers_no_ping_is_taken_for_gone(
     await _until(lambda: RunStore._MEMORY[run_id][0].status == "failed")
     await deployment.quiet()
     assert {c.state for c in LiveCallStore._MEMORY.values()} == {"cancelled"}
+
+
+async def test_the_late_end_of_a_stopped_turn_does_not_end_the_run_its_caller_resumed(
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mission = await _open(deployment, LIVE)
+    deployment.model.steps = [CALL]
+    caller = LiveCaller(deployment.app)
+    first = await caller.start((await _ticket(deployment, mission))["ticket"])
+    await caller.next("tool.call")
+    await caller.leave()
+    run_id = first["run_id"]
+    await _until(lambda: LiveRunStore._MEMORY[run_id].state == "paused")
+    go_on = lifecycle._work_on
+
+    async def after_the_late_word(app: Any, run: Any, *args: Any, **choices: Any) -> None:
+        run_turn_ended(app, run.org_id, run.run_id)
+        await deployment.quiet()
+        await go_on(app, run, *args, **choices)
+
+    monkeypatch.setattr(lifecycle, "_work_on", after_the_late_word)
+    deployment.model.steps = [*deployment.model.steps, DELIVER]
+    back = LiveCaller(deployment.app)
+    await back.resume(first["resume_token"])
+    done = await back.next("run.completed")
+    assert (done["status"], done["result"]) == ("delivered", {"summary": "Deployed."})
 
 
 async def test_a_run_whose_replica_died_is_paused_then_forgotten_by_the_sweep(

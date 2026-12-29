@@ -27,6 +27,7 @@ from api.services.mission_sessions import drop_unused_session
 from api.services.queued_messages import turn_running
 from api.services.waits import get_wait_store
 from specifications.interfaces.automation import Mission, MissionRun
+from specifications.interfaces.turn_marks import latest_turn
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,20 @@ async def _still_working(app: FastAPI, org_id: str, session_id: str) -> bool:
     )
 
 
+async def _being_resumed(app: FastAPI, run: MissionRun) -> bool:
+    """Whether a paused run's caller came back and its next turn is about to be accepted. The turn
+    the pause stopped may say that it ended only now: it is not the end of the run."""
+    live = await LiveRunStore(getattr(app.state, "db_manager", None)).get(run.org_id, run.id)
+    if live is None or time.time() - live.changed_at > SETTLE_AFTER_SECONDS:
+        return False
+    record = await app.state.session_store.get_session(
+        run.session_id, run.org_id, include_history=False
+    )
+    turn = latest_turn(record) if record is not None else None
+    # Stopped before the caller came back.
+    return turn is not None and turn.ended == "cancelled" and turn.ended_at <= live.changed_at
+
+
 async def _complete_if_over(app: FastAPI, org_id: str, run_id: str) -> None:
     token = current_tenant_org_id.set(org_id)
     try:
@@ -62,7 +77,10 @@ async def _complete_if_over(app: FastAPI, org_id: str, run_id: str) -> None:
         if STARTING_KEY in found[1]:
             await _start_again_if_lost(app, *found)
             return
-        if await _still_working(app, org_id, found[0].session_id):
+        # In this order: the turn that starts in between is then seen at work.
+        if await _being_resumed(app, found[0]) or await _still_working(
+            app, org_id, found[0].session_id
+        ):
             return
         if await runs.claim_end(org_id, run_id):
             await complete_run(app, org_id, run_id)

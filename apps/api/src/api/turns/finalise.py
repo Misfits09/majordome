@@ -126,7 +126,14 @@ async def record_answer(ctx: TurnContext, outcome: Outcome) -> str:
             "tier2_tokens": ctx_stats["context_tier2_tokens"],
             "tier3_tokens": ctx_stats["context_tier3_tokens"],
         }
-        mark_turn_ended(record, ctx.trace.trace_id, req.message_id, outcome.value)
+        mark_turn_ended(
+            record,
+            ctx.trace.trace_id,
+            req.message_id,
+            outcome.value,
+            # Without a final answer, the entry of a turn that used tools is its narration.
+            answered=bool(work) and (state.final_answer is not None or not work[0].tool_calls),
+        )
 
     await req.store.mutate_session(ctx.session_id, ctx.session.tenant_org_id, append_answer)
     await _announce_end(req, outcome, {**ctx_stats, "cost_usd": round(ctx.trace.cost_usd, 6)})
@@ -144,7 +151,13 @@ async def record_stop(
                 ChatMessage(role="system", content=STOPPED_BEFORE_NOTE)
             )
         if state.trace is not None:
-            mark_turn_ended(record, state.trace.trace_id, req.message_id, Outcome.CANCELLED.value)
+            mark_turn_ended(
+                record,
+                state.trace.trace_id,
+                req.message_id,
+                Outcome.CANCELLED.value,
+                answered=False,
+            )
 
     await req.store.mutate_session(req.session_id, org_id, record_end)
     await _announce_end(req, Outcome.CANCELLED, {})

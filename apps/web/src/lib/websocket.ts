@@ -873,8 +873,8 @@ export class MissionWebSocket {
         const target = payload.pr_number ? `${payload.repo}#${payload.pr_number}` : payload.repo;
         const headline = String(payload.summary || "").split("\n")[0];
         const line = String(payload.line || headline);
-        // The conversation keeps what woke the agent: a page opened just then already shows it.
-        if (payload.woke && store.flightLog.slice(-20).some((entry) => entry.role === "SYSTEM" && !entry.githubEvent && entry.content === line)) break;
+        // The conversation keeps what the agent answers: a page opened just then already shows it.
+        if (store.flightLog.slice(-20).some((entry) => entry.role === "SYSTEM" && !entry.githubEvent && entry.content === line)) break;
         store.appendFlightLog({
           id: `github-${payload.at ?? Date.now()}-${payload.kind}`,
           role: "SYSTEM",
