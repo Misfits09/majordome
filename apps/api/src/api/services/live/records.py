@@ -195,7 +195,9 @@ class LiveRunStore:
 
 
 def _stamped(before: LiveRun, after: LiveRun, now: int) -> LiveRun:
-    return replace(after, changed_at=now) if after.state != before.state else after
+    # A new ticket is valid as long as the first one was.
+    changed = (after.state, after.ticket) != (before.state, before.ticket)
+    return replace(after, changed_at=now) if changed else after
 
 
 CallKind = Literal["tool", "credentials"]

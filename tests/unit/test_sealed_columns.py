@@ -60,7 +60,7 @@ SEALING_CALLS: dict[str, tuple[int, set[str]]] = {
     "routers/mission_runs.py:rerun_mission_run": (1, {_RUN}),
     "routers/missions.py:_new_secrets": (1, {_MISSION}),
     "routers/missions.py:create_mission": (1, {_MISSION}),
-    "routers/missions.py:replace_mission": (1, {_MISSION}),
+    "routers/missions.py:secrets_for": (1, {_MISSION}),
     "routers/missions.py:rotate_secret": (1, {_MISSION}),
     "services/credentials.py:encrypt_secret": (1, {_USER, _GIT}),
     "services/credentials.py:store_user_credential": (1, {_USER}),

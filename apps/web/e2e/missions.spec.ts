@@ -387,6 +387,62 @@ test.describe("Missions", () => {
     await expect(refused.getByRole("link", { name: "Open subscriptions & runners" })).toHaveAttribute("href", "/settings/user/harness");
   });
 
+  test("the runs list follows a run that waits, narrows to a status and pages back to the first run", async ({ page, request }) => {
+    const name = `Busy watcher ${Date.now().toString(36)}`;
+    const res = await request.post(`${API_URL}/v1/missions`, { data: { name, instructions: "Watch", triggers: [{ source: "webhook" }] } });
+    expect(res.status()).toBe(200);
+    const mission = await res.json();
+    const statusOf = (n: number, started: boolean) => (n === 130 ? (started ? "completed" : "queued") : n % 60 === 0 ? "failed" : "completed");
+    let started = false;
+    // The API's paging is proven against its stores; here the page is held to that contract.
+    await page.route(new RegExp(`/v1/missions/${mission.id}/runs(\\?|$)`), (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const [before, statuses] = [query.get("before"), query.getAll("status")];
+      const runs = Array.from({ length: 130 }, (_, i) => 130 - i)
+        .map((n) => ({ id: `run_${n}`, session_id: "", source: "webhook", title: `Event ${n}`, deliveries: [], started_at: 1_700_000_000 + n, finished_at: null, status: statusOf(n, started) }))
+        .filter((r) => (!before || Number(r.id.slice(4)) < Number(before.slice(4))) && (statuses.length === 0 || statuses.includes(r.status)));
+      return route.fulfill({ json: runs.slice(0, runs[0]?.status === "queued" ? 51 : 50) });
+    });
+
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-runs-toggle").click();
+    const runs = card.getByTestId("mission-runs").getByTestId("mission-run");
+    await expect(runs.first()).toContainText("queued");
+    await expect(runs.first()).toContainText("starts when the run before it ends");
+    await expect(runs.first().getByTestId("mission-run-cancel")).toBeVisible();
+    started = true;
+    await expect(runs.first()).toContainText("completed");
+
+    await card.getByTestId("mission-runs-older").click();
+    await expect(runs).toHaveCount(100);
+    await card.getByTestId("mission-runs-older").click();
+    await expect(runs).toHaveCount(130);
+    await expect(card.getByTestId("mission-runs-older")).toHaveCount(0);
+
+    await card.getByTestId("mission-runs-filter").selectOption({ label: "With a problem" });
+    await expect(runs).toHaveCount(2);
+    await expect(runs.first()).toContainText("failed");
+    await card.getByTestId("mission-runs-filter").selectOption({ label: "In progress" });
+    await expect(card.getByText("No such run.")).toBeVisible();
+  });
+
+  test("an edit leaves a mission that was switched off meanwhile switched off", async ({ page, request }) => {
+    const name = `Quiet mission ${Date.now().toString(36)}`;
+    const res = await request.post(`${API_URL}/v1/missions`, { data: { name, instructions: "Triage", triggers: [{ source: "schedule", schedule: "0 8 * * 1" }] } });
+    const { id } = await res.json();
+    await page.goto("/missions");
+    const card = page.getByTestId("mission-item").filter({ hasText: name });
+    await card.getByTestId("mission-edit").click();
+    await expect(page.getByTestId("mission-form")).toBeVisible();
+    expect((await request.patch(`${API_URL}/v1/missions/${id}`, { data: { enabled: false } })).status()).toBe(200);
+    await page.getByTestId("mission-name").fill(`${name} renamed`);
+    await page.getByTestId("mission-save").click();
+    await expect(page.getByTestId("mission-item").filter({ hasText: `${name} renamed` })).toContainText("paused");
+    const saved = await (await request.get(`${API_URL}/v1/missions/${id}`)).json();
+    expect(saved).toMatchObject({ name: `${name} renamed`, enabled: false });
+  });
+
   test("an unsafe schedule is explained, not silently accepted", async ({ request }) => {
     const res = await request.post(`${API_URL}/v1/missions`, {
       data: { name: "x", triggers: [{ source: "schedule", schedule: "* * * * *" }] },

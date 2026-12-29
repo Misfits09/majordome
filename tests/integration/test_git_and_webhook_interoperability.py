@@ -87,7 +87,8 @@ async def test_git_and_webhook_interoperability(
     issue_number = abs(hash(uuid.uuid4().hex)) % 9000 + 1000
     repo_name = f"acme/test-math-{uuid.uuid4().hex[:6]}"
     repo_sanitized = repo_name.replace("/", "_").replace("-", "_").lower()
-    expected_session_id = f"gh_{repo_sanitized}_{issue_number}"
+    expected_session = f"gh_{repo_sanitized}_{issue_number}_"
+    expected_session_id = ""
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -123,7 +124,8 @@ async def test_git_and_webhook_interoperability(
             assert resp.status_code == 200
             data = resp.json()
             assert data["status"] == "created"
-            assert data["session_id"] == expected_session_id
+            expected_session_id = data["session_id"]
+            assert expected_session_id.startswith(expected_session)
 
             # -------------------------------------------------------------
             # Step 2: Verify Docker Sandbox spawned & Git workspace initialized

@@ -388,10 +388,7 @@ async def test_a_result_that_does_not_fit_is_refused_with_the_reason() -> None:
     accepted = await accept_output(app, "org1", "s1", {"chat": {"text": "All green."}})
     assert accepted.startswith("Result received")
     assert "final answer" in accepted and "short summary" not in accepted
-    assert record.metadata[OUTPUT_KEY] == {
-        "run_id": "run_1",
-        "output": {"chat": {"text": "All green."}},
-    }
+    assert record.metadata[OUTPUT_KEY] == {"run_1": {"chat": {"text": "All green."}}}
 
 
 async def test_the_platform_posts_the_result_and_records_how_it_went(monkeypatch: Any) -> None:
@@ -539,8 +536,7 @@ async def test_a_whole_mission_turn_hands_its_result_to_deliver_and_retries_a_mi
     results = [str(e.payload.get("result", "")) for e in outcome.events_of("tool_completed")]
     assert results[0].startswith("Rejected:") and results[1].startswith("Result received")
     assert outcome.session.metadata[OUTPUT_KEY] == {
-        "run_id": "run_9",
-        "output": {"chat": {"text": "Checks are green."}},
+        "run_9": {"chat": {"text": "Checks are green."}}
     }
     sent = [t.name for t in outcome.model.requests[0].tools or []]
     assert "deliver" in sent, "a mission run carries the deliver tool"

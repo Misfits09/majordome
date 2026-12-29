@@ -14,14 +14,14 @@ webhook may be open to members its mission is not shared with.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api.db.session import current_tenant_org_id
 from api.routers.missions import managed_mission
-from api.services.mission_calls import Call, access_of, authorise, claim
+from api.services.mission_calls import Call, access_of, authorise, claim, settle_claim
 from api.services.mission_control import cancel_run, run_again, start_with
 from api.services.mission_credentials import seal_given
 from api.services.mission_delayed import DelayedRun, new_run_id
@@ -36,6 +36,7 @@ from specifications.interfaces.automation import (
     LIVE_SOURCE,
     Mission,
     MissionRun,
+    MissionRunStatus,
     TriggerAccess,
     TriggerEvent,
 )
@@ -119,7 +120,11 @@ async def run_mission_now(mission_id: str, body: RunBody, request: Request) -> R
         trusted=True,
     )
     sealed = await sealed_credentials(request, mission, body.credentials)
-    return _run_result(await start_with(request.app, mission, event, sealed, new_run_id()))
+    # The built-in mission has no member of its own: started by hand, it runs as who started it.
+    outcome = await start_with(
+        request.app, mission, event, sealed, new_run_id(), fallback_owner=viewer.user_id
+    )
+    return _run_result(outcome)
 
 
 async def sealed_credentials(request: Request, mission: Mission, given: Credentials) -> Sealed:
@@ -168,8 +173,9 @@ async def inbound_webhook(
     with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
     about (capped); a mission with ``caller_servers`` takes an object with ``input``
     and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
-    answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
-    ``scheduled`` and starts the run once the delay is over."""
+    answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
+    ``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
+    another one of the mission to end."""
     raw = await request.body()
     if len(raw) > MAX_INBOUND_BODY_BYTES:
         raise HTTPException(status_code=413, detail="The body is over 64 KB.")
@@ -185,7 +191,7 @@ async def inbound_webhook(
         # Before the call is taken: one refused for its credentials can be sent again.
         sealed = await sealed_credentials(request, mission, credentials)
         db_mgr = getattr(request.app.state, "db_manager", None)
-        taken = await claim(db_mgr, mission, access, call)
+        taken = await claim(db_mgr, mission, access, call, caller)
         if not taken.first:
             return RunResult(
                 status="duplicate", run_id=taken.run_id, reason="This call was already taken."
@@ -201,7 +207,13 @@ async def inbound_webhook(
         trusted=True,
     )
     run_id = taken.run_id or new_run_id()
-    return _run_result(await start_with(request.app, mission, event, sealed, run_id, delayed=True))
+    kept = False
+    try:
+        outcome = await start_with(request.app, mission, event, sealed, run_id, delayed=True)
+        kept = not outcome.refused
+        return _run_result(outcome)
+    finally:
+        await settle_claim(db_mgr, mission, taken, kept)
 
 
 def _read_call(mission: Mission, raw: bytes) -> tuple[Any, Credentials]:
@@ -229,7 +241,8 @@ def _read_call(mission: Mission, raw: bytes) -> tuple[Any, Credentials]:
 def _waiting_view(run: DelayedRun, mission: Mission) -> dict[str, Any]:
     return {
         "id": run.id, "session_id": "", "source": run.event.source,
-        "title": run.event.title or mission.name, "status": "scheduled", "deliveries": [],
+        "title": run.event.title or mission.name,
+        "status": "queued" if run.queued_at else "scheduled", "deliveries": [],
         "started_at": run.due_at, "finished_at": None,
         "caller_user_id": run.event.caller_user_id,
     }  # fmt: skip
@@ -245,16 +258,27 @@ def _view(run: MissionRun) -> dict[str, Any]:
 
 
 @router.get("/missions/{mission_id}/runs", response_model=list[RunView])
-async def list_runs(mission_id: str, request: Request) -> list[RunView]:
-    """The mission's latest runs, newest first, with how each delivery went; runs still waiting
-    for their trigger's delay come first, as ``scheduled`` with the time they start."""
+async def list_runs(
+    mission_id: str,
+    request: Request,
+    before: Annotated[str, Query(max_length=64, description="Runs older than this one")] = "",
+    status: Annotated[
+        list[MissionRunStatus] | None, Query(description="Only runs in these statuses")
+    ] = None,
+) -> list[RunView]:
+    """The mission's runs, newest first, 50 at a time, with how each delivery went. The first page
+    starts with those still waiting: ``scheduled`` with the time they start, or ``queued`` until
+    another run ends."""
     org_id, viewer = await request_viewer(request)
     mission = await mission_store(request.app).get(org_id, mission_id)
     if mission is None or not visible(mission, viewer):
         raise HTTPException(status_code=404, detail="Mission not found")
-    waiting = await delayed_run_store(request.app).of_mission(org_id, mission_id)
-    runs = await _run_store(request).of_mission(org_id, mission_id)
-    return [RunView(**_waiting_view(w, mission)) for w in reversed(waiting)] + [
+    waiting = [] if before else await delayed_run_store(request.app).of_mission(org_id, mission_id)
+    first = [RunView(**_waiting_view(w, mission)) for w in reversed(waiting)]
+    runs = await _run_store(request).of_mission(
+        org_id, mission_id, before=before, statuses=status or ()
+    )
+    return [view for view in first if not status or view.status in status] + [
         RunView(**_view(r)) for r in runs
     ]
 
@@ -302,7 +326,7 @@ async def cancel_mission_run(mission_id: str, run_id: str, request: Request) -> 
         raise HTTPException(status_code=403, detail="You cannot cancel this run.")
     if not await cancel_run(request.app, mission, run_id, "The run was cancelled."):
         raise HTTPException(status_code=409, detail="The run is already over.")
-    if detail.status == "scheduled":
+    if detail.status in ("scheduled", "queued"):
         return detail.model_copy(update={"status": "cancelled"})
     return (await _run_of(request, mission_id, run_id))[1]
 
@@ -315,7 +339,7 @@ async def rerun_mission_run(
     credentials a caller gave are not kept: a mission that needs some is given them again."""
     _, viewer, mission = await managed_mission(request, mission_id)
     _, detail, _ = await _run_of(request, mission_id, run_id)
-    if detail.status in ("running", "paused", "scheduled"):
+    if detail.status in ("running", "paused", "scheduled", "queued"):
         raise HTTPException(status_code=409, detail="The run is not over: cancel it first.")
     if detail.source == LIVE_SOURCE:
         raise HTTPException(status_code=409, detail="Only its caller can start a live run.")

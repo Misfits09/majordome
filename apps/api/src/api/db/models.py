@@ -1710,6 +1710,10 @@ class MissionModel(Base):
     github_write: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     run_as: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # The built-in mission, until someone changes its triggers.
+    follows_deployment: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
     next_run_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     last_run_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1782,9 +1786,9 @@ class MissionDeliveryModel(Base):
 
 
 class MissionDelayedRunModel(Base):
-    """An event a mission took whose trigger waits before starting the run: kept until
-    ``due_at``, then claimed by deleting the row, so a restart loses none and another replica
-    starts none twice. Forced RLS."""
+    """An event a mission took whose run waits: for its trigger's delay (``due_at``), or for
+    another run to end (``queued_at``). The row goes in the transaction that records the run, so a
+    restart loses none and another replica starts none twice. Forced RLS."""
 
     __tablename__ = "mission_delayed_runs"
 
@@ -1803,6 +1807,14 @@ class MissionDelayedRunModel(Base):
     fallback_owner: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     due_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # A run that waits for another to end: the session it will work in, and its place (epoch
+    # nanoseconds); 0 for one that waits for a time.
+    session_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+    queued_at: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
 
 
 class MissionRunCredentialModel(Base):
@@ -2299,6 +2311,10 @@ class WebhookDeliveryModel(Base):
     source: Mapped[str] = mapped_column(String(40), nullable=False)
     delivery_id: Mapped[str] = mapped_column(String(128), nullable=False)
     session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ``starting`` until what the delivery starts has started: one that stays so may be taken again.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="started", server_default="started"
+    )
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False, index=True
     )

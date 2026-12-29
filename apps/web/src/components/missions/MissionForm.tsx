@@ -261,7 +261,8 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
       const res = await fetch(editingId ? `/v1/missions/${encodeURIComponent(editingId)}` : "/v1/missions", {
         method: editingId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        // An edit says nothing about being on: someone may have switched it off meanwhile.
+        body: JSON.stringify(editingId ? { ...body, enabled: undefined } : body),
       });
       const saved = (await res.json().catch(() => ({}))) as SavedMission & { detail?: unknown };
       if (res.status === 422) {

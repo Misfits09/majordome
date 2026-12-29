@@ -166,6 +166,8 @@ DELAYABLE_SOURCES = frozenset(
 MAX_TRIGGER_DELAY_MINUTES = 24 * 60
 # Runs waiting for their delay, per mission: a burst of events must not pile up unbounded.
 MAX_DELAYED_RUNS_PER_MISSION = 50
+# Runs waiting for another run of their mission to end, per mission.
+MAX_QUEUED_RUNS_PER_MISSION = 500
 
 
 # A pull request pointed at another base branch (``TriggerEvent.action``): the commit is the same,
@@ -472,9 +474,12 @@ class TriggerEvent:
 
 
 # ``paused``: the caller of a live run left; it can come back (``LiveOptions.resume_minutes``).
-# ``postponed``: a harness limit kept the run from starting; its event waits to start again.
+# ``postponed``: the run could not start (a harness limit, a failure); its event waits to start
+# again. ``queued``: it waits for another run to end. ``skipped``: its schedule came while the
+# previous scheduled run was still working.
 MissionRunStatus = Literal[
     "scheduled",
+    "queued",
     "running",
     "paused",
     "completed",
@@ -483,7 +488,10 @@ MissionRunStatus = Literal[
     "postponed",
     "delivered",
     "delivery_failed",
+    "skipped",
 ]
+# A run in one of these works, or will when its caller is back.
+OPEN_RUN_STATUSES: tuple[MissionRunStatus, ...] = ("running", "paused")
 # How one delivery of a run went; ``skipped``: an optional delivery the run had nothing for.
 DeliveryStatus = Literal["delivered", "pending", "failed", "skipped"]
 
@@ -573,6 +581,8 @@ class Mission:
     # Who its runs are: the owner for a personal mission; a service member of the mission for a
     # team's or the organization's (``mission_<id>``), never the person who triggered it.
     run_as: str = ""
+    # The built-in mission: its triggers follow the deployment's label until someone changes them.
+    follows_deployment: bool = False
     # Fingerprint of the inbound webhook's signing secret (sealed on the platform).
     webhook_fingerprint: str = ""
     next_run_at: int | None = None

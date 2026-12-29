@@ -261,7 +261,9 @@ terminal log, and to any value written through the memory service:
 Per-org windows for sessions, traces, memories, attachments and audit rows are configured
 in the `governance` settings domain (`session_retention_days`, `trace_retention_days`,
 `memory_retention_days`, `attachment_retention_days`, `audit_retention_days`). An unset
-window means "keep indefinitely". The reconciliation loop invokes the retention sweep, which
+window means "keep indefinitely". Finished mission runs, with the events they received and their
+deliveries, go after `mission_run_retention_days` (90 by default) or with the sessions, whichever
+comes first; 0 keeps them as long as sessions. The reconciliation loop invokes the retention sweep, which
 runs on the schema-owner connection (RLS is forced) and purges only rows older than the
 configured cutoff. With an expired attachment, or an expired session, the uploaded files go too,
 from the volume or the S3 bucket, unless another conversation holds the same file. While the

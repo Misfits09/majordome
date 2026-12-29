@@ -81,7 +81,7 @@ curl -X POST "https://majordome.example.com/v1/webhooks/missions/<org>/<mission>
   -H "X-Majordome-Timestamp: $ts" -H "X-Majordome-Signature: sha256=$sig" -d "$body"
 ```
 
-A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate", "run_id": ...}`, with the run the first call started, and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again.
+A call that was already taken (the same signature, or the same `Idempotency-Key` header, within a day) answers `{"status": "duplicate", "run_id": ...}`, with the run the first call started, and starts nothing, so a sender may safely retry. Send an `Idempotency-Key` when a retry signs the call again. A call that failed before its run started (an answer of 500, or none) was not taken: the same call, sent again, starts the run.
 
 **Who may call the webhook.** The trigger's `access` says how a caller proves itself:
 
@@ -204,10 +204,15 @@ Reconnect and send `{"type": "resume", "resume_token": "..."}`. Within the grace
 
 The session of a live run is restricted like one with caller credentials: nobody can write in it while it runs, since they would be using your tools.
 
+**Which run works when.** The runs about one item (an issue, a pull request, a ticket) share a session and work one at a time: a comment that arrives while the agent works waits, listed as *queued*, and starts when the run before it ends. Each run delivers its own result. A new commit on a pull request with a required check is the exception: its review replaces the one in progress. A mission also has at most five runs at work at once (*Mission concurrent runs* in **Settings → Organization → Governance**; 0 sets no limit); further events and calls are queued, up to 500 per mission, and lose nothing. Live runs are not counted: a program is waiting for them.
+
+A **schedule** does not queue: when the previous scheduled run still works, this firing is listed as *skipped* and the next one runs as usual. When the clocks change, a schedule that runs every hour follows real time, and one with fixed hours fires once: an hour later on the day its time does not exist, and the first time round on the day it happens twice.
+
 **Runs through the API.** Every call that starts a run answers its `run_id`, even when the run waits for its delay. With an [API token](/api/index#personal-api-tokens):
 
 | Request | What it does |
 | :--- | :--- |
+| `GET /v1/missions/{id}/runs` | The runs, newest first, 50 at a time: `?before=<run id>` gives the ones before that run, `?status=failed` (repeatable) only those in a status |
 | `GET /v1/missions/{id}/runs/{run_id}` | Where the run stands, how each delivery went and, with a *caller* delivery, its `result` |
 | `POST /v1/missions/{id}/runs/{run_id}/cancel` | Stops the agent, or withdraws a waiting run. Nothing is delivered; a required check reports *failure* |
 | `POST /v1/missions/{id}/runs/{run_id}/rerun` | Starts a new run of the same event, with the mission as it is now |
@@ -220,11 +225,13 @@ A webhook delivery is signed the same way, with its own secret (shown once), and
 
 **Supervision and access.** A mission has nobody watching, so a run that needs an approval waits in its session: use a permission mode that fits unattended work. If the agent a mission runs with stops being usable by its runs (access withdrawn), the mission is turned off with the status *blocked: agent access revoked*; pick another agent and turn it back on.
 
-**When a run fails.** The mission's run list shows why under the failed run (with a link to the setting that fixes it, when one does), and the mission's owner (whoever created a team's or the organization's mission) gets a Slack direct message from the organization's bot when their account is linked to Slack. They hear of it once per cause: on the first failed run after one that worked, and once per Claude subscription the provider refused, however many missions it pays for. A run that a harness usage limit kept from starting is **postponed** instead: the same event starts a new run when the plan's window resets (or ten minutes later for the limit on a member's concurrent harness turns), up to three times, without an alert.
+**When a run fails.** The mission's run list shows why under the failed run (with a link to the setting that fixes it, when one does), and the mission's owner (whoever created a team's or the organization's mission) gets a Slack direct message from the organization's bot when their account is linked to Slack. They hear of it once per cause: on the first failed run after one that worked, and once per Claude subscription the provider refused, however many missions it pays for. A run that a harness usage limit kept from starting is **postponed** instead: the same event starts a new run when the plan's window resets (or ten minutes later for the limit on a member's concurrent harness turns), up to three times, without an alert. A scheduled, delayed, queued or forge-event run that the platform itself could not start (a database restart, for instance) is postponed the same way and tried again within minutes; after the last attempt it is listed as *failed* and the owner is told.
+
+**How long runs are kept.** Finished runs, with what they received and delivered, are deleted after 90 days, or with the sessions when those are kept for less. An administrator changes this with *Mission run retention days* in **Settings → Organization → Governance**; 0 keeps runs as long as sessions. Deleting a mission first stops its runs and withdraws the ones that wait.
 
 **Missions on Claude Code or Codex agents** run in the session's sandbox, never on a member's runner: an agent set to *the requester's runner* cannot be chosen (one set to *their runner when it is online, else the sandbox* runs in the sandbox). A subscription pays only for its owner's personal missions, and a Codex subscription never runs in a sandbox: a team's or the organization's mission, or a Codex mission, needs an agent that pays with an API key.
 
-**Built-in missions.** An organization with no mission on GitHub events keeps the deployment's built-in one: the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author.
+**Built-in mission.** An organization with no mission on forge events keeps the deployment's built-in one: the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author, which may open a pull request. It appears among the organization's missions, marked *built in*, the first time an event uses it, with its runs. An administrator can change it (its triggers then decide which events start it) or switch it off, after which such events start nothing; it cannot be deleted. *Run now* runs it as the person who starts it.
 
 **Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker.
 

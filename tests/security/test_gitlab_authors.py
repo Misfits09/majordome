@@ -69,15 +69,16 @@ async def started(gitlab: list[str], monkeypatch: pytest.MonkeyPatch) -> list[st
         return RunOutcome("created", session_id="s")
 
     monkeypatch.setattr(trigger_intake, "start_or_delay", start)
-    await mission_store(app).save(
+    await mission_store(app).create(
         Mission(
-            id="gitlab_comments",
+            id="",
             org_id=ORG,
             name="Answer",
             instructions="Answer.",
             scope="org",
             triggers=(MissionTrigger("gitlab_note"), MissionTrigger("gitlab_issue_label")),
-        )
+        ),
+        {},
     )
     return runs
 

@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP: the suggested command servers name a package version; the Filesystem, Git, Kubernetes and SigNoz suggestions, which could not work on the MCP runner or ran the latest release, are gone.
 - Repository setups: a failed setup now warns and lets the command run, instead of refusing it, and is not run again in the same turn. Tick **Require success** on a setup to keep refusing.
 - Repository setups are matched against a repository's whole path. A setup for a GitLab subgroup written with its last two parts (`sub/repo`, `sub/*`) no longer runs: write it as `group/sub/repo` or `group/sub/*`.
+- `missions`: a mission has at most **five runs at work at once**; further events and calls wait, listed as *queued*, and lose nothing. Change it with *Mission concurrent runs* in **Settings → Organization → Governance** (`governance.mission_concurrent_runs`); 0 goes back to no limit.
+- `missions`: finished runs, with what they received and delivered, are **deleted after 90 days**, or with the sessions when those are kept for less. Change it with *Mission run retention days* in the same place (`governance.mission_run_retention_days`); 0 keeps them as long as sessions.
+- `missions`: the deployment's built-in mission (the `ai-fix` label and comments that address the agent) is now a mission of the organization: listed with its runs, editable and switched off like any other. It may open the pull requests it is asked for.
+- `missions`: a schedule whose previous run still works is skipped and says so, instead of starting a second run beside it.
 
 ### Fixed
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
@@ -44,6 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed MCP call that may already have acted is not sent a second time.
 - A refused or cancelled MCP sign-in returns to the settings page with the reason, and a sign-in address that already has a query works.
 - Repository setups no longer count against the command's time limit, run once when several commands start together, apply to commands that start with `cd`, and match GitLab subgroups.
+- `missions`: a second comment on an item while the agent works no longer takes over the first one's session: it waits, and each run delivers its own result. Cancelling a run no longer stops the one after it.
+- `missions`: with PostgreSQL, the built-in mission's runs failed to start, or never ended. Two organizations receiving events of the same repository no longer collide on its sessions.
+- `missions`: a call or forge event whose run could not start was taken as handled, so a retry was answered *duplicate* and nothing ran. The same call now starts the run. One mission that fails no longer keeps the others from the event.
+- `missions`: a scheduled, delayed or forge-event run that could not start left no trace. It is listed with the reason, tried again, and its owner is told when it never starts.
+- `missions`: hourly and night schedules were switched off, skipped or fired twice when the clocks changed. An impossible date (30 February) is refused when the mission is saved.
+- `missions`: saving a mission could bring back an earlier next run, an old secret, or switch a stopped mission on again; it now changes only what was edited. A mission whose schedule is no longer accepted can still be switched off.
+- `missions`: deleting a mission stops its runs first: they no longer go on working, and their sessions do not stay locked.
+- `missions`: events arriving together on a new item no longer lose all but one.
+- `missions`: a delivery that hangs in one organization no longer holds up the deliveries, schedules and delayed runs of the others, and a result is no longer posted twice when a server stops between sending it and noting it.
+- `web`: a mission's run list keeps up with runs that wait, shows the runs beyond the latest 50 and narrows to a status.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.

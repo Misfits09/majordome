@@ -18,13 +18,13 @@ succeeds): it is ``delivered`` when the run opened one, and nothing is sent afte
 
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
 import posixpath
 import time
-import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -36,10 +36,12 @@ from config_engine.crypto import CredentialCipher
 from fastapi import FastAPI
 from git_engine.engine import pick_installation
 from sandbox_driver.blobs import read_bytes
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from api.db.models import MissionDeliveryModel
 from api.db.session import current_tenant_org_id
+from api.services.fair_share import fair_share_of
 from api.services.forge_access import mission_forge_access
 from api.services.git_credentials import app_may_act_on
 from api.services.git_gateway_env import github_api_url_of
@@ -57,14 +59,18 @@ from api.services.mission_checks import (
     of_another_run,
     verdict,
 )
-from api.services.mission_delayed import new_run_id, postpone_run
+from api.services.mission_delayed import postpone_run, retry_id_of
 from api.services.mission_records import (
     MISSION_TOOLSET,
-    OUTPUT_KEY,
     REVIEWED_SHA_KEY,
     RUN_ID_KEY,
     SCHEMA_KEY,
+    START_FAILED,
+    STARTING_KEY,
     RunStore,
+    drop_output,
+    keep_output,
+    output_of,
     pull_requests_of,
 )
 from api.services.missions import MissionStore
@@ -100,7 +106,6 @@ STOPPED_REASON = "The run's turn was stopped before it had a result."
 COST_LIMIT_REASON = "The run reached the turn's cost limit before it had a result."
 _cipher = CredentialCipher()
 _memory: dict[str, dict[str, Any]] = {}
-_background: set[asyncio.Task[None]] = set()
 
 DELIVER_TOOL = ToolDefinition(
     name="deliver",
@@ -168,7 +173,7 @@ async def accept_output(app: FastAPI, org_id: str, session_id: str, output: Any)
 
     def keep(target: SessionRecord) -> None:
         known = dict(target.metadata) if isinstance(target.metadata, dict) else {}
-        known[OUTPUT_KEY] = {"run_id": run_id, "output": output}
+        keep_output(known, run_id, output)
         target.metadata = known
 
     await store.mutate_session(session_id, org_id, keep)
@@ -253,7 +258,7 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         run, item = found
         missions = mission_store(app)
         mission = await missions.get(org_id, run.mission_id)
-        record = await app.state.session_store.get_session(run.session_id)
+        record = await app.state.session_store.get_session(run.session_id, run.org_id)
         answer = _answer_of(record)
         ended = _how_its_turn_ended(record)
         if ended == "cancelled":
@@ -263,14 +268,11 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
             return "cancelled"
         if ended == "cost_limit":
             failure = RunFailure(COST_LIMIT_REASON, "cost_limit")
-            return await _settle_failure(app, mission, run, item, failure)
+            return await settle_failure(app, mission, run, item, failure)
         if mission is None or not answer or answer.startswith(FAILED_ANSWER_PREFIX):
-            return await _settle_failure(app, mission, run, item, failure_of(record, run, answer))
+            return await settle_failure(app, mission, run, item, failure_of(record, run, answer))
         metadata = record.metadata if record and isinstance(record.metadata, dict) else {}
-        kept = metadata.get(OUTPUT_KEY)
-        output = (
-            kept.get("output") if isinstance(kept, dict) and kept.get("run_id") == run_id else None
-        )
+        output = output_of(metadata, run_id)
         queued = await _queue(app, mission, run, item, output, pull_requests_of(metadata, run.id))
         queued.extend(_opened_pull_requests(mission, run, metadata))
         return await _send_and_settle(app, mission, run, queued, _payload_for("caller", output))
@@ -281,20 +283,24 @@ async def complete_run(app: FastAPI, org_id: str, run_id: str) -> str:
         current_tenant_org_id.reset(token)
 
 
-async def _settle_failure(
+async def settle_failure(
     app: FastAPI,
     mission: Mission | None,
     run: MissionRun,
     item: dict[str, Any],
     failure: RunFailure,
 ) -> str:
-    """Record why the run failed; a run a harness limit kept from starting is tried again once
-    the limit allows (no alert: nothing is wrong), any other failure is told to the owner."""
+    """Record why the run failed. A run that never worked is tried again: once the limit allows
+    when a harness limit kept it from starting, a little later when its start failed and nobody
+    else can repeat it. Any other failure is told to the owner."""
     error = failure.error
     retry_at = None
     # A live run's caller is there now, not when the limit is over.
-    if mission is not None and failure.kind == "harness_limit" and run.source != LIVE_SOURCE:
-        retry_id = new_run_id()
+    again = failure.kind == "harness_limit" or (
+        failure.kind == START_FAILED and item.get(STARTING_KEY) == "platform"
+    )
+    if mission is not None and again and run.source != LIVE_SOURCE:
+        retry_id = retry_id_of(run.id)
         retry_at = await postpone_run(_db(app), mission, item, failure.resets_at, retry_id)
         if retry_at is not None:
             await RunCredentialStore(_db(app)).move(run.org_id, run.id, retry_id)
@@ -338,8 +344,8 @@ async def _forget_review(app: FastAPI, run: MissionRun, item: dict[str, Any]) ->
 
 
 async def _forget_credentials(app: FastAPI, run: MissionRun) -> None:
-    """The run is over: what its caller supplied goes, and its session takes messages again (its
-    next turns have none of those servers)."""
+    """The run is over: what its caller supplied goes, its session takes messages again (its
+    next turns have none of those servers), and the run that waits for it may start."""
     await RunCredentialStore(_db(app)).delete(run.org_id, run.id)
     if run.source == LIVE_SOURCE:
         await _tell_live_caller(app, run)
@@ -349,11 +355,20 @@ async def _forget_credentials(app: FastAPI, run: MissionRun) -> None:
         restriction = restriction_of(known)
         if restriction is not None and known.get(RUN_ID_KEY) == run.id:
             known[RESTRICTED_KEY] = {"readers": list(restriction.readers), "running": False}
-            record.metadata = known
+        drop_output(known, run.id)
+        record.metadata = known
 
-    record = await app.state.session_store.get_session(run.session_id, include_history=False)
-    if record is not None and restriction_of(record.metadata) is not None:
+    record = await app.state.session_store.get_session(
+        run.session_id, run.org_id, include_history=False
+    )
+    if record is not None and (
+        restriction_of(record.metadata) is not None or output_of(record.metadata or {}, run.id)
+    ):
         await app.state.session_store.mutate_session(run.session_id, run.org_id, release)
+    # Imported here: what starts runs imports this module, which only ends them.
+    from api.services.mission_delays import start_next_runs
+
+    start_next_runs(app, run.org_id, run.mission_id)
 
 
 async def _tell_live_caller(app: FastAPI, run: MissionRun) -> None:
@@ -374,17 +389,33 @@ async def replace_run(app: FastAPI, mission: Mission, run_id: str) -> None:
 
 
 async def end_run(
-    app: FastAPI, mission: Mission, run_id: str, status: MissionRunStatus, reason: str
+    app: FastAPI,
+    mission: Mission,
+    run_id: str,
+    status: MissionRunStatus,
+    reason: str,
+    stop: Callable[[MissionRun], Awaitable[None]] | None = None,
 ) -> MissionRun | None:
     """End a running run without its result (its check, if any, fails); the run, or ``None`` when
-    it is over already."""
+    it is over already. ``stop`` ends its work, once its end is taken (its turn's own end would
+    settle it as a run that failed) and before the run that waits for it may start."""
     runs = RunStore(_db(app))
     found = await runs.get(mission.org_id, run_id) if run_id else None
     if found is None or not await runs.claim_end(mission.org_id, run_id, ("running", "paused")):
         return None
     run, item = found
+    if stop is not None:
+        await stop(run)
     await _end_without_result(app, mission, run, item, status, reason)
     return run
+
+
+async def fail_late_check(app: FastAPI, mission: Mission, run: MissionRun, reason: str) -> None:
+    """The run was ended while it was starting: the check it opened meanwhile must not stay in
+    progress."""
+    found = await RunStore(_db(app)).get(run.org_id, run.id)
+    if found is not None and found[1].get(CHECK_KEY):
+        await _fail_check(app, mission, run, found[1], reason, "late")
 
 
 async def _end_without_result(
@@ -403,7 +434,12 @@ async def _end_without_result(
 
 
 async def _fail_check(
-    app: FastAPI, mission: Mission | None, run: MissionRun, item: dict[str, Any], reason: str
+    app: FastAPI,
+    mission: Mission | None,
+    run: MissionRun,
+    item: dict[str, Any],
+    reason: str,
+    which: str = "failure",
 ) -> list[dict[str, str]]:
     """A failed run's check reports ``failure`` (fail closed): its result, or none when the run
     has no check (the mission reports none, or the run is about no pull request's commit)."""
@@ -420,7 +456,7 @@ async def _fail_check(
     )
     has_pre_checks = bool(mission is not None and mission.pre_checks)
     output, _ = verdict(no_verdict(reason), item, has_pre_checks=has_pre_checks)
-    row_id = f"mdl_{uuid.uuid4().hex[:16]}"
+    row_id = delivery_id_of(run.id, f"github_check:{which}")
     stored = _stored(
         {"id": run.mission_id, "name": mission.name if mission else ""},
         {"check_name": name},
@@ -525,7 +561,7 @@ async def _queue(
             # Kept with the run (``MissionRun.result``), where its caller reads it.
             queued.append(_Queued(delivery, status="delivered"))
             continue
-        row_id = f"mdl_{uuid.uuid4().hex[:16]}"
+        row_id = delivery_id_of(run.id, delivery.kind)
         target = {
             "bot_id": delivery.bot_id,
             "channel": delivery.channel,
@@ -538,6 +574,12 @@ async def _queue(
         await _insert(app, mission.org_id, row_id, run.id, delivery.kind, stored, now)
         queued.append(_Queued(delivery, row_id=row_id, error=error))
     return queued
+
+
+def delivery_id_of(run_id: str, what: str) -> str:
+    """Always the same for one result of one run: a run settled again, because its replica stopped
+    halfway, finds what it queued instead of sending it twice."""
+    return f"mdl_{hashlib.sha256(f'{run_id}:{what}'.encode()).hexdigest()[:32]}"
 
 
 async def _insert(
@@ -556,10 +598,12 @@ async def _insert(
         "created_at": now,
     }  # fmt: skip
     if db_mgr is None:
-        _memory[row_id] = row
+        _memory.setdefault(row_id, row)
         return
     async with db_mgr.session(tenant_org_id=org_id) as session:
-        session.add(MissionDeliveryModel(**row))
+        await session.execute(
+            insert(MissionDeliveryModel).values(**row).on_conflict_do_nothing(index_elements=["id"])
+        )
 
 
 async def _send_and_settle(
@@ -689,33 +733,57 @@ async def attempt(app: FastAPI, org_id: str, row_id: str) -> str:
     return await _record(app, row, error)
 
 
-async def retry_due(app: FastAPI, admin_db: Any, limit: int = 100) -> int:
-    """Attempt every organization's due deliveries again (schema-owner read, tenant writes)."""
+# Each organization's share of a round of retries, and of what runs at once: one whose targets
+# all hang holds up only its own.
+RETRIES_PER_ORG = 24
+RETRIES_AT_ONCE = 24
+RETRIES_AT_ONCE_PER_ORG = 8
+
+
+async def retry_due(app: FastAPI, admin_db: Any, patience: float | None = None) -> int:
+    """Attempt every organization's due deliveries again (schema-owner read, tenant writes), those
+    tried least first. Returns once they are done, or after ``patience`` seconds: the rest go on."""
+    due = await _due_deliveries(admin_db)
+
+    def job(org_id: str, row_id: str) -> Callable[[], Awaitable[object]]:
+        async def send() -> None:
+            token = current_tenant_org_id.set(org_id)
+            try:
+                await attempt(app, org_id, row_id)
+            finally:
+                current_tenant_org_id.reset(token)
+
+        return send
+
+    share = fair_share_of(app, "mission_retries", RETRIES_AT_ONCE, RETRIES_AT_ONCE_PER_ORG)
+    await share.run([(org_id, row_id, job(org_id, row_id)) for org_id, row_id in due], patience)
+    return len(due)
+
+
+async def _due_deliveries(admin_db: Any) -> list[tuple[str, str]]:
     now = int(time.time())
     if admin_db is None:
-        due = [
+        return [
             (r["org_id"], r["id"])
-            for r in _memory.values()
+            for r in sorted(_memory.values(), key=lambda r: r["attempts"])
             if r["status"] == "pending" and r["next_attempt_at"] <= now
-        ][:limit]
-    else:
-        async with admin_db.session() as session:
-            rows = await session.execute(
-                select(MissionDeliveryModel.org_id, MissionDeliveryModel.id)
-                .where(
-                    MissionDeliveryModel.status == "pending",
-                    MissionDeliveryModel.next_attempt_at <= now,
-                )
-                .limit(limit)
-            )
-            due = [(org_id, row_id) for org_id, row_id in rows]
-    for org_id, row_id in due:
-        token = current_tenant_org_id.set(org_id)
-        try:
-            await attempt(app, org_id, row_id)
-        finally:
-            current_tenant_org_id.reset(token)
-    return len(due)
+        ]
+    row = MissionDeliveryModel
+    place = func.row_number().over(
+        partition_by=row.org_id, order_by=(row.attempts, row.next_attempt_at)
+    )
+    ranked = (
+        select(row.org_id, row.id, place.label("place"))
+        .where(row.status == "pending", row.next_attempt_at <= now)
+        .subquery()
+    )
+    async with admin_db.session() as session:
+        rows = await session.execute(
+            select(ranked.c.org_id, ranked.c.id)
+            .where(ranked.c.place <= RETRIES_PER_ORG)
+            .order_by(ranked.c.place)
+        )
+        return [(org_id, row_id) for org_id, row_id in rows]
 
 
 # -- senders ---------------------------------------------------------------------------------

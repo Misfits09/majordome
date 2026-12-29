@@ -125,6 +125,7 @@ export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onR
             <h3 className="truncate text-sm font-semibold text-foreground">{mission.name}</h3>
             <OwnerBadge owned={mission} />
             {mission.mode === "review" && <Badge>review</Badge>}
+            {mission.built_in && <Badge title="Made by the platform. Switch it off if you do not want it.">built in</Badge>}
             {!mission.enabled && <Badge tone="warning">paused</Badge>}
           </div>
           <p className="text-xs text-neutral-700 dark:text-neutral-300">
@@ -186,7 +187,7 @@ export const MissionCard: React.FC<MissionCardProps> = ({ mission, onToggle, onR
           <Button size="sm" variant="ghost" data-testid="mission-duplicate" title="Duplicate" aria-label={`Duplicate ${mission.name}`} onClick={() => onDuplicate(mission)}>
             <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
-          {mission.can_manage && (
+          {mission.can_manage && !mission.built_in && (
             <Button size="sm" variant="ghost" aria-label={`Delete ${mission.name}`} onClick={() => onDelete(mission)}>
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>

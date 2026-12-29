@@ -1338,6 +1338,27 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             )
             for name in ("session", "trace", "memory", "session_file", "attachment", "audit")
         ),
+        _spec(
+            "mission_run_retention_days",
+            "int",
+            90,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Delete finished mission runs, with what they received and delivered, after this many "
+            "days (sooner when sessions are kept for less); 0 keeps them as long as sessions.",
+            minimum=0,
+        ),
+        _spec(
+            "mission_concurrent_runs",
+            "int",
+            5,
+            "org",
+            "apps/api/src/api/services/mission_admission.py",
+            "How many runs one mission may have at once; further events wait for one to end. "
+            "0 sets no limit.",
+            minimum=0,
+            maximum=100,
+        ),
     ),
     "memory": (
         _spec(
@@ -1658,6 +1679,8 @@ _ADVANCED: dict[str, frozenset[str]] = {
             "session_file_retention_days",
             "attachment_retention_days",
             "audit_retention_days",
+            "mission_run_retention_days",
+            "mission_concurrent_runs",
             "auto_resume_turns",
             "pii_redaction_enabled",
         }
@@ -1699,6 +1722,8 @@ _UNITS: dict[str, str] = {
     "proposal_max_change_chars": "characters",
     "attachment_retention_days": "days",
     "audit_retention_days": "days",
+    "mission_run_retention_days": "days",
+    "mission_concurrent_runs": "runs",
     "top_k": "memories",
     "decay_half_life_days": "days",
     "max_user_servers": "servers",

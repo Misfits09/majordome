@@ -1697,7 +1697,8 @@ Open a live run of a mission with a ``live`` trigger. The caller proves itself a
 mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
 caller runs for the agent) and ``credentials``. The run starts when the caller connects the
 WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-is refused with ``409``.
+is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+new ticket for it.
 
 **Parameters**
 
@@ -1718,7 +1719,8 @@ Open a live run of a mission with a ``live`` trigger. The caller proves itself a
 mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
 caller runs for the agent) and ``credentials``. The run starts when the caller connects the
 WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-is refused with ``409``.
+is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+new ticket for it.
 
 **Parameters**
 
@@ -1834,7 +1836,8 @@ Get Mission
 
 ### `PUT /v1/missions/{mission_id}`
 
-Replace a mission; naming another owner moves it (managing both sides).
+Replace a mission; naming another owner moves it (managing both sides). Left out,
+``enabled`` stays as it is.
 
 **Parameters**
 
@@ -1909,7 +1912,8 @@ Change some fields of a mission (`{"enabled": false}` switches it off). A list
 
 ### `DELETE /v1/missions/{mission_id}`
 
-Delete Mission
+Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a
+required check reports `failure`).
 
 **Parameters**
 
@@ -1940,14 +1944,17 @@ Start a run now, without moving the schedule (``text``: what this run is about).
 
 ### `GET /v1/missions/{mission_id}/runs`
 
-The mission's latest runs, newest first, with how each delivery went; runs still waiting
-for their trigger's delay come first, as ``scheduled`` with the time they start.
+The mission's runs, newest first, 50 at a time, with how each delivery went. The first page
+starts with those still waiting: ``scheduled`` with the time they start, or ``queued`` until
+another run ends.
 
 **Parameters**
 
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | mission_id | path | yes | string |
+| before | query | no | string |
+| status | query | no | list of `scheduled` / `queued` / `running` / `paused` / `completed` / `failed` / `cancelled` / `postponed` / `delivered` / `delivery_failed` / `skipped` |
 
 **Responses:** `200`
 
@@ -2030,8 +2037,9 @@ secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the ad
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped); a mission with ``caller_servers`` takes an object with ``input``
 and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
-``scheduled`` and starts the run once the delay is over.
+answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
+``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
+another one of the mission to end.
 
 **Parameters**
 
@@ -2054,8 +2062,9 @@ secret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the ad
 with, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is
 about (capped); a mission with ``caller_servers`` takes an object with ``input``
 and ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)
-answers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers
-``scheduled`` and starts the run once the delay is over.
+answers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers
+``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for
+another one of the mission to end.
 
 **Parameters**
 

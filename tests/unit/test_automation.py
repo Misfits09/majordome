@@ -14,13 +14,14 @@ from unittest.mock import AsyncMock
 import pytest
 from agent_core.turn_stop import TurnStops
 from api.services import outbound_webhooks, trigger_intake
+from api.services.built_in_missions import built_in_mission
 from api.services.github_watches import GithubWatchStore, watch_callbacks
 from api.services.mission_records import RunStore
 from api.services.mission_runs import REVIEWER_AGENT_ID, prompt_for, session_id_for, start_run
 from api.services.missions import MissionError, MissionStore, validate
 from api.services.outbound_webhooks import OutboundWebhookError, sign
 from api.services.ticket_trackers import TrackerSignatureError, jira_event, linear_event
-from api.services.trigger_intake import claim_delivery, default_missions, missions_for
+from api.services.trigger_intake import claim_delivery, missions_for
 from git_engine.github_triggers import parse_github_trigger
 
 from specifications.interfaces.automation import (
@@ -106,7 +107,7 @@ async def test_an_organization_without_missions_on_events_gets_the_deployment_la
     labelled = _event(source="github_issue_label", labels=("ai-fix",))
     assert await missions_for(app, "org", labelled)
     assert not await missions_for(app, "org", replace(labelled, labels=("bug",)))
-    assert {t.source for m in default_missions("org") for t in m.triggers} == {
+    assert {t.source for t in built_in_mission("org").triggers} == {
         "github_issue_label",
         "github_issue_comment",
     }
@@ -160,12 +161,10 @@ def test_two_missions_on_one_pull_request_are_two_sessions() -> None:
     review = session_id_for(_mission(id="mission_r2", mode="review"), _event())
     assert work != review
     assert session_id_for(_mission(), _event()) == work
-    # The built-in missions and those carried over from triggers keep the sessions' old keys.
-    assert session_id_for(replace(_mission(), id="default_issues"), _event()) == "gh_acme_api_7"
-    assert (
-        session_id_for(replace(_mission(mode="review"), id="trg_x"), _event())
-        == "review_acme_api_7"
-    )
+    # The built-in mission is told apart by the organization: two may share a repository.
+    built_in = built_in_mission("org")
+    assert session_id_for(built_in, _event()).startswith("gh_acme_api_7_")
+    assert session_id_for(built_in, _event()) != session_id_for(built_in_mission("other"), _event())
     # A run about no item gets a session of its own every time.
     scheduled = _event(source="schedule", number=0)
     assert session_id_for(_mission(), scheduled) != session_id_for(_mission(), scheduled)
@@ -230,6 +229,13 @@ def _spawning(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return spawned
 
 
+@pytest.fixture(autouse=True)
+def _no_runs() -> Any:
+    RunStore._MEMORY.clear()
+    yield
+    RunStore._MEMORY.clear()
+
+
 async def test_a_review_runs_the_reviewer_once_per_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     spawned = _spawning(monkeypatch)
     store = _Store()
@@ -241,6 +247,7 @@ async def test_a_review_runs_the_reviewer_once_per_commit(monkeypatch: pytest.Mo
     assert record.metadata["agent_id"] == REVIEWER_AGENT_ID
     assert record.tenant_user_id == "mission_svc", "a shared mission runs as its own member"
     assert (await start_run(app, review, _event())).status == "ignored"
+    await RunStore(None).finish(review.org_id, first.run_id, "completed", [])
     again = await start_run(app, review, _event(head_sha="def456"))
     assert again.status == "resumed" and len(spawned) == 2
     assert "git diff abc123..def456" in spawned[-1]["prompt"]

@@ -22,11 +22,11 @@ from fastapi import FastAPI
 from api.db.session import current_tenant_org_id
 from api.services.live.records import LiveCallStore, LiveRun, LiveRunStore
 from api.services.live.wake import wake_of
-from api.services.mission_control import stop_session
 from api.services.mission_delayed import event_from_json, event_json
 from api.services.mission_delivery import end_run, mission_store
-from api.services.mission_records import RunStore
+from api.services.mission_records import START_FAILED, RunStore
 from api.services.mission_runs import start_run
+from api.services.mission_sessions import stop_session
 from api.services.mission_settling import run_turn_ended
 from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.run_credentials import RunCredentialStore, Sealed
@@ -120,6 +120,30 @@ async def open_run(
     return ticket
 
 
+async def renew_ticket(app: FastAPI, org_id: str, run_id: str) -> str:
+    """A new ticket for a call that was opened and never started (its caller lost the answer); the
+    old one is void. ``""`` when the run started, or its time to start is over."""
+    ticket = ""
+
+    def renew(run: LiveRun, _status: str) -> tuple[LiveRun, str] | None:
+        nonlocal ticket
+        if run.state != "opening":
+            return None
+        ticket = _new_token("mlt", run)
+        return replace(run, ticket=_hash(ticket)), ""
+
+    renewed = await LiveRunStore(_db(app)).change(org_id, run_id, renew) if run_id else None
+    return ticket if renewed is not None else ""
+
+
+async def never_started(app: FastAPI, org_id: str, run_id: str) -> bool:
+    """Whether the call was given up before its run did anything: it may be opened again."""
+    if not run_id or await LiveRunStore(_db(app)).get(org_id, run_id) is not None:
+        return False
+    found = await RunStore(_db(app)).get(org_id, run_id)
+    return found is None or found[0].error_kind == START_FAILED
+
+
 async def start(app: FastAPI, ticket: str, connection_id: str) -> tuple[LiveRun, str]:
     """Take the ticket and start the run: (the run, its first resume token)."""
     org_id, run_id = read_token(ticket)
@@ -154,6 +178,8 @@ async def _start_run(app: FastAPI, run: LiveRun) -> str:
     if mission is None or not mission.enabled:
         raise LiveError("The mission is switched off.")
     outcome = await start_run(app, mission, event_from_json(run.event), run_id=run.run_id)
+    if outcome.status not in ("created", "resumed"):
+        raise LiveError(outcome.reason or "The run could not start.")
     return outcome.session_id
 
 

@@ -104,10 +104,10 @@ class MissionDeployment:
         wanted = Mission(
             id="",
             org_id=self.org,
-            name="Nightly",
             instructions="Do it",
             scope="org",
             **{
+                "name": "Nightly",
                 "triggers": (MissionTrigger("schedule", schedule="0 3 * * *"),),
                 "deliveries": (Delivery("chat", channel="C0123ABCD"),),
                 **fields,

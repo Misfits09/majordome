@@ -16,8 +16,14 @@ from api.routers.mission_runs import (
     called_mission,
     sealed_credentials,
 )
-from api.services.live.lifecycle import TICKET_SECONDS, LiveError, open_run
-from api.services.mission_calls import Call, authorise, claim
+from api.services.live.lifecycle import (
+    TICKET_SECONDS,
+    LiveError,
+    never_started,
+    open_run,
+    renew_ticket,
+)
+from api.services.mission_calls import Call, authorise, claim, settle_claim
 from api.services.mission_delayed import new_run_id
 from api.sockets.live_socket import LiveSocket
 from specifications.interfaces.automation import LIVE_SOURCE, TriggerEvent
@@ -99,7 +105,8 @@ async def open_live_run(
     mission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the
     caller runs for the agent) and ``credentials``. The run starts when the caller connects the
     WebSocket ``connect_path`` and sends ``{"type": "start", "ticket": ...}``. A call already taken
-    is refused with ``409``."""
+    is refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a
+    new ticket for it."""
     raw = await request.body()
     if len(raw) > MAX_INBOUND_BODY_BYTES:
         raise HTTPException(status_code=413, detail="The body is over 64 KB.")
@@ -113,8 +120,12 @@ async def open_live_run(
         body = _read(raw)
         tools = _declared(body.tools)
         sealed = await sealed_credentials(request, mission, body.credentials)
-        taken = await claim(getattr(request.app.state, "db_manager", None), mission, access, call)
-        if not taken.first:
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        taken = await claim(db_mgr, mission, access, call, caller)
+        if taken.again and (ticket := await renew_ticket(request.app, org_id, taken.run_id)):
+            return _opened(taken.run_id, ticket)
+        reopened = taken.again and await never_started(request.app, org_id, taken.run_id)
+        if not (taken.first or reopened):
             raise HTTPException(status_code=409, detail="This call was already taken.")
         event = TriggerEvent(
             source=LIVE_SOURCE,
@@ -126,11 +137,20 @@ async def open_live_run(
         )
         run_id = taken.run_id or new_run_id()
         options = next(t.live for t in mission.triggers if t.source == LIVE_SOURCE)
-        ticket = await open_run(request.app, mission, options, event, tools, sealed, run_id)
+        kept = False
+        try:
+            ticket = await open_run(request.app, mission, options, event, tools, sealed, run_id)
+            kept = True
+        finally:
+            await settle_claim(db_mgr, mission, taken, kept)
     except LiveError as err:
         raise HTTPException(status_code=429, detail=str(err)) from err
     finally:
         current_tenant_org_id.reset(token)
+    return _opened(run_id, ticket)
+
+
+def _opened(run_id: str, ticket: str) -> OpenedRun:
     return OpenedRun(
         run_id=run_id, ticket=ticket, connect_path=CONNECT_PATH, expires_in=TICKET_SECONDS
     )

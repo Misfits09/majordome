@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from fastapi import FastAPI
@@ -12,9 +14,8 @@ from api.services.mission_delays import start_or_delay
 from api.services.mission_delivery import end_run, mission_store
 from api.services.mission_records import RunStore
 from api.services.mission_runs import RunOutcome, start_run
+from api.services.mission_sessions import stop_run
 from api.services.run_credentials import RunCredentialStore, Sealed
-from api.services.waits import get_wait_store
-from api.turns.stop import withdraw_what_follows
 from specifications.interfaces.automation import RERUN, Mission, TriggerEvent
 
 
@@ -24,29 +25,36 @@ async def cancel_run(app: FastAPI, mission: Mission, run_id: str, reason: str) -
     if await DelayedRunStore(db_mgr).withdraw(mission.org_id, run_id):
         await RunCredentialStore(db_mgr).delete(mission.org_id, run_id)
         return True
-    # The run's end is taken before its turn is stopped: the turn's own end would otherwise
-    # settle it as a run that failed.
-    run = await end_run(app, mission, run_id, "cancelled", reason)
+    run = await end_run(app, mission, run_id, "cancelled", reason, partial(stop_run, app))
     if run is None:
         return False
-    await stop_session(app, mission.org_id, run.session_id)
     await mission_store(app).mark_run(mission.org_id, mission.id, run.session_id, "cancelled")
     return True
 
 
-async def stop_session(app: FastAPI, org_id: str, session_id: str) -> None:
-    """Stop the session's turn, wherever it runs, and whatever would start another."""
-    state = app.state
-    db_mgr = getattr(state, "db_manager", None)
-    await withdraw_what_follows(
-        db_mgr=db_mgr,
-        orchestrator=state.orchestrator,
-        event_bus=state.event_bus,
-        waits=getattr(state, "wait_store", None) or get_wait_store(db_mgr),
-        org_id=org_id,
-        session_id=session_id,
-    )
-    await state.orchestrator.cancel_turn(session_id)
+DELETED = "The mission was deleted."
+# Runs that were starting while the mission's others were ended are ended in another round.
+ENDING_ROUNDS = 5
+ENDING_PAUSE_SECONDS = 0.5
+
+
+async def end_mission(app: FastAPI, mission: Mission) -> bool:
+    """Delete a mission once nothing works for it; ``False`` when a run would not end. It is
+    switched off first, so no event starts another run meanwhile."""
+    store = mission_store(app)
+    db_mgr = getattr(app.state, "db_manager", None)
+    waiting, runs = DelayedRunStore(db_mgr), RunStore(db_mgr)
+    await store.switch(mission.org_id, mission.id, False)
+    for _ in range(ENDING_ROUNDS):
+        ids = [run.id for run in await waiting.of_mission(mission.org_id, mission.id)]
+        for run_id in [*ids, *await runs.open_of(mission.org_id, mission.id)]:
+            await cancel_run(app, mission, run_id, DELETED)
+        if await store.delete(mission.org_id, mission.id):
+            return True
+        if await store.get(mission.org_id, mission.id) is None:
+            return True
+        await asyncio.sleep(ENDING_PAUSE_SECONDS)
+    return False
 
 
 async def run_again(
@@ -61,7 +69,7 @@ async def run_again(
     if not isinstance(raw, dict):
         return None
     event = replace(event_from_json(raw), attempt=0, action=RERUN, caller_user_id=caller_user_id)
-    owner = str(item.get("owner") or "")
+    owner = str(item.get("owner") or caller_user_id)
     return await start_with(app, mission, event, sealed, new_run_id(), fallback_owner=owner)
 
 

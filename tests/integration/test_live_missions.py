@@ -374,6 +374,43 @@ async def _two_replicas(
     assert len(here.model.requests) == 2, "the stopped turn asked its model nothing more"
 
 
+async def test_a_call_opened_again_by_its_caller_gets_a_new_ticket_for_the_same_run(
+    deployment: MissionDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    access = {"mode": "member", "users": ["olive", "pat"]}
+    mission = await _open(
+        deployment, LIVE, triggers=[{"source": "live", "access": access, "live": LIVE}]
+    )
+
+    async def call(user: str) -> Any:
+        token = f"Bearer {create_session_token(user, deployment.org)}"
+        headers = {"Authorization": token, "Idempotency-Key": "deploy-7"}
+        async with deployment.client(user, "member") as member:
+            return await member.post(mission["live_path"], json={"tools": [ASK]}, headers=headers)
+
+    # Refused before anything was kept: the call was not taken.
+    with monkeypatch.context() as full:
+        full.setattr(lifecycle, "MAX_LIVE_RUNS_PER_MISSION", 0)
+        assert (await call("olive")).status_code == 429
+
+    lost, again = (await call("olive")).json(), (await call("olive")).json()
+    assert again["run_id"] == lost["run_id"] and again["ticket"] != lost["ticket"]
+    other = (await call("pat")).json()
+    assert other["run_id"] != lost["run_id"], (
+        "a key is its caller's, never a way into another's run"
+    )
+
+    refused = LiveCaller(deployment.app)
+    refused.send({"type": "start", "ticket": lost["ticket"]})
+    await refused.next("closed")
+    assert refused.close_code == 4401
+    deployment.model.steps = [DELIVER]
+    caller = LiveCaller(deployment.app)
+    assert (await caller.start(again["ticket"]))["run_id"] == lost["run_id"]
+    await caller.next("run.completed")
+    assert (await call("olive")).status_code == 409, "it ran"
+
+
 async def test_a_member_who_calls_may_read_the_session_and_others_are_refused(
     deployment: MissionDeployment,
 ) -> None:

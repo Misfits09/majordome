@@ -108,7 +108,9 @@ async def _first_failure(app: FastAPI, mission: Mission, run: MissionRun) -> boo
         mission.org_id, mission.id, limit=5
     )
     earlier = [r for r in runs if r.id != run.id and r.started_at <= run.started_at]
-    previous = next((r for r in earlier if r.status != "running"), None)
+    # A run that never worked says nothing about whether the mission does.
+    silent = ("running", "skipped", "postponed")
+    previous = next((r for r in earlier if r.status not in silent), None)
     return previous is None or previous.status != "failed"
 
 

@@ -12,24 +12,31 @@ replicas are running.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
 from functools import partial
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jsonschema
 from agent_core.tools.safe_http import UnsafeURLError, resolve_public_target
-from croniter import croniter
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 
-from api.db.models import MissionModel
+from api.db.models import (
+    MissionDelayedRunModel,
+    MissionModel,
+    MissionRunModel,
+    OrganizationModel,
+)
 from api.db.session import DatabaseSessionManager
 from api.services.client_address import parse_network
+from api.services.mission_delayed import DelayedRunStore, row_of, scheduled_run
+from api.services.mission_schedule import MissionError as MissionError
+from api.services.mission_schedule import check_schedule, next_firing
 from api.services.ownership import owner_of
 from api.services.teams import note_memory_owned
 from specifications.interfaces.automation import (
@@ -54,6 +61,7 @@ from specifications.interfaces.automation import (
     MAX_TRIGGERS,
     MISSION_MODES,
     MODEL_TIERS,
+    OPEN_RUN_STATUSES,
     REQUEST_SOURCES,
     REVIEW_SOURCES,
     SHAPED_DELIVERIES,
@@ -72,7 +80,8 @@ from specifications.interfaces.automation import (
 from specifications.interfaces.live import LIVE_BOUNDS, LIVE_EVENTS, LiveOptions
 from specifications.interfaces.ownership import Viewer, can_see
 
-MIN_INTERVAL_SECONDS = 300
+logger = logging.getLogger(__name__)
+
 MAX_MISSIONS_PER_USER = 20
 MAX_MISSIONS_PER_ORG = 200
 MAX_INSTRUCTIONS_CHARS = 20_000
@@ -85,36 +94,13 @@ _TOPIC = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 _CHECK_NAME = re.compile(r"[\w .:/()\[\]-]+")
 
 
-class MissionError(ValueError):
-    """The mission is not acceptable as submitted; ``field`` names the part that is wrong
-    (``triggers.0``), when one is."""
-
-    def __init__(self, message: str, field: str = "") -> None:
-        super().__init__(message)
-        self.field = field
-
-
 # -- schedules ----------------------------------------------------------------------------
 
 
 def next_fire_after(cron: str, timezone: str, after: float) -> int:
-    """The next firing strictly after ``after`` (epoch seconds), validating the schedule.
-
-    A schedule that fires more often than every five minutes is refused: an unattended agent
-    on a one-minute loop is a cost incident, not a feature.
-    """
-    try:
-        zone = ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, ValueError) as err:
-        raise MissionError(f"Unknown timezone '{timezone}'.") from err
-    if not croniter.is_valid(cron) or len(cron.split()) != 5:
-        raise MissionError("The schedule must be a five-field cron expression, e.g. '0 9 * * 1-5'.")
-    iterator = croniter(cron, datetime.fromtimestamp(after, tz=zone))
-    first = iterator.get_next(datetime)
-    second = iterator.get_next(datetime)
-    if (second - first).total_seconds() < MIN_INTERVAL_SECONDS:
-        raise MissionError("A mission may not run more often than every 5 minutes.")
-    return int(first.astimezone(UTC).timestamp())
+    """The next firing strictly after ``after`` (epoch seconds), validating the schedule."""
+    check_schedule(cron, timezone)
+    return next_firing(cron, timezone, after)
 
 
 def next_run_of(mission: Mission, after: float) -> int | None:
@@ -122,7 +108,7 @@ def next_run_of(mission: Mission, after: float) -> int | None:
     if not mission.enabled:
         return None
     fires = [
-        next_fire_after(t.schedule, t.timezone, after)
+        next_firing(t.schedule, t.timezone, after)
         for t in mission.triggers
         if t.source == "schedule"
     ]
@@ -136,7 +122,7 @@ def _check_trigger(trigger: MissionTrigger) -> None:
     if trigger.source not in TRIGGER_SOURCES:
         raise MissionError(f"Unknown trigger source '{trigger.source}'.")
     if trigger.source == "schedule":
-        next_fire_after(trigger.schedule, trigger.timezone, time.time())
+        check_schedule(trigger.schedule, trigger.timezone)
     if trigger.delay_minutes and trigger.source not in DELAYABLE_SOURCES:
         raise MissionError("Only a trigger on an event or a webhook can wait before its run.")
     if not 0 <= trigger.delay_minutes <= MAX_TRIGGER_DELAY_MINUTES:
@@ -513,7 +499,8 @@ _SCALARS = (
     "id", "org_id", "scope", "user_id", "team_id", "name", "instructions", "agent_id",
     "permission_mode", "model_tier", "sandbox_type", "network_access", "mode", "auto_fix",
     "git_branch",
-    "full_review", "github_write", "enabled", "run_as", "webhook_fingerprint", "next_run_at",
+    "full_review", "github_write", "enabled", "run_as", "follows_deployment",
+    "webhook_fingerprint", "next_run_at",
     "last_run_at", "last_session_id", "last_status", "created_by", "created_at", "updated_at",
 )  # fmt: skip
 
@@ -568,6 +555,18 @@ def _columns(mission: Mission) -> dict[str, Any]:
         "pre_checks": [asdict(check) for check in mission.pre_checks],
         "caller_servers": [asdict(server) for server in mission.caller_servers],
     }
+
+
+# What a person edits. The rest of a row belongs to the platform (the schedule's claim, the last run,
+# the service member, the bound channels) and is only ever written by itself, under the row's lock.
+OWNER_FIELDS = frozenset({"scope", "user_id", "team_id"})
+EDITABLE_FIELDS = OWNER_FIELDS | {
+    "name", "instructions", "triggers", "deliveries", "agent_id", "permission_mode", "model_tier",
+    "sandbox_type", "network_access", "mode", "auto_fix", "git_repos", "git_branch", "full_review",
+    "github_write", "pre_checks", "caller_servers", "enabled",
+}  # fmt: skip
+
+Secrets = dict[str, str]
 
 
 # -- the store -------------------------------------------------------------------------------
@@ -651,35 +650,143 @@ class MissionStore:
             session.add(MissionModel(**_columns(mission), secrets=dict(secrets)))
         return mission
 
-    async def save(self, mission: Mission, secrets: dict[str, str] | None = None) -> Mission:
-        """Replace a stored mission (``secrets`` ``None`` keeps the stored ones)."""
-        before = await self.get(mission.org_id, mission.id)
-        mission = validate(
-            replace(
-                mission,
-                updated_at=int(time.time()),
-                slack_bindings=before.slack_bindings if before is not None else (),
-            )
-        )
-        if before is None or _schedule_changed(before, mission):
-            mission.next_run_at = next_run_of(mission, time.time())
+    async def create_built_in(self, mission: Mission) -> Mission:
+        """The organization's built-in mission, stored unless it is already."""
+        now = int(time.time())
+        mission = replace(mission, created_at=now, updated_at=now)
         if self._db is None:
-            kept = self._memory.get(mission.id, (mission, {}))[1]
-            if before is not None:
-                _note_team(before, -1)
-            self._memory[mission.id] = (mission, dict(secrets if secrets is not None else kept))
-            _note_team(mission, 1)
-            return mission
+            return self._memory.setdefault(mission.id, (mission, {}))[0]
+        org = OrganizationModel
         async with self._db.session(tenant_org_id=mission.org_id) as session:
-            values = _columns(mission)
-            if secrets is not None:
-                values["secrets"] = dict(secrets)
-            await session.execute(
-                update(MissionModel)
-                .where(MissionModel.id == mission.id, MissionModel.org_id == mission.org_id)
-                .values(**{k: v for k, v in values.items() if k not in ("id", "org_id")})
+            stored = await session.get(MissionModel, mission.id)
+            if stored is None:
+                # The organization of a deployment that maps no installation may not exist yet.
+                await session.execute(
+                    insert(org)
+                    .values(
+                        id=mission.org_id,
+                        name=mission.org_id,
+                        slug=mission.org_id.replace("_", "-"),
+                    )
+                    .on_conflict_do_nothing()
+                )
+                await session.execute(
+                    insert(MissionModel)
+                    .values(**_columns(mission), secrets={})
+                    .on_conflict_do_nothing(index_elements=["id"])
+                )
+                stored = await session.get(MissionModel, mission.id)
+        return from_row(stored) if stored is not None else mission
+
+    async def _change(
+        self,
+        org_id: str,
+        mission_id: str,
+        columns: Collection[str],
+        change: Callable[[Mission, Secrets], tuple[Mission, Secrets]],
+    ) -> Mission | None:
+        """Write ``columns`` of what ``change`` makes of the mission as it is now, under its row's
+        lock: what another writer changed meanwhile is neither lost nor brought back."""
+        if self._db is None:
+            held = self._memory.get(mission_id)
+            if held is None or held[0].org_id != org_id:
+                return None
+            changed, secrets = change(held[0], dict(held[1]))
+            self._memory[mission_id] = (changed, secrets)
+            _note_team(held[0], -1)
+            _note_team(changed, 1)
+            return changed
+        async with self._db.session(tenant_org_id=org_id) as session:
+            row = await session.get(MissionModel, mission_id, with_for_update=True)
+            if row is None or row.org_id != org_id:
+                return None
+            changed, secrets = change(from_row(row), dict(row.secrets or {}))
+            values = {
+                **_columns(changed),
+                "secrets": secrets,
+                "slack_bindings": [asdict(b) for b in changed.slack_bindings],
+            }
+            for column in columns:
+                setattr(row, column, values[column])
+        return changed
+
+    async def save(
+        self,
+        mission: Mission,
+        secrets: Secrets | Callable[[Mission, Secrets], Secrets] | None = None,
+        only: Collection[str] = EDITABLE_FIELDS,
+    ) -> Mission:
+        """Save a person's edit: the ``only`` fields of ``mission``. ``secrets`` replaces the
+        stored ones, or says what they become (``None`` keeps them)."""
+
+        def edit(held: Mission, kept: Secrets) -> tuple[Mission, Secrets]:
+            edited = replace(
+                held, **{f: getattr(mission, f) for f in only}, updated_at=int(time.time())
             )
-        return mission
+            # A shared mission's service member is its own; one that changed hands runs as another.
+            if owner_of(edited) != owner_of(held) or not held.run_as:
+                edited = replace(edited, run_as=mission.run_as)
+            edited = validate(edited)
+            if edited.triggers != held.triggers:
+                edited = replace(edited, follows_deployment=False)
+            if _schedule_changed(held, edited):
+                edited = replace(edited, next_run_at=next_run_of(edited, time.time()))
+            if callable(secrets):
+                return edited, secrets(edited, kept)
+            return edited, kept if secrets is None else dict(secrets)
+
+        columns = {
+            *only, "updated_at", "run_as", "deliveries", "next_run_at", "secrets",
+            "follows_deployment",
+        }  # fmt: skip
+        saved = await self._change(mission.org_id, mission.id, columns, edit)
+        if saved is None:
+            raise MissionError("The mission was deleted meanwhile.")
+        return saved
+
+    async def follow_deployment(
+        self, org_id: str, mission_id: str, change: Callable[[Mission], Mission]
+    ) -> Mission | None:
+        """Apply the deployment's ``change`` to its built-in mission's triggers and name, unless
+        someone has changed those triggers, even just now."""
+
+        def follow(held: Mission, secrets: Secrets) -> tuple[Mission, Secrets]:
+            return change(held) if held.follows_deployment else held, secrets
+
+        return await self._change(org_id, mission_id, ("triggers", "name"), follow)
+
+    async def switch(self, org_id: str, mission_id: str, enabled: bool) -> Mission | None:
+        """Switch the mission on or off. Off works whatever else is wrong with it: nothing is
+        validated, and nothing else is written."""
+
+        def turn(held: Mission, secrets: Secrets) -> tuple[Mission, Secrets]:
+            changed = replace(held, enabled=enabled, updated_at=int(time.time()))
+            if enabled:
+                changed = validate(changed)
+            if not enabled or not held.enabled:
+                changed = replace(changed, next_run_at=next_run_of(changed, time.time()))
+            return changed, secrets
+
+        columns = ("enabled", "next_run_at", "updated_at")
+        return await self._change(org_id, mission_id, columns, turn)
+
+    async def set_secret(self, org_id: str, mission_id: str, which: str, stored: str) -> bool:
+        """Replace one of the mission's secrets; ``False`` when it has none by that name."""
+        found = False
+
+        def rotate(held: Mission, secrets: Secrets) -> tuple[Mission, Secrets]:
+            nonlocal found
+            found = which in secrets
+            return held, {**secrets, which: stored} if found else secrets
+
+        await self._change(org_id, mission_id, ("secrets",), rotate)
+        return found
+
+    async def set_run_as(self, org_id: str, mission_id: str, member: str) -> None:
+        """The member a shared mission runs as, made at its first run."""
+        await self._change(
+            org_id, mission_id, ("run_as",), lambda m, kept: (replace(m, run_as=member), kept)
+        )
 
     async def change_bindings(
         self,
@@ -687,32 +794,12 @@ class MissionStore:
         mission_id: str,
         change: Callable[[tuple[SlackBinding, ...]], tuple[SlackBinding, ...]],
     ) -> Mission | None:
-        """Apply ``change`` to the mission's bound Slack channels: that column alone, under the
-        row's lock, so two channels bound at once, or a save of the rest, lose nothing."""
-        if self._db is None:
-            held = self._memory.get(mission_id)
-            if held is None or held[0].org_id != org_id:
-                return None
-            bound = replace(held[0], slack_bindings=change(held[0].slack_bindings))
-            self._memory[mission_id] = (bound, held[1])
-            return bound
-        async with self._db.session(tenant_org_id=org_id) as session:
-            current = (
-                await session.execute(
-                    select(MissionModel.slack_bindings)
-                    .where(MissionModel.id == mission_id, MissionModel.org_id == org_id)
-                    .with_for_update()
-                )
-            ).first()
-            if current is None:
-                return None
-            changed = change(_bindings(current[0]))
-            await session.execute(
-                update(MissionModel)
-                .where(MissionModel.id == mission_id, MissionModel.org_id == org_id)
-                .values(slack_bindings=[asdict(b) for b in changed])
-            )
-        return await self.get(org_id, mission_id)
+        """Apply ``change`` to the mission's bound Slack channels."""
+
+        def bind(held: Mission, secrets: Secrets) -> tuple[Mission, Secrets]:
+            return replace(held, slack_bindings=change(held.slack_bindings)), secrets
+
+        return await self._change(org_id, mission_id, ("slack_bindings",), bind)
 
     async def mark_run(
         self, org_id: str, mission_id: str, session_id: str | None, status: str
@@ -735,6 +822,8 @@ class MissionStore:
             )
 
     async def delete(self, org_id: str, mission_id: str) -> bool:
+        """Delete the mission with its runs, unless one still works or waits: ``False`` then, and
+        when there is no such mission. ``mission_control.delete_mission`` ends them first."""
         if self._db is None:
             held = self._memory.get(mission_id)
             if held is None or held[0].org_id != org_id:
@@ -743,52 +832,53 @@ class MissionStore:
             _note_team(held[0], -1)
             return True
         async with self._db.session(tenant_org_id=org_id) as session:
-            row = await session.get(MissionModel, mission_id)
+            # The lock a run is admitted under: none starts while this looks.
+            row = await session.get(MissionModel, mission_id, with_for_update=True)
             if row is None or row.org_id != org_id:
+                return False
+            works = select(MissionRunModel.id).where(
+                MissionRunModel.mission_id == mission_id,
+                MissionRunModel.status.in_(OPEN_RUN_STATUSES),
+            )
+            if await session.scalar(works.limit(1)) is not None:
                 return False
             await session.delete(row)
         return True
 
     async def claim_due(self, admin_db: Any, now: float | None = None) -> list[Mission]:
-        """Missions whose schedule has come, each claimed by moving ``next_run_at`` forward
-        atomically. Runs on the schema-owner connection (it must see every tenant); a replica
-        that loses the race for a row gets ``rowcount == 0`` and skips it."""
+        """Missions whose schedule has come. Each firing is taken by moving ``next_run_at`` and, in
+        the same transaction, storing the run it owes among the waiting ones, so no failure in
+        between loses it. Runs on the schema-owner connection (it must see every tenant); a
+        replica skips the rows another holds, or a person is saving."""
         moment = now if now is not None else time.time()
         if admin_db is None:
             return self._claim_in_memory(moment)
         claimed: list[Mission] = []
         async with admin_db.session() as session:
             due = await session.execute(
-                select(MissionModel).where(
-                    MissionModel.enabled.is_(True), MissionModel.next_run_at <= int(moment)
-                )
+                select(MissionModel)
+                .where(MissionModel.enabled.is_(True), MissionModel.next_run_at <= int(moment))
+                .with_for_update(skip_locked=True)
             )
             for row in due.scalars().all():
                 mission = from_row(row)
-                try:
-                    following = next_run_of(mission, moment)
-                except MissionError:
-                    following = None  # a schedule that no longer validates is paused
-                result = await session.execute(
-                    update(MissionModel)
-                    .where(MissionModel.id == row.id, MissionModel.next_run_at == row.next_run_at)
-                    .values(next_run_at=following, enabled=following is not None)
-                )
-                if getattr(result, "rowcount", 0):
+                row.next_run_at, fires = _after_firing(mission, moment)
+                if fires:
+                    waiting = row_of(scheduled_run(mission, int(moment)))
+                    session.add(MissionDelayedRunModel(**waiting))
                     claimed.append(mission)
         return claimed
 
     def _claim_in_memory(self, moment: float) -> list[Mission]:
         claimed: list[Mission] = []
         for mission_id, (mission, secrets) in list(self._memory.items()):
-            if (
-                mission.enabled
-                and mission.next_run_at is not None
-                and mission.next_run_at <= moment
-            ):
-                mission.next_run_at = next_run_of(mission, moment)
-                self._memory[mission_id] = (mission, secrets)
-                claimed.append(mission)
+            if mission.enabled and mission.next_run_at and mission.next_run_at <= moment:
+                following, fires = _after_firing(mission, moment)
+                self._memory[mission_id] = (replace(mission, next_run_at=following), secrets)
+                if fires:
+                    run = scheduled_run(mission, int(moment))
+                    DelayedRunStore._MEMORY[run.id] = run
+                    claimed.append(mission)
         return claimed
 
     async def matching(self, org_id: str, event: TriggerEvent) -> list[Mission]:
@@ -798,6 +888,20 @@ class MissionStore:
             for m in await self._all(org_id)
             if m.enabled and any(matches(t, event) for t in m.triggers)
         ]
+
+
+# A stored schedule that cannot be read any more (a time zone that went) is looked at again then.
+UNREADABLE_SCHEDULE_SECONDS = 24 * 3600
+
+
+def _after_firing(mission: Mission, moment: float) -> tuple[int | None, bool]:
+    """(the firing after this one, whether this one runs). A mission is never switched off here:
+    only a person does that."""
+    try:
+        return next_run_of(mission, moment), True
+    except MissionError as err:
+        logger.warning("The schedule of mission %s cannot be followed: %s", mission.id, err)
+        return int(moment) + UNREADABLE_SCHEDULE_SECONDS, False
 
 
 def _schedule_changed(before: Mission, after: Mission) -> bool:

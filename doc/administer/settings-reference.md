@@ -167,6 +167,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `session_file_retention_days` | Organization | min 1 | unset | Delete session_file data older than this many days; empty keeps it. |
 | `attachment_retention_days` | Organization | min 1 | unset | Delete attachment data older than this many days; empty keeps it. |
 | `audit_retention_days` | Organization | min 1 | unset | Delete audit data older than this many days; empty keeps it. |
+| `mission_run_retention_days` | Organization | min 0 | `90` | Delete finished mission runs, with what they received and delivered, after this many days (sooner when sessions are kept for less); 0 keeps them as long as sessions. |
+| `mission_concurrent_runs` | Organization | min 0, max 100 | `5` | How many runs one mission may have at once; further events wait for one to end. 0 sets no limit. |
 
 ## Long-term memory (`memory`)
 

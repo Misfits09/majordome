@@ -2271,6 +2271,12 @@
             "title": "Auto Fix",
             "type": "boolean"
           },
+          "built_in": {
+            "default": false,
+            "description": "Made by the platform: it can be changed and switched off only",
+            "title": "Built In",
+            "type": "boolean"
+          },
           "caller_servers": {
             "items": {
               "$ref": "#/components/schemas/CallerServerBody"
@@ -6317,6 +6323,12 @@
           },
           "auto_fix": {
             "title": "Auto Fix",
+            "type": "boolean"
+          },
+          "built_in": {
+            "default": false,
+            "description": "Made by the platform: it can be changed and switched off only",
+            "title": "Built In",
             "type": "boolean"
           },
           "caller_servers": {
@@ -18722,7 +18734,7 @@
     },
     "/v1/live/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a\nnew ticket for it.",
         "operationId": "open_live_run_v1_live_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -18814,7 +18826,7 @@
     },
     "/v1/live/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``.",
+        "description": "Open a live run of a mission with a ``live`` trigger. The caller proves itself as for the\nmission's webhook. The JSON body holds ``input`` (what the run is about), ``tools`` (what the\ncaller runs for the agent) and ``credentials``. The run starts when the caller connects the\nWebSocket ``connect_path`` and sends ``{\"type\": \"start\", \"ticket\": ...}``. A call already taken\nis refused with ``409``, unless its run has not started: the same ``Idempotency-Key`` then gets a\nnew ticket for it.",
         "operationId": "open_live_run_v1_live_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {
@@ -19870,6 +19882,7 @@
     },
     "/v1/missions/{mission_id}": {
       "delete": {
+        "description": "Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a\nrequired check reports `failure`).",
         "operationId": "delete_mission_v1_missions__mission_id__delete",
         "parameters": [
           {
@@ -20005,7 +20018,7 @@
         ]
       },
       "put": {
-        "description": "Replace a mission; naming another owner moves it (managing both sides).",
+        "description": "Replace a mission; naming another owner moves it (managing both sides). Left out,\n``enabled`` stays as it is.",
         "operationId": "replace_mission_v1_missions__mission_id__put",
         "parameters": [
           {
@@ -20111,7 +20124,7 @@
     },
     "/v1/missions/{mission_id}/runs": {
       "get": {
-        "description": "The mission's latest runs, newest first, with how each delivery went; runs still waiting\nfor their trigger's delay come first, as ``scheduled`` with the time they start.",
+        "description": "The mission's runs, newest first, 50 at a time, with how each delivery went. The first page\nstarts with those still waiting: ``scheduled`` with the time they start, or ``queued`` until\nanother run ends.",
         "operationId": "list_runs_v1_missions__mission_id__runs_get",
         "parameters": [
           {
@@ -20121,6 +20134,53 @@
             "schema": {
               "title": "Mission Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Runs older than this one",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Runs older than this one",
+              "maxLength": 64,
+              "title": "Before",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs in these statuses",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "scheduled",
+                      "queued",
+                      "running",
+                      "paused",
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "postponed",
+                      "delivered",
+                      "delivery_failed",
+                      "skipped"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only runs in these statuses",
+              "title": "Status"
             }
           }
         ],
@@ -28234,7 +28294,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for\nanother one of the mission to end.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id__post",
         "parameters": [
           {
@@ -28326,7 +28386,7 @@
     },
     "/v1/webhooks/missions/{org_id}/{mission_id}/{url_secret}": {
       "post": {
-        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over.",
+        "description": "A mission's own webhook. Its trigger's access says how the caller proves itself: signed\n(``X-Majordome-Signature: sha256=<hex HMAC of \"<timestamp>.<body>\">`` with the mission's\nsecret, and ``X-Majordome-Timestamp`` within five minutes), by the secret the address ends\nwith, or by a member's API token (``Authorization: Bearer``). The JSON body is what the run is\nabout (capped); a mission with ``caller_servers`` takes an object with ``input``\nand ``credentials`` (by server, then header or variable) instead, and only ``input`` reaches the agent. A call already taken (the same signature or ``Idempotency-Key``, for a day)\nanswers ``duplicate``, with the run it started, and starts nothing; one whose run could not start is not taken, and can be sent again. A trigger with ``delay_minutes`` answers\n``scheduled`` and starts the run once the delay is over; ``queued`` says that the run waits for\nanother one of the mission to end.",
         "operationId": "inbound_webhook_v1_webhooks_missions__org_id___mission_id___url_secret__post",
         "parameters": [
           {

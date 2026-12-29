@@ -22,9 +22,15 @@ from api.auth.context import RequestContext
 from api.auth.identity import resolve_token_identity
 from api.auth.roles import can_write, with_live_roles
 from api.services.client_address import client_ip, in_ranges, parse_network
+from api.services.mission_delayed import DelayedRunStore
+from api.services.mission_records import RunStore
 from api.services.outbound_webhooks import sign
 from api.services.teams import teams_of
-from api.services.trigger_intake import claim_delivery
+from api.services.trigger_intake import (
+    DELIVERY_RETENTION_SECONDS,
+    claim_delivery,
+    settle_delivery,
+)
 from specifications.interfaces.automation import (
     CALLED_SOURCES,
     AccessMode,
@@ -160,26 +166,73 @@ class Claim:
 
     first: bool
     run_id: str = ""
+    # A call taken before, sent again and signed again by whoever holds the secret (a copy of the
+    # first one cannot be): it may be given what the first one was.
+    again: bool = False
+    # What the call is recognised by, held until ``settle_claim``.
+    marks: tuple[str, ...] = ()
 
 
-async def claim(db_mgr: Any, mission: Mission, access: TriggerAccess, call: Call) -> Claim:
-    """Take the call: an accepted one, retried or replayed, starts one run.
+def _run_named_by(mark: str) -> str:
+    return f"run_{mark.rsplit(':', 1)[1][:24]}" if mark else ""
+
+
+async def _started_for(db_mgr: Any, org_id: str, run_id: str, member: str) -> bool:
+    """Whether ``run_id`` waits, or started within a day, for this member's call."""
+    waiting = await DelayedRunStore(db_mgr).get(org_id, run_id)
+    if waiting is not None:
+        return waiting.event.caller_user_id == member
+    found = await RunStore(db_mgr).get(org_id, run_id)
+    since = time.time() - DELIVERY_RETENTION_SECONDS
+    return found is not None and found[0].caller_user_id == member and found[0].started_at > since
+
+
+async def claim(
+    db_mgr: Any, mission: Mission, access: TriggerAccess, call: Call, caller: Caller
+) -> Claim:
+    """Take the call: an accepted one, retried or replayed, starts one run. The claim holds once
+    ``settle_claim`` says that its run started, or is kept.
 
     The run's id follows from what makes the call the same one, so a retry is told the run the
     first call started. A signature is claimed even beside an ``Idempotency-Key``: the key is not
-    signed, so a captured call could be sent again under another one."""
+    signed, so a captured call could be sent again under another one. A member's key is theirs:
+    another member who picks the same one makes another call."""
     if len(call.idempotency_key) > MAX_IDEMPOTENCY_KEY_CHARS:
         raise HTTPException(
             status_code=422,
             detail=f"Idempotency-Key is limited to {MAX_IDEMPOTENCY_KEY_CHARS} characters.",
         )
-    marks = [f"key:{call.idempotency_key}"] if call.idempotency_key else []
-    if access.mode == "signature":
-        marks.append(f"sig:{call.signature}")
-    digests = [hashlib.sha256(f"{mission.id}:{mark}".encode()).hexdigest() for mark in marks]
-    run_id = f"run_{digests[0][:24]}" if digests else ""
-    for digest in digests:
-        if not await claim_delivery(db_mgr, mission.org_id, "webhook", f"{mission.id}:{digest}"):
-            # Taken under another key: this one names a run that was never started.
-            return Claim(first=False, run_id=run_id if digest == digests[0] else "")
-    return Claim(first=True, run_id=run_id)
+
+    def mark(what: str) -> str:
+        digest = hashlib.sha256(f"{mission.id}:{what}".encode()).hexdigest()
+        return f"{mission.id}:{digest}"
+
+    async def take(one: str) -> bool:
+        return not one or await claim_delivery(
+            db_mgr, mission.org_id, "webhook", one, starting=True
+        )
+
+    key = mark(f"key:{call.idempotency_key}") if call.idempotency_key else ""
+    if key and caller.user_id:
+        # Up to 0.19 a key was not its member's: a call taken then and retried now is known by its run.
+        if await _started_for(db_mgr, mission.org_id, _run_named_by(key), caller.user_id):
+            return Claim(first=False, run_id=_run_named_by(key), again=True)
+        key = mark(f"key of {caller.user_id}:{call.idempotency_key}")
+    signature = mark(f"sig:{call.signature}") if access.mode == "signature" else ""
+    run_id = _run_named_by(key or signature)
+    new_signature = await take(signature)
+    if not await take(key):
+        if new_signature:
+            await settle_claim(db_mgr, mission, Claim(False, marks=(signature,)), True)
+        return Claim(first=False, run_id=run_id, again=new_signature)
+    if not new_signature:
+        # Taken under another key: this one names a run that was never started.
+        await settle_claim(db_mgr, mission, Claim(False, marks=(key,)), False)
+        return Claim(first=False, run_id="" if key else run_id)
+    return Claim(first=True, run_id=run_id, marks=tuple(m for m in (key, signature) if m))
+
+
+async def settle_claim(db_mgr: Any, mission: Mission, taken: Claim, started: bool) -> None:
+    """Hold the call as taken, or give it back: the same call, sent again, then starts its run."""
+    for one in taken.marks:
+        await settle_delivery(db_mgr, mission.org_id, "webhook", one, started)

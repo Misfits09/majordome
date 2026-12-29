@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Badge, type BadgeTone } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { Select } from "../ui/Field";
 import { SETTINGS_FOR } from "../TurnErrorCard";
-import { deliveryLabel, runIsOpen, sourceLabel, type Mission, type MissionRun } from "../../lib/missions";
+import { deliveryLabel, RUN_FILTERS, runIsOpen, RUNS_PER_PAGE, sourceLabel, type Mission, type MissionRun } from "../../lib/missions";
 import { RunDialog, type RunRequest } from "./RunDialog";
 
 export const formatTime = (epoch: number | null) => (epoch ? new Date(epoch * 1000).toLocaleString() : "—");
 
 const STATUS_TONE: Record<string, BadgeTone> = {
   scheduled: "neutral",
+  queued: "neutral",
+  skipped: "neutral",
   running: "neutral",
   completed: "success",
   delivered: "success",
@@ -87,6 +90,14 @@ const RunActions: React.FC<{
   );
 };
 
+const isWaiting = (run: MissionRun) => run.status === "scheduled" || run.status === "queued";
+
+/** When a run started, or what it waits for. */
+function runTime(run: MissionRun): string {
+  if (run.status === "queued") return "starts when the run before it ends";
+  return run.status === "scheduled" ? `starts ${formatTime(run.started_at)}` : formatTime(run.started_at);
+}
+
 /** The latest runs of a mission: how each went, how each delivery went, and its session. */
 export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ mission, refresh }) => {
   const path = `/v1/missions/${encodeURIComponent(mission.id)}/runs`;
@@ -94,16 +105,35 @@ export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ miss
   const [shown, setShown] = useState("");
   const [repeating, setRepeating] = useState<MissionRun | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const [pages, setPages] = useState(1);
+  const [more, setMore] = useState(false);
+  const latest = useRef(0);
+  // Every page shown is read again: a run on an older one may still be working.
   const load = useCallback(async () => {
-    const res = await fetch(path);
-    setRuns(res.ok ? ((await res.json()) as MissionRun[]) : []);
-  }, [path]);
+    const asked = ++latest.current;
+    const found: MissionRun[] = [];
+    let full = true;
+    for (let n = 0; n < pages && full; n++) {
+      const query = new URLSearchParams(n > 0 ? { before: found[found.length - 1].id } : {});
+      RUN_FILTERS.find((f) => f.value === filter)?.statuses.forEach((status) => query.append("status", status));
+      const res = await fetch(query.size > 0 ? `${path}?${query}` : path);
+      if (!res.ok) return setRuns((known) => known ?? []);
+      const page = (await res.json()) as MissionRun[];
+      found.push(...page);
+      full = page.filter((r) => !isWaiting(r)).length >= RUNS_PER_PAGE;
+    }
+    // The answer to an earlier filter that arrives late is not this list's.
+    if (asked !== latest.current) return;
+    setRuns(found);
+    setMore(full);
+  }, [path, filter, pages]);
   useEffect(() => {
     void load();
   }, [load, refresh]);
-  // A run still going changes on its own: look again while one does.
+  // A run that waits or works changes on its own: look again while one does.
   useEffect(() => {
-    if (!runs?.some((r) => ["running", "paused"].includes(r.status))) return;
+    if (!runs?.some((r) => runIsOpen(r))) return;
     const timer = setTimeout(() => void load(), 3000);
     return () => clearTimeout(timer);
   }, [runs, load]);
@@ -122,17 +152,23 @@ export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ miss
     setProblem(await post(run, action));
   };
   if (runs === null) return <p className="text-xs text-neutral-600 dark:text-neutral-400">Loading runs…</p>;
-  if (runs.length === 0) return <p className="text-xs text-neutral-600 dark:text-neutral-400">No run yet.</p>;
+  if (runs.length === 0 && !filter) return <p className="text-xs text-neutral-600 dark:text-neutral-400">No run yet.</p>;
   return (
     <>
       {repeating && <RunDialog mission={mission} again onStart={(request) => post(repeating, "rerun", request)} onClose={() => setRepeating(null)} />}
       {problem && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{problem}</p>}
+      <Select aria-label="Which runs to show" data-testid="mission-runs-filter" className="w-44" value={filter} onChange={(e) => { setFilter(e.target.value); setPages(1); }}>
+        {RUN_FILTERS.map((f) => (
+          <option key={f.value} value={f.value}>{f.label}</option>
+        ))}
+      </Select>
+      {runs.length === 0 && <p className="text-xs text-neutral-600 dark:text-neutral-400">No such run.</p>}
       <ul className="divide-y divide-border/60 rounded-lg border border-border" data-testid="mission-runs" aria-label="Runs">
         {runs.map((run) => (
           <li key={run.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs" data-testid="mission-run">
             <Badge tone={STATUS_TONE[run.status] ?? "neutral"}>{run.status.replace("_", " ")}</Badge>
             <span className="text-neutral-700 dark:text-neutral-300">
-              {run.status === "scheduled" ? `starts ${formatTime(run.started_at)}` : formatTime(run.started_at)}
+              {runTime(run)}
             </span>
             <span className="text-neutral-600 dark:text-neutral-400">{sourceLabel(run.source)}</span>
             {run.deliveries.map((d) =>
@@ -159,6 +195,11 @@ export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ miss
           </li>
         ))}
       </ul>
+      {more && (
+        <Button size="sm" variant="ghost" data-testid="mission-runs-older" onClick={() => setPages(pages + 1)}>
+          Show older runs
+        </Button>
+      )}
     </>
   );
 };
