@@ -125,7 +125,7 @@ class SlackFilesMixin(SlackReadAccessMixin):
             return "Error: this file has no downloadable content (external or deleted)."
         if int(file.get("size") or 0) > MAX_READ_FILE_BYTES:
             return f"Error: the file is {_size(int(file['size']))}; at most {_size(MAX_READ_FILE_BYTES)}."
-        if self._current_slack_context() is None and await self._member_token():
+        if await self._current_slack_context() is None and await self._member_token():
             return None  # Slack answered files.info with the member's token: they may see it.
         for channel in _shared_in(file):
             if await self._readable_channel(channel):

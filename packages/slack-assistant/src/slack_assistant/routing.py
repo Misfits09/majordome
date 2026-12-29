@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from slack_assistant.bot import DISMISS, RESPOND, ClassifyRequest, FollowUpRequest, SlackBot
@@ -69,12 +70,17 @@ class SlackRoutingMixin(SlackAssistantState):
         user_id: str,
         text: str,
         channel_type: str | None,
+        is_admitted: Callable[[], Awaitable[bool]],
     ) -> bool:
-        """Whether a thread reply that does not mention the bot is for the bot to answer."""
+        """Whether a thread reply that does not mention the bot is for the bot to answer.
+        ``is_admitted`` (whether its author may use the bot) is asked before a model is."""
         mode = policy.thread_follow_ups
         if mode == "auto":
-            return self.should_respond_to_thread_message(text, channel_type, user_id)
+            answers = self.should_respond_to_thread_message(text, channel_type, user_id)
+            return answers and await is_admitted()
         if mode != "classifier" or self.bot is None or self._follow_up_fn is None:
+            return False
+        if not await is_admitted():
             return False
         request = FollowUpRequest(
             bot=self.bot,

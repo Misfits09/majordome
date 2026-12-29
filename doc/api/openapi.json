@@ -10429,6 +10429,102 @@
         "title": "SlackBindingView",
         "type": "object"
       },
+      "SlackBotConnection": {
+        "description": "One bot's connection, as the server that holds it last reported.",
+        "properties": {
+          "bot_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot User Id"
+          },
+          "error": {
+            "default": "",
+            "description": "Why it is not connected (administrators only)",
+            "title": "Error",
+            "type": "string"
+          },
+          "handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handle"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "quota_counters": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Rate limit, quota and connection counters since the server started (administrators only)",
+            "title": "Quota Counters",
+            "type": "object"
+          },
+          "reported_at": {
+            "default": 0,
+            "description": "When it was last reported (0: never)",
+            "title": "Reported At",
+            "type": "integer"
+          },
+          "state": {
+            "description": "`offline`: no server has reported the bot in the last two minutes",
+            "enum": [
+              "connected",
+              "connecting",
+              "error",
+              "offline",
+              "disabled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "team_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Name"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state"
+        ],
+        "title": "SlackBotConnection",
+        "type": "object"
+      },
       "SlackBotCreateRequest": {
         "description": "Payload to register a new Slack bot.",
         "properties": {
@@ -10954,6 +11050,39 @@
           "connected"
         ],
         "title": "SlackConnectionStatus",
+        "type": "object"
+      },
+      "SlackStatusResponse": {
+        "description": "The organization's Slack bots and whether they are connected.",
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/SlackBotConnection"
+            },
+            "title": "Bots",
+            "type": "array"
+          },
+          "is_configured": {
+            "description": "Whether an enabled bot has its tokens",
+            "title": "Is Configured",
+            "type": "boolean"
+          },
+          "is_connected": {
+            "description": "Whether every enabled bot is connected",
+            "title": "Is Connected",
+            "type": "boolean"
+          },
+          "status_message": {
+            "title": "Status Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_configured",
+          "is_connected",
+          "status_message"
+        ],
+        "title": "SlackStatusResponse",
         "type": "object"
       },
       "SnapshotList": {
@@ -25848,16 +25977,14 @@
     },
     "/v1/slack/status": {
       "get": {
-        "description": "Return real connection state of embedded Slack Socket Mode Assistant.",
+        "description": "The state of each of the organization's Slack bots, the same whichever server answers.",
         "operationId": "get_slack_status_v1_slack_status_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Slack Status V1 Slack Status Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SlackStatusResponse"
                 }
               }
             },
@@ -25872,7 +25999,7 @@
     },
     "/v1/slack/test": {
       "post": {
-        "description": "Test real Slack API authentication and Socket Mode readiness.",
+        "description": "Ask Slack whether it accepts the token of each of the organization's running bots.",
         "operationId": "test_slack_socket_connection_v1_slack_test_post",
         "responses": {
           "200": {

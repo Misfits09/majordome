@@ -184,20 +184,20 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_THREAD_CONTEXT_LIMIT` | int | `20` | Number of recent messages from the current Slack thread auto-injected into the agent system prompt. |
 | `SLACK_THREAD_CONTEXT_MAX_CHARS` | int | `6000` | Character budget for the injected Slack thread transcript (freshest messages kept). |
 | `SLACK_READ_TOOL_MAX_CHARS` | int | `24000` | Character budget for the transcripts the on-demand `slack_read_thread` and `slack_read_channel_history` tools return. |
-| `SLACK_CHANNEL_HISTORY_LIMIT` | int | `50` | Maximum messages returned by the on-demand `slack_read_channel_history` tool. |
 | `SLACK_TEAM_ID` | string | `""` | *(Deprecated)* Workspace id. Discovered automatically via `auth.test` on bot connection. |
 | `SLACK_ALLOWED_TOOLS` | string | `*` | *(Deprecated)* Tool allowlist; use the organization's `slack.allowed_tools` setting or a bot's **Policy**. |
 | `SLACK_BLOCKED_TOOLS` | string | `git_revert,git_open_pr,git_push` | Platform-wide deny list: tools denied to people who have not linked their account, across all Slack bots. Taking the publishing tools out of it does not let those people publish. |
 | `SLACK_MAX_ATTACHMENTS_PER_TURN` | int | `5` | Slack files ingested per turn; the rest are skipped and reported back to the caller. |
-| `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Consecutive failed turns before the abuse breaker pauses the workspace (`0` disables). |
-| `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | Cooldown after the failure breaker trips. |
+| `SLACK_MAX_CONSECUTIVE_FAILURES` | int | `3` | Requests of one person that Majordome failed in a row (the provider, the sandbox, an internal error) before their next ones are paused (`0` disables). Nobody else is paused. |
+| `SLACK_FAILURE_COOLDOWN_SECONDS` | int | `300` | How long that pause lasts. |
 | `SLACK_USER_TURNS_PER_MINUTE` | int | `12` | Token-bucket capacity per `(team, user)`. Platform-level ceiling. |
 | `SLACK_CHANNEL_TURNS_PER_MINUTE` | int | `30` | Token-bucket capacity per `(team, channel)`. Platform-level ceiling. |
 | `SLACK_FILE_DOWNLOAD_TIMEOUT_SECONDS` | float | `30` | Download timeout for Slack-hosted files. |
-| `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. Configured per bot under **Policy**; inherits organization policy by default. |
+| `SLACK_EXTERNAL_PEOPLE` | enum | `refuse` | Whether Slack guest accounts and people of other organizations (Slack Connect) may use the bots: `refuse` or `allow`. The organization setting `slack.external_people`, or a bot's **Policy**, overrides it. |
+| `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. The organization's `slack.dm_policy` (`paired` unless changed), or a bot's **Policy**, takes its place. |
 | `SLACK_HEALTH_CHECK_SECONDS` | float | `30` | How often the Socket Mode watchdog checks the connection; two failed checks in a row reconnect it (`0` disables it). |
 | `MAJORDOME_PUBLIC_URL` | url | *(empty; the Helm chart sets it)* | Public address of the web app. Every Slack thread links to its session there (an organization can override it with `slack.web_base_url`). |
-| `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Allowlist of channel ids. Configured per bot under **Policy**. |
+| `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Channel ids where missions and web sessions may post while the organization's `slack.outbound_channels` is empty; `*`: every channel the bot was invited to. A Slack thread follows the organization's list only. Configured per bot under **Policy**. |
 
 ### Git Engine & GitHub App
 

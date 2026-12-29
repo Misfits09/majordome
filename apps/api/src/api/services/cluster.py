@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -395,6 +397,21 @@ class ClusterSessionLocks(SessionWriteLocks):
                 await asyncio.sleep(self._poll_seconds)
 
 
+# A workload that ran this long was working: what ended it is a new problem, tried again soon.
+STEADY_SECONDS = 60.0
+MAX_RETRY_SECONDS = 300.0
+
+
+def retry_delay(failures: int, first: float) -> float:
+    """How long to wait after the ``failures``-th failure in a row."""
+    return float(min(first * 2 ** min(max(failures - 1, 0), 16), max(MAX_RETRY_SECONDS, first)))
+
+
+def describe_failure(err: BaseException) -> str:
+    """An error for the log, without what its text may carry (a connection address with a ticket)."""
+    return f"{type(err).__name__}: {re.sub(r'(wss?|https?)://[^ ]+', '<address>', str(err))[:300]}"
+
+
 class LeaderElection:
     """Run a singleton workload on exactly one replica.
 
@@ -403,6 +420,9 @@ class LeaderElection:
     connection; if the replica dies the connection drops and a standby takes over within one
     poll interval - there is no lease to expire. A heartbeat query notices a connection that
     died quietly, so the workload stops before a second leader starts.
+
+    A workload that ends or fails by itself gives the lock back, so that another replica may try,
+    and is started again here later and later: a revoked token is not retried every few seconds.
     """
 
     def __init__(
@@ -424,7 +444,9 @@ class LeaderElection:
         stop: Callable[[], Awaitable[None]],
     ) -> None:
         """Hold leadership and run ``workload``; ``stop`` must make it return."""
+        ended_early = 0
         while True:
+            pause = self._poll_seconds
             try:
                 connection = await connect_postgres(self._dsn)
             except (OSError, asyncpg.PostgresError, TimeoutError) as err:
@@ -438,21 +460,30 @@ class LeaderElection:
                     "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", self._name
                 ):
                     logger.info("This replica is now the %s leader.", self._name)
-                    await self._lead(connection, workload, stop)
-                    logger.warning("Lost %s leadership; standing by.", self._name)
+                    started = time.monotonic()
+                    if await self._lead(connection, workload, stop):
+                        ran_well = time.monotonic() - started >= STEADY_SECONDS
+                        ended_early = 1 if ran_well else ended_early + 1
+                        pause = retry_delay(ended_early, self._poll_seconds)
+                        logger.warning(
+                            "The %s workload ended; trying again in %.0f s.", self._name, pause
+                        )
+                    else:
+                        logger.warning("Lost %s leadership; standing by.", self._name)
             except (OSError, asyncpg.PostgresError) as err:
                 logger.warning("Leader election (%s) interrupted: %s", self._name, err)
             finally:
                 with contextlib.suppress(Exception):
                     await connection.close(timeout=2)
-            await asyncio.sleep(self._poll_seconds)
+            await asyncio.sleep(pause)
 
     async def _lead(
         self,
         connection: asyncpg.Connection,
         workload: Callable[[], Coroutine[Any, Any, None]],
         stop: Callable[[], Awaitable[None]],
-    ) -> None:
+    ) -> bool:
+        """Whether the workload ended by itself, rather than because leadership was lost."""
         connection_lost = asyncio.Event()
         # Fires as soon as the server drops the session (the lock is released at that same
         # instant), so the workload stops before a standby can win the lock. The heartbeat
@@ -460,6 +491,7 @@ class LeaderElection:
         connection.add_termination_listener(lambda _connection: connection_lost.set())
         work: asyncio.Task[None] = asyncio.create_task(workload())
         lost = asyncio.create_task(connection_lost.wait())
+        ended = False
         try:
             while not work.done() and not connection_lost.is_set():
                 await asyncio.wait(
@@ -468,14 +500,20 @@ class LeaderElection:
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if work.done() or connection_lost.is_set():
+                    ended = work.done()
                     break
                 try:
                     await connection.fetchval("SELECT 1", timeout=self._heartbeat_seconds)
                 except (OSError, asyncpg.PostgresError, TimeoutError):
-                    return
+                    return False
         finally:
             lost.cancel()
             await stop()
             work.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
+            try:
                 await work
+            except asyncio.CancelledError:
+                pass
+            except Exception as err:
+                logger.error("The %s workload failed: %s", self._name, describe_failure(err))
+        return ended

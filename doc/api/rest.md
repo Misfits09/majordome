@@ -3626,13 +3626,13 @@ Validate skill prompt and readiness.
 
 ### `GET /v1/slack/status`
 
-Return real connection state of embedded Slack Socket Mode Assistant.
+The state of each of the organization's Slack bots, the same whichever server answers.
 
 **Responses:** `200`
 
 ### `POST /v1/slack/test`
 
-Test real Slack API authentication and Socket Mode readiness.
+Ask Slack whether it accepts the token of each of the organization's running bots.
 
 **Responses:** `200`
 

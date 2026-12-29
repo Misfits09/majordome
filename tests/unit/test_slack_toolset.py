@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
@@ -19,6 +19,7 @@ from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from slack_assistant.assistant import SlackAssistant
 from slack_assistant.config import SlackAssistantSettings
+from slack_assistant.policy import SlackOrgPolicy
 
 from specifications.interfaces.agent import SlackAccess, TurnPolicy
 from specifications.interfaces.llm import (
@@ -163,6 +164,7 @@ async def test_dm_policy_none_blocks_direct_messages() -> None:
 @pytest.mark.asyncio
 async def test_dm_policy_paired_only_blocks_unpaired_recipients() -> None:
     assistant = _assistant(slack_dm_policy="paired")
+    assistant._slack_api_ready = True
     result = await assistant._tool_send_dm("U_UNPAIRED", "hello")
     assert "PAIRED ONLY" in result
 
@@ -186,9 +188,9 @@ async def test_outbound_channel_allowlist_blocks_unlisted_channels() -> None:
     assert "not connected" in allowed
 
 
-def test_dm_policy_normalises_unknown_values_to_paired() -> None:
-    assert _assistant(slack_dm_policy="garbage")._dm_policy() == "paired"
-    assert _assistant(slack_dm_policy="ALL")._dm_policy() == "all"
+async def test_dm_policy_normalises_unknown_values_to_paired() -> None:
+    assert await _assistant(slack_dm_policy="garbage")._dm_policy() == "paired"
+    assert await _assistant(slack_dm_policy="ALL")._dm_policy() == "all"
 
 
 def test_registry_catalog_includes_toolset_tools() -> None:
@@ -218,23 +220,28 @@ def test_slack_settings_domain_exposes_the_outbound_policy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_per_session_policy_overrides_the_env_default() -> None:
+async def test_the_organizations_policy_overrides_the_env_default() -> None:
     assistant = _assistant(slack_dm_policy="all")
     token = current_execution_ctx.set(_ctx(session_id="s1"))
     try:
-        assistant._session_policy["s1"] = ("none", set())
-        assert assistant._dm_policy() == "none"
+        _with_policy(assistant, dm_policy="none")
+        assert await assistant._dm_policy() == "none"
         # No allowlist: default-deny, except the conversation the agent was invoked from.
         assert await assistant._outbound_channel_allowed("C1") is False
         assistant._session_meta["s1"] = ("C1", "1.1")
         assert await assistant._outbound_channel_allowed("C1") is True
         assert await assistant._outbound_channel_allowed("C9") is False
 
-        assistant._session_policy["s1"] = ("all", {"C1"})
+        _with_policy(assistant, dm_policy="all", outbound_channels=["C1"])
         assert await assistant._outbound_channel_allowed("C1") is True
         assert await assistant._outbound_channel_allowed("C2") is False
     finally:
         current_execution_ctx.reset(token)
+
+
+def _with_policy(assistant: SlackAssistant, **settings: Any) -> None:
+    policy = SlackOrgPolicy.from_settings(settings)
+    assistant._resolve_slack_policy_fn = AsyncMock(return_value=policy)
 
 
 def _invited_to(assistant: SlackAssistant, channels: dict[str, dict[str, Any]]) -> list[str]:
@@ -268,7 +275,7 @@ async def test_a_star_allows_every_channel_the_bot_was_invited_to_and_nothing_el
     )
     token = current_execution_ctx.set(_ctx(session_id="s1"))
     try:
-        assistant._session_policy["s1"] = ("none", {"*"})
+        _with_policy(assistant, dm_policy="none", outbound_channels=["*"])
         assert await assistant._outbound_channel_allowed("C_IN") is True
         assert await assistant._outbound_channel_allowed("G_PRIVATE") is True
         assert await assistant._outbound_channel_allowed("C_OUT") is False

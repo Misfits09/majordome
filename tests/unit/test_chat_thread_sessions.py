@@ -209,7 +209,7 @@ async def test_mattermost_says_public_only_for_an_open_channel(
 
 def _admitted(**overrides: Any) -> _Admitted:
     base = _Admitted(
-        prompt="p", title_text="fix it", team_scope="T1", is_dm=False, session_user_id="slack:T1",
+        prompt="p", title_text="fix it", failure_scope="T1", is_dm=False, session_user_id="slack:T1",
         session_org_id="thread_org", majordome_user_id="grace", org_policy=SlackOrgPolicy(),
         workspace_org="thread_org", majordome_org_id="thread_org", linked=True,
     )  # fmt: skip

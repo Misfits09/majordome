@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `missions`: finished runs, with what they received and delivered, are **deleted after 90 days**, or with the sessions when those are kept for less. Change it with *Mission run retention days* in the same place (`governance.mission_run_retention_days`); 0 keeps them as long as sessions.
 - `missions`: the deployment's built-in mission (the `ai-fix` label and comments that address the agent) is now a mission of the organization: listed with its runs, editable and switched off like any other. It may open the pull requests it is asked for.
 - `missions`: a schedule whose previous run still works is skipped and says so, instead of starting a second run beside it.
+- `slack`: Three failed requests in a row pause only the person whose requests failed, not the whole workspace, and only when Majordome is at fault (the provider, the sandbox, an internal error).
+- `slack`: The `SLACK_CHANNEL_HISTORY_LIMIT` variable (Helm: `backend.slack.channelHistoryLimit`), which nothing read, is gone, and `SLACK_OUTBOUND_CHANNELS` is described as it works: empty means only the conversation the agent works in.
 
 ### Fixed
 - `git`: branches with names such as `fix/#123`, `feat/c++` or `dependabot/npm_and_yarn/@types/node-22` can be cloned and published.
@@ -58,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `missions`: events arriving together on a new item no longer lose all but one.
 - `missions`: a delivery that hangs in one organization no longer holds up the deliveries, schedules and delayed runs of the others, and a result is no longer posted twice when a server stops between sending it and noting it.
 - `web`: a mission's run list keeps up with runs that wait, shows the runs beyond the latest 50 and narrows to a status.
+- `slack`: The Slack tools keep working after a database restart or a change of leader, on every replica, and in a turn resumed or started from the web app: the thread, the organization's direct message policy and channel list, and who is linked are read from the session and the settings instead of the memory of the replica that got the message. `slack_send_dm` accepts an exact e-mail address.
+- `slack`: A bot that cannot connect (a revoked token, Slack out of reach) is tried again, later and later, instead of staying dead until a restart, and its card in **Settings → Slack** says whether it is connected and why not. A bot whose stored tokens cannot be decrypted no longer keeps every organization's bots from starting. `GET /v1/slack/status` describes every bot, with the same answer on every server; its `connected`, `socket_mode_active`, `bot_user_id` and `channels_linked` fields are replaced by the `bots` list.
+- `api`: A background job that fails on the elected server (a chat connection with a refused token) is retried with a growing delay and logged with its reason, instead of every 5 seconds as a lost election.
+- `slack`: What failed without a word is now said: a request that fails before its work starts, `new` and *Ask Majordome* where the bot is not invited, and every attached file that could not be read (the agent knows it too). Files shared from another organization are looked up instead of ignored, *Ask Majordome* reads the message's files, and a repeated delivery is acknowledged, so Slack stops repeating it.
+- `slack`: `status`, the App Home and `stop` find your threads however busy the organization is, and those still at work on another server. Recognizing who wrote a message no longer reads every member of the organization.
+- `slack`: When a restart or a deployment moves a bot's connection to another server in the middle of the work, the thread gets every question, document and answer, once. An answer could be posted twice or never, and a question asked at that moment was not shown.
 
 ### Security
 - `git`: publishing a branch and opening a pull request now respect the list of repositories the organization's GitHub App may act on, as the other GitHub tools do.
@@ -65,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A shared MCP server's tool whose description or parameters changed is withheld until whoever manages the server accepts it (setting **Changed MCP tools**: `warn` to only be told). Tool descriptions and schemas are bounded.
 - Sharing an MCP server more widely disconnects the account it is signed in with unless you choose to keep it.
 - MCP sign-in checks which authorization server answers, and accounts that are removed or replaced are revoked where the provider allows it.
+- `slack`: A turn working from a private Slack channel stays confined to it after a restart and on another replica, and when Slack or the settings cannot be read nothing is posted elsewhere. Missions and web sessions follow the organization's outbound channels (`SLACK_OUTBOUND_CHANNELS` serves them until the organization lists some) and its direct message policy, not `SLACK_DM_POLICY`.
+- `slack`: **Slack guest accounts and people of other organizations (Slack Connect) can no longer use the bots unless you allow it.** They were served like colleagues, on your budget. To let them in as before: **Settings → Slack** (`external_people` = `allow`), a bot's **Behaviour** tab, or `SLACK_EXTERNAL_PEOPLE=allow` for the whole deployment (Helm: `backend.slack.externalPeople`). Members who connected their Slack account are not concerned.
+- `slack`: Linking people by their verified e-mail now requires a full account of the bot's own workspace with an address Slack has confirmed: an outside profile showing a member's address stays a guest.
+- `slack`: When an organization's Slack rules cannot be read, the last ones read apply for a short time; without them, no turn starts and the person is told.
 
 ## [0.19.2] - 2026-12-29
 

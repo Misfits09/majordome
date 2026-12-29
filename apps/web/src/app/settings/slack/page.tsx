@@ -25,19 +25,10 @@ import {
 } from "../../../components/settings/ScopedSettingsSection";
 import { BotEditor } from "./BotEditor";
 import { SlackConnectionPanel } from "../../../components/settings/SlackConnectionPanel";
-import { SlackBot } from "./types";
+import { BotConnection } from "./BotConnection";
+import { SlackBot, SlackStatus } from "./types";
 import { useAccess } from "../../../lib/access";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
-
-interface SlackStatusData {
-  socket_mode_active: boolean;
-  connected: boolean;
-  channels_linked: number;
-  channels: string[];
-  team_id?: string | null;
-  bot_user_id?: string | null;
-  is_configured?: boolean;
-}
 
 interface WorkspaceBinding {
   connected_team_id: string | null;
@@ -109,12 +100,7 @@ export default function SlackSettingsPage() {
   const [testingSocket, setTestingSocket] = useState(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [slackStatus, setSlackStatus] = useState<SlackStatusData>({
-    socket_mode_active: false,
-    connected: false,
-    channels_linked: 0,
-    channels: [],
-  });
+  const [slackStatus, setSlackStatus] = useState<SlackStatus | null>(null);
   const [agentPersonas, setAgentPersonas] = useState<{ value: string; label: string }[]>([]);
 
   // Multi-bot state
@@ -147,6 +133,12 @@ export default function SlackSettingsPage() {
     }
   }, [isAdmin]);
 
+  // A bot that connects, or stops being connected, shows without reloading the page.
+  useEffect(() => {
+    const timer = setInterval(fetchStatus, 10_000);
+    return () => clearInterval(timer);
+  }, [fetchStatus]);
+
   useEffect(() => {
     fetchStatus();
     fetchBots();
@@ -167,7 +159,7 @@ export default function SlackSettingsPage() {
       if (!res.ok || (!data.ok && !data.success)) {
         throw new Error(data.message || data.detail || "Slack auth test failed");
       }
-      setSuccessBanner(`Socket Mode Connected: ${data.team || "Workspace"} as @${data.user || "bot"}`);
+      setSuccessBanner(data.message);
       fetchStatus();
       setTimeout(() => setSuccessBanner(null), 4000);
     } catch (err) {
@@ -318,6 +310,7 @@ export default function SlackSettingsPage() {
                         <p className="text-[12px] text-muted-foreground">
                           {b.team_name ? `Workspace: ${b.team_name}` : "Slack App connection"}
                         </p>
+                        <BotConnection connection={slackStatus?.bots.find((s) => s.id === b.id)} />
                       </div>
 
                       <button
@@ -394,20 +387,14 @@ export default function SlackSettingsPage() {
             </p>
           )}
 
-          {/* Live Socket Status */}
-          <div className="flex items-center justify-between p-3 rounded-lg border border-border bg-surface-card">
+          <div data-testid="slack-connection-summary" className="flex items-center justify-between p-3 rounded-lg border border-border bg-surface-card">
             <div className="flex items-center gap-2.5">
               <Radio
-                className={`w-4 h-4 ${slackStatus.connected ? "text-emerald-400 animate-pulse" : "text-neutral-500"}`}
+                className={`w-4 h-4 ${slackStatus?.is_connected ? "text-emerald-400 animate-pulse" : "text-neutral-500"}`}
               />
-              <div>
-                <span className="text-xs font-semibold text-foreground">
-                  {slackStatus.connected ? "Socket Mode Active" : "Socket Mode Offline / Standby"}
-                </span>
-                <p className="text-[11px] text-muted-foreground">
-                  {slackStatus.channels_linked} Slack conversations seen since startup.
-                </p>
-              </div>
+              <span className="text-xs font-semibold text-foreground">
+                {slackStatus?.status_message ?? "Checking the connection…"}
+              </span>
             </div>
             <button
               type="button"
@@ -416,7 +403,7 @@ export default function SlackSettingsPage() {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface-elevated text-xs text-neutral-300 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${testingSocket ? "animate-spin" : ""}`} />
-              <span>Test socket connection</span>
+              <span>Test connection</span>
             </button>
           </div>
 

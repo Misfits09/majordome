@@ -14,6 +14,7 @@ from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.guardrails import (
     DEFAULT_BLOCKED_TOOLS,
     QuotaDecision,
+    failure_scope,
     parse_tool_csv,
 )
 from slack_assistant.policy import ChannelProfile, SlackOrgPolicy
@@ -242,13 +243,13 @@ class SlackAdmissionMixin(SlackAssistantState):
         rate limits, then the per-workspace quota gate — cheapest and most-local first.
         """
         now = self._clock()
-        scope_key = team_id or session_id
+        scope_key = failure_scope(team_id or session_id, user_id, channel_id)
         if self._failures.is_blocked(scope_key, now):
             wait = self._failures.retry_after_seconds(scope_key, now)
             return QuotaDecision(
                 False,
                 "failure_breaker",
-                "⚠️ *Temporarily paused.* This workspace hit repeated processing errors; "
+                "⚠️ *Temporarily paused.* Your last requests all failed on my side; "
                 f"please retry in about {wait} seconds.",
                 wait,
             )
@@ -319,7 +320,8 @@ class SlackAdmissionMixin(SlackAssistantState):
         await fallback_say(text=text, thread_ts=thread_ts)
 
     async def _load_org_policy(self, org_id: str) -> SlackOrgPolicy:
-        """The organization's Slack policy; when it cannot be read, one that gives no tool."""
+        """The organization's Slack policy. When it cannot be read, the last one read a short time
+        ago, else one marked unreadable, under which no turn starts."""
         bot = getattr(self, "bot", None)
         if self._resolve_slack_policy_fn is None:
             return bot.apply_to(SlackOrgPolicy()) if bot is not None else SlackOrgPolicy()
@@ -327,9 +329,10 @@ class SlackAdmissionMixin(SlackAssistantState):
         try:
             # The resolver applies the bot's overrides as a preset (locks win).
             policy = await self._resolve_slack_policy_fn(org_id)
+            self._last_policies[org_id] = policy
         except Exception as err:
             logger.warning("Slack policy resolution failed for %s: %s", org_id, err)
-            policy = SlackOrgPolicy(readable=False)
+            policy = self._last_policies.get(org_id) or SlackOrgPolicy(readable=False)
         return bot.with_agent(policy) if bot is not None else policy
 
     def quota_counters(self) -> dict[str, int]:

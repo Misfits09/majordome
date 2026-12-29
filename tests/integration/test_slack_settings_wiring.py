@@ -99,8 +99,13 @@ async def test_a_member_is_linked_by_verified_email_only_when_the_organization_e
     async def identity(enabled: bool) -> tuple[str, str]:
         stack = Stack(ScriptedModel(), _policy(auto_link_by_verified_email=enabled))
         stack.assistant.resolve_user_fn = resolve  # type: ignore[assignment]
+        stack.assistant.team_id = "T1"
         stack.assistant._fetch_slack_user = AsyncMock(  # type: ignore[method-assign]
-            return_value={"profile": {"email": "alice@acme.test"}}
+            return_value={
+                "team_id": "T1",
+                "is_email_confirmed": True,
+                "profile": {"email": "alice@acme.test"},
+            }
         )
         return await stack.assistant._resolve_identity(
             "U1", "acme", _policy(auto_link_by_verified_email=enabled)

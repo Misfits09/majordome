@@ -1053,7 +1053,20 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "org",
             "packages/slack-assistant/src/slack_assistant/policy.py",
-            "Link a Slack user to a Majordome account by their verified e-mail automatically.",
+            "Link a Slack user to a Majordome account by their verified e-mail automatically: only a "
+            "full member of the bot's own workspace whose address Slack has confirmed.",
+        ),
+        _spec(
+            "external_people",
+            "enum",
+            "default",
+            "org_default",
+            "packages/slack-assistant/src/slack_assistant/policy.py",
+            "Whether Slack guests and people of other organizations (Slack Connect) may use the bots, "
+            "on this organization's budget. `default` follows the deployment's `SLACK_EXTERNAL_PEOPLE` "
+            "(`refuse` unless set). A member who connected their Slack account always may.",
+            choices=("default", "refuse", "allow"),
+            member_override=False,
         ),
         _spec(
             "dm_policy",

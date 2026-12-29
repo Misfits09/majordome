@@ -130,7 +130,8 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | Setting | Policy | Type / values | Default | Description |
 | :-- | :-- | :-- | :-- | :-- |
 | `allowed_channel_types` | Org default, Slack bot override | list | `['public', 'private', 'im', 'mpim']` | Slack conversation types the assistant answers in. |
-| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Majordome account by their verified e-mail automatically. |
+| `auto_link_by_verified_email` | Organization | bool | `False` | Link a Slack user to a Majordome account by their verified e-mail automatically: only a full member of the bot's own workspace whose address Slack has confirmed. |
+| `external_people` | Org default, Slack bot override | `default` / `refuse` / `allow` | `default` | Whether Slack guests and people of other organizations (Slack Connect) may use the bots, on this organization's budget. `default` follows the deployment's `SLACK_EXTERNAL_PEOPLE` (`refuse` unless set). A member who connected their Slack account always may. |
 | `dm_policy` | Org default, Slack bot override | `none` / `paired` / `all` | `paired` | Who the agent may direct-message. |
 | `outbound_channels` | Org default, Slack bot override | list | empty | Channel ids the agent may post or react in; `*` allows every channel the bot was invited to (never direct messages); empty limits it to the conversation it was invoked from. |
 | `web_base_url` | Organization | str | empty | Public address of the Majordome web app (for example https://majordome.example.com); every Slack thread links to its session there. Empty falls back to MAJORDOME_PUBLIC_URL. |

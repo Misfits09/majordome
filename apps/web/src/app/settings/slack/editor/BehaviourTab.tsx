@@ -50,6 +50,20 @@ const PolicyOverrides: React.FC<{ editor: BotEditorState }> = ({ editor }) => {
           </Select>
         )}
       </Field>
+      <Field label="Guests and Other Organizations" hint="Slack guest accounts and people who join through Slack Connect.">
+        {(props) => (
+          <Select
+            {...props}
+            data-testid="bot-external-people"
+            value={String(form.policy.external_people || "")}
+            onChange={(e) => patch({ policy: { ...form.policy, external_people: e.target.value } })}
+          >
+            <option value="">(Inherits organization policy)</option>
+            <option value="refuse">Refuse them</option>
+            <option value="allow">Let them use this bot</option>
+          </Select>
+        )}
+      </Field>
       <Field label="Outbound Channels" hint="Comma-separated channel ids this bot may post in, or * for every channel it is invited to (never direct messages).">
         {(props) => (
           <Input

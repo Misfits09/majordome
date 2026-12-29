@@ -26,6 +26,14 @@ def _as_list(raw: Any) -> list[str]:
     return []
 
 
+# How long the last policy read stands in for one that cannot be read.
+LAST_POLICY_SECONDS = 900.0
+RULES_UNREADABLE = (
+    "⚠️ I could not read this organization's Slack rules, so I did not start. "
+    "Please try again in a few minutes."
+)
+
+
 @dataclass(frozen=True)
 class ChannelProfile:
     """How the assistant behaves in one channel: its persona, house rules, tools and image."""
@@ -74,6 +82,9 @@ class SlackOrgPolicy:
     outbound_channels: frozenset[str] = field(default_factory=frozenset)
     allowed_channel_types: frozenset[str] = ALL_CHANNEL_TYPES
     auto_link_by_verified_email: bool = False
+    # "allow" or "refuse" guests and people of other organizations; anything else leaves it to
+    # the deployment (``SLACK_EXTERNAL_PEOPLE``).
+    external_people: str = ""
     # Empty means "no organization restriction" (the deployment's env allowlist applies).
     allowed_tools: tuple[str, ...] = ()
     # The agent of the bot (or of its routing decision) a thread runs; set by the bot, not
@@ -111,6 +122,7 @@ class SlackOrgPolicy:
             outbound_channels=frozenset(_as_list(source.get("outbound_channels"))),
             allowed_channel_types=types,
             auto_link_by_verified_email=bool(source.get("auto_link_by_verified_email", False)),
+            external_people=str(source.get("external_people") or "").strip().lower(),
             allowed_tools=tuple(_as_list(source.get("allowed_tools"))),
             web_base_url=str(source.get("web_base_url") or "").rstrip("/"),
             live_progress=bool(source.get("live_progress", True)),

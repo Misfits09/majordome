@@ -22,6 +22,7 @@ from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.harness import HARNESS_ERROR_KINDS, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelExecutionError
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import mark_turn_ended
 
 
 def _context_figures(ctx: TurnContext, history: list[ChatMessage]) -> dict[str, Any]:
@@ -125,6 +126,7 @@ async def record_answer(ctx: TurnContext, outcome: Outcome) -> str:
             "tier2_tokens": ctx_stats["context_tier2_tokens"],
             "tier3_tokens": ctx_stats["context_tier3_tokens"],
         }
+        mark_turn_ended(record, ctx.trace.trace_id, req.message_id, outcome.value)
 
     await req.store.mutate_session(ctx.session_id, ctx.session.tenant_org_id, append_answer)
     await _announce_end(req, outcome, {**ctx_stats, "cost_usd": round(ctx.trace.cost_usd, 6)})
@@ -135,11 +137,16 @@ async def record_stop(
     req: TurnRequest, state: TurnState, org_id: str, ctx: TurnContext | None
 ) -> None:
     """Say, in the history and to the clients, that a turn was stopped before it began."""
-    if not (req.synthetic_prompt or req.resume_attempt):
-        note = ChatMessage(role="system", content=STOPPED_BEFORE_NOTE)
-        await req.store.mutate_session(
-            req.session_id, org_id, lambda record: record.conversation_history.append(note)
-        )
+
+    def record_end(record: SessionRecord) -> None:
+        if not (req.synthetic_prompt or req.resume_attempt):
+            record.conversation_history.append(
+                ChatMessage(role="system", content=STOPPED_BEFORE_NOTE)
+            )
+        if state.trace is not None:
+            mark_turn_ended(record, state.trace.trace_id, req.message_id, Outcome.CANCELLED.value)
+
+    await req.store.mutate_session(req.session_id, org_id, record_end)
     await _announce_end(req, Outcome.CANCELLED, {})
 
 

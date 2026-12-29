@@ -106,6 +106,8 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET, at least 32 characters (openssl rand -hex 32)}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
+      # Slack guests and people of other organizations (Slack Connect): refuse or allow.
+      SLACK_EXTERNAL_PEOPLE: ${SLACK_EXTERNAL_PEOPLE:-refuse}
       DEFAULT_SANDBOX_DRIVER: docker
       # Uploaded files: on the attachments_data volume, or in an S3-compatible bucket when one
       # is named (doc/install/configuration.md).

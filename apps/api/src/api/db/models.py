@@ -69,6 +69,11 @@ class UserModel(Base):
     """User identity mapped from OIDC claims."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        # Who a Slack message is from, asked for each one.
+        Index("ix_users_slack_user", text("(settings ->> 'slack_user_id')")),
+        Index("ix_users_email_lower", text("lower(email)")),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     org_id: Mapped[str] = mapped_column(
@@ -193,6 +198,15 @@ class SessionModel(Base):
     """Agent coding session state. Protected by PostgreSQL Row-Level Security (RLS)."""
 
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index(
+            "ix_sessions_slack",
+            "org_id",
+            text("(metadata_json ->> 'slack_user_id')"),
+            "updated_at",
+            postgresql_where=text("source = 'slack'"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     org_id: Mapped[str] = mapped_column(
@@ -1576,6 +1590,10 @@ class SlackBotModel(Base):
     # Overrides of the organization's ``slack`` settings, key by key.
     policy: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    # The latest report of the replica that connects the bot (``services/slack_bot_status.py``).
+    connection_status: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
     # The Slack app's OAuth client, for members connecting their own Slack accounts; the
     # secret is sealed like the tokens and leaves only as a fingerprint.

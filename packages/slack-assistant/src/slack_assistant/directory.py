@@ -258,12 +258,12 @@ class SlackDirectoryMixin(SlackReadAccessMixin):
     async def _tool_list_channel_members(self, channel: str = "") -> str:
         if not self._slack_api_ready:
             return "Error: Slack API client is not connected."
-        target = channel.strip() or (self._current_slack_context() or ("", ""))[0]
+        target = channel.strip() or (await self._current_slack_context() or ("", ""))[0]
         if not target:
             return "Error: give the channel id."
         try:
             if not await self._readable_channel(target):
-                return self._read_refusal(target)
+                return await self._read_refusal(target)
             members = await self._paged(
                 "conversations_members", "members", await self._read_client(), channel=target
             )
@@ -284,7 +284,7 @@ class SlackDirectoryMixin(SlackReadAccessMixin):
             return "Error: Slack API client is not connected."
         try:
             if not await self._readable_channel(channel):
-                return self._read_refusal(channel)
+                return await self._read_refusal(channel)
             client = await self._read_client()
             data = _data(await client.chat_getPermalink(channel=channel, message_ts=ts))
         except Exception as err:

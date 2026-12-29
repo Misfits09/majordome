@@ -199,8 +199,6 @@ backend:
     threadContextMaxChars: 6000
     # Character budget of the on-demand slack_read_thread and slack_read_channel_history tools.
     readToolMaxChars: 24000
-    # Maximum messages returned by the on-demand slack_read_channel_history tool.
-    channelHistoryLimit: 50
     # Unauthenticated-path hardening. The allowlist/blocklist and all limits
     # are enforced server-side, never by prompting the model. Anyone in the workspace can
     # reach the bot, so these caps bound runaway cost and destructive actions.
@@ -208,14 +206,17 @@ backend:
     allowedTools: "*" # Comma-separated allowlist; '*' allows all except blockedTools.
     blockedTools: "git_revert,git_open_pr,git_push" # Destructive tools always denied on Slack.
     maxAttachmentsPerTurn: 5 # Slack files ingested per turn; the rest are skipped.
-    maxConsecutiveFailures: 3 # Consecutive failed turns before the abuse breaker trips.
-    failureCooldownSeconds: 300 # Cooldown once the failure breaker trips.
+    maxConsecutiveFailures: 3 # One person's failed turns in a row before theirs are paused.
+    failureCooldownSeconds: 300 # How long that pause lasts.
     userTurnsPerMinute: 12 # Token-bucket capacity per (team,user).
     channelTurnsPerMinute: 30 # Token-bucket capacity per (team,channel).
     fileDownloadTimeoutSeconds: 30 # Download deadline for hosted Slack files.
+    # Slack guest accounts and people of other organizations (Slack Connect): refuse | allow.
+    # An organization or a bot may choose for itself (Settings -> Slack).
+    externalPeople: "refuse"
     # Outbound capability policy (org-configurable). dmPolicy: none | paired | all.
     dmPolicy: "paired" # Who the agent may DM; default paired (linked Majordome users only).
-    outboundChannels: "" # CSV allowlist of channel ids the agent may post/react in; empty = all.
+    outboundChannels: "" # CSV of channel ids where missions and web sessions may post/react while the organization lists none; * = where invited.
   # Additional secret names to mount via envFrom
   extraSecretRefs: []
   # Additional custom environment variables

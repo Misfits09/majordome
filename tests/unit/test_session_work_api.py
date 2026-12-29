@@ -182,10 +182,11 @@ async def test_manual_compact_and_list() -> None:
 
 @pytest.mark.asyncio
 async def test_slack_artifact_updated_renderer() -> None:
-    """Verify SlackTurnStreamMixin._render_artifact_updated renders updated artifact notice."""
-    from slack_assistant.turn_stream import SlackTurnStreamMixin, TurnOutcome, TurnView
+    """An updated deliverable is posted as such, with its version."""
+    from slack_assistant.handover import SlackHandoverMixin
+    from slack_assistant.turn_stream import TurnOutcome, TurnView
 
-    mixin = SlackTurnStreamMixin()
+    mixin = SlackHandoverMixin()
     say_mock = AsyncMock()
     view = TurnView(
         session_id="s1",

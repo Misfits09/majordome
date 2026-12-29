@@ -114,7 +114,11 @@ async def test_email_auto_link_can_be_disabled() -> None:
         SlackOrgPolicy(auto_link_by_verified_email=False), resolve_user_fn=resolve_user
     )
     assistant._fetch_slack_user = AsyncMock(  # type: ignore[method-assign]
-        return_value={"profile": {"email": "alice@acme.io"}}
+        return_value={
+            "team_id": "T1",
+            "is_email_confirmed": True,
+            "profile": {"email": "alice@acme.io"},
+        }
     )
     await _send(assistant, "im")
     # Only the id-based lookup ran; the e-mail lookup was skipped.
@@ -124,6 +128,7 @@ async def test_email_auto_link_can_be_disabled() -> None:
     linking, _ = _assistant(
         SlackOrgPolicy(auto_link_by_verified_email=True), resolve_user_fn=resolve_user
     )
+    linking.team_id = "T1"
     linking._fetch_slack_user = assistant._fetch_slack_user  # type: ignore[method-assign]
     await _send(linking, "im")
     assert [call.args for call in resolve_user.await_args_list] == [

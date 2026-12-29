@@ -34,6 +34,7 @@ from specifications.interfaces.automation import (
 )
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 
 NOON = datetime(2026, 10, 12, 12, 0, tzinfo=UTC).timestamp()  # a Monday
 
@@ -770,7 +771,7 @@ async def _failing_run(
     item: dict[str, Any] | None = None,
     resets_at: int | None = None,
 ) -> None:
-    from api.turns.failure import FAILED_ANSWER_PREFIX, LAST_TURN_ERROR_KEY
+    from api.turns.failure import FAILED_ANSWER_PREFIX
 
     record = app.state.session_store.record
     record.conversation_history.append(

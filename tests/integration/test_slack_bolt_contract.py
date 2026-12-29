@@ -19,6 +19,7 @@ from slack_assistant.bot import SlackBot
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.authorization import AuthorizeResult
 from slack_bolt.request.async_request import AsyncBoltRequest
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
 from test_slack_shared_pipeline import ScriptedModel, Stack, _wait_for
@@ -41,6 +42,10 @@ class SlackApi:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        # What ``users.info`` says of someone, and the error a method answers with.
+        self.people: dict[str, dict[str, Any]] = {}
+        self.errors: dict[str, str] = {}
+        self.files: dict[str, dict[str, Any]] = {}
 
     async def api_call(
         self, client: AsyncWebClient, api_method: str, **kwargs: Any
@@ -50,7 +55,14 @@ class SlackApi:
         channel = str(sent.get("channel") or "C1")
         # A message sent to a person lands in the bot's direct messages with them.
         channel = f"D{channel[1:]}" if channel.startswith("U") else channel
-        data = {"ok": True, "ts": f"9{len(self.calls)}.0", "channel": channel}
+        if error := self.errors.get(api_method):
+            raise SlackApiError(error, {"ok": False, "error": error})
+        data: dict[str, Any] = {"ok": True, "ts": f"9{len(self.calls)}.0", "channel": channel}
+        if api_method == "users.info":
+            person = {"id": sent.get("user"), "team_id": "T1"}
+            data["user"] = person | self.people.get(str(sent.get("user")), {})
+        if api_method == "files.info":
+            data["file"] = self.files.get(str(sent.get("file")), {})
         return AsyncSlackResponse(
             client=client,
             http_verb="POST",
@@ -150,9 +162,10 @@ async def test_a_redelivered_event_is_handled_once(bolt: BoltStack) -> None:
     await bolt.settle()
     first = len(bolt.client.calls)
 
-    await bolt.dispatch(body)
+    answer = await bolt.dispatch(body)
     await bolt.settle()
 
+    assert answer.status == 200, "acknowledged, so that Slack stops sending it"
     assert len(bolt.client.calls) == first
     assert bolt.assistant._health.redelivered_events == 1
     assert bolt.assistant.quota_counters()["redelivered_events_dropped"] == 1

@@ -41,14 +41,20 @@ class SlackRevisitsMixin(SlackAssistantState):
         user_id: str,
         team_id: str | None,
         message_ts: str | None = None,
+        delivery: str = "",
     ) -> None:
         raise NotImplementedError
 
     # -- Retry --------------------------------------------------------------------------------
 
     async def _retry_request(self, body: dict[str, Any]) -> None:
-        """Run a failed turn's request again; only its requester may."""
-        session_id = str(((body.get("actions") or [{}])[0]).get("value") or "")
+        """Run a failed turn's request again; only its requester may.
+
+        Each click is a request of its own: under the failed turn's id it would be taken for
+        that message delivered again, and run nothing.
+        """
+        action = (body.get("actions") or [{}])[0]
+        session_id = str(action.get("value") or "")
         clicker = str((body.get("user") or {}).get("id", ""))
         self._bind_tenant(await self._workspace_org(_team_of(body) or self.team_id or ""))
         record = await self._session_record(session_id)
@@ -66,6 +72,7 @@ class SlackRevisitsMixin(SlackAssistantState):
             prompt=str(request["text"]),
             user_id=clicker,
             team_id=_team_of(body) or None,
+            delivery=str(body.get("trigger_id") or action.get("action_ts") or ""),
         )
 
     # -- edited and deleted requests --------------------------------------------------------
@@ -103,6 +110,7 @@ class SlackRevisitsMixin(SlackAssistantState):
             team_id=str(event.get("team") or message.get("team") or "") or None,
             message_ts=ts,
             edited_from=str(previous.get("text") or ""),
+            delivery=str((message.get("edited") or {}).get("ts") or event.get("event_ts") or ""),
         )
 
     async def _on_message_deleted(self, event: dict[str, Any]) -> None:

@@ -23,10 +23,11 @@ from api.services.harness.credentials import SUBSCRIPTION_KIND
 from api.services.mission_records import RunStore
 from api.services.model_credentials import StoredCredential, shared_credential_store
 from api.services.slack_link import linked_slack_user
-from api.turns.failure import FAILED_ANSWER_PREFIX, LAST_TURN_ERROR_KEY
+from api.turns.failure import FAILED_ANSWER_PREFIX
 from specifications.interfaces.automation import Mission, MissionRun
 from specifications.interfaces.harness import HARNESS_PROVIDERS, HARNESS_TITLES
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 
 logger = logging.getLogger(__name__)
 

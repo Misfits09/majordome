@@ -30,6 +30,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import TurnOutcome, run_turn
 
 from specifications.interfaces.agent import SteeringMessage, TurnOverlay
+from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "tests" / "fixtures" / "harness" / "tools"
@@ -434,7 +435,6 @@ async def test_a_subscription_the_provider_refuses_is_recorded_until_a_turn_on_i
 ) -> None:
     from api.services.harness.credentials import SUBSCRIPTION_KIND, HarnessCredentials
     from api.services.model_credentials import NewCredential, shared_credential_store
-    from api.turns.failure import LAST_TURN_ERROR_KEY
 
     org = "harness_refused"
     monkeypatch.setenv("MAJORDOME_HARNESS_SUBSCRIPTIONS_IN_SANDBOXES", "true")

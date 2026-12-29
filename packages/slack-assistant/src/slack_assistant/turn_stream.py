@@ -1,7 +1,6 @@
 """Running a shared turn and rendering its live events into Slack."""
 
 import logging
-import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -55,6 +54,8 @@ class TurnOutcome:
     chunks: list[str] = field(default_factory=list)
     diffs: list[FileDiff] = field(default_factory=list)
     error: str | None = None
+    # Which part failed (``TurnErrorKind``); empty when the turn never got that far.
+    error_kind: str = ""
     # The platform refused the turn (a spend limit, an agent the person may not use): what to
     # tell them instead of an error.
     refusal: str | None = None
@@ -101,6 +102,12 @@ class TurnView:
     # belong to a turn already running in the session, which this view must not render.
     message_id: str = field(default_factory=lambda: f"slack-{uuid.uuid4().hex}")
     own_turn_started: bool = False
+    # Which turn it shows (``specifications.interfaces.turn_marks``), once it is known.
+    turn_id: str = ""
+    # Shown from its middle or after its end, in place of another replica.
+    took_over: bool = False
+    # The turn did not end here: another replica carries it on, and will show its end.
+    carried_on: bool = False
     # The request as its author wrote it and its message, for Retry and for edits and deletions.
     request_text: str = ""
     request_ts: str = ""
@@ -248,7 +255,6 @@ class SlackTurnStreamMixin(SlackAssistantState):
                 return
 
     async def _render_event(self, event: SessionEvent, view: TurnView) -> None:
-        self._last_activity[view.session_id] = time.time()
         handler = self._EVENT_RENDERERS.get(event.event_type)
         if handler is not None:
             await handler(self, event.payload, view)
@@ -324,6 +330,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
 
     async def _render_error(self, payload: dict[str, Any], view: TurnView) -> None:
         view.outcome.error = str(payload.get("error") or "The turn failed")
+        view.outcome.error_kind = str(payload.get("error_kind") or "")
 
     async def _render_budget_blocked(self, payload: dict[str, Any], view: TurnView) -> None:
         view.outcome.refusal = budget_blocked_text(payload)
@@ -342,6 +349,12 @@ class SlackTurnStreamMixin(SlackAssistantState):
             )
         )
 
+    async def _post_once(
+        self, view: TurnView, key: str, post: Callable[[TurnView], Awaitable[None]]
+    ) -> bool:
+        """Provided by the handover mixin: ``post``, unless another replica made it."""
+        raise NotImplementedError
+
     async def _render_question(self, payload: dict[str, Any], view: TurnView) -> None:
         question = InteractiveQuestion(
             question_id=payload["question_id"],
@@ -351,26 +364,34 @@ class SlackTurnStreamMixin(SlackAssistantState):
             default_recommended_option=payload.get("default_recommended_option"),
         )
         if view.requester_slack_id is None:
-            await self._say_waits_elsewhere(view, f"a question: {question.question_text}")
+            await self._say_waits_elsewhere(
+                view, question.question_id, f"a question: {question.question_text}"
+            )
             return
         self._gate_owners[question.question_id] = (view.session_id, view.requester_slack_id)
-        await view.say_fn(
-            blocks=build_question_blocks(question),
-            text=question.question_text,
-            thread_ts=view.thread_ts,
-        )
 
-    async def _say_waits_elsewhere(self, view: TurnView, what: str) -> None:
+        async def ask(shown: TurnView) -> None:
+            await shown.say_fn(
+                blocks=build_question_blocks(question),
+                text=question.question_text,
+                thread_ts=shown.thread_ts,
+            )
+
+        await self._post_once(view, gate_key(question.question_id), ask)
+
+    async def _say_waits_elsewhere(self, view: TurnView, gate_id: str, what: str) -> None:
         """What the turn waits for, without buttons: the person it is for is nobody Slack knows."""
         link = self._session_link(await self._load_org_policy(view.org_id), view.session_id)
         where = f"<{link}|in Majordome>" if link else "in Majordome"
-        await view.say_fn(
-            text=(
-                f"⏸️ This work waits for {what[:NOTICE_CHARS]}\n"
-                f"It was not asked from Slack: the person who asked answers {where}."
-            ),
-            thread_ts=view.thread_ts,
+        text = (
+            f"⏸️ This work waits for {what[:NOTICE_CHARS]}\n"
+            f"It was not asked from Slack: the person who asked answers {where}."
         )
+
+        async def say(shown: TurnView) -> None:
+            await shown.say_fn(text=text, thread_ts=shown.thread_ts)
+
+        await self._post_once(view, gate_key(gate_id), say)
 
     async def _render_approval(self, payload: dict[str, Any], view: TurnView) -> None:
         if payload.get("policy_decision", "require_human") != "require_human":
@@ -378,18 +399,23 @@ class SlackTurnStreamMixin(SlackAssistantState):
         action_id = str(payload.get("action_id", ""))
         action_type = payload.get("action_type", "action")
         if view.requester_slack_id is None:
-            await self._say_waits_elsewhere(view, f"an approval ({action_type})")
+            await self._say_waits_elsewhere(view, action_id, f"an approval ({action_type})")
             return
         self._gate_owners[action_id] = (view.session_id, view.requester_slack_id)
-        await view.say_fn(
-            blocks=build_approval_blocks(
-                action_id=action_id,
-                title=f"Approval Required — {action_type} ({payload.get('risk_level', 'medium')} risk)",
-                description=payload.get("command_or_path", ""),
-            ),
-            text=f"Approval required for {action_type}",
-            thread_ts=view.thread_ts,
-        )
+
+        async def ask(shown: TurnView) -> None:
+            await shown.say_fn(
+                blocks=build_approval_blocks(
+                    action_id=action_id,
+                    title=f"Approval Required — {action_type} "
+                    f"({payload.get('risk_level', 'medium')} risk)",
+                    description=payload.get("command_or_path", ""),
+                ),
+                text=f"Approval required for {action_type}",
+                thread_ts=shown.thread_ts,
+            )
+
+        await self._post_once(view, gate_key(action_id), ask)
 
     async def _render_artifact_created(self, payload: dict[str, Any], view: TurnView) -> None:
         await self._share_artifact(payload, view, "📄 *Artifact created*")
@@ -401,6 +427,11 @@ class SlackTurnStreamMixin(SlackAssistantState):
         )
 
     async def _share_artifact(self, payload: dict[str, Any], view: TurnView, heading: str) -> None:
+        artifact_id = str(payload.get("id") or "")
+        key = f"artifact:{artifact_id}:{payload.get('version') or 1}" if artifact_id else ""
+        await self._post_once(view, key, lambda shown: self._post_artifact(payload, shown, heading))
+
+    async def _post_artifact(self, payload: dict[str, Any], view: TurnView, heading: str) -> None:
         """The deliverable itself, uploaded to the thread when its content came with the event,
         else linked to the session where it opens."""
         title = str(payload.get("title") or "Deliverable")
@@ -600,6 +631,11 @@ class SlackTurnStreamMixin(SlackAssistantState):
                 content=data,
                 title="Screenshot",
             )
+
+
+def gate_key(gate_id: str) -> str:
+    """The question's or approval's name among a session's posts."""
+    return f"gate:{gate_id}" if gate_id else ""
 
 
 def _with_footer(text: str, footer: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

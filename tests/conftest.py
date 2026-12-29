@@ -266,6 +266,16 @@ async def seed_test_identities() -> None:
 
 
 @pytest.fixture(autouse=True)
+def slack_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches Slack: a call nothing answers fails here instead of on slack.com."""
+
+    async def refuse(_client: object, *, api_url: str, **_: object) -> None:
+        raise ConnectionError(f"tests do not call {api_url}")
+
+    monkeypatch.setattr("slack_sdk.web.async_base_client.AsyncBaseClient._request", refuse)
+
+
+@pytest.fixture(autouse=True)
 def isolate_app_state() -> Iterator[None]:
     """Snapshot and restore the application's mutable state around each test."""
     saved = {name: getattr(app.state, name, None) for name in MUTABLE_APP_STATE_ATTRS}

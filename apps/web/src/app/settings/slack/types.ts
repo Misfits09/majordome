@@ -60,6 +60,21 @@ export interface SlackBot {
   updated_at: number;
 }
 
+export interface SlackBotConnection {
+  id: string;
+  name: string;
+  state: "connected" | "connecting" | "error" | "offline" | "disabled";
+  error: string;
+  /** Seconds since the epoch; 0 when no server ever reported the bot. */
+  reported_at: number;
+}
+
+export interface SlackStatus {
+  is_connected: boolean;
+  status_message: string;
+  bots: SlackBotConnection[];
+}
+
 export interface RouteDecisionItem {
   id: string;
   org_id: string;

@@ -423,9 +423,9 @@ async def test_slack_tools_run_on_the_bot_that_owns_the_session() -> None:
     second.app.client.chat_postMessage.assert_awaited_once()
     first.app.client.chat_postMessage.assert_not_awaited()
 
-    await second.stop_socket_mode()
+    await second.close()
     assert await post(session_id) == NOT_CONNECTED, "a stopped bot's sessions get no other bot"
-    await first.stop_socket_mode()
+    await first.close()
 
 
 async def test_a_web_session_uses_its_organizations_bot_for_slack_tools() -> None:
@@ -471,8 +471,8 @@ async def test_a_web_session_uses_its_organizations_bot_for_slack_tools() -> Non
     assert await list_from("slack_gone0000_C1_1", "org_web_slack") == NOT_CONNECTED, (
         "a session of a stopped bot is not taken over by another"
     )
-    await ours.stop_socket_mode()
-    await theirs.stop_socket_mode()
+    await ours.close()
+    await theirs.close()
 
 
 def test_each_bot_has_its_own_slash_command() -> None:
@@ -594,9 +594,9 @@ async def test_a_web_session_runs_on_its_bound_channels_bot_and_on_the_oldest_ot
     thread = bound.get_session_id("C9", "5.5")
     assert "cccccccc3333" in await listed_by("bbbbbbbb1111", session=thread)
 
-    await bound.stop_socket_mode()
+    await bound.close()
     stopped = await listed_by("cccccccc3333")
     assert "bbbbbbbb1111" not in stopped, "another bot may not be in the bound channel"
     assert "not connected" in stopped.lower() or "no slack" in stopped.lower()
-    await oldest.stop_socket_mode()
-    await newer.stop_socket_mode()
+    await oldest.close()
+    await newer.close()

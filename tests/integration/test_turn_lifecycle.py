@@ -17,7 +17,6 @@ from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.session_purge import purge_session
 from api.services.settings import save_org_config
 from api.turns import runner as runner_module
-from api.turns.failure import LAST_TURN_ERROR_KEY
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from llm_gateway.tokens import request_tokens
@@ -25,6 +24,7 @@ from llm_gateway.tokens import request_tokens
 from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.events import EventType
 from specifications.interfaces.llm import ChatMessage, StreamChunk
+from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 from tests.support.replicas import ADMIN_DB_URL, TEST_DB_URL, Deployment, Model, Replica, eventually
 
 PLAN = "The plan: first the tests, then the code. " * 8

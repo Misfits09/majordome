@@ -33,7 +33,12 @@ from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.policy import SlackOrgPolicy
 
 from specifications.interfaces.agent import PUBLISHING_TOOLS, GithubAccess, TurnOverlay
-from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol, StreamChunk
+from specifications.interfaces.llm import (
+    ChatMessage,
+    LLMGatewayProtocol,
+    ModelExecutionError,
+    StreamChunk,
+)
 from specifications.interfaces.session import SessionSource
 
 THREAD = ("C1", "1.0")
@@ -136,7 +141,9 @@ class Stack:
         )
         self.assistant._resolve_slack_user_name = AsyncMock(return_value="Alice")  # type: ignore[method-assign]
 
-    def send(self, text: str = "<@UBOT> go", user: str = "U1", thread_ts: str = THREAD[1]) -> Any:
+    def send(
+        self, text: str = "<@UBOT> go", user: str = "U1", thread_ts: str = THREAD[1], **more: Any
+    ) -> Any:
         return asyncio.create_task(
             self.assistant.process_incoming_request(
                 channel_id=THREAD[0],
@@ -146,6 +153,7 @@ class Stack:
                 user_id=user,
                 channel_type="channel",
                 team_id="T1",
+                **more,
             )
         )
 
@@ -405,13 +413,15 @@ async def test_a_member_known_by_their_email_answers_and_stops_their_own_work(
         return ("member-ada", org) if email == "ada@example.com" else None
 
     async def profile(user: str) -> dict[str, Any]:
-        return {"profile": {"email": "ada@example.com" if user == "U2" else "eve@example.com"}}
+        email = "ada@example.com" if user == "U2" else "eve@example.com"
+        return {"team_id": "T1", "is_email_confirmed": True, "profile": {"email": email}}
 
     monkeypatch.setattr(slack_bootstrap, "find_member", find_member)
     stack = Stack(
         ScriptedModel(script=[("git_push", {"branch": "feat/x"})]),
         SlackOrgPolicy(auto_link_by_verified_email=True),
     )
+    stack.assistant.team_id = "T1"
     stack.assistant._fetch_slack_user = profile  # type: ignore[method-assign]
     _use_real_callbacks(stack)
     stack.assistant._stop_session_fn = AsyncMock(return_value=0)
@@ -780,21 +790,30 @@ async def test_a_guests_turn_and_the_same_rebuilt_from_its_session_have_the_same
     assert (rebuilt.allowed_tools == {"file_read"}) is (channel == "C1")
 
 
-async def test_a_message_whose_channel_rules_cannot_be_read_gets_no_tool_they_may_forbid() -> None:
-    stack = Stack(ScriptedModel())
+async def test_a_message_whose_rules_cannot_be_read_starts_nothing_and_says_so() -> None:
+    stack = Stack(ScriptedModel(), SlackOrgPolicy(allowed_tools=("file_read",)))
+    known = stack.assistant._resolve_slack_policy_fn
 
     async def unreadable(_org: str) -> SlackOrgPolicy:
         raise ConnectionError("settings are down")
 
     stack.assistant._resolve_slack_policy_fn = unreadable
-    await stack.send()
+    ephemeral = AsyncMock()
+    await stack.send(ephemeral_fn=ephemeral)
+    assert not stack.model.requests and await stack.store.get_session(SESSION_ID) is None
+    assert "could not read" in ephemeral.await_args.kwargs["text"]
 
+    # Once they were read, a short outage changes nothing: the same rules go on applying.
+    stack.assistant._resolve_slack_policy_fn = known
+    await stack.send()
+    stack.assistant._resolve_slack_policy_fn = unreadable
+    before = len(stack.model.requests)
+    await stack.send()
+    assert len(stack.model.requests) > before
     record = await stack.store.get_session(SESSION_ID)
     limits = last_limits(record) if record is not None else None
     assert limits is not None and limits.overlay is not None
-    assert limits.overlay.allowed_tools == frozenset()
-    offered = {t.name for r in stack.model.requests for t in r.tools or ()}
-    assert not offered & {"bash_exec", "file_read", "web_search"}
+    assert limits.overlay.allowed_tools == frozenset({"file_read"})
 
 
 async def _before_the_upgrade(stack: Stack, **metadata: Any) -> None:
@@ -890,7 +909,7 @@ async def test_an_agent_allowlist_does_not_take_back_a_linked_members_tools() ->
         admitted = _Admitted(
             prompt="push",
             title_text="push",
-            team_scope="T1",
+            failure_scope="T1",
             is_dm=False,
             session_user_id="member-alice" if linked else "guest-U1",
             session_org_id="org",
@@ -1087,3 +1106,34 @@ async def test_the_owner_binds_a_private_channel_and_a_second_bind_changes_nothi
     assert [(b.channel, b.private, b.bound_by) for b in kept] == [(SUPPORT, True, "bob")]
 
     assert "already bound" in await bind(stack, respond, f"bind {mission_id}")
+
+
+class _FailingModel(ScriptedModel):
+    def __init__(self, error: str) -> None:
+        super().__init__()
+        self.error = error
+
+    async def chat_stream(self, request: Any) -> AsyncIterator[StreamChunk]:
+        self.requests.append(request)
+        raise ModelExecutionError(self.error)
+        yield
+
+
+@pytest.mark.parametrize(
+    ("error", "paused"),
+    [("401 invalid api key", True), ("404 model not found: typo/model", False)],
+)
+async def test_one_persons_failures_pause_only_them_and_only_when_the_platform_failed(
+    error: str, paused: bool
+) -> None:
+    stack = Stack(_FailingModel(error))
+    for number in range(3):
+        await stack.send(thread_ts=f"17000009{number}.0")
+    told = AsyncMock()
+
+    await stack.send(thread_ts="170000094.0", ephemeral_fn=told)
+    assert (told.await_count == 1) is paused
+
+    before = len(stack.model.requests)
+    await stack.send(user="U2", thread_ts="170000095.0", ephemeral_fn=told)
+    assert len(stack.model.requests) > before, "a colleague is served"

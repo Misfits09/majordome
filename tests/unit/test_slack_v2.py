@@ -87,7 +87,7 @@ def _admitted(**overrides: Any) -> _Admitted:
     base = _Admitted(
         prompt="p",
         title_text="p",
-        team_scope="T1",
+        failure_scope="T1",
         is_dm=False,
         session_user_id="guest",
         session_org_id="org",

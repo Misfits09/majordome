@@ -118,3 +118,33 @@ async def test_member_lookup_is_scoped_to_the_workspace_org(admin_manager: Any) 
     assert await find_member(admin_manager, "U1", org_b) is None
     # Linking into a different org's member fails.
     assert not await link_member(admin_manager, f"alice_{tag}", org_b, "U9")
+
+
+@pytest.mark.asyncio
+async def test_the_connected_account_wins_over_an_address_and_reads_no_other_member(
+    admin_manager: Any,
+) -> None:
+    tag = uuid.uuid4().hex[:8]
+    org = f"sl_org_{tag}"
+    async with admin_manager.session() as session:
+        session.add(OrganizationModel(id=org, name=org, slug=org.replace("_", "-")))
+        await session.flush()
+        for name, slack in (("a", None), ("b", f"U{tag}")):
+            session.add(
+                UserModel(
+                    id=f"{name}_{tag}",
+                    org_id=org,
+                    email=f"{name.upper()}_{tag}@Acme.io",
+                    name=name,
+                    settings={"slack_user_id": slack} if slack else {},
+                )
+            )
+
+    assert await find_member(admin_manager, f"U{tag}", org, f"a_{tag}@acme.io") == (
+        f"b_{tag}",
+        org,
+    )
+    assert await find_member(admin_manager, "U_other", org, f"a_{tag}@acme.io") == (
+        f"a_{tag}",
+        org,
+    )

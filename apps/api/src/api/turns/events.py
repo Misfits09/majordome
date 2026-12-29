@@ -35,6 +35,7 @@ from specifications.interfaces.agent import AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
+from specifications.interfaces.turn_marks import drop_gate, keep_gate
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +272,16 @@ class TurnEventHandlers:
             clear_awaiting=kind is None,
         )
 
+    async def _keep_gate(self, gate_id: str, kind: str, payload: dict[str, Any]) -> None:
+        """On the record before it is published: a server that starts showing the session
+        elsewhere (a Slack thread) finds it there, or hears its event."""
+        if gate_id:
+            await self.ctx.req.store.mutate_session(
+                self.ctx.session_id,
+                self.ctx.session.tenant_org_id,
+                lambda record: keep_gate(record, gate_id, kind, payload),
+            )
+
     async def _open_gate(self, gate_id: str, kind: str) -> None:
         self._open_gates[gate_id] = kind
         await self._mark_awaiting(kind)
@@ -283,6 +294,11 @@ class TurnEventHandlers:
             if state.open_decision.get("question_id") == gate_id:
                 state.open_decision = None
         if self._open_gates.pop(gate_id, None) is not None:
+            await self.ctx.req.store.mutate_session(
+                self.ctx.session_id,
+                self.ctx.session.tenant_org_id,
+                lambda record: drop_gate(record, gate_id),
+            )
             await self._mark_awaiting(next(reversed(self._open_gates.values()), None))
 
     def _take_step_reasoning(self, call_id: str) -> None:
@@ -537,10 +553,9 @@ class TurnEventHandlers:
             await _remember_pending_decision(ctx.req.db_mgr, ctx.trace, ctx.state.open_decision)
         # Not kept with the stored copy: once the turn is gone, whoever answers starts their own.
         sole = sole_member(ctx)
-        await self._publish(
-            EventType.DECISION_REQUIRED,
-            {**question, **({"answerer_user_id": sole} if sole else {})},
-        )
+        shown = {**question, **({"answerer_user_id": sole} if sole else {})}
+        await self._keep_gate(str(question.get("question_id") or ""), "question", shown)
+        await self._publish(EventType.DECISION_REQUIRED, shown)
         await self._open_gate(str(question.get("question_id") or ""), "question")
         timeout = ctx.governance.question_timeout_seconds
         if timeout and event.payload.get("question_id"):
@@ -634,15 +649,15 @@ class TurnEventHandlers:
             # A rule saved from a redacted command would never match the real one.
             remember = [scope for scope in remember if scope != REPOSITORY]
         approver = approver_of(ctx, event.payload)
-        await self._publish(
-            EventType.APPROVAL_REQUIRED,
-            {
-                **shown,
-                "policy_decision": decision,
-                "remember_options": remember,
-                **({"approver_user_id": approver} if approver else {}),
-            },
-        )
+        request = {
+            **shown,
+            "policy_decision": decision,
+            "remember_options": remember,
+            **({"approver_user_id": approver} if approver else {}),
+        }
+        if decision not in ("auto_approve", "deny"):
+            await self._keep_gate(str(event.payload.get("action_id") or ""), "approval", request)
+        await self._publish(EventType.APPROVAL_REQUIRED, request)
         if decision in ("auto_approve", "deny"):
             await self._answer_by_policy(event, decision, risk_level, action_type)
         else:

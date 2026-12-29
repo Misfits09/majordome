@@ -90,7 +90,6 @@ from api.turns.continuation import check_and_schedule_continuation
 from api.turns.events import TurnEventHandlers
 from api.turns.failure import (
     FAILED_ANSWER_PREFIX,
-    LAST_TURN_ERROR_KEY,
     classify_turn_error,
     refusal_of,
 )
@@ -132,6 +131,11 @@ from specifications.interfaces.session import (
     SessionRecord,
     rewinds_of,
     session_reasoning_effort,
+)
+from specifications.interfaces.turn_marks import (
+    LAST_TURN_ERROR_KEY,
+    mark_turn_begun,
+    mark_turn_ended,
 )
 
 logger = logging.getLogger(__name__)
@@ -775,6 +779,7 @@ class TurnRunner:
         def _mark_processing(record: SessionRecord) -> None:
             record.is_processing = True
             remember_limits(record, limits)
+            mark_turn_begun(record, ctx.trace.trace_id, req.message_id)
             if harness is not None:
                 record.metadata[RUNNING_KEY] = running_marker(requester_of(ctx), harness)
 
@@ -1077,6 +1082,7 @@ class TurnRunner:
                 "status": "running",
                 **extra,
                 "turn_start": True,
+                **({"turn_id": self.state.trace.trace_id} if self.state.trace else {}),
                 **({"message_id": self.req.message_id} if self.req.message_id else {}),
             },
         )
@@ -1116,6 +1122,10 @@ class TurnRunner:
                 metadata = dict(record.metadata) if isinstance(record.metadata, dict) else {}
                 metadata[LAST_TURN_ERROR_KEY] = noted
                 record.metadata = metadata
+                if state.trace is not None:
+                    mark_turn_ended(
+                        record, state.trace.trace_id, req.message_id, Outcome.FAILED.value
+                    )
 
             if self._org_id is not None:
                 await req.store.mutate_session(req.session_id, self._org_id, record_failure)

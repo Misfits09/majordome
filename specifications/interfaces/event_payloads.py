@@ -61,6 +61,8 @@ class StatusPayload(TypedDict):
     # On the runner's first "running" status of a turn, with the id of the message that
     # started it when the sender gave one.
     turn_start: NotRequired[bool]
+    # Which turn it is (see ``specifications/interfaces/turn_marks.py``).
+    turn_id: NotRequired[str]
     message_id: NotRequired[str]
     reason: NotRequired[str]
     # On the turn's "running" status: the agent (empty for a raw turn) and model it runs with.

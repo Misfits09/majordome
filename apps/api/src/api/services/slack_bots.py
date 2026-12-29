@@ -7,7 +7,7 @@ security; the manager reads every organization's bots on the schema-owner connec
 
 from __future__ import annotations
 
-import builtins
+import logging
 import re
 import time
 import uuid
@@ -16,10 +16,12 @@ from typing import Any
 
 from config_engine.crypto import CredentialCipher
 from slack_assistant.bot import RESPONSE_MODES, SlackBot, SlackRouter, command_for
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from api.db.models import SlackBotModel
 from api.db.session import DatabaseSessionManager
+
+logger = logging.getLogger(__name__)
 
 MAX_BOTS_PER_ORG = 20
 _COMMAND = re.compile(r"/[a-z0-9_-]{1,31}")
@@ -27,6 +29,7 @@ _COMMAND = re.compile(r"/[a-z0-9_-]{1,31}")
 POLICY_KEYS = frozenset(
     {
         "dm_policy",
+        "external_people",
         "outbound_channels",
         "allowed_channel_types",
         "allowed_tools",
@@ -99,6 +102,14 @@ class SlackIdentity:
     bot_user_id: str
     app_id: str
     handle: str
+
+
+@dataclass(frozen=True)
+class EnabledBots:
+    """The enabled bots that can start, and those whose stored tokens do not open."""
+
+    ready: list[tuple[SlackBotRecord, SlackTokens]]
+    unreadable: list[SlackBotRecord]
 
 
 _RECORD_FIELDS = tuple(f.name for f in fields(SlackBotRecord))
@@ -201,6 +212,7 @@ class SlackBotStore:
         self._cipher = cipher or CredentialCipher()
         self._memory: dict[str, tuple[SlackBotRecord, str | None, str | None]] = {}
         self._oauth_memory: dict[str, str] = {}
+        self._status_memory: dict[str, dict[str, Any]] = {}
 
     async def list(self, org_id: str) -> list[SlackBotRecord]:
         if self._db is None:
@@ -263,6 +275,7 @@ class SlackBotStore:
             if found is None or found[0].org_id != org_id:
                 return False
             del self._memory[bot_id]
+            self._status_memory.pop(bot_id, None)
             return True
         async with self._db.session(tenant_org_id=org_id) as session:
             result = await session.execute(
@@ -339,9 +352,34 @@ class SlackBotStore:
             return None
         return OAuthClient(client_id, self._cipher.decrypt(sealed))
 
-    async def enabled_bots(
-        self, owner_db: DatabaseSessionManager | None
-    ) -> builtins.list[tuple[SlackBotRecord, SlackTokens]]:
+    async def save_status(self, org_id: str, bot_id: str, status: dict[str, Any]) -> None:
+        """Keep the bot's latest connection report (``slack_bot_status``), beside its record: a
+        change of the record restarts the bot."""
+        if self._db is None:
+            if bot_id in self._memory:
+                self._status_memory[bot_id] = status
+            return
+        async with self._db.session(tenant_org_id=org_id) as session:
+            await session.execute(
+                update(SlackBotModel)
+                .where(SlackBotModel.id == bot_id, SlackBotModel.org_id == org_id)
+                .values(connection_status=status)
+            )
+
+    async def statuses(self, org_id: str) -> dict[str, Any]:
+        """The latest connection report of each of the organization's bots, by bot id."""
+        if self._db is None:
+            mine = {r.id for r, _, _ in self._memory.values() if r.org_id == org_id}
+            return {bot: status for bot, status in self._status_memory.items() if bot in mine}
+        async with self._db.session(tenant_org_id=org_id) as session:
+            rows = await session.execute(
+                select(SlackBotModel.id, SlackBotModel.connection_status).where(
+                    SlackBotModel.org_id == org_id
+                )
+            )
+            return {str(bot_id): status for bot_id, status in rows.all()}
+
+    async def enabled_bots(self, owner_db: DatabaseSessionManager | None) -> EnabledBots:
         """Every organization's enabled bots that have both tokens, for the bot manager.
 
         Reads across tenants, so it runs on the schema-owner connection like the other
@@ -356,12 +394,22 @@ class SlackBotStore:
                     (_to_record(r), r.bot_token_encrypted, r.app_token_encrypted)
                     for r in (await session.execute(stmt)).scalars()
                 ]
-        ready = []
+        found = EnabledBots([], [])
         for record, bot_enc, app_enc in rows:
-            tokens = self._open(bot_enc, app_enc)
-            if record.enabled and tokens is not None:
-                ready.append((record, tokens))
-        return ready
+            if not record.enabled:
+                continue
+            try:
+                tokens = self._open(bot_enc, app_enc)
+            except Exception as err:
+                # One bot's row must not keep every other organization's bots from starting.
+                logger.warning(
+                    "The tokens of Slack bot %s cannot be read: %s", record.id, type(err).__name__
+                )
+                found.unreadable.append(record)
+                continue
+            if tokens is not None:
+                found.ready.append((record, tokens))
+        return found
 
     def _seal(
         self, record: SlackBotRecord, tokens: SlackTokens | None

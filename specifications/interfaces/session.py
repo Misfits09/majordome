@@ -6,7 +6,7 @@ Defines the structure of sessions stored in PostgreSQL.
 import base64
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -300,6 +300,21 @@ class SessionStoreProtocol(ABC):
         limit: int = 50,
     ) -> list[SessionRecord]:
         """Lists active and past sessions for a tenant."""
+        pass
+
+    @abstractmethod
+    async def find_sessions(
+        self,
+        tenant_org_id: str,
+        source: str,
+        metadata: Mapping[str, str],
+        *,
+        is_processing: bool | None = None,
+        updated_since: int = 0,
+        limit: int = 50,
+    ) -> list[SessionRecord]:
+        """The latest sessions of ``source`` whose metadata holds each of these texts, without
+        their conversation: how a chat platform finds a person's or a channel's threads."""
         pass
 
     @abstractmethod
