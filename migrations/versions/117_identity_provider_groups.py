@@ -10,7 +10,7 @@
 Forced row-level security on each.
 
 Revision ID: 117_identity_provider_groups
-Revises: 113_retired_setting_keys
+Revises: 115_credentials_per_org
 """
 
 from __future__ import annotations
@@ -22,9 +22,10 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "117_identity_provider_groups"
-down_revision: str | None = "113_retired_setting_keys"
+down_revision: str | None = "115_credentials_per_org"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+expand_only: bool = True
 
 _TABLES = (
     "group_mappings",

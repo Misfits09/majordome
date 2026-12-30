@@ -391,13 +391,11 @@ class K8sSandboxDriver(
         self._networking_v1: client.NetworkingV1Api | None = networking_v1_api
 
         # Inactivity lifecycle settings (configured via env or parameters)
-        pause_env = os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS")
-        self.inactivity_pause_seconds: float = (
-            float(pause_env) if pause_env is not None else 600.0  # 10m default
+        self.inactivity_pause_seconds: float = float(
+            os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS") or 1800
         )
-        cleanup_env = os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS")
-        self.inactivity_cleanup_seconds: float = (
-            float(cleanup_env) if cleanup_env is not None else 0.0  # disabled by default
+        self.inactivity_cleanup_seconds: float = float(
+            os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS") or 0  # disabled by default
         )
 
         # Warmed standby pod pool settings
