@@ -96,6 +96,15 @@ export function ModelPicker({
   const current = models.find((m) => m.id === value);
   const label = value ? current?.name || value : inheritLabel || "Choose a model";
 
+  // The arrows walk from the search field through the models and back to it.
+  const moveWithArrows = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('input, [role="option"] button')];
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    stops.at((at + (event.key === "ArrowDown" ? 1 : -1)) % stops.length)?.focus();
+  };
+
   const choose = (model: string) => {
     onChange(model);
     setOpen(false);
@@ -125,6 +134,7 @@ export function ModelPicker({
 
       {open && (
         <div
+          onKeyDown={moveWithArrows}
           className="absolute left-0 right-0 z-50 mt-1 rounded-xl border border-surface-border bg-surface-card p-2 shadow-xl"
         >
           <div className="relative mb-2">

@@ -1,15 +1,18 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Badge, type BadgeTone } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Field";
-import { SETTINGS_FOR } from "../TurnErrorCard";
+import { useSettingsFix } from "../TurnErrorCard";
 import { deliveryLabel, RUN_FILTERS, runIsOpen, RUNS_PER_PAGE, sourceLabel, type Mission, type MissionRun } from "../../lib/missions";
 import { RunDialog, type RunRequest } from "./RunDialog";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
+import { formatMoment } from "../../lib/time";
 
-export const formatTime = (epoch: number | null) => (epoch ? new Date(epoch * 1000).toLocaleString() : "—");
+export const formatTime = (epoch: number | null) => (epoch ? formatMoment(epoch * 1000) : "—");
 
 const STATUS_TONE: Record<string, BadgeTone> = {
   scheduled: "neutral",
@@ -27,12 +30,13 @@ const STATUS_TONE: Record<string, BadgeTone> = {
 
 /** Why a run failed, with the setting that fixes it when there is one. */
 const RunError: React.FC<{ error: string; kind: string | null; postponed: boolean }> = ({ error, kind, postponed }) => {
-  const fix = kind ? SETTINGS_FOR[kind] : undefined;
+  const fix = useSettingsFix(kind);
   const tone = postponed ? "text-amber-800 dark:text-amber-300" : "text-red-700 dark:text-red-400";
   return (
     <p className={`w-full ${tone}`} data-testid="mission-run-error">
       <span className="line-clamp-2" title={error}>{error}</span>
-      {fix && (
+      {fix && "ask" in fix && <span className="ml-1">{fix.ask}</span>}
+      {fix && "href" in fix && (
         <Link href={fix.href} className="ml-1 text-brand underline-offset-2 hover:underline">
           {fix.label}
         </Link>
@@ -47,8 +51,9 @@ const RunResultView: React.FC<{ path: string }> = ({ path }) => {
   useEffect(() => {
     let cancelled = false;
     void fetch(path)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((run: { result?: unknown } | null) => !cancelled && setText(run?.result ? JSON.stringify(run.result, null, 2) : "No result."));
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error())))
+      .then((run: { result?: unknown }) => !cancelled && setText(run.result ? JSON.stringify(run.result, null, 2) : "No result."))
+      .catch(() => !cancelled && setText("The result could not be read."));
     return () => {
       cancelled = true;
     };
@@ -101,35 +106,30 @@ function runTime(run: MissionRun): string {
 /** The latest runs of a mission: how each went, how each delivery went, and its session. */
 export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ mission, refresh }) => {
   const path = `/v1/missions/${encodeURIComponent(mission.id)}/runs`;
-  const [runs, setRuns] = useState<MissionRun[] | null>(null);
   const [shown, setShown] = useState("");
   const [repeating, setRepeating] = useState<MissionRun | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [pages, setPages] = useState(1);
-  const [more, setMore] = useState(false);
-  const latest = useRef(0);
   // Every page shown is read again: a run on an older one may still be working.
-  const load = useCallback(async () => {
-    const asked = ++latest.current;
+  const read = useCallback(async () => {
     const found: MissionRun[] = [];
     let full = true;
     for (let n = 0; n < pages && full; n++) {
       const query = new URLSearchParams(n > 0 ? { before: found[found.length - 1].id } : {});
       RUN_FILTERS.find((f) => f.value === filter)?.statuses.forEach((status) => query.append("status", status));
-      const res = await fetch(query.size > 0 ? `${path}?${query}` : path);
-      if (!res.ok) return setRuns((known) => known ?? []);
-      const page = (await res.json()) as MissionRun[];
+      const page = await getJson<MissionRun[]>(query.size > 0 ? `${path}?${query}` : path);
       found.push(...page);
       full = page.filter((r) => !isWaiting(r)).length >= RUNS_PER_PAGE;
     }
-    // The answer to an earlier filter that arrives late is not this list's.
-    if (asked !== latest.current) return;
-    setRuns(found);
-    setMore(full);
+    return { found, full };
   }, [path, filter, pages]);
+  // The answer to an earlier filter that arrives late is not this list's: the hook drops it.
+  const { data, error, reload: load } = useLoad(read);
+  const runs = data?.found ?? null;
+  const more = data?.full ?? false;
   useEffect(() => {
-    void load();
+    if (refresh) void load();
   }, [load, refresh]);
   // A run that waits or works changes on its own: look again while one does.
   useEffect(() => {
@@ -151,10 +151,12 @@ export const RunsList: React.FC<{ mission: Mission; refresh: number }> = ({ miss
     if (action === "rerun" && mission.caller_servers.length > 0) return setRepeating(run);
     setProblem(await post(run, action));
   };
-  if (runs === null) return <p className="text-xs text-neutral-600 dark:text-neutral-400">Loading runs…</p>;
-  if (runs.length === 0 && !filter) return <p className="text-xs text-neutral-600 dark:text-neutral-400">No run yet.</p>;
+  const failure = <LoadError what="the runs" error={error} onRetry={() => void load()} />;
+  if (runs === null) return error ? failure : <p className="text-xs text-neutral-600 dark:text-neutral-400">Loading runs…</p>;
+  if (runs.length === 0 && !filter && !error) return <p className="text-xs text-neutral-600 dark:text-neutral-400">No run yet.</p>;
   return (
     <>
+      {failure}
       {repeating && <RunDialog mission={mission} again onStart={(request) => post(repeating, "rerun", request)} onClose={() => setRepeating(null)} />}
       {problem && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{problem}</p>}
       <Select aria-label="Which runs to show" data-testid="mission-runs-filter" className="w-44" value={filter} onChange={(e) => { setFilter(e.target.value); setPages(1); }}>

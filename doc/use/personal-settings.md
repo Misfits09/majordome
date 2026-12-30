@@ -5,7 +5,7 @@ description: Your identity, preferences, keys, agents, GitHub account and notifi
 
 Open **Settings** from the sidebar (or the **View** menu in a session). The list is grouped by topic: *Build* (agents, skills, MCP servers, knowledge bases), *Resources* (models and keys, sandboxes, Git, Slack), *Governance* (organization, members and teams, spend, automation, security, audit; mostly for administrators) and *You* (profile, preferences, Git identity, API tokens). If you belong to a team, or are an administrator, the **Showing** filter at the top narrows the list to one owner: *Everything*, *Me*, one of your teams, or *Organization*; **New** then creates for that owner. A page you need a capability for (*My keys*) shows when your role holds it. Each setting shows where its value comes from: **Default**, **From organization**, **Yours** (with a reset back to the organization's), **Locked by admin** (you cannot change it), or **Set by operator**. The organization menu at the top of the list (and of the sidebar) shows which organization you work in and switches to another one you belong to. The foot of the list shows the version of the running server (`v0.5.0`), a development build shows `dev` and, for a published dev image, the date and time (UTC) it was built, such as `dev-21102026-1036`.
 
-**Saving.** A page never has a Save button per section. Edit as many fields as you like and a bar at the bottom shows how many changes are unsaved, with one **Save changes** and one **Discard**. Rarely changed settings are folded under **Advanced**, a number shows what it counts (minutes, USD, tokens), and **Reset to default** puts a changed value back.
+**Saving.** A page never has a Save button per section. Edit as many fields as you like and a bar at the bottom shows how many changes are unsaved, with one **Save changes** and one **Discard**. Rarely changed settings are folded under **Advanced**, a number shows what it counts (minutes, USD, tokens), and **Back to default** puts a changed value back. Only what you change is saved: every other setting keeps following the platform's default (or your organization's), so it changes with it. Leaving a page, or closing an editor, with unsaved changes asks first. Signing out removes from the browser your conversation titles, unsent messages and last conversation; so does signing in as someone else or in another organization.
 
 **Finding a setting.** Press **⌘K** (Ctrl+K) in Settings, or click **Search settings**, and type what you want to change ("branch prefix", "notifications"): the page opens scrolled to that setting.
 
@@ -14,13 +14,14 @@ Open **Settings** from the sidebar (or the **View** menu in a session). The list
 ## Profile
 
 * **Display name.** Shown on your messages in shared sessions, and the commit author name when you set no git name.
-* **Password** (password accounts).
+* **Password** (password accounts). Changing it ends your other sign-ins; this browser stays signed in.
+* **Sign out everywhere** ends every sign-in of yours, on every device, this one included. Use it when you lost a device or left a browser open. API tokens and runners keep working: revoke those on their own pages.
 
 ## Organizations and invitations
 
 You can belong to several organizations, with a role in each. The organization menu at the top of the sidebar (and of Settings) shows the one you work in; pick another to switch. Your sessions, agents, keys and settings belong to one organization and are not shown in the others.
 
-An administrator invites you with a link for your e-mail address. Open it, sign in with an account that has that address, and choose **Accept the invitation**: the organization is added to yours and **Open** switches to it. A link works once and expires; ask for a new one if it no longer works.
+An administrator invites you with a link for your e-mail address. Open it and, if you have no account and the installation has password accounts, choose your name and a password. Otherwise sign in with an account that has that address, and choose **Accept the invitation**: the organization is added to yours and **Open** switches to it. A link works once and expires; ask for a new one if it no longer works.
 
 ## Preferences
 
@@ -29,7 +30,7 @@ An administrator invites you with a link for your e-mail address. Open it, sign 
 * **Default permission mode.** How closely the agent is supervised when you do not pick a mode for a session (*Read-only*, *Ask first*, *Auto-edit*, *Auto*, *No approvals*). *No approvals* needs the `use_bypass_mode` capability. See [How sessions work](/use/sessions#supervision).
 * **Suggest next prompts.** The ghost text in the composer that you accept with **Tab**; turn it off if it distracts you. It appears only when the answer leads to a clear next message (your answer to a question the agent asked, a step it said remains, a choice it offered), in the language you write in; otherwise there is none.
 * **Branch prefix.** New branches the agent creates start with it (for example `alex/majordome-`).
-* **Notifications.** A browser notification or a sound when a turn ends or waits for you while its tab is in the background.
+* **Notifications.** A browser notification or a sound when a turn of one of your conversations ends or waits for you while you are not looking at it.
 * **Appearance.** Light, dark or the system's theme.
 
 ## Git identity

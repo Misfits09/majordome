@@ -37,9 +37,11 @@ class CopyingStore(InMemorySessionStore):
         self._concurrent_write: Callable[[SessionRecord], None] | None = concurrent_write
 
     async def get_session(
-        self, session_id: str, tenant_org_id: str | None = None
+        self, session_id: str, tenant_org_id: str | None = None, *, include_history: bool = True
     ) -> SessionRecord | None:
-        found = await super().get_session(session_id, tenant_org_id)
+        found = await super().get_session(
+            session_id, tenant_org_id, include_history=include_history
+        )
         snapshot = copy.deepcopy(found)
         if found is not None and self._concurrent_write is not None:
             write, self._concurrent_write = self._concurrent_write, None

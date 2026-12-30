@@ -56,11 +56,14 @@ def unasked_decision_notice(answer: str) -> str | None:
     )
 
 
-def gate_settled(session_id: str, gate_id: str, answered: bool) -> AgentEvent:
-    """The event of a question or an approval no longer waited for: ``answered``, or given up
-    on with the call that asked. Only the host reads it, to stop showing that gate as open."""
+def gate_settled(
+    session_id: str, gate_id: str, answered: bool, *, approved: bool | None = None
+) -> AgentEvent:
+    """The event of a question or an approval no longer waited for: ``answered`` (``approved``:
+    how, for an approval), or given up on with the call that asked. Only the host reads it, to
+    stop showing that gate as open."""
     return AgentEvent(
         event_type=GATE_SETTLED,
         session_id=session_id,
-        payload={"gate_id": gate_id, "answered": answered},
+        payload={"gate_id": gate_id, "answered": answered, "approved": approved},
     )

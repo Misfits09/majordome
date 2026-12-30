@@ -8,6 +8,7 @@ from git_engine.engine import GitEngine
 from pydantic import BaseModel, Field
 
 from api.auth.access import _get_request_identity
+from api.auth.roles import require_writer
 from api.services.credentials import (
     delete_user_credential,
     get_user_credential,
@@ -70,7 +71,8 @@ def _credential_of(kind: str, body: ForgeTokenRequest) -> str:
 
 
 async def _save(kind: str, body: ForgeTokenRequest, request: Request) -> ForgeCredentialStatus:
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "link credentials")
     forge, token = _forge(request, kind), _credential_of(kind, body)
     try:
         username = await forge.whoami(token)
@@ -90,7 +92,8 @@ async def _save(kind: str, body: ForgeTokenRequest, request: Request) -> ForgeCr
 
 
 async def _remove(kind: str, request: Request) -> None:
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "delete credentials")
     await delete_user_credential(
         getattr(request.app.state, "db_manager", None), user_id, kind, org_id=org_id
     )

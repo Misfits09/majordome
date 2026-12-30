@@ -68,9 +68,8 @@ class DeliveryList(BaseModel):
 async def _audit(
     request: Request, org_id: str, actor: str, event: str, details: dict[str, Any]
 ) -> None:
-    audit = getattr(request.app.state, "audit_service", None)
-    if isinstance(audit, AuditService):
-        await audit.record(event, org_id=org_id, actor_user_id=actor, metadata=details)
+    audit = AuditService(getattr(request.app.state, "db_manager", None))
+    await audit.record(event, org_id=org_id, actor_user_id=actor, metadata=details)
 
 
 def _webhook_view(hook: OutboundWebhook) -> WebhookView:

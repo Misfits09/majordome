@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+import time
 from logging.config import fileConfig
 
 from alembic import context
@@ -49,6 +50,18 @@ def run_migrations_offline() -> None:
 MIGRATION_LOCK_KEY = 727_274_001
 
 
+def _take_migration_lock(connection: Connection) -> None:
+    """Asked again and again rather than waited for: an index built beside the application waits for
+    every statement that began before it, and one waiting here would wait for that build."""
+    asked = text(f"SELECT pg_try_advisory_lock({MIGRATION_LOCK_KEY})")
+    while True:
+        taken = connection.scalar(asked)
+        connection.commit()
+        if taken:
+            return
+        time.sleep(0.5)
+
+
 def _moves_the_schema() -> bool:
     """Whether this run applies or reverts a migration, rather than find nothing to do."""
     try:
@@ -63,8 +76,7 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     is_postgres = connection.dialect.name == "postgresql"
     if is_postgres:
-        connection.execute(text(f"SELECT pg_advisory_lock({MIGRATION_LOCK_KEY})"))
-        connection.commit()
+        _take_migration_lock(connection)
     try:
         with context.begin_transaction():
             if is_postgres:

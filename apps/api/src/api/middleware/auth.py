@@ -74,13 +74,21 @@ class AuthMiddleware(BaseHTTPMiddleware):
         db_mgr = getattr(request.app.state, "db_manager", None)
         context = resolve_identity(request, self.validator)
         if context is not None:
-            context = await with_live_roles(context, db_mgr)
+            context = await with_live_roles(context, db_mgr, changing_password=True)
         if context is None:
             _record_rejection(request)
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 content={"detail": "Authentication required"},
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+        if context.must_change_password:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={
+                    "detail": "Choose your own password to go on",
+                    "code": "password_change_required",
+                },
             )
         request.state.context = context
         await bind_caller_teams(db_mgr, context.org_id, context.user_id)

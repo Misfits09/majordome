@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Pencil, RotateCcw, ThumbsDown, ThumbsUp } from "lucide-react";
 import { requestSend } from "../lib/cockpit-events";
 import { filesLeftBehind, laterTurns, rewindSession } from "../lib/turns";
 import type { AttachmentInfo } from "../types/mission";
 import { Button } from "./ui/Button";
 import { useConfirm } from "./ui/ConfirmDialog";
+import { isComposing } from "../lib/composing";
 
 const BUTTON = "cursor-pointer rounded-md p-1.5 text-neutral-600 hover:bg-surface-elevated hover:text-foreground disabled:opacity-50 dark:text-neutral-400";
 
@@ -96,6 +97,31 @@ export const UserMessageActions: React.FC<{
   );
 };
 
+type Rating = "up" | "down";
+
+/** The caller's own ratings in a conversation, by turn: a rated answer still looks rated later. */
+export function useMyRatings(sessionId: string | null, running: boolean): Map<number, Rating> {
+  const [read, setRead] = useState<{ sessionId: string; ratings: Map<number, Rating> } | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    let current = true;
+    fetch(`/v1/sessions/${sessionId}/feedback`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((found: { turn_number: number; rating: Rating }[]) => {
+        if (current) setRead({ sessionId, ratings: new Map(found.map((f) => [f.turn_number, f.rating])) });
+      })
+      // Unread ratings only leave the buttons unpressed.
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+    // Read again when a turn starts or ends: it may have replaced a rated answer.
+  }, [sessionId, running]);
+  return read && read.sessionId === sessionId ? read.ratings : NO_RATINGS;
+}
+
+const NO_RATINGS = new Map<number, Rating>();
+
 /** Rate an answer (with an optional comment) and regenerate it. */
 export const AnswerActions: React.FC<{
   sessionId: string | null;
@@ -106,6 +132,8 @@ export const AnswerActions: React.FC<{
   /** The files sent with ``prompt``. */
   attachments?: AttachmentInfo[];
   busy: boolean;
+  /** The caller's rating of this answer, as the server holds it. */
+  saved?: Rating | null;
   onFork: () => void;
 }> = ({
   sessionId,
@@ -114,10 +142,12 @@ export const AnswerActions: React.FC<{
   prompt,
   attachments = [],
   busy,
+  saved = null,
   onFork,
 }) => {
   const [confirm, confirmDialog] = useConfirm();
-  const [rating, setRating] = useState<"up" | "down" | null>(null);
+  const [given, setRating] = useState<Rating | null>(null);
+  const rating = given ?? saved;
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState("");
   const [note, setNote] = useState("");
@@ -198,7 +228,7 @@ export const AnswerActions: React.FC<{
             placeholder="What was wrong? (optional)"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void rate("down", comment)}
+            onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && void rate("down", comment)}
             className="w-48 rounded border border-border bg-surface-base px-1.5 py-0.5 text-xs"
           />
           <button type="button" onClick={() => void rate("down", comment)} className="rounded border border-border px-1.5 py-0.5 text-xs">

@@ -137,6 +137,32 @@ test.describe("Session usage", () => {
     await expect(page.getByTestId("session-usage-cost")).toHaveText("$0.250", { timeout: 30000 });
   });
 
+  test("a page follows a running turn with one read at a time", async ({ page }) => {
+    const sessionId = await newSession(page);
+    let reads = 0;
+    await page.route(`**/v1/sessions/${sessionId}/usage`, (route) => {
+      reads += 1;
+      return route.fulfill({ json: usage(sessionId, 0.118 + reads / 100) });
+    });
+    await page.clock.install();
+    await page.goto(`/chat/${sessionId}`);
+    await expect(page.getByTestId("session-usage-chip")).toBeVisible();
+    await page.getByTestId("instruction-input").fill('[stub:call ask_question {"question": "Which one?", "options": ["A", "B"]}]');
+    await page.getByTestId("instruction-input").press("Enter");
+    await expect(page.getByText("Which one?").first()).toBeVisible();
+
+    for (let interval = 0; interval < 3; interval++) {
+      const before = reads;
+      await page.clock.runFor(8_000);
+      // The header and the turn inspector both show the figures.
+      await expect(page.getByTestId("session-usage-cost")).toHaveText(`$${(0.118 + (before + 1) / 100).toFixed(3)}`);
+      expect(reads).toBe(before + 1);
+    }
+
+    // The server is shared: a session left waiting shows as "Needs you" in every other spec.
+    expect((await page.request.delete(`/v1/sessions/${sessionId}`)).ok()).toBe(true);
+  });
+
   test("a session that has not called a model shows nothing", async ({ page }) => {
     const sessionId = await newSession(page);
     await page.route(`**/v1/sessions/${sessionId}/usage`, (route) =>

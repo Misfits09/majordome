@@ -1,18 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { AlertCircle, ExternalLink, GitBranch, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Badge, type BadgeTone } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
-import { useConfirm } from "../../../components/ui/ConfirmDialog";
+import { useDelete } from "../../../lib/useDelete";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { Field, Input, Select } from "../../../components/ui/Field";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 import { OwnerBadge, OwnerSelect } from "../../../components/settings/Owner";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { OwnerScopeNotice } from "../../../components/settings/resources/OwnerScopeNotice";
-import { listSources, sendJson, shortCommit, type ExternalSource } from "../../../lib/external-sources";
+import { sendJson, shortCommit, type ExternalSource } from "../../../lib/external-sources";
 import { ownerFields, type OwnerKey } from "../../../lib/ownership";
+import { LoadError } from "../../../components/ui/LoadError";
+import { getJson, useLoad } from "../../../lib/useLoad";
 
 const COMMIT = /^[0-9a-fA-F]{40}$/;
 const STATUS_TONE: Record<ExternalSource["status"], BadgeTone> = { ok: "success", error: "danger", pending: "neutral" };
@@ -200,20 +202,19 @@ const SourceCard: React.FC<{
   </li>
 );
 
+const readSources = () => getJson<ExternalSource[]>("/v1/external-sources");
+const NONE: ExternalSource[] = [];
+
 /** Repositories skills are imported from and kept in sync with. */
 export default function SourcesPage() {
-  const [confirm, confirmDialog] = useConfirm();
-  const [sources, setSources] = useState<ExternalSource[]>([]);
+  const deletion = useDelete();
+  const { data, error: loadError, reload: load } = useLoad(readSources);
+  const sources = data ?? NONE;
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const sections = useOwnedSections(sources);
 
-  const load = useCallback(async () => setSources(await listSources()), []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const sync = async (source: ExternalSource) => {
     setBusy(source.id);
@@ -242,15 +243,13 @@ export default function SourcesPage() {
   };
 
   const remove = async (source: ExternalSource) => {
-    const ok = await confirm({
+    const done = await deletion.remove({
       title: `Disconnect “${source.name}”?`,
       message: "Its skills stay, no longer synchronised: they can then be edited here.",
       confirmLabel: "Disconnect",
-      tone: "danger",
+      url: `/v1/external-sources/${source.id}`,
     });
-    if (!ok) return;
-    await fetch(`/v1/external-sources/${source.id}`, { method: "DELETE" });
-    await load();
+    if (done) await load();
   };
 
   const visible = [...(sections.mine ?? []), ...sections.teamSections.flatMap((t) => t.items), ...(sections.org ?? [])];
@@ -270,7 +269,7 @@ export default function SourcesPage() {
         )
       }
     >
-      {confirmDialog}
+      {deletion.ui}
       <OwnerScopeNotice noun="sources" />
       {banner && (
         <p className="rounded-lg border border-border bg-surface-elevated p-3 text-xs text-foreground" role="status" data-testid="source-banner">
@@ -289,7 +288,14 @@ export default function SourcesPage() {
           }}
         />
       )}
-      {visible.length === 0 ? (
+      <LoadError what="the sources" error={loadError} onRetry={() => void load()} />
+      {data === null ? (
+        !loadError && (
+          <p role="status" className="text-xs text-neutral-600 dark:text-neutral-400">
+            Loading sources…
+          </p>
+        )
+      ) : visible.length === 0 ? (
         <EmptyState
           icon={<GitBranch className="h-6 w-6" aria-hidden="true" />}
           title="No repository connected"

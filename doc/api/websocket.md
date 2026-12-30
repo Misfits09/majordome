@@ -27,23 +27,38 @@ Upon connection the server rehydrates the session and emits a state sync frame:
     "status": "idle"
   },
   "running_turn": null,
+  "goal": null,
   "last_seq": 411,
   "catch_up": null
 }
 ```
 
+`goal` is the long task that may still continue by itself, with the fields of `goal_updated` (§ events), or `null`.
+
 `catch_up` is `null` for an idle session. When a turn is still running (or ended while the
-session record was being read) it is `{"from_seq": 398, "events": [...]}`: the events the
-record cannot hold yet, to apply on top of `session`. `running_turn` provides the in-flight turn metadata, `current_reasoning` and `current_text` (what it has streamed since its last step: the thought in progress, and a preface or the answer so far), `seq` (the sequence those two cover through: every `token`/`reasoning_token` up to it is in them, none after it), and its completed steps (`steps` list with `id`, `name`, `arguments`, `result`, `status`, `duration_ms`, `redacted`, `seq`, and `reasoning`: what the model thought before the call, on the first call of each step) so a client connecting or refreshing mid-turn renders the full flight log without waiting for the turn to complete. Events are idempotent by `seq`, and
+session record was being read) it is `{"from_seq": 398, "record_seq": 410, "events": [...]}`: the events the
+record cannot hold yet, to apply on top of `session`. `session` was read after the event `record_seq`: a `plan_decided` up to it carries a `permission_mode` the record already has, or that the person has changed since, so do not apply it. `running_turn` provides the in-flight turn metadata, `current_reasoning` and `current_text` (what it has streamed since its last step: the thought in progress, and a preface or the answer so far), `seq` (the sequence those two cover through: every `token`/`reasoning_token` up to it is in them, none after it), and its completed steps (`steps` list with `id`, `name`, `arguments`, `result`, `status`, `duration_ms`, `redacted`, `seq`, and `reasoning`: what the model thought before the call, on the first call of each step) so a client connecting or refreshing mid-turn renders the full flight log without waiting for the turn to complete. Events are idempotent by `seq`, and
 tokens of an answer that is already stored are ignored, so overlap with the record is safe. `catch_up` starts where the running turn began, so it also holds the events of the steps `running_turn` already lists: a client showing them skips the catch-up's `tool_started` for a listed call, and every `token`/`reasoning_token` up to `running_turn.seq` (or, without it, up to the highest step `seq`, the sequence just after that step's `tool_completed`), in the catch-up and among the live events that follow alike. On a replica that is not running the turn, `running_turn` holds the stored steps and the live part reported by the replica that is, and there may be no `catch_up`. A client that applies a `sync` with a `catch_up` must rewind its resume cursor to `from_seq` first: the snapshot replaced the transcript, so anything it had applied beyond that point has to be applied again.
 
 A turn is over when a `status_changed` event with `"final": true` arrives. Its `status` is `completed`, `waiting`, `cancelled` or `error`, and its `outcome` says how the turn ended: `completed`, `step_limit` (it answered with what it had at the step limit), `cost_limit` (it reached its cost limit; its last message says what was left undone), `waiting`, `cancelled` (a person stopped it) or `failed`. The orchestrator also reports `completed` earlier, before the answer is stored, which is why that one does not carry the flag. A failed turn's closing status, and its `error` event, carry `error_kind`: `provider` (keys, quota or an outage at the provider), `budget` (a spend limit), `model` (the model is unknown or not allowed), `sandbox` (the workspace), `access` (the sender may not use the session's agent) or `internal`, so a client can offer the right way out without reading the message. A turn of an agent that runs an external harness (Claude Code, Codex) may also end with `harness_auth` (no sign-in or key it may use), `harness_unavailable` (the program or the member's runner could not run), `harness_limit` (a subscription's usage limit, with `resets_at`) or `model_not_allowed` (the program used a model the organization does not allow).
 
+`pending_approvals` and `pending_decisions` list the `approval_required` and `decision_required`
+payloads the turn still waits on, oldest first; they replace what the client showed before.
+`pending_approval` and `pending_decision` hold the newest of each, or `null`.
+
+`read_only` is `null` for someone who may write in the session, else the reason to show them.
+`running_turn.status` is `running`, or `interrupted` when the server that ran the turn stopped and
+the platform is about to carry it on: its `steps` are what was done so far.
+
 The cockpit consumes this frame to repopulate its store after a reconnect, and stores
 `last_seq` so it can ask for exactly the events it missed (see §3 F). The server closes
-with code `1008` when the session does not exist or the caller fails the session ACL, and also
-later, when the caller may no longer read the session: it stopped being shared with them, their
-role changed, they left the team it is shared with, or the API token they connected with was revoked. Every frame that changes something is
+with code `1008` when the caller is not signed in, the session does not exist or the caller fails
+the session ACL. The connection is accepted first, so that a browser sees the code and the close
+`reason`, which starts with `Unauthorized`, `Session not found` or `Forbidden`: do not try again.
+It also closes later, when the caller may no longer read the session: it stopped being shared with
+them, their role changed, they left the team it is shared with, the API token they connected with
+was revoked, or their sign-in ended. A changed password ends it too, and gives the browser a new
+cookie: the cockpit connects once more when a socket that was open closes with `Unauthorized`. Every frame that changes something is
 checked again when it arrives, by the same rule as the matching REST route: a refused one is
 answered with `{"type": "error", "detail": "Forbidden: ..."}` and does nothing.
 
@@ -142,7 +157,7 @@ The remaining catalogue uses the same envelope: `token`, `status_changed` (paylo
 `plan_updated`, `post_failure_synthesis`, `subagent_started` (payload: `subagent_id`, `role`, `name`, `task`, `parent_tool_call_id`, `model`, `isolation`, `background`),
 `subagent_progress` (payload: `subagent_id`, `delta`, `is_reasoning`; merged, at most one event per 250 ms or 200 characters), `subagent_completed` (payload: `subagent_id`, `role`, `task`, `summary`, `status`: `completed`, `partial`, `blocked`, `failed` or `cancelled`, `duration_ms`, `turns_taken`, `tool_calls_count`, `tokens`, `cost`, `changed_files`, `artefacts`, `parent_tool_call_id`, `model`, `branch` holding its changes, and `report`: the whole structured report with `status`, `summary`, `findings` (`file`, `line`, `severity`, `evidence`), `changes` (`branch`, `diff_stat`, `files`), `open_questions`, `next_steps`, `data`), `followup_suggestion`,
 `session_updated`, `sandbox_state` (payload: `state`, `message`; `state: "failed"` means the sandbox could not start and `message` says why, for example an image that cannot be pulled), `decision_submitted`, `user_message` (payload: `message_id`, `role`, `content`, `author_user_id`, and `turn_index`: which of the person's messages it is, counted from 1 in the conversation), `message_pending` (payload: `message_id`, `delivery`, `content`, `author_user_id`, and `reason` when a message meant for the running turn waits for one of its own), `message_cancelled` (payload: `message_id`), `process_started`,
-`process_exited` (payload: `process_id`, `name`, `command`, `state`, `port`, `exit_code`), `github_event` (activity on a pull request the session follows; payload: `kind`, `repo`, `pr_number`, `summary`, `outcome`, `url`, `actor`, `at`, `woke`, `forge`, and `line`: the event in one line as the conversation shows it, stored there too when it woke the agent), `context_compacted` (payload: `tokens_before`, `tokens_after`, `compacted_messages_count`, `summary`, `summary_status`, and `by` / `trigger` when an external harness compacted its own context, with `summary_status: "harness"`), `harness_status` (what an external harness reported during the turn; payload: `kind`, and `quota` (`plan`, `windows` by name with `utilization` in percent, `resets_at` and `status`, `overage`, `expires_at`, `as_of`) or `context` (`total_tokens`, `max_tokens`, `percentage`, `categories`)), `goal_updated` (payload: `goal_id`, `description`, `status`, `consumed_tokens`, `consumed_cost_usd`, `continuation_count`, `max_continuations`, `stop_condition`), `continuation_scheduled` (payload: `continuation_index`, `max_continuations`, `reason`, `goal_id`), `wait_started` (payload: `wait_id`, `wait_type`, `target`, `timeout_seconds`, `sha` for a CI wait on a named commit), `wait_completed` (payload: `wait_id`, `wait_type`, `target`, `status`, `payload`), `artifact_created` (payload: `artifact_id`, `title`, `kind`, `path`), `artifact_updated` (payload: `artifact_id`, `title`, `kind`, `path`), `task_started` (payload: `task_id`, `command`, `state`), `task_completed` (payload: `task_id`, `exit_code`, `status`), `budget_warning` (a spend limit that applies to the turn is nearly used; payload: `limit_id`, `subject`, `subject_id`, `period`, `mode`, `label`, `spent`, `amount`, `resets_at`), `instructions_cut` (a repository's instructions file was too long to give the agent whole; payload: `path`, `bytes`, `limit`), `checkpoint_failed` (a repository's state could not be saved before the agent changed it, so there is no undo point; payload: `path`, `reason`), `budget_blocked` (a block limit refused the turn's next model call before anything was bought; payload: `limit_id`, `subject`, `period`, `spent`, `amount`, `resets_at`, `message`), `agent_access_denied` (the person who sent the message may not use the session's agent, never granted or revoked; payload: `agent_id`, `agent_name`, `message`), and `error` (payload: `error`, `error_kind`: `provider`, `budget`, `model`, `sandbox`, `access`, `internal`, `harness_auth`, `harness_unavailable`, `harness_limit` or `model_not_allowed`; `resets_at` with `harness_limit`). `budget_blocked` and `agent_access_denied` come just before the turn's `error`.
+`process_exited` (payload: `process_id`, `name`, `command`, `state`, `port`, `exit_code`), `github_event` (activity on a pull request the session follows; payload: `kind`, `repo`, `pr_number`, `summary`, `outcome`, `url`, `actor`, `at`, `woke`, `forge`, and `line`: the event in one line as the conversation shows it, stored there too when it woke the agent), `context_compacted` (payload: `tokens_before`, `tokens_after`, `compacted_messages_count`, `summary`, `summary_status`, and `by` / `trigger` when an external harness compacted its own context, with `summary_status: "harness"`), `harness_status` (what an external harness reported during the turn; payload: `kind`, and `quota` (`plan`, `windows` by name with `utilization` in percent, `resets_at` and `status`, `overage`, `expires_at`, `as_of`) or `context` (`total_tokens`, `max_tokens`, `percentage`, `categories`)), `goal_updated` (a long task that continues by itself was started, resumed, stopped or finished; payload: `goal_id`, `description`, `status` (`active`, `completed`, `failed` when a budget is used up, `cancelled`, `paused` when nothing will carry it on by itself), `consumed_tokens`, `consumed_cost_usd`, `continuation_count`, `max_continuations`, `max_total_tokens` and `max_wall_time_seconds` (`null`: no cap), `started_at`, `warning` (what is 80% used or more, else `null`), `stop_condition`), `continuation_scheduled` (payload: `continuation_index`, `max_continuations`, `reason`, `goal_id`), `wait_started` (payload: `wait_id`, `wait_type`, `target`, `timeout_seconds`, `sha` for a CI wait on a named commit), `wait_completed` (payload: `wait_id`, `wait_type`, `target`, `status`, `payload`), `artifact_created` (payload: `artifact_id`, `title`, `kind`, `path`), `artifact_updated` (payload: `artifact_id`, `title`, `kind`, `path`), `task_started` (payload: `task_id`, `command`, `state`), `task_completed` (payload: `task_id`, `exit_code`, `status`), `budget_warning` (a spend limit that applies to the turn is nearly used; payload: `limit_id`, `subject`, `subject_id`, `period`, `mode`, `label`, `spent`, `amount`, `resets_at`), `instructions_cut` (a repository's instructions file was too long to give the agent whole; payload: `path`, `bytes`, `limit`), `checkpoint_failed` (a repository's state could not be saved before the agent changed it, so there is no undo point; payload: `path`, `reason`), `budget_blocked` (a block limit refused the turn's next model call before anything was bought; payload: `limit_id`, `subject`, `period`, `spent`, `amount`, `resets_at`, `message`), `agent_access_denied` (the person who sent the message may not use the session's agent, never granted or revoked; payload: `agent_id`, `agent_name`, `message`), and `error` (payload: `error`, `error_kind`: `provider`, `budget`, `model`, `sandbox`, `access`, `internal`, `harness_auth`, `harness_unavailable`, `harness_limit` or `model_not_allowed`; `resets_at` with `harness_limit`). `budget_blocked` and `agent_access_denied` come just before the turn's `error`.
 
 ### E2. Replay After a Reconnect (`replay`)
 Sent in answer to a client `resume` frame (§3 F). It carries every retained event
@@ -166,7 +181,8 @@ published after the client's cursor, so a socket that dropped mid-turn loses not
 cursor predates the retained replay window or is ahead of the server, e.g. after a restart, or
 the replica it reconnected to started serving the session later), so the client must refetch
 `GET /v1/sessions/{id}` instead of trusting an incomplete transcript. The replay window is
-bounded by count per session; it is a reconnect buffer, not an audit log.
+bounded (2,000 events per session, less on a busy server) and dropped ten minutes after the last
+event of a session nobody follows; it is a reconnect buffer, not an audit log.
 
 ### F. In-Stream Decision Gates (`decision_required`)
 Prompts the human engineer for clarification. Emitted by the orchestrator's
@@ -210,10 +226,20 @@ the turn runs on their own runner or subscription; anyone else's is refused with
 frame, or `403` over REST), and `subagent_id` /
 `subagent_role` when a subagent needs the approval.
 The session enters `paused_for_input` and the turn stays suspended until a
-decision arrives. The cockpit renders `ApprovalCard` (Approve / Reject); Slack
+decision arrives. Several gates can be open at once (subagents working side by side): each is
+answered by its own id. The cockpit renders `ApprovalCard` (Approve / Reject); Slack
 renders `approve_action` / `reject_action` Block Kit buttons. Approving resumes
 the turn; rejecting returns an explicit denial to the model so it can choose a
 safe alternative.
+
+However and wherever it was answered (another tab, Slack, the API), every participant then
+receives `approval_decided`; `approved` is absent when nobody answered (the turn was stopped):
+```json
+{
+  "event_type": "approval_decided",
+  "payload": { "action_id": "ap_3f9c21ab", "approved": true }
+}
+```
 
 A gate whose `action_type` is `execute_plan` comes from `exit_plan_mode`: the cockpit shows it
 as a plan card (the proposed checklist, Approve / Edit / Reject and the permission mode the work
@@ -275,12 +301,16 @@ A `turn` frame that names a `message_id` is acknowledged once the server has tak
 ```json
 {
   "type": "ack",
-  "message_id": "msg-6f1c"
+  "message_id": "msg-6f1c",
+  "known": false
 }
 ```
 Until then a client that lost its connection cannot know whether the message arrived. It may send
 the same frame again: a `message_id` the session has already accepted does nothing but be
-acknowledged.
+acknowledged, with `known: true`: what became of it since is in the snapshot of a new connection.
+
+A connection can also be dead without either side knowing. Send `{"type": "ping"}` when nothing was
+received for a while: the server answers `{"type": "pong"}`, and no answer means reconnect.
 
 A frame the server does not act on is answered with an `error` control frame, never dropped in
 silence:
@@ -297,6 +327,8 @@ silence:
 | `code` | Sent when | Other fields |
 | :--- | :--- | :--- |
 | `not_handled` | The sender may not do it (read-only access), or the server failed to handle the frame; the socket stays open | `frame`, `message_id` of a turn |
+| `empty_message` | A `turn` frame had neither text nor files | `frame`, `message_id` |
+| `rate_limited` | The turn is past the sender's rate limit or their organization's: it was not taken and is not acknowledged; send it again shortly | `frame`, `message_id` |
 | `approval_unanswered` | No turn took the decision | `action_id`, `retry`: whether the request may still be open |
 | `question_unanswered` | No turn took the answer; `detail` says why | `question_id` |
 
@@ -318,6 +350,7 @@ as not taken is never acted on later.
   "message_id": "msg-6f1c"
 }
 ```
+`content` may be empty when files are attached: the message then says "See the attached files."
 `attachment_ids` is optional and names files already uploaded through
 `POST /v1/sessions/{session_id}/attachments`. They are attached to the **current turn
 only**: the model receives image blocks or inlined text on this dispatch,
@@ -377,8 +410,9 @@ reply, which it uses to detect half-open connections:
   "type": "ping"
 }
 ```
-`turn`/`action` (the value of `type`), `cancel`/`interrupt`/`abort`, `cancel_message`, `share` and `terminal_input`
-are the other accepted client messages.
+`turn`/`action` (the value of `type`), `cancel`/`interrupt`/`abort`, `cancel_message` and `terminal_input`
+are the other accepted client messages. `share` is deprecated and will be removed after one release: use
+`PUT /v1/sessions/{session_id}/sharing`.
 
 A `turn` frame sent while a turn of the session runs (on any replica) is kept until a turn takes
 it, and announced with a `message_pending` event (`message_id`, `delivery`, `content`,

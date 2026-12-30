@@ -74,6 +74,8 @@ export default defineConfig({
             // Specs act as other members through identity headers; on PostgreSQL their user
             // rows must exist (sessions reference users), so unknown identities are created.
             MAJORDOME_AUTO_PROVISION_TENANTS: "true",
+            // Password accounts are kept in PostgreSQL only.
+            LOCAL_AUTH_ENABLED: process.env.E2E_DATABASE_URL ? "true" : "",
             // The MCP runner started below: command (stdio) servers are exercised for real.
             MCP_RUNNER_URL: "http://127.0.0.1:8100",
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",

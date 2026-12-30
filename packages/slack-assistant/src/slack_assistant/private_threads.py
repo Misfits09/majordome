@@ -347,7 +347,11 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         clicker = str((body.get("user") or {}).get("id", ""))
         team = str((body.get("team") or {}).get("id") or "")
         self._bind_tenant(await self._workspace_org(team or self.team_id or ""))
-        record = await self.session_store.get_session(session_id) if self.session_store else None
+        record = (
+            await self.session_store.get_session(session_id, include_history=False)
+            if self.session_store
+            else None
+        )
         metadata = record.metadata if record and isinstance(record.metadata, dict) else {}
         answer = str(metadata.get(PRIVATE_ANSWER_KEY) or "")
         if not answer or metadata.get("slack_user_id") != clicker:

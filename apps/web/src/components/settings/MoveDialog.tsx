@@ -6,6 +6,7 @@ import { Button } from "../ui/Button";
 import { Field, Select } from "../ui/Field";
 import { useTeams } from "../../lib/teams";
 import { audienceOf, ownerFields, ownerLabel, type OwnerKey } from "../../lib/ownership";
+import { isComposing } from "../../lib/composing";
 
 /** What the API can move (`POST /v1/ownership/preview`). */
 export type MovableKind = "agent" | "skill" | "mcp_server" | "knowledge_base" | "credential" | "sandbox" | "mission" | "template";
@@ -97,6 +98,7 @@ export const MoveDialog: React.FC<MoveDialogProps> = ({ name, from, to: proposed
 
   const blocked = preview === "loading" || (!!preview && !preview.allowed) || to === from;
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

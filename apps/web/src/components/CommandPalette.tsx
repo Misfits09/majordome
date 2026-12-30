@@ -1,5 +1,6 @@
 "use client";
 
+import { askToLeave } from "../lib/useUnsavedGuard";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useShallow } from "zustand/react/shallow";
@@ -12,6 +13,8 @@ import type { SessionData } from "../types/mission";
 import { NAV_SECTIONS } from "./settings/nav-data";
 import { visible } from "./settings/SettingsNav";
 import { Kbd } from "./ui/Kbd";
+import { isComposing } from "../lib/composing";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 type Group = "Actions" | "Conversations" | "Agents" | "Settings";
 
@@ -96,7 +99,7 @@ function usePaletteItems(query: string, open: boolean, close: () => void): Palet
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const go = (href: string) => () => {
       close();
-      router.push(href);
+      void askToLeave().then((agreed) => agreed && router.push(href));
     };
     const known = new Map<string, SessionData>();
     for (const s of [...sessions, ...serverSessions]) {
@@ -141,7 +144,7 @@ export const CommandPalette: React.FC = () => {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const restoreFocus = useRef<HTMLElement | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const listId = useId();
   const close = useCallback(() => setOpen(false), []);
   const items = usePaletteItems(query, open, close);
@@ -157,22 +160,16 @@ export const CommandPalette: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  useDialogFocus(panel, open, close, input);
   useEffect(() => {
-    if (open) {
-      restoreFocus.current = document.activeElement as HTMLElement | null;
-      input.current?.focus();
-      return;
-    }
+    if (open) return;
     setQuery("");
     setActive(0);
-    restoreFocus.current?.focus?.();
   }, [open]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setOpen(false);
-    } else if (event.key === "ArrowDown") {
+    if (isComposing(event)) return;
+    if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive((i) => Math.min(i + 1, items.length - 1));
     } else if (event.key === "ArrowUp") {
@@ -189,7 +186,7 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/50 p-4 pt-[12vh] backdrop-blur-sm" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
-      <div role="dialog" aria-modal="true" aria-label="Command palette" data-testid="command-palette" className="w-full max-w-xl overflow-hidden rounded-2xl border border-surface-border bg-surface-base shadow-2xl">
+      <div ref={panel} role="dialog" aria-modal="true" aria-label="Command palette" data-testid="command-palette" className="w-full max-w-xl overflow-hidden rounded-2xl border border-surface-border bg-surface-base shadow-2xl">
         <div className="flex items-center gap-2 border-b border-surface-border px-4 py-3">
           <Search className="h-4 w-4 text-neutral-500" aria-hidden="true" />
           <input

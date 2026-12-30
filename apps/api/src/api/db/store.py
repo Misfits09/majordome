@@ -45,6 +45,7 @@ from specifications.interfaces.session import (
     encode_session_cursor,
 )
 
+from .history_on_use import reading_on_use
 from .models import (
     OrganizationModel,
     SessionModel,
@@ -53,6 +54,12 @@ from .models import (
     UserModel,
 )
 from .session import DatabaseSessionManager
+from .turn_calls import (
+    forget_recorded_calls,
+    merge_calls,
+    record_call,
+    select_traces_with_calls,
+)
 
 AUTO_PROVISION_ENV_FLAG = "MAJORDOME_AUTO_PROVISION_TENANTS"
 
@@ -124,6 +131,17 @@ class TurnTraceRecord:
 
 
 @dataclass(frozen=True)
+class TurnUsage:
+    """What a trace says of the turn's time and tokens."""
+
+    turn_index: int
+    started_at: int
+    ended_at: int | None
+    status: str
+    tokens: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class ResumableTurn:
     """An interrupted turn this replica has claimed and must now resume."""
 
@@ -161,13 +179,27 @@ def _not_begun() -> ColumnElement[bool]:
     )
 
 
+def _status_is(status: str) -> ColumnElement[bool]:
+    """Written out, not bound: the partial indexes on the status are chosen on it."""
+    return TurnTraceModel.status == literal(status, literal_execute=True)
+
+
+def has_workspace() -> ColumnElement[bool]:
+    """Sessions whose sandbox may still exist (the partial index ``ix_sessions_with_workspace``)."""
+    return SessionModel.sandbox_status != literal(
+        SandboxStatus.NON_EXISTENT.value, literal_execute=True
+    )
+
+
 class TurnTraceStore:
     """PostgreSQL repository for durable turn traces, scoped by tenant RLS."""
 
     def __init__(self, manager: DatabaseSessionManager) -> None:
         self.manager = manager
 
-    def _model_to_record(self, model: TurnTraceModel) -> TurnTraceRecord:
+    def _model_to_record(
+        self, model: TurnTraceModel, recorded: list[dict[str, Any]] | None = None
+    ) -> TurnTraceRecord:
         return TurnTraceRecord(
             id=model.id,
             session_id=model.session_id,
@@ -177,7 +209,7 @@ class TurnTraceStore:
             ended_at=model.ended_at,
             status=model.status,
             reasoning_summary=model.reasoning_summary,
-            tool_calls=list(model.tool_calls or []),
+            tool_calls=merge_calls(model.tool_calls, recorded),
             diff_paths=list(model.diff_paths or []),
             approvals=list(model.approvals or []),
             tokens=dict(model.tokens or {}),
@@ -248,6 +280,7 @@ class TurnTraceStore:
                 "attachments",
             ):
                 setattr(row, name, getattr(trace, name))
+            await forget_recorded_calls(session, trace.id)
             if status != TURN_STATUS_INTERRUPTED:
                 # A finished turn is waiting on nobody. An interrupted one keeps its question:
                 # the person can still answer it after the restart.
@@ -335,7 +368,7 @@ class TurnTraceStore:
                 select(func.count())
                 .select_from(TurnTraceModel)
                 .where(
-                    TurnTraceModel.status == TURN_STATUS_RUNNING,
+                    _status_is(TURN_STATUS_RUNNING),
                     TurnTraceModel.owner_instance == owner_instance,
                 )
             )
@@ -351,7 +384,7 @@ class TurnTraceStore:
         ``stale_before`` (or was never written) are recovered, so a replica starting up does
         not interrupt turns its healthy peers are running.
         """
-        condition = [TurnTraceModel.status == TURN_STATUS_RUNNING]
+        condition = [_status_is(TURN_STATUS_RUNNING)]
         if stale_before is not None:
             condition.append(
                 or_(
@@ -401,7 +434,7 @@ class TurnTraceStore:
             result = await session.execute(
                 update(TurnTraceModel)
                 .where(
-                    TurnTraceModel.status == TURN_STATUS_INTERRUPTED,
+                    _status_is(TURN_STATUS_INTERRUPTED),
                     TurnTraceModel.error == error,
                     TurnTraceModel.stop_requested_at.is_(None),
                     TurnTraceModel.continued_by.is_(None),
@@ -472,28 +505,29 @@ class TurnTraceStore:
         """Return the set of session IDs that currently have a turn in RUNNING status."""
         async with self.manager.session() as session:
             result = await session.execute(
-                select(TurnTraceModel.session_id)
-                .where(TurnTraceModel.status == TURN_STATUS_RUNNING)
-                .distinct()
+                select(TurnTraceModel.session_id).where(_status_is(TURN_STATUS_RUNNING)).distinct()
             )
             return {row[0] for row in result.all()}
 
     async def latest_turn_activity(self) -> dict[str, float]:
-        """Return a mapping of session_id to latest turn activity timestamp."""
-        async with self.manager.session() as session:
-            result = await session.execute(
-                select(
-                    TurnTraceModel.session_id,
-                    func.max(
-                        func.coalesce(
-                            TurnTraceModel.ended_at,
-                            TurnTraceModel.heartbeat_at,
-                            TurnTraceModel.started_at,
-                        )
-                    ),
-                ).group_by(TurnTraceModel.session_id)
+        """The latest turn activity of each session that still has a workspace."""
+        latest = (
+            select(
+                func.max(
+                    func.coalesce(
+                        TurnTraceModel.ended_at,
+                        TurnTraceModel.heartbeat_at,
+                        TurnTraceModel.started_at,
+                    )
+                )
             )
-            return {row[0]: float(row[1]) for row in result.all() if row[1] is not None}
+            .where(TurnTraceModel.session_id == SessionModel.id)
+            .correlate(SessionModel)
+            .scalar_subquery()
+        )
+        async with self.manager.session() as session:
+            rows = await session.execute(select(SessionModel.id, latest).where(has_workspace()))
+            return {session_id: float(at) for session_id, at in rows.all() if at is not None}
 
     async def set_pending_decision(
         self, trace_id: str, tenant_org_id: str, decision: dict[str, Any] | None
@@ -585,41 +619,46 @@ class TurnTraceStore:
     ) -> None:
         """Persist a completed tool call on the running trace so reconnecting clients see it."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
-            result = await session.execute(
-                select(TurnTraceModel).where(TurnTraceModel.id == trace_id).with_for_update()
-            )
-            model = result.scalars().first()
-            if model is not None:
-                current_calls = list(model.tool_calls or [])
-                current_calls.append(dict(tool_data))
-                model.tool_calls = current_calls
+            await record_call(session, trace_id, tool_data)
 
     async def get(self, trace_id: str, tenant_org_id: str) -> TurnTraceRecord | None:
         """One trace by id, or ``None``."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
-            model = await session.get(TurnTraceModel, trace_id)
-            return self._model_to_record(model) if model else None
+            stmt = select_traces_with_calls().where(TurnTraceModel.id == trace_id)
+            row = (await session.execute(stmt)).first()
+            return self._model_to_record(row[0], row[1]) if row else None
 
-    async def interrupted_since(self, since: int) -> list[TurnTraceRecord]:
-        """Turns interrupted at or after ``since`` (administrative connection, every tenant)."""
+    async def interrupted_since(self, since: int, saved_key: str) -> list[TurnTraceRecord]:
+        """Turns interrupted at or after ``since`` whose session does not name them under
+        ``saved_key`` of its metadata (administrative connection, every tenant)."""
+        saved = SessionModel.metadata_json.op("->")(literal(saved_key, literal_execute=True))
+        to_save = (
+            select(1)
+            .where(
+                SessionModel.id == TurnTraceModel.session_id,
+                saved.bool_op("?")(TurnTraceModel.id).is_not(True),
+            )
+            .exists()
+        )
         async with self.manager.session() as session:
             result = await session.execute(
-                select(TurnTraceModel)
+                select_traces_with_calls()
                 .where(
                     TurnTraceModel.ended_at >= since,
                     ~_not_begun(),
                     or_(
-                        TurnTraceModel.status == TURN_STATUS_INTERRUPTED,
+                        _status_is(TURN_STATUS_INTERRUPTED),
                         # Stopped, and its process died before it saved what it had done.
                         and_(
-                            TurnTraceModel.status == TURN_STATUS_CANCELLED,
+                            _status_is(TURN_STATUS_CANCELLED),
                             TurnTraceModel.tokens["outcome"].as_string().is_(None),
                         ),
                     ),
+                    to_save,
                 )
                 .order_by(TurnTraceModel.started_at)
             )
-            return [self._model_to_record(model) for model in result.scalars()]
+            return [self._model_to_record(row[0], row[1]) for row in result.all()]
 
     async def sessions_stuck_processing(self, *, older_than: int) -> list[tuple[str, str]]:
         """``(org_id, session_id)`` marked as processing while no turn of theirs runs.
@@ -632,7 +671,7 @@ class TurnTraceStore:
             select(1)
             .where(
                 TurnTraceModel.session_id == SessionModel.id,
-                TurnTraceModel.status == TURN_STATUS_RUNNING,
+                _status_is(TURN_STATUS_RUNNING),
             )
             .exists()
         )
@@ -646,21 +685,23 @@ class TurnTraceStore:
             )
             return [(org_id, session_id) for org_id, session_id in result.all()]
 
-    async def running_turn(self, session_id: str, tenant_org_id: str) -> TurnTraceRecord | None:
-        """Return the active running turn trace for the session, if any."""
+    async def running_turn(
+        self, session_id: str, tenant_org_id: str, status: str = TURN_STATUS_RUNNING
+    ) -> TurnTraceRecord | None:
+        """Return the active running turn trace for the session, if any (its latest trace of
+        another ``status``, when given)."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             stmt = (
-                select(TurnTraceModel)
+                select_traces_with_calls()
                 .where(
                     TurnTraceModel.session_id == session_id,
-                    TurnTraceModel.status == TURN_STATUS_RUNNING,
+                    _status_is(status),
                 )
                 .order_by(TurnTraceModel.started_at.desc())
                 .limit(1)
             )
-            result = await session.execute(stmt)
-            model = result.scalars().first()
-            return self._model_to_record(model) if model else None
+            row = (await session.execute(stmt)).first()
+            return self._model_to_record(row[0], row[1]) if row else None
 
     async def list_for_session(
         self,
@@ -673,14 +714,38 @@ class TurnTraceStore:
         """Return a page of traces for one session, oldest turn first."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             stmt = (
-                select(TurnTraceModel)
+                select_traces_with_calls()
                 .where(TurnTraceModel.session_id == session_id)
                 .order_by(TurnTraceModel.turn_index, TurnTraceModel.started_at)
                 .limit(limit)
                 .offset(offset)
             )
-            result = await session.execute(stmt)
-            return [self._model_to_record(model) for model in result.scalars().all()]
+            return [
+                self._model_to_record(row[0], row[1]) for row in (await session.execute(stmt)).all()
+            ]
+
+    async def usage_of_session(
+        self, session_id: str, tenant_org_id: str, *, limit: int = 1000
+    ) -> list[TurnUsage]:
+        """When each turn ran and what it used, oldest first: not what it did, which is most of
+        a trace."""
+        async with self.manager.session(tenant_org_id=tenant_org_id) as session:
+            stmt = (
+                select(
+                    TurnTraceModel.turn_index,
+                    TurnTraceModel.started_at,
+                    TurnTraceModel.ended_at,
+                    TurnTraceModel.status,
+                    TurnTraceModel.tokens,
+                )
+                .where(TurnTraceModel.session_id == session_id)
+                .order_by(TurnTraceModel.turn_index, TurnTraceModel.started_at)
+                .limit(limit)
+            )
+            return [
+                TurnUsage(index, started, ended, status, dict(tokens or {}))
+                for index, started, ended, status, tokens in (await session.execute(stmt)).all()
+            ]
 
     async def count_for_session(self, session_id: str, tenant_org_id: str) -> int:
         """Count the traces of one session so a page can report its total."""
@@ -722,7 +787,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             data["author_user_id"] = msg.author_user_id
         if msg.created_at is not None:
             data["created_at"] = msg.created_at
-        for key in ("name", "agent_id", "agent_name", "model", "files"):
+        for key in ("name", "agent_id", "agent_name", "model", "files", "message_id"):
             if getattr(msg, key) is not None:
                 data[key] = getattr(msg, key)
         return data
@@ -748,21 +813,20 @@ class PostgresSessionStore(SessionStoreProtocol):
             agent_name=data.get("agent_name"),
             model=data.get("model"),
             files=data.get("files"),
+            message_id=data.get("message_id"),
             **kwargs,
         )
+
+    def _history_of(self, model: SessionModel) -> list[ChatMessage]:
+        return [
+            self._dict_to_chat_message(d, fallback_created_at=model.created_at)
+            for d in (model.conversation_history or [])
+        ]
 
     def _model_to_record(
         self, model: SessionModel, *, include_history: bool = True
     ) -> SessionRecord:
-        fallback_ts = model.created_at
-        history = (
-            [
-                self._dict_to_chat_message(d, fallback_created_at=fallback_ts)
-                for d in (model.conversation_history or [])
-            ]
-            if include_history
-            else []
-        )
+        history = self._history_of(model) if include_history else []
         try:
             status = SandboxStatus(model.sandbox_status)
         except ValueError:
@@ -794,6 +858,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             is_pinned=bool(model.is_pinned),
             is_archived=bool(model.is_archived),
             is_processing=bool(model.is_processing),
+            history_read=include_history,
         )
 
     async def create_session(self, record: SessionRecord) -> None:
@@ -850,9 +915,10 @@ class PostgresSessionStore(SessionStoreProtocol):
         model.container_image = record.container_image
         model.git_repo = record.git_repo
         model.git_branch = record.git_branch
-        model.conversation_history = [
-            self._chat_message_to_dict(m) for m in record.conversation_history
-        ]
+        if record.history_read:
+            model.conversation_history = [
+                self._chat_message_to_dict(m) for m in record.conversation_history
+            ]
         model.metadata_json = _with_sharing(record)
         # The record's metadata is the loaded object itself: changed in place, it equals what
         # SQLAlchemy compares it with, and the change would be dropped without an error.
@@ -865,7 +931,11 @@ class PostgresSessionStore(SessionStoreProtocol):
     async def update_session(self, record: SessionRecord) -> None:
         """Update session conversation history and status."""
         async with self.manager.session(tenant_org_id=record.tenant_org_id) as session:
-            stmt = select(SessionModel).where(SessionModel.id == record.session_id)
+            stmt = (
+                select(SessionModel)
+                .options(defer(SessionModel.conversation_history))
+                .where(SessionModel.id == record.session_id)
+            )
             result = await session.execute(stmt)
             model = result.scalar_one_or_none()
             if model:
@@ -877,14 +947,25 @@ class PostgresSessionStore(SessionStoreProtocol):
         tenant_org_id: str,
         mutate: Callable[[SessionRecord], None],
     ) -> SessionRecord | None:
-        """Read, change and write one session under a row lock, so writers cannot overlap."""
+        """Read, change and write one session under a row lock, so writers cannot overlap.
+
+        The conversation is read, under the same lock, when ``mutate`` uses it, and written only
+        then: a title or a permission mode does not carry megabytes both ways.
+        """
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
-            stmt = select(SessionModel).where(SessionModel.id == session_id).with_for_update()
+            stmt = (
+                select(SessionModel)
+                .options(defer(SessionModel.conversation_history))
+                .where(SessionModel.id == session_id)
+                .with_for_update()
+            )
             model = (await session.execute(stmt)).scalar_one_or_none()
             if model is None:
                 return None
-            record = self._model_to_record(model)
-            mutate(record)
+            light = self._model_to_record(model, include_history=False)
+            with reading_on_use(light, lambda: self._history_of(model)) as record:
+                # On the greenlet the driver waits in, so that reading an attribute may query.
+                await session.run_sync(lambda _: mutate(record))
             self._write_record(model, record)
             return record
 
@@ -1034,7 +1115,9 @@ class PostgresSessionStore(SessionStoreProtocol):
         """Update the pin/archive flags of one session in place."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             result = await session.execute(
-                select(SessionModel).where(SessionModel.id == session_id)
+                select(SessionModel)
+                .options(defer(SessionModel.conversation_history))
+                .where(SessionModel.id == session_id)
             )
             model = result.scalar_one_or_none()
             if model is None:
@@ -1045,12 +1128,16 @@ class PostgresSessionStore(SessionStoreProtocol):
                 model.is_archived = is_archived
             model.updated_at = int(time.time())
             await session.flush()
-            return self._model_to_record(model)
+            return self._model_to_record(model, include_history=False)
 
     async def delete_session(self, session_id: str, tenant_org_id: str | None = None) -> bool:
         """Delete a session by its unique ID."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
-            stmt = select(SessionModel).where(SessionModel.id == session_id)
+            stmt = (
+                select(SessionModel)
+                .options(defer(SessionModel.conversation_history))
+                .where(SessionModel.id == session_id)
+            )
             result = await session.execute(stmt)
             model = result.scalar_one_or_none()
             if model is None:

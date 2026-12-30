@@ -424,6 +424,8 @@ async def test_a_schedule_that_never_starts_ends_as_failed_with_an_alert(
     for _ in range(6):
         await deployment.due_now(mission)
         await start_due_runs(deployment.app, deployment.admin)
+        # A round leaves alone what the end of the run before is starting already.
+        await deployment.quiet()
 
     runs = await deployment.runs(mission)
     assert sorted(r.status for r in runs) == ["failed", "postponed", "postponed", "postponed"]

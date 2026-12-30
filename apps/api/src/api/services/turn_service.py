@@ -90,31 +90,6 @@ def parse_hooks(raw: Any) -> tuple[HookSpec, ...]:
     return tuple(hooks)
 
 
-def resolve_permission_mode(
-    session_mode: str | None,
-    preferred_mode: str,
-    *,
-    locked: bool,
-    allow_bypass: bool,
-    agent_mode: str | None = None,
-) -> str:
-    """The supervision level for a turn: the session's choice, else the agent's, else the preference.
-
-    The same rule as the policy resolver applies to ``user_preferences.permission_mode`` with
-    the session and the agent as presets (see :func:`permission_mode_for`); kept for callers
-    that already hold the values. Bypass removes every gate, so it only applies where the
-    member's role holds ``use_bypass_mode``; otherwise a request for it runs as ``ask`` (more
-    supervision, never less).
-    """
-    chosen = preferred_mode
-    if not locked:
-        chosen = next(
-            (str(mode) for mode in (session_mode, agent_mode) if mode in PERMISSION_MODES),
-            preferred_mode,
-        )
-    return _supervised(chosen, allow_bypass)
-
-
 def _supervised(mode: str, allow_bypass: bool) -> str:
     if mode not in PERMISSION_MODES:
         return DEFAULT_PERMISSION_MODE
@@ -146,7 +121,10 @@ async def permission_mode_for(
     agent: Any,
     session_mode: str | None,
 ) -> str:
-    """The turn's permission mode through the policy resolver, then the bypass capability."""
+    """The turn's permission mode: the session's choice, else the agent's, else the person's
+    preference, through the policy resolver (a lock beats them all), then the bypass capability.
+    """
+    agent_mode = getattr(agent, "default_permission_mode", None)
     resolved = await resolve_setting(
         db_mgr,
         org_id,
@@ -156,7 +134,8 @@ async def permission_mode_for(
         presets=_presets(
             agent,
             {"permission_mode": session_mode if session_mode in PERMISSION_MODES else None},
-            {"permission_mode": getattr(agent, "default_permission_mode", None)},
+            # A mode that is none of ours, stored by an earlier release, is no choice.
+            {"permission_mode": agent_mode if agent_mode in PERMISSION_MODES else None},
         ),
         team_id=team_of(agent),
     )

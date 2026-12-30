@@ -24,7 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import SessionQueuedMessageModel
 from api.db.session import DatabaseSessionManager
-from api.db.store import ResumableTurn, TurnTraceStore
+from api.db.store import (
+    TURN_STATUS_INTERRUPTED,
+    ResumableTurn,
+    TurnTraceRecord,
+    TurnTraceStore,
+)
 from api.services.settings import load_org_config
 from api.services.turn_trace import INTERRUPTED_TURN_ERROR, PROCESS_INSTANCE_ID
 
@@ -82,6 +87,17 @@ async def awaiting_resume(
     except Exception:
         logger.exception("Could not tell whether %s awaits a resume", session_id)
         return False
+
+
+async def turn_to_resume(
+    db_manager: DatabaseSessionManager | None, org_id: str, session_id: str
+) -> TurnTraceRecord | None:
+    """The interrupted turn the platform is about to carry on, for a page opened meanwhile."""
+    if db_manager is None or not await awaiting_resume(db_manager, org_id, session_id):
+        return None
+    return await TurnTraceStore(db_manager).running_turn(
+        session_id, org_id, TURN_STATUS_INTERRUPTED
+    )
 
 
 async def resume_interrupted_turns(

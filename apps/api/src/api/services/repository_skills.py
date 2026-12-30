@@ -9,15 +9,19 @@ each. ``general.repository_skills`` off ignores them.
 
 from __future__ import annotations
 
+import logging
 import posixpath
 import re
 import shlex
 from typing import Any
 
 from agent_core.tools.project_instructions import clamp_instructions
+from sandbox_driver.exceptions import SandboxFilesystemError
 
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord
+
+logger = logging.getLogger(__name__)
 
 SKILL_DIRECTORIES = (".majordome/skills", ".claude/skills")
 SKILL_FILE = "SKILL.md"
@@ -63,7 +67,10 @@ async def discover(
         name = posixpath.basename(posixpath.dirname(path))
         if not path or not _NAME.match(name) or name in found or len(found) >= MAX_SKILLS:
             continue
-        text = await _read(driver, session_id, path)
+        try:
+            text = await _read(driver, session_id, path)
+        except SkillUnreadableError:
+            text = ""  # listed without a description; reading it later says what failed
         meta = _frontmatter(text)
         description = (meta.get("description") or _first_line(text))[:MAX_DESCRIPTION_CHARS]
         declared = meta.get("name") or ""
@@ -74,11 +81,21 @@ async def discover(
     return found
 
 
+class SkillUnreadableError(Exception):
+    """The repository's skill is there, or may be, and the sandbox could not give it."""
+
+
 async def _read(driver: SandboxDriverProtocol, session_id: str, path: str) -> str:
+    """The file, or "" when the repository no longer has it."""
     try:
         return await driver.read_file(session_id, path)
-    except Exception:
+    except (FileNotFoundError, SandboxFilesystemError):
         return ""
+    except Exception as err:
+        logger.warning(
+            "Could not read the repository skill %s of session %s", path, session_id, exc_info=True
+        )
+        raise SkillUnreadableError(path) from err
 
 
 def describe(found: dict[str, dict[str, str]], folder: str) -> str:
@@ -102,6 +119,12 @@ def remember(found: dict[str, dict[str, str]]) -> Any:
         record.metadata = {**known, REPOSITORY_SKILLS_KEY: current}
 
     return update
+
+
+def is_known(record: SessionRecord | None, name: str) -> bool:
+    """Whether a clone of this session brought a skill of this name."""
+    metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
+    return name in (metadata.get(REPOSITORY_SKILLS_KEY) or {})
 
 
 async def read_skill(

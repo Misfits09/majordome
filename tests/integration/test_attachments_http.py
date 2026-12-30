@@ -17,6 +17,8 @@ from api.services.attachments import AttachmentService
 from api.store import InMemorySessionStore
 from httpx import ASGITransport, AsyncClient
 
+from specifications.interfaces.llm import ChatMessage
+
 PNG_BYTES = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
     "890000000a49444154789c6360000002000100ffff03000006000557bfabd400"
@@ -131,3 +133,100 @@ async def test_attachment_on_missing_session_returns_404(client: AsyncClient) ->
         headers=HEADERS,
     )
     assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_reloaded_conversation_and_its_fork_open_the_files_their_messages_name(
+    client: AsyncClient,
+) -> None:
+    session_id = await _create_session(client, HEADERS)
+    sent = {}
+    for name, mime, content in (
+        ("pic.png", "image/png", PNG_BYTES),
+        ("report.pdf", "application/pdf", b"%PDF-1.4 not really"),
+    ):
+        uploaded = await client.post(
+            f"/v1/sessions/{session_id}/attachments",
+            files={"file": (name, content, mime)},
+            headers=HEADERS,
+        )
+        sent[uploaded.json()["attachment_id"]] = content
+
+    def remember(record: Any) -> None:
+        record.conversation_history = [
+            ChatMessage(
+                role="user",
+                content="look at these",
+                files=[{"id": i, "name": "f", "mime": "m", "size": 1} for i in sent],
+            )
+        ]
+
+    await app.state.session_store.mutate_session(session_id, "default_org", remember)
+    forked = await client.post(f"/v1/sessions/{session_id}/fork", json={}, headers=HEADERS)
+    assert forked.status_code == 200, forked.text
+
+    for conversation in (session_id, forked.json()["session_id"]):
+        record = (await client.get(f"/v1/sessions/{conversation}", headers=HEADERS)).json()
+        named = [f["id"] for f in record["conversation_history"][0]["files"]]
+        listed = await client.get(f"/v1/sessions/{conversation}/attachments", headers=HEADERS)
+        tokens = {a["attachment_id"]: a["retrieval_token"] for a in listed.json()["attachments"]}
+        opened = []
+        for attachment_id in named:
+            downloaded = await client.get(
+                f"/v1/sessions/{conversation}/attachments/{attachment_id}",
+                params={"token": tokens[attachment_id]},
+                headers=HEADERS,
+            )
+            assert downloaded.status_code == 200, downloaded.text
+            opened.append(downloaded.content)
+        assert opened == list(sent.values())
+        stranger = await client.get(
+            f"/v1/sessions/{conversation}/attachments", headers=OTHER_TENANT
+        )
+        assert stranger.status_code in (403, 404)
+
+
+@pytest.mark.asyncio
+async def test_a_document_recorded_without_its_id_opens_after_a_reload_and_in_a_fork(
+    client: AsyncClient,
+) -> None:
+    session_id = await _create_session(client, HEADERS)
+    content = b"%PDF-1.4 kept since before"
+    uploaded = (
+        await client.post(
+            f"/v1/sessions/{session_id}/attachments",
+            files={"file": ("spec.pdf", content, "application/pdf")},
+            headers=HEADERS,
+        )
+    ).json()
+
+    def remember(record: Any) -> None:
+        named = {"id": None, "mime": "application/pdf"}
+        record.conversation_history = [
+            ChatMessage(
+                role="user",
+                content="read it",
+                files=[
+                    {**named, "name": "spec.pdf", "size": uploaded["size"]},
+                    {**named, "name": "gone.pdf", "size": 3},
+                ],
+            )
+        ]
+
+    await app.state.session_store.mutate_session(session_id, "default_org", remember)
+    forked = await client.post(f"/v1/sessions/{session_id}/fork", json={}, headers=HEADERS)
+    assert forked.status_code == 200, forked.text
+
+    for conversation in (session_id, forked.json()["session_id"]):
+        url = f"/v1/sessions/{conversation}"
+        whole = (await client.get(url, headers=HEADERS)).json()["conversation_history"]
+        page = (await client.get(f"{url}/messages", headers=HEADERS)).json()["messages"]
+        listed = (await client.get(f"{url}/attachments", headers=HEADERS)).json()["attachments"]
+        tokens = {a["attachment_id"]: a["retrieval_token"] for a in listed}
+        for messages in (whole, page):
+            found, gone = (f["id"] for f in messages[0]["files"])
+            assert gone is None
+            downloaded = await client.get(
+                f"{url}/attachments/{found}", params={"token": tokens[found]}, headers=HEADERS
+            )
+            assert downloaded.content == content

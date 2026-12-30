@@ -124,37 +124,16 @@ def test_stub_enabled_flag_parsing() -> None:
     assert not stub_enabled({STUB_ENV_FLAG: "disabled"})
 
 
-def test_usage_ledger_starts_empty() -> None:
-    """A fresh stub has recorded nothing."""
-    assert DeterministicStubGateway().usage_ledger == []
-
-
 @pytest.mark.asyncio
-async def test_record_usage_feeds_the_summaries() -> None:
-    """Explicitly recorded usage is reflected in the user summary."""
+async def test_record_usage_feeds_the_ledger_and_the_totals() -> None:
+    """Explicitly recorded usage is reflected in what tests and ``/metrics`` read."""
     gateway = DeterministicStubGateway()
     await gateway.record_usage("org-1", "user-1", "stub/model", 10, 5, cache_read_tokens=3)
 
     assert gateway.usage_ledger[-1]["cache_read_tokens"] == 3
-    summary = gateway.get_user_usage_summary("user-1")
-    assert summary["total_tokens"] == 15
-    assert summary["total_cost_usd"] == 0.0
+    tokens = gateway.usage_totals.models["stub/model"].tokens
+    assert (tokens["prompt"], tokens["completion"]) == (10, 5)
     assert await gateway.check_budget("org-1", "user-1") is True
-
-
-def test_summary_keys_match_the_real_gateway_contract() -> None:
-    """The stub must serve the same response shape as ``LiteLLMGateway``.
-
-    The API returns these mappings straight to the client, so a stub with different keys
-    would make the suite pass against a contract nothing serves — which is how a real
-    ``KeyError: 'tenant_org_id'`` in production would hide behind green tests.
-    """
-    from llm_gateway.gateway import LiteLLMGateway
-
-    real = LiteLLMGateway()
-    stub = DeterministicStubGateway()
-
-    assert set(stub.get_user_usage_summary("user-1")) == set(real.get_user_usage_summary("user-1"))
 
 
 @pytest.mark.asyncio

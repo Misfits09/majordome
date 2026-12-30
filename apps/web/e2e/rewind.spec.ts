@@ -257,9 +257,17 @@ test("a message is edited and its answer regenerated with the file sent with it"
   expect(await sentWith()).toEqual([file]);
 
   const forked = await request.post(`${API_URL}/v1/sessions/${id}/fork`, { data: {} });
-  await openConversation(page, (await forked.json()).session_id);
+  const fork = (await forked.json()).session_id as string;
+  await openConversation(page, fork);
   await question(page, "read them well.").getByTestId("message-edit").click();
-  await expect(page.getByTestId("message-editor")).toContainText("Not sent again: notes.txt");
+  await page.getByLabel("Edited message").fill("read them once more.");
+  await page.getByTestId("message-resend").click();
+  await answered(request, fork, ["question 1.", "read them once more."]);
+  // The fork has its own record of the file, sent again under the fork's id.
+  const own = (await history(request, fork)).filter((m) => m.role === "user").at(-1)?.files ?? [];
+  expect(own).toHaveLength(1);
+  expect(own[0].id).toBeTruthy();
+  expect(own[0].id).not.toBe(file);
 });
 
 test("the same words sent by someone else are a turn of their own", async ({ page, request }) => {

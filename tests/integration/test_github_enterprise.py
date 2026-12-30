@@ -36,6 +36,9 @@ class Clone:
         said = next((out for needle, out in answers.items() if needle in command), "")
         return ExecResult(0, said, "", 1)
 
+    async def destroy_workspace(self, session_id: str) -> None:
+        """Nothing is kept: the session is deleted during the test."""
+
 
 @pytest.fixture
 def company(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, list[str]]]:
@@ -131,7 +134,9 @@ def test_every_github_address_is_the_companys(
     assert pushed and pushed[0] == "ghp_invented_company_token"
     assert opened.status_code == 200 and f"{GHE}/acme/app/pull/" in opened.text, opened.text
     client.delete(f"/v1/sessions/{session_id}", headers=HEADERS)
-    assert asked and {urlparse(f"https://{a}").hostname for a in asked} == {GHE}
+    # A turn another test left in the database may ask its model something meanwhile.
+    hosts = {urlparse(f"https://{address}").hostname or "" for address in asked}
+    assert {host for host in hosts if host == GHE or "github" in host} == {GHE}
 
 
 def test_repository_addresses_are_on_the_companys_server(monkeypatch: pytest.MonkeyPatch) -> None:

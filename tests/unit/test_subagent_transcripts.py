@@ -10,7 +10,6 @@ from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.tools.registry import ToolRegistry
 from api.services.subagent_transcripts import InMemorySubagentTranscriptStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
-from sandbox_driver.profiles import PlacementProfile, has_parallel_write_capacity
 
 from specifications.interfaces.agent import (
     SubagentTaskResult,
@@ -116,30 +115,6 @@ async def test_in_memory_subagent_transcript_store() -> None:
     assert fetched.role == "researcher"
     assert fetched.summary == "Found 2 slow queries"
     assert fetched.tokens == 1200
-
-
-def test_has_parallel_write_capacity() -> None:
-    # None profile -> False
-    assert not has_parallel_write_capacity(None)
-
-    # Under-resourced profiles
-    assert not has_parallel_write_capacity(
-        PlacementProfile(name="tiny", requests={"cpu": "1", "memory": "2Gi"})
-    )
-    assert not has_parallel_write_capacity(
-        PlacementProfile(name="low_ram", requests={"cpu": "4", "memory": "2Gi"})
-    )
-    assert not has_parallel_write_capacity(
-        PlacementProfile(name="low_cpu", requests={"cpu": "1", "memory": "8Gi"})
-    )
-
-    # Capacity satisfied: >= 2 CPU, >= 4 GiB
-    assert has_parallel_write_capacity(
-        PlacementProfile(name="standard", requests={"cpu": "2", "memory": "4Gi"})
-    )
-    assert has_parallel_write_capacity(
-        PlacementProfile(name="beefy", requests={"cpu": "8", "memory": "16Gi"})
-    )
 
 
 async def test_delegate_subagents_parallel_tool() -> None:

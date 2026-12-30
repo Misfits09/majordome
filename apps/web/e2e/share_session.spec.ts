@@ -46,6 +46,28 @@ test.describe("Sharing a session", () => {
     await afterRevoke.close();
   });
 
+  test("a shared page that cannot be read says so and retries, and search engines stay away", async ({ page }) => {
+    let answers = 500;
+    await page.route("**/v1/shared/*", (route) =>
+      answers === 500
+        ? route.fulfill({ status: 500, json: {} })
+        : route.fulfill({ json: { title: "Back again", updated_at: 0, expires_at: 0, messages: [] } }),
+    );
+    await page.goto("/shared/some-token");
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+    await expect(page.getByTestId("load-error")).toContainText("500");
+    await expect(page.getByTestId("shared-unavailable")).toHaveCount(0);
+    answers = 200;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByTestId("shared-title")).toHaveText("Back again");
+  });
+
+  test("a conversation that does not exist yet cannot be shared", async ({ page }) => {
+    await page.goto("/chat/draft");
+    await expect(page.getByTestId("view-menu-trigger")).toBeVisible();
+    await expect(page.getByTestId("share-trigger")).toHaveCount(0);
+  });
+
   test("the owner shares a session with a team, and the sharing view lists it", async ({ page, request }) => {
     const team = await request.post(`${API_URL}/v1/teams`, { data: { name: `Share team ${Date.now().toString(36)}` } });
     expect(team.status()).toBe(201);

@@ -1,6 +1,6 @@
 """Configuration settings for Slack Assistant."""
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -126,7 +126,10 @@ class SlackAssistantSettings(BaseSettings):
     )
     slack_web_base_url: str = Field(
         default="",
-        validation_alias="MAJORDOME_PUBLIC_URL",
+        # The order of ``api.auth.origin``: a deployment may name its address any of these ways.
+        validation_alias=AliasChoices(
+            "MAJORDOME_PUBLIC_URL", "NEXTAUTH_URL", "APP_URL", "FRONTEND_URL"
+        ),
         description=(
             "Public address of the Majordome web app; Slack threads link to their session "
             "there. An organization can override it with the `slack.web_base_url` setting."

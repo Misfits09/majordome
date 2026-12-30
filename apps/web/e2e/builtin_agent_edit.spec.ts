@@ -29,6 +29,7 @@ test("an administrator edits the built-in agent in place and resets it", async (
     await expect(page.getByLabel("Description")).toHaveValue("Edited by the e2e administrator");
 
     await page.getByRole("button", { name: /reset to default/i }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(page.getByTestId("agent-editor")).toHaveCount(0);
     await page.getByTestId("agent-item-persona-general").click();
     await expect(page.getByLabel("Description")).not.toHaveValue("Edited by the e2e administrator");

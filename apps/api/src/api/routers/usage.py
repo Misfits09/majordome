@@ -12,15 +12,16 @@ from fastapi import (
 )
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.roles import is_admin
 from api.bootstrap.runtime import default_model
-from api.db.store import TurnTraceStore
+from api.db.store import TurnTraceStore, TurnUsage
 from api.services.session_usage import (
     ActiveContextModel,
     SessionUsage,
     TurnWindow,
     summarize_session_usage,
 )
-from api.services.settings import load_org_config
+from api.services.settings import effective_settings
 from api.services.turn_service import context_ratios
 from api.services.usage import UsageLedger, month_start
 from specifications.interfaces.agent import GenerationParams
@@ -42,18 +43,17 @@ def _usage_ledger(request: Request) -> UsageLedger:
 @router.get("/settings/org/usage")
 async def get_org_usage_telemetry(request: Request) -> dict[str, Any]:
     """This month's token and dollar spend for the organization, from the persisted ledger,
-    in total and grouped by agent, credential and member."""
-    org_id, _, _ = _get_request_identity(request)
+    in total and grouped by agent; administrators also get it grouped by credential and member."""
+    org_id, _, roles = _get_request_identity(request)
     since = month_start()
-    ledger = _usage_ledger(request)
-    summary = await ledger.summary(org_id, since=since)
+    # Who spent what, and on whose key, is the administrators' to see.
+    by = ("agent", "credential", "member") if is_admin(roles) else ("agent",)
+    report = await _usage_ledger(request).report(org_id, since=since, by=by)
     return {
         "tenant_org_id": org_id,
         "period_start": since,
-        **summary,
-        "by_agent": await ledger.grouped(org_id, since=since, by="agent"),
-        "by_credential": await ledger.grouped(org_id, since=since, by="credential"),
-        "by_member": await ledger.grouped(org_id, since=since, by="member"),
+        **report.summary,
+        **{f"by_{grouping}": groups for grouping, groups in report.groups.items()},
     }
 
 
@@ -73,6 +73,8 @@ async def get_user_usage_telemetry(request: Request) -> dict[str, Any]:
 
 def _measured_call(call: dict[str, Any]) -> tuple[int, str | None] | None:
     prompt_toks = call.get("prompt_tokens")
+    if call.get("calls", 1) != 1:
+        return None  # The sum of a day's calls says nothing about any one of them.
     if not isinstance(prompt_toks, int) or prompt_toks <= 0:
         return None
     model = call.get("model")
@@ -114,9 +116,8 @@ async def _resolve_session_active_context(
     # has no such attribute, so every session was read against the platform default's window.
     model_id = saved_model or measured_model or metadata.get("selected_model") or default_model()
     ctx_mgr = getattr(request.app.state, "context_manager", None) or ContextManager()
-    models_cfg: dict[str, Any] = {}
-    if db_mgr is not None:
-        models_cfg = (await load_org_config(db_mgr, org_id, "models"))[0]
+    # The values turns run with: an organization that stores none still has the defaults.
+    models_cfg = await effective_settings(db_mgr, org_id, "models")
     windows = models_cfg.get("context_windows")
     ratios = context_ratios(models_cfg)
     figures = ctx_mgr.figures(
@@ -161,7 +162,7 @@ async def get_session_usage(session_id: str, request: Request) -> SessionUsage:
     """
     org_id, user_id, roles = _get_request_identity(request)
     store = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     # Row-level security already hides another organization's session from the real store; checked
     # here too so the answer never depends on that alone, and reads as "no such session".
     if record is None or record.tenant_org_id != org_id:
@@ -169,17 +170,17 @@ async def get_session_usage(session_id: str, request: Request) -> SessionUsage:
     _check_session_access(record, user_id, roles)
 
     windows: list[TurnWindow] = []
-    traces: list[Any] = []
+    traces: list[TurnUsage] = []
     db_mgr = getattr(request.app.state, "db_manager", None)
     if db_mgr is not None:
-        traces = await TurnTraceStore(db_mgr).list_for_session(session_id, org_id, limit=1000)
+        traces = await TurnTraceStore(db_mgr).usage_of_session(session_id, org_id)
         windows = [
             TurnWindow(
                 t.turn_index,
                 t.started_at,
                 t.ended_at,
                 t.status,
-                (t.tokens or {}).get("metrics") if isinstance(t.tokens, dict) else None,
+                t.tokens.get("metrics"),
             )
             for t in traces
         ]

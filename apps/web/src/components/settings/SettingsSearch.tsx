@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation";
 import { CornerDownLeft, Search } from "lucide-react";
 import { NAV_SECTIONS } from "./nav-data";
+import { askToLeave, leavesPage } from "../../lib/useUnsavedGuard";
 import { settingLabel } from "../../lib/settings-labels";
 import { Kbd } from "../ui/Kbd";
 import { buttonClass } from "../ui/Button";
+import { isComposing } from "../../lib/composing";
 
 interface SchemaField {
   key: string;
@@ -110,9 +112,10 @@ export const SettingsSearchButton: React.FC = () => {
   }, [query, fields]);
 
   const go = useCallback(
-    (result: Result | undefined) => {
+    async (result: Result | undefined) => {
       if (!result) return;
       setOpen(false);
+      if (leavesPage(result.href) && !(await askToLeave())) return;
       router.push(result.href);
       // A link to the page already open does not reload it: tell the form to look again.
       if (result.href.includes("#")) setTimeout(() => window.dispatchEvent(new HashChangeEvent("hashchange")), 100);
@@ -157,6 +160,7 @@ export const SettingsSearchButton: React.FC = () => {
                   setActive(0);
                 }}
                 onKeyDown={(event) => {
+                  if (isComposing(event)) return;
                   if (event.key === "Escape") setOpen(false);
                   else if (event.key === "ArrowDown") {
                     event.preventDefault();
@@ -164,7 +168,11 @@ export const SettingsSearchButton: React.FC = () => {
                   } else if (event.key === "ArrowUp") {
                     event.preventDefault();
                     setActive((i) => Math.max(i - 1, 0));
-                  } else if (event.key === "Enter") go(results[active]);
+                  } else if (event.key === "Enter") {
+                    // Else the same keystroke presses the button of the question `go` asks.
+                    event.preventDefault();
+                    void go(results[active]);
+                  }
                 }}
                 placeholder="A page, or what a setting does: budget, retention, signing…"
                 aria-label="Search settings"
@@ -178,7 +186,7 @@ export const SettingsSearchButton: React.FC = () => {
                   <button
                     type="button"
                     onMouseEnter={() => setActive(index)}
-                    onClick={() => go(result)}
+                    onClick={() => void go(result)}
                     className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left ${index === active ? "bg-surface-elevated" : ""}`}
                   >
                     <span className="mt-0.5 rounded border border-surface-border px-1.5 text-[11px] uppercase text-neutral-500">

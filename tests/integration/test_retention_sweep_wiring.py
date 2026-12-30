@@ -95,7 +95,6 @@ class _Bytes(DirectoryBlobStore):
 
 
 @pytest.mark.setting("governance.attachment_retention_days")
-@pytest.mark.setting("governance.session_retention_days")
 async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
     managers: tuple[DatabaseSessionManager, DatabaseSessionManager],
     tmp_path: pathlib.Path,
@@ -105,7 +104,7 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
     monkeypatch.setenv("MAJORDOME_ATTACHMENTS_DIR", str(tmp_path))
     now = int(time.time())
     windowed, other = f"win_{uuid.uuid4().hex[:8]}", f"other_{uuid.uuid4().hex[:8]}"
-    active, idle, theirs = (f"{name}_{windowed}" for name in ("active", "idle", "theirs"))
+    active, theirs = (f"{name}_{windowed}" for name in ("active", "theirs"))
     async with admin.session() as session:
         for org in (windowed, other):
             session.add(OrganizationModel(id=org, name=org, slug=org))
@@ -113,7 +112,7 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
         for org in (windowed, other):
             session.add(UserModel(id=f"u_{org}", org_id=org, email=f"{org}@x.test", name=org))
         await session.flush()
-        for id_, org, used in ((active, windowed, 1), (idle, windowed, 90), (theirs, other, 1)):
+        for id_, org in ((active, windowed), (theirs, other)):
             session.add(
                 SessionModel(
                     id=id_,
@@ -121,7 +120,7 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
                     user_id=f"u_{org}",
                     title=id_,
                     created_at=now - 90 * DAY,
-                    updated_at=now - used * DAY,
+                    updated_at=now - DAY,
                 )
             )
     service = AttachmentService(app)
@@ -155,7 +154,7 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
             app,
             windowed,
             "governance",
-            {"attachment_retention_days": 30, "session_retention_days": 60},
+            {"attachment_retention_days": 30},
             [],
         )
         old = await attach("old", active, days=90)
@@ -163,7 +162,6 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
         shared = await attach("shared", theirs, days=90)
         recent = await attach("recent", active, days=1)
         again = await attach("uploaded_again", active, days=90, written=0)
-        in_idle_session = await attach("in_idle_session", idle, days=20)
         blobs = _Bytes(tmp_path)
         sweeper = RetentionSweeper(
             admin,
@@ -173,11 +171,11 @@ async def test_the_sweep_deletes_the_bytes_that_only_expired_uploads_name(
 
         blobs.down = True
         await sweeper.sweep(now=now)
-        assert {"old.log", "in_idle_session.log"} <= set(await rows(windowed)), "to try again"
+        assert "old.log" in await rows(windowed), "to try again"
 
         blobs.down = False
         await sweeper.sweep(now=now)
-        assert not old.exists() and not in_idle_session.exists()
+        assert not old.exists()
         assert shared.exists() and recent.exists() and again.exists()
         assert "old.log" not in await rows(windowed) and "recent.log" in await rows(windowed)
         assert await rows(other) == ["shared.log"], "no window means keep forever"

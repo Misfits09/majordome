@@ -275,7 +275,7 @@ async def start_turn_on_session(
     state = app.state
     token = current_tenant_org_id.set(org_id)
     try:
-        record = await state.session_store.get_session(session_id)
+        record = await state.session_store.get_session(session_id, include_history=False)
         if record is None:
             return False
         started = await start_turn(

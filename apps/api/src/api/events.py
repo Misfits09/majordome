@@ -2,18 +2,17 @@
 
 Includes a bounded per-session replay history so a reconnecting client can resume from
 the last event it applied instead of silently missing everything published while it was
-disconnected. The history is bounded by *count*: it is a reconnect buffer, not an audit
-log (durable per-turn traces are a separate concern).
+disconnected. The history is a reconnect buffer, not an audit log (durable per-turn traces are
+a separate concern): ``event_history.py`` says how much of it is kept.
 """
 
 import asyncio
-import bisect
 import os
-from collections import deque
 from collections.abc import AsyncIterator, Callable
 
 from pydantic import ConfigDict, TypeAdapter
 
+from api.event_history import EventHistories
 from specifications.interfaces.event_payloads import PAYLOAD_TYPES
 from specifications.interfaces.events import (
     SUBSCRIBER_QUEUE_SIZE,
@@ -57,9 +56,8 @@ class AsyncIOEventBus(EventBusProtocol):
 
     def __init__(self, history_size: int = DEFAULT_HISTORY_SIZE) -> None:
         self._subscribers: dict[str, set[SubscriberQueue]] = {}
-        self._history: dict[str, deque[SessionEvent]] = {}
+        self._history = EventHistories(history_size, self._subscribers.__contains__)
         self._last_seq: dict[str, int] = {}
-        self._history_size = history_size
         self._lock = asyncio.Lock()
         # Off in production (it costs a validation per event); the test suite turns it on so
         # every published payload is checked against its contract.
@@ -76,15 +74,11 @@ class AsyncIOEventBus(EventBusProtocol):
         async with self._lock:
             self._last_seq[event.session_id] = self._last_seq.get(event.session_id, 0) + 1
             event.seq = self._last_seq[event.session_id]
-            history = self._history.setdefault(event.session_id, self._new_history())
-            history.append(event)
+            self._history.add(event)
             queues = list(self._subscribers.get(event.session_id, set()))
 
         for queue in queues:
             queue.offer(event)
-
-    def _new_history(self) -> deque[SessionEvent]:
-        return deque(maxlen=self._history_size)
 
     async def attach(self, session_id: str) -> None:
         """Prepare to serve ``session_id``; a no-op for a single-process bus."""
@@ -105,13 +99,12 @@ class AsyncIOEventBus(EventBusProtocol):
         if last_seq > latest:
             return [], False
 
-        history = self._history.get(session_id) or ()
-        events = [event for event in history if event.seq > last_seq]
+        events = self._history.since(session_id, last_seq)
         return events, len(events) == latest - last_seq
 
     def evict(self, session_id: str) -> None:
         """Drop a session's history and sequence counter (session deleted/archived)."""
-        self._history.pop(session_id, None)
+        self._history.drop(session_id)
         self._last_seq.pop(session_id, None)
 
     def open_queue(
@@ -141,15 +134,3 @@ class AsyncIOEventBus(EventBusProtocol):
                 yield await queue.get()
         finally:
             close()
-
-
-def remember(history: deque[SessionEvent], event: SessionEvent) -> None:
-    """Keep ``history`` in sequence order: a peer's event can arrive after a later one of ours."""
-    if not history or history[-1].seq < event.seq:
-        history.append(event)
-        return
-    if len(history) == history.maxlen:
-        if event.seq < history[0].seq:
-            return
-        history.popleft()
-    history.insert(bisect.bisect_right(history, event.seq, key=lambda held: held.seq), event)

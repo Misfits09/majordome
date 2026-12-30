@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { Field, Input, Select } from "../ui/Field";
 import { hasCapability, useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 export interface SpendLimit {
   id: string;
@@ -49,6 +52,8 @@ const PERIODS: { value: string; label: string }[] = [
   { value: "turn", label: "Per turn" },
 ];
 
+const NOTHING: { limits: SpendLimit[]; agents: Named[] } = { limits: [], agents: [] };
+
 function used(limit: SpendLimit): string {
   if (limit.spent_usd === null) return "per subject";
   const percent = limit.amount_usd > 0 ? Math.round((limit.spent_usd / limit.amount_usd) * 100) : 0;
@@ -69,13 +74,12 @@ const TEAM_SUBJECTS: { value: string; label: string }[] = [
  */
 export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }> = ({ team }) => {
   const access = useAccess();
+  const deletion = useDelete();
   const { teams } = useTeams();
   const managesTeam = !!team && access.canWrite && teams.some((t) => t.id === team.id && t.can_manage);
   const canManage = team ? managesTeam : hasCapability(access, "manage_spend_limits");
   const base = team ? `/v1/teams/${encodeURIComponent(team.id)}/spend-limits` : "/v1/admin/spend-limits";
   const subjects = team ? TEAM_SUBJECTS : SUBJECTS;
-  const [limits, setLimits] = useState<SpendLimit[]>([]);
-  const [agents, setAgents] = useState<Named[]>([]);
   const [subject, setSubject] = useState(team ? "team" : "org");
   const [subjectId, setSubjectId] = useState("");
   const [period, setPeriod] = useState("month");
@@ -84,19 +88,14 @@ export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }>
   const [ceiling, setCeiling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch(base);
-    if (res.ok) setLimits(await res.json());
-    const list = await fetch("/v1/agents");
-    if (list.ok) {
-      const all = (await list.json()) as Named[];
-      setAgents(all.filter((a) => !team || (a.scope === "team" && a.team_id === team.id)).map((a) => ({ id: a.id, name: a.name })));
-    }
+  const read = useCallback(async () => {
+    const limits = await getJson<SpendLimit[]>(base);
+    const all = await getJson<Named[]>("/v1/agents");
+    const agents = all.filter((a) => !team || (a.scope === "team" && a.team_id === team.id)).map((a) => ({ id: a.id, name: a.name }));
+    return { limits, agents };
   }, [base, team]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(read);
+  const { limits, agents } = data ?? NOTHING;
 
   const agentName = (id: string | null) => agents.find((a) => a.id === id)?.name ?? id ?? "";
   const teamName = (id: string | null) => teams.find((t) => t.id === id)?.name ?? id ?? "";
@@ -130,9 +129,13 @@ export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }>
     await load();
   };
 
-  const remove = async (id: string) => {
-    await fetch(`${base}/${id}`, { method: "DELETE" });
-    await load();
+  const remove = async (limit: SpendLimit) => {
+    const done = await deletion.remove({
+      title: `Delete the limit “${limit.label}”?`,
+      message: "That spend is no longer capped by it.",
+      url: `${base}/${limit.id}`,
+    });
+    if (done) await load();
   };
 
   const toggleMode = async (limit: SpendLimit) => {
@@ -159,6 +162,8 @@ export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }>
           <AlertCircle className="h-4 w-4" aria-hidden="true" /> {error}
         </p>
       )}
+      {deletion.ui}
+      <LoadError what="the spend limits" error={loadError} onRetry={() => void load()} />
       <div className="overflow-x-auto rounded-xl border border-surface-border bg-surface-card">
         <table className="w-full text-xs">
           <thead className="text-[11px] text-muted-foreground">
@@ -175,7 +180,7 @@ export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }>
             {limits.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-4 text-center text-neutral-500">
-                  No limits: spend is not capped.
+                  {data !== null ? "No limits: spend is not capped." : loadError ? "Not known." : "Loading limits…"}
                 </td>
               </tr>
             )}
@@ -211,7 +216,7 @@ export const SpendLimitsPanel: React.FC<{ team?: { id: string; name: string } }>
                   {editable(limit) && (
                     <button
                       type="button"
-                      onClick={() => void remove(limit.id)}
+                      onClick={() => void remove(limit)}
                       aria-label={`Delete the limit ${limit.label}`}
                       className="p-1 text-neutral-500 hover:text-rose-500"
                     >

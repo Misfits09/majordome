@@ -69,7 +69,7 @@ async def _workspace(
     """The session's running sandbox, or None when there is nothing to read."""
     _, user_id, roles = _get_request_identity(request)
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=require_write)

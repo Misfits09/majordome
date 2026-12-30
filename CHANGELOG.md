@@ -16,13 +16,125 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`:
 - `settings`:
 - `git`:
-- `helm`:
+- `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
+- Code in a conversation is coloured by its language, and clicking a line number in the Changes tab starts a review comment on that line.
+- `web`: workspace snapshots can be saved, listed, restored and deleted from a session's Turn history panel (they were reachable through the API only).
 
 ### Changed
+- **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
+- `POST /v1/sessions/cleanup` deletes sessions unused for the `idle_days` it is given (now required), at most 200 per call, and shared ones only with `include_shared`. It used to delete every session of the organization.
+- Knowledge bases no longer have a `vector_index` field in the API: it was a name that selected nothing.
+- Settings stored under the keys retired in 0.8.0 are moved to their new keys by the upgrade and no longer read where they were.
+- The sandbox settings page shows the two superseded image settings while the organization stores a value, so that it can be removed.
+- Helm: the web app no longer receives the sign-in secrets and `AUTH_TRUST_HOST`, which it never read.
+- Deprecated, to be removed after one release (the API reference marks them): `POST /v1/skills/import` (use `/v1/skills/parse` then `/v1/skills`), `POST /v1/sessions/{id}/share` and the WebSocket `share` message (use `PUT /v1/sessions/{id}/sharing`), `GET /v1/sessions/{id}/compactions`, `POST /v1/user/credentials/github/link` and `/test` (use `/github/pat`), and the `/api/v1/webhooks/…` and `/api/v1/admin/webhook-secret` addresses (point forges at `/v1/webhooks/…`).
 
 ### Fixed
+- `web`: lists in the mission, access, Slack and agent forms can be typed with commas and new lines as they are written, and no longer join words together.
+- `web`: a mission secret that was renewed is shown even when renewing the next one fails, and editing a mission far down the list brings its form into view.
+- `web`: a settings page that cannot read a list says so, with a retry, instead of showing it as empty.
+- `web`, `settings`: saving a settings page stores only what was changed, so the other settings keep following the platform's defaults, and **Back to default** removes a value instead of copying the default. An upgrade removes the copies of the default that organizations had stored.
+- `web`: retrying a failed turn from the turn history sends that turn's own message, a cost above 100 dollars is no longer shown as a fraction of a cent, and turns past the fiftieth can be listed.
+- `web`: a provider key can be stored for any provider a model can be routed to, not only six.
+- `web`: a file edited in the workspace, commit and pull request text and unsent review comments survive moving to another tab or reloading; settings, agents, skills, missions and MCP servers ask before unsaved changes are dropped.
+- `web`, `api`: saving a workspace file no longer overwrites what changed since it was opened (`PUT /v1/sessions/{id}/workspace/file` takes `base_version` and answers 409).
+- `web`, `settings`: the memory half-life shows the 30 days memories are ranked with (it showed 90), so choosing 90 now takes effect, and the context gauge shows the working size turns use when the organization stores none.
+- `web`, `api`: choosing the open workspace file reads it again, text typed while it is saved stays, and settings search and the team switches ask before dropping changes. A rating no longer shows on an answer that replaced the rated one, and the missing-key notice stays away when the chosen model needs no key.
+- `web`: a shared link that cannot be read says so and offers to retry instead of calling itself expired, and shared pages ask search engines not to index them. Earlier messages that were loaded stay when the connection drops, a checkpoint call that fails says so, Share is offered only once a conversation exists, and a member is told whom to ask instead of being sent to an administrator's page.
+- `web`: a notice above the message field says when no model provider key is set up (`GET /v1/me/model-access`).
+- `web`: administrators can reset a member's password and export answer ratings from the cockpit, and people see their own ratings again after a reload.
+- `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
+- `api`: the first requests after a database restart or failover no longer fail.
+- `api`: with several replicas, streamed text no longer slows down as more turns stream at once: a replica announces the events of all its turns together instead of with a database commit each.
+- `api`: the memory a server keeps for reconnecting pages is bounded and is given back once a conversation is over, instead of growing until the next restart.
+- `api`: the jobs that run every few seconds or every hour read only what they use, with indexes for them and for the session list, so their cost no longer grows with everything ever stored. The hourly search for unused workspaces no longer loads every conversation of the week, which could exhaust the server's memory. The upgrade adds the indexes while turns go on.
+- `api`: recording a tool call costs the same at the end of a long turn as at its start; it rewrote all the turn's calls each time.
+- `web`: a page that follows a running turn asks for the session's cost once every eight seconds instead of twice, and the answer no longer reads the whole conversation. An update of a session is read once per server for all the open session lists.
+- `api`: checking who may use a session (each file of a preview, each panel, each incoming event) and changing its title, mode or sharing no longer read and write its whole conversation. The answers of `PATCH /v1/sessions/{id}`, `PATCH /v1/sessions/{id}/flags` and `POST /v1/sessions/{id}/share` leave the conversation out; read it with `GET /v1/sessions/{id}`.
+- `api`: the session list no longer sends the agent's plan and progress files with each session, only what a list shows; no answer of the API holds those two files.
+- A conversation created twice by a slow or lost answer is made once: `POST /v1/sessions` takes a `message_id`, and sending the request again returns the same conversation.
+- Sending the same words again after an interrupted turn counts as a turn of its own, so Edit and Rewind no longer refuse until the page is reloaded.
+- A message made only of files is taken by the API and the live connection, instead of being dropped.
+- When several approvals or questions wait at once, all of them are kept: answering one no longer hides the others and leaves the turn hanging.
+- A message or an answer sent as the connection drops is kept by the page, across a reload too, and sent again until the server has it, once. The page notices within seconds that a connection went silent.
+- Stop pressed while disconnected puts a message that was not sent back in the composer; queued messages are still sent.
+- The composer shows the supervision mode a plan was approved in.
+- A message that was refused goes back in the composer with its files and the reason; one sent without a live connection goes out as an ordinary request.
+- Someone who can only read a conversation sees why beside a disabled composer, and a page whose sign-in ended or whose access was withdrawn says so, with a way back, instead of "Reconnecting…".
+- A question chooses only what the agent recommends in advance, and your own answer no longer carries an option you did not choose.
+- A refused change of agent, model, supervision mode or reasoning effort is taken back with the reason. A collaborator can change the agent and model of a shared conversation.
+- The reasoning effort chosen before the first message applies to it.
+- A message sent before the page has listed the agents goes to the conversation's own agent (or to the default one), no longer to the agent of the conversation open before.
+- A first message with files whose answer was lost keeps its conversation: the page could delete it while the agent was working in it.
+- Reloading during an answer keeps the order of what came before it, and a conversation whose server restarted says that the work goes on.
+- An approval answered in Slack, in another tab or through the API leaves every other screen at once (`approval_decided` event), and does not come back after a reload.
+- `web`, `api`: a person invited to an installation with password accounts chooses a name and a password on the invitation's page. Before, only an administrator could make their account (`POST /api/auth/invitations/lookup` and `/accept`).
+- `api`: a bearer token of your OpenID Connect provider is accepted with an issuer and an audience alone, as documented: the signing keys are found through the provider's discovery document.
+- `api`: when the database cannot say who signs in, the sign-in is refused with a message instead of opening a session with a guessed role.
+- `web`: signing in with a password or as a trial leads back to the page that asked for it, such as an invitation, as single sign-on did; a link to another site leads to the start page.
+- `web`: when the server does not answer, the sign-in page says so and offers to try again, instead of showing a form that cannot work.
+- `web`: the home link has a name for screen readers on a phone, and the text of buttons that delete is easier to read in the light theme.
+- `docs`: the callback addresses to register at Google and GitHub were wrong in the single sign-on guide.
+- Testing or linking a GitHub token when GitHub cannot be reached now says so; the token is no longer reported valid or saved unchecked.
+- The skill test endpoint, which reported success for any id without checking anything, is removed.
+- A session can go back to the organization's supervision mode: choosing *Org default* now takes effect.
+- What was allowed for a session is listed beside its permission mode, where each approval can be revoked.
+- The audit log can be filtered by kind of event, person, session and date across its whole history, not only the rows already loaded, and each row shows what it is about.
+- `api`: a server no longer keeps every model call in memory for its `/metrics` page; it keeps running sums per model.
+- `api`: Settings > Usage adds up the month in the database in one pass; it read every model call of the month four times and could stop the server for seconds.
+- `api`: a semantic code search no longer holds up the other conversations of the server while it compares vectors.
+- Deleting a session, whichever way (by hand, by retention, by an administrator's clean-up), also deletes its sandbox volume, those its subagents left, its workspace snapshots and its files. What could not be deleted because the cluster or the bucket did not answer is tried again until it is gone; before, it stayed forever.
+- Retention no longer deletes a session that is working, waiting for something or has a running sandbox.
+- The usage ledger, code embeddings and spend counters no longer grow without end: model calls older than 13 months are summed up per day with the same totals (**Usage detail months**), embeddings no search has used for 60 days are deleted (**Code embedding retention days**), and counters go with their window or session.
+- On Kubernetes, starting a sandbox no longer makes every file of the workspace group-writable: the volume's group is set once, when the volume is new, so files keep their modes (a private key stays `0600`) and large workspaces start faster. `sandbox.fsGroupChangePolicy: Always` restores the previous behaviour.
+- Knowledge base searches use a vector index, on PostgreSQL with pgvector 0.8 or later, instead of comparing the question with every stored chunk, and importing or searching documents holds no database connection while the embedding model answers.
+- A conversation that could not be deleted (network down, not allowed) stays in the list and the list says why, instead of disappearing until the next reload. Conversations deleted elsewhere leave the list at its next refresh.
+- Typing Japanese, Chinese or Korean: the Enter that accepts a word no longer sends the message or saves the field.
+- The copy buttons work on a cockpit served over plain HTTP, and say so when the browser refuses to copy, showing the text to copy by hand.
+- The agent's terminal fits its panel again after the panel is resized.
+- A closed conversation list and the chosen inspector tab are still so after a reload.
+- A conversation that cannot be opened says so and offers to retry, instead of loading for ever; a live connection that never opens is announced too.
+- An open Git tab follows the agent's changes and what other participants publish from theirs, and the conversation shows each publication. While a turn edits, it is read again at most every 15 seconds.
+- Turn notifications cover every conversation of yours, not only the open one. The browser is asked for permission when you switch them on (not when a page loads), and Settings shows whether it allows them. Several open tabs tell you once, and not about a conversation one of them shows.
+- Messages, steps, checkpoints and runs of another day show their date, not only the time.
+- Files sent with a message can be downloaded from the conversation, also after a reload and in a fork, which now keeps its own copy of them (binary documents included, also those sent before this change).
+- Keyboard use: a new conversation is ready to type in, a skip link reaches the message field, each conversation of the list is one tab stop, dialogs keep the focus inside and give it back, and the model list follows the arrow keys.
+- On a touch screen the conversation list shows its buttons instead of hiding them, and several texts and buttons that were unreadable or unnamed in the light theme or to a screen reader are fixed.
+- A long answer no longer makes the page stutter while it streams.
+- Scrolled up in a conversation, what you are reading stays where it is while an answer grows below it.
+- A `/compact` whose summary had to be rebuilt from the tool history says so on its card, as a turn's own compaction does.
+- The comment a run posts on a Jira or Linear ticket ends with a link to its session.
+- Conversations from Discord, and those a GitLab, Bitbucket, Jira or Linear event started, show where they come from with a link back, and Discord ones are listed with the other chat threads by the sidebar's Slack filter.
+- Slack, Teams, Mattermost and Discord answers link to their session on a Compose install too, and the Slack app manifest returns to the public address instead of the server's internal one.
+- Every long task has budgets of its own: a second one in the same conversation no longer stops at the first step limit, or continues on what the first one left.
+- A long task that continues by itself now shows its use of turns, tokens and time above the message field, warns at 80%, survives a reload, and can be stopped from continuing. Stopping it also works on a server without a database. The bar goes away once nothing will carry the task on by itself (the turn ended, failed or was stopped), long tasks left open by earlier releases are closed at upgrade, and someone who can only read a session is offered neither that button nor its snapshot actions.
+- The web app no longer offers made-up agents and models when it cannot read the server's lists, or a session that exists only in the page when it cannot create one.
+- An agent whose stored default permission mode is not a known one no longer replaces your own preference with the platform default.
+- A kept plan that cannot be written back into a new sandbox is no longer lost silently: the agent is told and given the copy, which stays with the session. A repository skill the sandbox cannot read is no longer reported as missing, and editing an MCP server whose stored secret cannot be opened says so instead of erasing it. An empty API key or client secret, or another way to sign in, drops the stored one.
 
 ### Security
+- `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
+- `web`: signing out, or signing in as someone else or in another organization, removes the previous person's conversation titles, unsent text and last conversation from the browser.
+- `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).
+- `api`: two owners removing or demoting each other at the same moment can no longer leave an organization without an owner.
+- `api`: changing a password, having it reset by an administrator and the new **Sign out everywhere** end every other sign-in of the person, on every device, within 15 seconds; the other tabs of the browser that changed it stay live. Sign-ins made before the upgrade keep working until then.
+- `api`: a person with a temporary password can do nothing but choose their own.
+- `api`: an open session list follows a change of role or team, and closes when the person's access ends.
+- `api`: guesses of the current password when changing it are counted, and lock the account, as at sign-in. Guesses sent at the same moment each count.
+- `api`: somebody who is not a member of an organization any more is refused everywhere; they could still read what was shared with the whole organization.
+- `api`: while the database does not answer, nobody has more rights than the role last read for them, or reading only.
+- `api`: **on upgrade**, bearer tokens of your OpenID Connect provider need `OIDC_AUDIENCE`, must belong to a person who signed in here, and give the role that person holds now, not the one the token claims. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores the earlier behaviour.
+- `api`: **on upgrade**, a sign-in through a provider that does not say the e-mail address is verified is refused. For a provider that never says it and assigns the addresses itself, such as Microsoft Entra ID, set `OIDC_ASSUME_EMAIL_VERIFIED=true` (Helm: `auth.oidc.assumeEmailVerified`).
+- `api`: someone invited to one organization no longer also becomes a member of the default one by signing in through single sign-on.
+- A read-only member can no longer save or remove their stored tokens and keys (GitLab, Bitbucket, signing key, Slack connection, model keys, MCP values and sign-ins), unlink a chat account, or reset their sessions.
+- Only a session's owner or an administrator can clear its permission mode; before, anyone working in it could remove the mode the owner had chosen.
+- The organization's spend by member and by credential is shown to owners and administrators only; everyone else sees totals, agents and models.
+- Opening a preview takes write access to the session, and a preview link stops working as soon as its person loses that access; before, readers could send requests into the sandbox for an hour.
+- The turn rate limit now covers every way to ask for a turn (the cockpit's live connection, a session opened with a first message and templates, besides the API route); a refused message goes back in the box.
+- Wrong passwords lock an account for the address that sent them, and for everybody only after 50 failures, so knowing an e-mail no longer keeps its owner out. The Compose files and the Helm chart now trust their gateway or ingress (private ranges) to say who is calling, so sign-in limits and the audit log see each person's address; set MAJORDOME_TRUSTED_PROXIES to nothing to ignore that header as before. In Helm the setting now reaches the API. Setup health warns about an unlisted proxy.
+- The web app no longer passes a caller's `X-Forwarded-For` on to the API, which would have believed it: reached directly, a caller could choose the address that sign-in limits, mission IP ranges and the audit log see. If a proxy of yours sends the API's paths through the web app, set `MAJORDOME_WEB_TRUST_FORWARDED_FOR=true` (Helm: `frontend.trustForwardedFor`).
+- Only its author or an administrator can remove an organization memory, and the audit log records who approved, replaced or removed one. The memory inspector is also readable in the light theme.
+- The audit log now records every change a person makes to what the organization holds, including deleting or sharing a session, agents, skills, missions and runs started by hand, tool servers, Slack bots, forge tokens and connected accounts: who, what and which fields, never a value. That covers a session shared as it is created, and a request of any size. Team and webhook changes, which were silently not recorded, are recorded again.
 
 ## [0.20.0] - 2026-12-29
 

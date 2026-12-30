@@ -18,6 +18,12 @@ class RequestContext:
     groups: list[str] = field(default_factory=list)
     # How the identity was established ("session" cookie/token, "oidc", "header", "dev").
     source: str = "unknown"
+    # The version of the person's sign-ins the session token was made under: a raised one ends it.
+    session_version: int = 0
+    # Whether the session began with a password; ``None`` for a token from before this was said.
+    password_sign_in: bool | None = None
+    # They signed in with a temporary password: nothing is open to them until they change it.
+    must_change_password: bool = False
 
 
 # The caller's teams in their organization, bound once per request (and per socket) beside the

@@ -24,6 +24,7 @@ from api.auth.roles import (
 )
 from api.auth.session_manager import create_session_token, set_session_cookie
 from api.db.models import OrganizationModel
+from api.routers.credentials import credential_store
 from api.services.audit import AuditService
 from api.services.git_gateway_env import github_api_url_of
 from api.services.memberships import (
@@ -39,6 +40,7 @@ from api.services.memberships import (
     revoke_invite,
     role_in,
 )
+from api.services.model_catalogue import may_call_a_model
 from specifications.interfaces.git_host import github_web_url
 
 router = APIRouter(prefix="/v1", tags=["Organizations"])
@@ -58,6 +60,12 @@ class OrganizationList(BaseModel):
 class CurrentOrganization(BaseModel):
     id: str
     name: str
+
+
+class ModelAccess(BaseModel):
+    available: bool = Field(
+        ..., description="False when no provider key exists that a turn of the caller could use"
+    )
 
 
 class MyAccess(BaseModel):
@@ -192,6 +200,17 @@ async def my_access(request: Request) -> MyAccess:
     )
 
 
+@router.get("/me/model-access", response_model=ModelAccess)
+async def my_model_access(request: Request) -> ModelAccess:
+    """Whether a message of the caller can reach a model at all (the cockpit says so before
+    the first one is sent)."""
+    org_id, user_id, _ = _get_request_identity(request)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    return ModelAccess(
+        available=await may_call_a_model(db_mgr, credential_store(request), org_id, user_id)
+    )
+
+
 @router.get("/me/organizations", response_model=OrganizationList)
 async def my_organizations(request: Request) -> OrganizationList:
     """Every organization the caller belongs to, the active one marked."""
@@ -230,7 +249,14 @@ async def switch_organization(
         raise HTTPException(status_code=403, detail="You are not a member of that organization")
     roles = roles_for(role)
     token = create_session_token(
-        user_id=ctx.user_id, org_id=body.org_id, email=ctx.email, name=ctx.name, roles=roles
+        user_id=ctx.user_id,
+        org_id=body.org_id,
+        email=ctx.email,
+        name=ctx.name,
+        roles=roles,
+        # This sign-in's own: one that was ended does not begin again elsewhere.
+        session_version=ctx.session_version,
+        password_sign_in=ctx.password_sign_in,
     )
     set_session_cookie(response, token)
     invalidate_role(ctx.user_id)

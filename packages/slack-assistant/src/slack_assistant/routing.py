@@ -162,7 +162,7 @@ class SlackRoutingMixin(SlackAssistantState):
             candidates.insert(0, self.get_session_id(channel_id, thread_ts, private_for=user_id))
         for session_id in candidates:
             try:
-                record = await self.session_store.get_session(session_id)
+                record = await self.session_store.get_session(session_id, include_history=False)
             except Exception as err:
                 logger.debug("Sticky route lookup failed for %s: %s", session_id, err)
                 continue

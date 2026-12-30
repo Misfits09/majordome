@@ -104,6 +104,7 @@ async def make_link_code(request: Request) -> ChatLinkCode:
 @router.delete("/accounts/{platform}")
 async def unlink_chat_account(platform: str, request: Request) -> dict[str, bool]:
     """Forget who the signed-in member is on ``platform``."""
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "unlink a chat account")
     db_mgr = getattr(request.app.state, "db_manager", None)
     return {"unlinked": await chat_links.unlink(db_mgr, org_id, user_id, platform)}

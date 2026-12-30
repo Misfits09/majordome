@@ -3,13 +3,16 @@
 import React, { Suspense } from "react";
 import { User } from "lucide-react";
 import { ChangePasswordPanel } from "../../../../components/settings/ChangePasswordPanel";
-import { useSession } from "../../../../components/AuthProvider";
+import { SignOutEverywherePanel } from "../../../../components/settings/SignOutEverywherePanel";
+import { useAuth, useSession } from "../../../../components/AuthProvider";
 import { SchemaSettingsForm } from "../../../../components/settings/SchemaSettingsForm";
 import { useAccess } from "../../../../lib/access";
 import { SettingsPage } from "../../../../components/settings/SettingsPage";
 
 export default function UserProfilePage() {
   const { data: session } = useSession();
+  // With a temporary password the API answers nothing but its change.
+  const mustChange = useAuth().user?.must_change_password;
   const access = useAccess();
   const user = session?.user as unknown as
     | { name?: string; email?: string; roles?: string[]; orgId?: string }
@@ -41,13 +44,18 @@ export default function UserProfilePage() {
           <ChangePasswordPanel />
         </Suspense>
 
-        <SchemaSettingsForm
-          domain="user_preferences"
-          mode="user"
-          title="Your name"
-          description="Your display name: the commit author name when no git name is set."
-          only={["full_name"]}
-        />
+        {!mustChange && (
+          <>
+            <SignOutEverywherePanel />
+            <SchemaSettingsForm
+              domain="user_preferences"
+              mode="user"
+              title="Your name"
+              description="Your display name: the commit author name when no git name is set."
+              only={["full_name"]}
+            />
+          </>
+        )}
       </div>
     </SettingsPage>
   );

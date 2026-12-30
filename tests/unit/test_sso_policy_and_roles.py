@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from api.auth import roles as roles_module
 from api.auth.context import RequestContext
 from api.auth.roles import clear_role_cache, invalidate_role, with_live_roles
 from api.auth.session_manager import SESSION_COOKIE_NAME, create_session_token
 from api.auth.sso_policy import domain_permitted, map_org
+from api.db.models import UserModel
 from api.main import app
 from httpx import ASGITransport, AsyncClient
 
@@ -47,6 +49,8 @@ class _User:
     def __init__(self, role: str, org_id: str = "o") -> None:
         self.role = role
         self.org_id = org_id
+        self.session_version = 0
+        self.must_change_password = False
 
 
 class _Session:
@@ -60,8 +64,10 @@ class _Session:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def get(self, _model: object, _user_id: str) -> _User | None:
-        return None if self._role is None else _User(self._role, self._org_id)
+    async def get(self, model: object, _key: object) -> _User | None:
+        if model is not UserModel or self._role is None:
+            return None
+        return _User(self._role, self._org_id)
 
     async def execute(self, _statement: object) -> _NoMembership:
         # No ``memberships`` row: the role comes from the person's home organization.
@@ -104,7 +110,7 @@ async def test_demoted_admin_loses_rights_before_token_expiry() -> None:
 async def test_a_role_stored_in_another_organization_grants_nothing_here() -> None:
     clear_role_cache()
     live = await with_live_roles(_ctx(), _Db("admin", org_id="other_org"))
-    assert live.roles == [], "no membership here: no role at all"
+    assert live is None, "no membership here: the token opens nothing"
 
 
 @pytest.mark.asyncio
@@ -120,11 +126,11 @@ async def test_roles_are_cached_and_invalidated_on_change() -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_session_identities_are_overridden() -> None:
+async def test_only_people_are_held_to_their_membership() -> None:
     clear_role_cache()
     db = _Db("readonly")
-    oidc = _ctx(source="oidc")
-    assert (await with_live_roles(oidc, db)).roles == oidc.roles
+    header = _ctx(source="header")
+    assert (await with_live_roles(header, db)).roles == header.roles
     assert db.lookups == 0
 
 
@@ -159,14 +165,22 @@ async def test_the_browser_of_a_reinstalled_trial_is_sent_to_sign_in(
 
 
 @pytest.mark.asyncio
-async def test_a_database_that_fails_locks_nobody_out() -> None:
+async def test_a_database_that_fails_gives_nobody_more_than_they_last_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     clear_role_cache()
+    monkeypatch.setattr(roles_module, "ROLE_CACHE_TTL_SECONDS", 0)
 
     class _Down(_Db):
         def session(self, **_: object) -> object:
             raise ConnectionError("down")
 
-    assert (await with_live_roles(_ctx(), _Down("member"))).roles == ["admin", "developer"]
+    unknown = await with_live_roles(_ctx(), _Down("member"))
+    assert unknown is not None and unknown.roles == ["viewer"], "the token says administrator"
+
+    await with_live_roles(_ctx(), _Db("member"))
+    known = await with_live_roles(_ctx(), _Down("member"))
+    assert known is not None and known.roles == ["member"]
 
 
 @pytest.mark.asyncio

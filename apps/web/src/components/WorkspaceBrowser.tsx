@@ -1,11 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import "../lib/monaco";
 import { useMonacoTheme } from "../lib/theme";
 import { ChevronDown, ChevronRight, File, Folder, Save } from "lucide-react";
 import { useMissionStore } from "../lib/store";
+import { useKept } from "../lib/useKept";
+import { useUnsavedGuard } from "../lib/useUnsavedGuard";
+import { UNREACHABLE } from "../lib/useLoad";
+import { detailOf } from "../lib/responseDetail";
+import { languageOf } from "../lib/language";
 
 const Editor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
   ssr: false,
@@ -23,15 +28,7 @@ interface Entry {
   size_bytes: number;
 }
 
-const LANGUAGES: Record<string, string> = {
-  py: "python", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
-  json: "json", md: "markdown", yml: "yaml", yaml: "yaml", sh: "shell", go: "go",
-  rs: "rust", html: "html", css: "css", toml: "ini", sql: "sql",
-};
-
 const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
-
-const languageOf = (path: string) => LANGUAGES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "plaintext";
 
 const TreeLevel: React.FC<{
   sessionId: string;
@@ -115,69 +112,96 @@ const TreeLevel: React.FC<{
   );
 };
 
+interface OpenFile {
+  path: string;
+  content: string;
+  /** As last read or saved, and the version the server gave it. */
+  saved: string;
+  version?: string;
+}
+
 /** Browse the session's workspace and edit files in place (what the agent sees, live). */
 export const WorkspaceBrowser: React.FC = () => {
-  const monacoTheme = useMonacoTheme();
   const session = useMissionStore((s) => s.session);
   const sessionId = session && !session.is_draft ? session.session_id : null;
-  const [selected, setSelected] = useState<string | null>(null);
-  const [imagePath, setImagePath] = useState<string | null>(null);
-  const [content, setContent] = useState("");
-  const [saved, setSaved] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  const [treeKey, setTreeKey] = useState(0);
-  const onError = useCallback((text: string) => setMessage(text), []);
-
-  const open = useCallback(
-    async (path: string) => {
-      if (!sessionId) return;
-      setMessage(null);
-      if (IMAGE_EXTENSION.test(path)) {
-        setSelected(path);
-        setImagePath(path);
-        setContent("");
-        setSaved("");
-        return;
-      }
-      setImagePath(null);
-      const res = await fetch(
-        `/v1/sessions/${sessionId}/workspace/file?path=${encodeURIComponent(path)}`,
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        setMessage(typeof body.detail === "string" ? body.detail : `HTTP ${res.status}`);
-        return;
-      }
-      const file = await res.json();
-      setSelected(path);
-      setContent(file.content);
-      setSaved(file.content);
-    },
-    [sessionId],
-  );
-
-  const save = async () => {
-    if (!sessionId || !selected) return;
-    const res = await fetch(`/v1/sessions/${sessionId}/workspace/file`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: selected, content }),
-    });
-    if (res.ok) {
-      setSaved(content);
-      setMessage("Saved.");
-    } else {
-      const body = await res.json().catch(() => ({}));
-      setMessage(typeof body.detail === "string" ? body.detail : `Save failed (HTTP ${res.status}).`);
-    }
-  };
-
   if (!sessionId) {
     return <p className="p-3 text-xs text-muted-foreground">Start a session to browse its workspace.</p>;
   }
+  // One conversation's open file is never shown, or saved, in another's workspace.
+  return <SessionWorkspace key={sessionId} sessionId={sessionId} />;
+};
+
+const SessionWorkspace: React.FC<{ sessionId: string }> = ({ sessionId }) => {
+  const monacoTheme = useMonacoTheme();
+  // Only a file with edits not yet saved is kept while the panel is away.
+  const [kept, keep] = useKept<OpenFile | null>(`file:${sessionId}`, null);
+  const [file, setFile] = useState<OpenFile | null>(kept);
+  const [imagePath, setImagePath] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const selected = imagePath ?? file?.path ?? null;
+  const dirty = !!file && file.content !== file.saved;
+  const guard = useUnsavedGuard(dirty, { links: false });
+  // What the editor holds now, for a reply that arrives after more was typed.
+  const latest = useRef(file);
+  const show = useCallback(
+    (next: OpenFile | null) => {
+      latest.current = next;
+      setFile(next);
+      keep(next && next.content !== next.saved ? next : null);
+    },
+    [keep],
+  );
+  const [treeKey, setTreeKey] = useState(0);
+  const onError = useCallback((text: string) => setMessage(text), []);
+
+  const open = async (path: string, discard = false) => {
+    // Choosing the open file again reads it again, unless that would drop an edit.
+    if (path === selected && dirty && !discard) return;
+    if (dirty && !discard && !(await guard.leave())) return;
+    setMessage(null);
+    setStale(false);
+    if (IMAGE_EXTENSION.test(path)) {
+      show(null);
+      setImagePath(path);
+      return;
+    }
+    const before = latest.current?.content;
+    const res = await fetch(`/v1/sessions/${sessionId}/workspace/file?path=${encodeURIComponent(path)}`).catch(() => null);
+    if (!res?.ok) {
+      setMessage(res ? await detailOf(res, `HTTP ${res.status}`) : UNREACHABLE);
+      return;
+    }
+    const found = await res.json();
+    const now = latest.current;
+    if (now && now.content !== now.saved && now.content !== before) return;
+    setImagePath(null);
+    show({ path, content: found.content, saved: found.content, version: found.version });
+  };
+
+  /** `over` replaces what changed on the server since it was read. */
+  const save = async (over = false) => {
+    if (!file) return;
+    const res = await fetch(`/v1/sessions/${sessionId}/workspace/file`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: file.path, content: file.content, base_version: over ? null : file.version }),
+    }).catch(() => null);
+    const version: string | undefined = res?.ok ? (await res.json()).version : undefined;
+    const now = latest.current;
+    if (now?.path !== file.path) return;
+    setStale(res?.status === 409);
+    if (res?.ok) {
+      show({ ...now, saved: file.content, version });
+      setMessage("Saved.");
+    } else {
+      setMessage(res ? await detailOf(res, `Save failed (HTTP ${res.status}).`) : UNREACHABLE);
+    }
+  };
 
   return (
     <div data-testid="workspace-browser" className="h-full flex min-h-0">
+      {guard.dialog}
       <div className="w-44 shrink-0 overflow-y-auto border-r border-border py-1">
         <button
           type="button"
@@ -200,14 +224,14 @@ export const WorkspaceBrowser: React.FC = () => {
         <div className="flex items-center justify-between gap-2 px-2 py-1 border-b border-border text-xs font-mono">
           <span className="truncate text-neutral-300" data-testid="ws-current">
             {selected ?? "Select a file"}
-            {selected && content !== saved ? " •" : ""}
+            {dirty ? " •" : ""}
           </span>
           <div className="flex items-center gap-2">
-            {message && <span role="status" className="text-sky-300">{message}</span>}
+            {message && <span role="status" className="truncate text-sky-800 dark:text-sky-300">{message}</span>}
             <button
               type="button"
               data-testid="ws-save"
-              disabled={!selected || content === saved}
+              disabled={!dirty}
               onClick={() => void save()}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border hover:bg-surface-elevated disabled:opacity-40 cursor-pointer"
             >
@@ -215,8 +239,19 @@ export const WorkspaceBrowser: React.FC = () => {
             </button>
           </div>
         </div>
+        {stale && file && (
+          <div role="alert" data-testid="ws-conflict" className="flex flex-wrap items-center gap-2 border-b border-border bg-amber-500/10 px-2 py-1.5 text-xs text-foreground">
+            <span className="min-w-0 flex-1">Saving would replace what changed since you opened this file.</span>
+            <button type="button" data-testid="ws-reload" onClick={() => void open(file.path, true)} className="rounded border border-border px-2 py-0.5 hover:bg-surface-elevated">
+              Discard mine and reload
+            </button>
+            <button type="button" data-testid="ws-overwrite" onClick={() => void save(true)} className="rounded border border-border px-2 py-0.5 hover:bg-surface-elevated">
+              Replace with mine
+            </button>
+          </div>
+        )}
         <div className="flex-1 min-h-0">
-          {imagePath && sessionId && (
+          {imagePath && (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               data-testid="ws-image"
@@ -225,13 +260,13 @@ export const WorkspaceBrowser: React.FC = () => {
               className="max-w-full max-h-full object-contain m-auto"
             />
           )}
-          {selected && !imagePath && (
+          {file && !imagePath && (
             <Editor
-              path={selected}
-              language={languageOf(selected)}
+              path={file.path}
+              language={languageOf(file.path)}
               theme={monacoTheme}
-              value={content}
-              onChange={(value) => setContent(value ?? "")}
+              value={file.content}
+              onChange={(value) => show({ ...file, content: value ?? "" })}
               options={{ minimap: { enabled: false }, fontSize: 12, scrollBeyondLastLine: false }}
             />
           )}

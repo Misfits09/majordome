@@ -5,9 +5,6 @@ import { Archive, ChevronRight } from "lucide-react";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { cn } from "./ui/cn";
 
-/** A system message the engine wrote when it compacted the context ("Context compacted: …"). */
-export const isCompactionMessage = (content: string): boolean => /^\s*context compact(ed|ion)\b/i.test(content);
-
 /** The headline (what was compressed) and the summary that follows it, if any. */
 export function parseCompaction(content: string): { headline: string; summary: string } {
   const [first, ...rest] = content.trim().split(/\n\s*\n/);

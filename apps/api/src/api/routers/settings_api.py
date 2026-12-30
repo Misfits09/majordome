@@ -206,7 +206,12 @@ async def update_org_admin_settings(
     body: UpdateOrgSettingsRequest,
     request: Request,
 ) -> dict[str, Any]:
-    """Replace the organization's defaults and locked keys for a domain (admin only)."""
+    """Save the organization's defaults and locked keys for a domain (admin only).
+
+    Without ``base_config`` the body replaces what is stored. With it (the values the caller was
+    shown for the keys it changes), only those keys change: a key in ``base_config`` and not in
+    ``config`` is removed and follows the default again.
+    """
     org_id, admin_user, roles = _require_admin(request)
     _require_known_domain(domain)
     checked = validate_setting(domain, body.config, writer="org")
@@ -214,7 +219,10 @@ async def update_org_admin_settings(
     stored, _ = await load_org_config(db_mgr, org_id, domain)
     base = None
     if body.base_config is not None:
-        base = validate_setting(domain, body.base_config, writer="org").values
+        # A key of the base that the config leaves out goes back to the default, even when its
+        # stored value would no longer pass validation.
+        validated = validate_setting(domain, body.base_config, writer="org").values
+        base = {**body.base_config, **validated}
     references = await default_agent_errors(
         db_mgr,
         org_id,

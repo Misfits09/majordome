@@ -176,21 +176,28 @@ def _json(body: bytes) -> dict[str, Any]:
 
 
 async def post_outcome(metadata: dict[str, Any], text: str, link: str = "") -> bool:
-    """Comment the session's outcome on the ticket that started it; False when it could not."""
+    """Comment the session's outcome on the ticket that started it, with the session's address
+    when there is one; False when it could not."""
     source, key = str(metadata.get(TICKET_SOURCE_KEY) or ""), str(metadata.get(TICKET_KEY) or "")
     if not key or source not in ("jira_issue", "linear_issue"):
         return False
-    body = text.strip()[:MAX_COMMENT_CHARS] + (f"\n\n{link}" if link else "")
+    summary = text.strip()[:MAX_COMMENT_CHARS]
     try:
         if source == "jira_issue":
-            return await _jira_comment(key, body)
-        return await _linear_comment(key, body)
+            return await _jira_comment(key, summary, link)
+        # Linear reads Markdown: an address on its own line is a link there.
+        return await _linear_comment(key, "\n\n".join(part for part in (summary, link) if part))
     except httpx.HTTPError as err:
         logger.warning("Could not comment on %s: %s", key, err)
         return False
 
 
-async def _jira_comment(key: str, text: str) -> bool:
+def _paragraph(text: str, *marks: dict[str, Any]) -> dict[str, Any]:
+    node = {"type": "text", "text": text, **({"marks": list(marks)} if marks else {})}
+    return {"type": "paragraph", "content": [node]}
+
+
+async def _jira_comment(key: str, text: str, link: str) -> bool:
     base, email, token = (
         os.getenv("JIRA_BASE_URL", "").rstrip("/"),
         os.getenv("JIRA_EMAIL", ""),
@@ -198,11 +205,11 @@ async def _jira_comment(key: str, text: str) -> bool:
     )
     if not (base and email and token):
         return False
-    document = {
-        "type": "doc",
-        "version": 1,
-        "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
-    }
+    content = [_paragraph(text)] if text else []
+    if link:
+        # Jira shows a bare address as plain text: the mark makes it a link.
+        content.append(_paragraph(link, {"type": "link", "attrs": {"href": link}}))
+    document = {"type": "doc", "version": 1, "content": content}
     async with httpx.AsyncClient(timeout=TRACKER_TIMEOUT_SECONDS) as client:
         response = await client.post(
             f"{base}/rest/api/3/issue/{key}/comment", json={"body": document}, auth=(email, token)

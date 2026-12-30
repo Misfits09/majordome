@@ -101,6 +101,9 @@ services:
       CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
       MAJORDOME_RESEAL_AT_START: ${MAJORDOME_RESEAL_AT_START:-true}
       MAJORDOME_ALLOW_LIMITED_MAINTENANCE: ${MAJORDOME_ALLOW_LIMITED_MAINTENANCE:-false}
+      MAJORDOME_DB_POOL_SIZE: ${MAJORDOME_DB_POOL_SIZE:-5}
+      MAJORDOME_DB_MAX_OVERFLOW: ${MAJORDOME_DB_MAX_OVERFLOW:-10}
+      MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS: ${MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS:-120}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-console}
       # Slack guests and people of other organizations (Slack Connect): refuse or allow.
@@ -131,6 +134,8 @@ services:
       MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       NEXTAUTH_URL: http://localhost:${MAJORDOME_PORT:-7070}
+      # Where links written outside a request lead (Slack and chat threads, tickets, prompts).
+      MAJORDOME_PUBLIC_URL: ${MAJORDOME_PUBLIC_URL:-http://localhost:${MAJORDOME_PORT:-7070}}
       # "deterministic" answers without calling a model: the smoke test of this file uses it.
       MAJORDOME_MODEL_STUB: ${MAJORDOME_MODEL_STUB:-}
       MCP_RUNNER_URL: http://mcp-runner:8100
@@ -141,7 +146,11 @@ services:
       MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-false}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
       MAJORDOME_PROVIDER_WAIT_SECONDS: ${MAJORDOME_PROVIDER_WAIT_SECONDS:-600}
-      MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES:-}
+      # true lets an administrator reset the password of someone who is also in another organization.
+      LOCAL_AUTH_RESET_ACROSS_ORGS: ${LOCAL_AUTH_RESET_ACROSS_ORGS:-false}
+      # The gateway above is the proxy: its X-Forwarded-For says who is calling. An empty
+      # MAJORDOME_TRUSTED_PROXIES= ignores the header, as before 0.21.
+      MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       # Sandboxes never reach private or link-local addresses, the Docker host or each other.
       # Name the internal ranges they may (comma-separated CIDRs); 0.0.0.0/0,::/0 opens all.
       MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS: ${MAJORDOME_SANDBOX_ALLOWED_INTERNAL_CIDRS:-}
@@ -190,6 +199,14 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      # "true" for a provider that never sends email_verified (Entra ID): its addresses are
+      # believed, and decide the organization and who is an administrator.
+      OIDC_ASSUME_EMAIL_VERIFIED: ${OIDC_ASSUME_EMAIL_VERIFIED:-false}
+      # Bearer tokens of the provider sent to the API: refused without the audience they were
+      # issued for. OIDC_BEARER_TRUST_CLAIMS=true takes the organization and role they claim.
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_BEARER_TRUST_CLAIMS: ${OIDC_BEARER_TRUST_CLAIMS:-false}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -230,6 +247,9 @@ services:
       BACKEND_URL: http://backend:8000
       # enforce, report-only (the browser only reports what it would refuse) or off.
       MAJORDOME_CONTENT_SECURITY_POLICY: ${MAJORDOME_CONTENT_SECURITY_POLICY:-enforce}
+      # "true" only when a proxy of yours sends the API's paths through the web app and writes
+      # X-Forwarded-For: the gateway above calls the API itself.
+      MAJORDOME_WEB_TRUST_FORWARDED_FOR: ${MAJORDOME_WEB_TRUST_FORWARDED_FOR:-false}
     depends_on:
       backend:
         condition: service_healthy

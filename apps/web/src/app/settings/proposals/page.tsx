@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Check, GitPullRequestDraft, X } from "lucide-react";
 import { Badge, type BadgeTone } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
@@ -8,6 +8,8 @@ import { EmptyState } from "../../../components/ui/EmptyState";
 import { Field, Select, Textarea } from "../../../components/ui/Field";
 import { LineDiff } from "../../../components/ui/LineDiff";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { getJson, useLoad } from "../../../lib/useLoad";
+import { LoadError } from "../../../components/ui/LoadError";
 
 type Status = "pending" | "approved" | "rejected" | "all";
 
@@ -54,21 +56,19 @@ function applied(proposal: Proposal): string {
 /** Changes agents proposed to their instructions and skills, for the people who may edit them. */
 export default function ProposalsPage() {
   const [status, setStatus] = useState<Status>("pending");
-  const [rows, setRows] = useState<Proposal[]>([]);
   const [open, setOpen] = useState<Proposal | null>(null);
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    const res = await fetch(`/v1/proposals?status=${status}`);
-    if (res.ok) setRows(((await res.json()) as { proposals: Proposal[] }).proposals);
-  }, [status]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const listProposals = useCallback(
+    async () => ({ of: status, ...(await getJson<{ proposals: Proposal[] }>(`/v1/proposals?status=${status}`)) }),
+    [status],
+  );
+  const { data, error: loadError, reload: load } = useLoad(listProposals);
+  // The rows of the status shown, never those of the one just left.
+  const rows = data?.of === status ? data.proposals : null;
 
   const read = async (id: string): Promise<Proposal | null> => {
     const res = await fetch(`/v1/proposals/${id}`);
@@ -136,7 +136,14 @@ export default function ProposalsPage() {
         </Field>
       }
     >
-      {rows.length === 0 ? (
+      <LoadError what="the proposals" error={loadError} onRetry={() => void load()} />
+      {rows === null ? (
+        !loadError && (
+          <p role="status" className="text-xs text-neutral-600 dark:text-neutral-400">
+            Loading proposals…
+          </p>
+        )
+      ) : rows.length === 0 ? (
         <EmptyState
           icon={<GitPullRequestDraft className="h-5 w-5" aria-hidden="true" />}
           title="No proposals"

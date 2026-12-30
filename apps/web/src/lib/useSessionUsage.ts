@@ -1,71 +1,105 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { SessionUsage } from "./session-usage";
 import { useMissionStore } from "./store";
 
 const POLL_MS = 8000;
 
+/** One session's usage, read once for every component that shows it. */
+class UsageFeed {
+  usage: SessionUsage | null = null;
+  private readonly watchers = new Set<() => void>();
+  private readonly closed = new AbortController();
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private readonly sessionId: string) {
+    void this.load();
+  }
+
+  watch(watcher: () => void): void {
+    this.watchers.add(watcher);
+  }
+
+  /** Whether nobody is left. */
+  unwatch(watcher: () => void): boolean {
+    this.watchers.delete(watcher);
+    if (this.watchers.size > 0) return false;
+    this.closed.abort();
+    if (this.timer) clearInterval(this.timer);
+    return true;
+  }
+
+  setRunning(running: boolean): void {
+    if (running === (this.timer !== null)) return;
+    if (running) {
+      this.timer = setInterval(() => void this.load(), POLL_MS);
+      return;
+    }
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    void this.load();
+  }
+
+  private async load(): Promise<void> {
+    try {
+      const res = await fetch(`/v1/sessions/${this.sessionId}/usage`, { signal: this.closed.signal });
+      if (!res.ok) return;
+      const usage = (await res.json()) as SessionUsage;
+      if (this.closed.signal.aborted) return;
+      this.usage = usage;
+      this.shareContext(usage);
+      for (const watcher of this.watchers) watcher();
+    } catch {
+      // A missed read leaves the last figures: the next one corrects them.
+    }
+  }
+
+  private shareContext({ active_context: context }: SessionUsage): void {
+    if (!context || typeof context.tokens !== "number" || typeof context.limit !== "number") return;
+    const store = useMissionStore.getState();
+    // While a turn runs its own events say more precisely where the context stands.
+    if (this.timer !== null && store.contextTokens != null) return;
+    store.setContextUsage(context.tokens, context.limit, {
+      modelLimit: context.model_limit,
+      targetTokens: context.target_tokens,
+      source: context.source,
+      tier2Tokens: context.tier2_tokens,
+      tier3Tokens: context.tier3_tokens,
+    });
+  }
+}
+
+const feeds = new Map<string, UsageFeed>();
+
 /**
  * The session's tokens and cost. Read when the session opens, again every few seconds while a turn
  * runs (the ledger is written call by call, so the figure climbs live) and once more when the turn
- * ends, which is when the calls that title and summarise it have been made.
+ * ends, which is when the calls that title and summarise it have been made. The components that
+ * show it share those reads.
  */
 export function useSessionUsage(sessionId: string | undefined, running: boolean) {
-  const [usage, setUsage] = useState<SessionUsage | null>(null);
-  const wasRunning = useRef(false);
-  const runningRef = useRef(running);
-  runningRef.current = running;
-
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!sessionId) return;
-      try {
-        const res = await fetch(`/v1/sessions/${sessionId}/usage`, { signal });
-        if (res.ok) {
-          const data = (await res.json()) as SessionUsage;
-          setUsage(data);
-          if (
-            data.active_context &&
-            typeof data.active_context.tokens === "number" &&
-            typeof data.active_context.limit === "number"
-          ) {
-            const store = useMissionStore.getState();
-            if (!runningRef.current || store.contextTokens == null) {
-              store.setContextUsage(data.active_context.tokens, data.active_context.limit, {
-                modelLimit: data.active_context.model_limit,
-                targetTokens: data.active_context.target_tokens,
-                source: data.active_context.source,
-                tier2Tokens: data.active_context.tier2_tokens,
-                tier3Tokens: data.active_context.tier3_tokens,
-              });
-            }
-          }
-        }
-      } catch {
-        // A missed read leaves the last figures: the next one corrects them.
-      }
+  const subscribe = useCallback(
+    (watcher: () => void) => {
+      if (!sessionId) return () => {};
+      const feed = feeds.get(sessionId) ?? new UsageFeed(sessionId);
+      feeds.set(sessionId, feed);
+      feed.watch(watcher);
+      return () => {
+        if (feed.unwatch(watcher)) feeds.delete(sessionId);
+      };
     },
     [sessionId],
   );
+  const usage = useSyncExternalStore(
+    subscribe,
+    () => (sessionId && feeds.get(sessionId)?.usage) || null,
+    () => null,
+  );
 
   useEffect(() => {
-    setUsage(null);
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
-
-  useEffect(() => {
-    if (!running) {
-      if (wasRunning.current) void load();
-      wasRunning.current = false;
-      return;
-    }
-    wasRunning.current = true;
-    const timer = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(timer);
-  }, [running, load]);
+    if (sessionId) feeds.get(sessionId)?.setRunning(running);
+  }, [sessionId, running]);
 
   return usage;
 }

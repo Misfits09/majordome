@@ -1,6 +1,8 @@
 """Create, read, update, share and delete sessions."""
 
+import hashlib
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -11,6 +13,7 @@ from fastapi import (
     Request,
 )
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from api.auth.access import (
     _get_request_identity,
@@ -19,25 +22,32 @@ from api.auth.access import (
     require_shareable,
     session_for_caller,
 )
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.models import (
+    CleanupSessionsRequest,
+    CleanupSessionsResponse,
     CreateSessionRequest,
     ResetSessionsResponse,
     SessionResponse,
     ShareSessionRequest,
     UpdateSessionRequest,
 )
+from api.routers.attachments import with_file_ids
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
+from api.services.audit import AuditService
 from api.services.default_agent import resolve_default_agent
 from api.services.ownership import request_viewer
 from api.services.sandbox_catalogue import SandboxCatalogue
+from api.services.session_expiry import expire_sessions
 from api.services.session_purge import purge_session
 from api.services.session_support import (
     _CLIENT_PATCHABLE_METADATA,
+    _new_message_id,
     _to_response,
     apply_sharing,
     slice_history_tail,
     user_turns_in,
+    without_conversation,
 )
 from api.services.session_updates import publish_sharing_change
 from api.services.settings import (
@@ -45,6 +55,7 @@ from api.services.settings import (
 )
 from api.services.title import TITLE_SOURCE_AUTO, TITLE_SOURCE_USER
 from api.turns.context import TurnSelection
+from api.turns.shared import admit_turn
 from api.turns.tasks import start_turn
 from specifications.interfaces.agent import (
     PERMISSION_MODES,
@@ -65,6 +76,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
 
 RESET_BATCH = 200
+CLEANUP_BATCH = 200
 
 
 async def _choose_sandbox(
@@ -97,6 +109,27 @@ async def _choose_sandbox(
     if entry := await catalogue.resolve(org_id, image=image):
         metadata["sandbox_id"] = entry.id
     return image
+
+
+def _session_id_for(org_id: str, user_id: str, message_id: str | None) -> str:
+    """A new session's id. The one of a message with an id follows from it, so that however many
+    times and wherever the request arrives, it can only ever make one session."""
+    if message_id is None:
+        return f"session_{uuid.uuid4().hex[:10]}"
+    named = "\n".join((org_id, user_id, message_id)).encode()
+    return f"session_{hashlib.sha256(named).hexdigest()[:16]}"
+
+
+async def _create(store: SessionStoreProtocol, record: SessionRecord) -> SessionRecord:
+    """Store the session; the stored one when the same request makes it at this moment."""
+    try:
+        await store.create_session(record)
+    except IntegrityError:
+        known = await store.get_session(record.session_id, record.tenant_org_id)
+        if known is None:
+            raise
+        return known
+    return record
 
 
 @router.post("/sessions", response_model=SessionResponse)
@@ -141,7 +174,7 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
     metadata["is_shared"] = is_shared
     metadata["collaborators"] = req.collaborators
 
-    session_id = f"session_{uuid.uuid4().hex[:10]}"
+    session_id = _session_id_for(effective_org, effective_user, req.message_id)
 
     title = req.title
     title_is_placeholder = (
@@ -170,11 +203,25 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
         collaborators=req.collaborators,
         metadata=metadata,
     )
+    message_id = req.message_id or _new_message_id()
     if req.initial_prompt:
         record.conversation_history.append(
-            ChatMessage(role="user", content=req.initial_prompt, author_user_id=effective_user)
+            ChatMessage(
+                role="user",
+                content=req.initial_prompt,
+                author_user_id=effective_user,
+                message_id=message_id,
+            )
         )
-    await store.create_session(record)
+    known = await store.get_session(record.session_id, record.tenant_org_id)
+    if known is None:
+        if req.initial_prompt:
+            # Before anything is stored: a refused creation leaves no session without its turn.
+            admit_turn(effective_org, effective_user)
+        known = await _create(store, record)
+        if known is record and (req.is_shared or req.collaborators):
+            await _record_shared_from_the_start(request, record)
+    record = known
 
     if req.initial_prompt:
         await start_turn(
@@ -182,11 +229,23 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
             session_id,
             req.initial_prompt,
             model=req.model,
+            message_id=message_id,
             author_user_id=effective_user,
             selection=TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct"),
         )
 
     return _to_response(record)
+
+
+async def _record_shared_from_the_start(request: Request, record: SessionRecord) -> None:
+    """A session its creator shares at once is audited like one shared afterwards."""
+    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+        "session.shared",
+        org_id=record.tenant_org_id,
+        actor_user_id=record.tenant_user_id,
+        session_id=record.session_id,
+        result_summary="session created shared",
+    )
 
 
 class SessionMessagesPage(BaseModel):
@@ -214,21 +273,22 @@ async def get_session(
     ),
 ) -> SessionResponse:
     """Retrieve session record and metadata."""
-    record, _ = await session_for_caller(request, session_id)
+    record, _ = await session_for_caller(request, session_id, include_history=True)
 
     history = record.conversation_history or []
     total = len(history)
-    if tail is not None:
-        sliced, has_older = slice_history_tail(history, tail=tail)
-        if has_older:
-            return _to_response(
-                record,
-                history_override=sliced,
-                has_older_history=True,
-                total_messages=total,
-                user_turns_before=user_turns_in(history[: total - len(sliced)]),
-            )
-    return _to_response(record, total_messages=total)
+    sliced, has_older = (
+        slice_history_tail(history, tail=tail) if tail is not None else (history, False)
+    )
+    return _to_response(
+        record,
+        history_override=await with_file_ids(
+            request, session_id, record.tenant_org_id, sliced if has_older else history
+        ),
+        has_older_history=has_older,
+        total_messages=total,
+        user_turns_before=user_turns_in(history[: total - len(sliced)]) if has_older else 0,
+    )
 
 
 @router.get("/sessions/{session_id}/messages", response_model=SessionMessagesPage)
@@ -247,14 +307,14 @@ async def get_session_messages(
     ),
 ) -> SessionMessagesPage:
     """Fetch a page of earlier messages from a session's conversation history."""
-    record, _ = await session_for_caller(request, session_id)
+    record, _ = await session_for_caller(request, session_id, include_history=True)
 
     history = record.conversation_history or []
     total = len(history)
     end = before_index if before_index is not None else total
     end = max(0, min(end, total))
     start = max(0, end - limit)
-    slice_items = history[start:end]
+    slice_items = await with_file_ids(request, session_id, record.tenant_org_id, history[start:end])
     formatted = [
         {
             "role": m.role,
@@ -283,7 +343,10 @@ async def get_session_messages(
 async def update_session(
     session_id: str, req: UpdateSessionRequest, request: Request
 ) -> SessionResponse:
-    """Update an existing session's bound agent persona, title, sharing status, or metadata."""
+    """Update an existing session's bound agent persona, title, sharing status, or metadata.
+
+    The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
+    """
     store: SessionStoreProtocol = request.app.state.session_store
     record, req_user = await session_for_caller(request, session_id, write=True)
     _, _, roles = _get_request_identity(request)
@@ -301,7 +364,7 @@ async def update_session(
         raise HTTPException(status_code=404, detail="Session not found")
     if req.is_shared is not None or req.collaborators is not None:
         await publish_sharing_change(request.app.state.event_bus, updated)
-    return _to_response(updated)
+    return without_conversation(updated)
 
 
 def _check_reasoning_effort(metadata: dict[str, Any] | None) -> None:
@@ -321,10 +384,11 @@ def _check_patch_rights(req: UpdateSessionRequest, is_owner_or_admin: bool) -> N
             detail="Forbidden: Only session owner or admin can configure sharing",
         )
     _check_reasoning_effort(req.metadata)
-    requested_mode = (req.metadata or {}).get("permission_mode")
-    if requested_mode is None:
+    if "permission_mode" not in (req.metadata or {}):
         return
-    if requested_mode not in PERMISSION_MODES:
+    # Clearing the choice (null) loosens supervision as much as choosing another mode.
+    requested_mode = (req.metadata or {})["permission_mode"]
+    if requested_mode not in (None, *PERMISSION_MODES):
         raise HTTPException(
             status_code=422,
             detail=f"permission_mode must be one of: {', '.join(PERMISSION_MODES)}",
@@ -392,23 +456,24 @@ def _apply_patch(record: SessionRecord, req: UpdateSessionRequest) -> None:
     # The transcript is server-owned (it is the agent's memory); clients cannot rewrite it.
     if req.metadata is not None:
         meta.update({k: v for k, v in req.metadata.items() if k in _CLIENT_PATCHABLE_METADATA})
+    if meta.get("permission_mode") is None:
+        meta.pop("permission_mode", None)
     record.metadata = meta
 
 
-@router.post("/sessions/{session_id}/share", response_model=SessionResponse)
+@router.post("/sessions/{session_id}/share", response_model=SessionResponse, deprecated=True)
 async def share_session(
     session_id: str, req: ShareSessionRequest, request: Request
 ) -> SessionResponse:
-    """Share session across organization members or configure specific collaborators."""
+    """Share session across organization members or configure specific collaborators.
+
+    Use `PUT /v1/sessions/{session_id}/sharing`.
+
+    The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
+    """
     store: SessionStoreProtocol = request.app.state.session_store
     req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
+    record = await store.get_session(session_id, tenant_org_id=req_org, include_history=False)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
     if not owns_or_administers_session(record, req_user, roles):
@@ -426,7 +491,7 @@ async def share_session(
     if updated is None:
         raise HTTPException(status_code=404, detail="Session not found")
     await publish_sharing_change(request.app.state.event_bus, updated)
-    return _to_response(updated)
+    return without_conversation(updated)
 
 
 @router.delete("/sessions/{session_id}")
@@ -435,13 +500,7 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     store: SessionStoreProtocol = request.app.state.session_store
 
     req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
+    record = await store.get_session(session_id, tenant_org_id=req_org, include_history=False)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -455,19 +514,26 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     return {"deleted": deleted, "session_id": session_id}
 
 
-@router.post("/sessions/cleanup")
-async def cleanup_database_and_sessions(request: Request) -> dict[str, Any]:
-    """Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance."""
-    store: SessionStoreProtocol = request.app.state.session_store
+@router.post("/sessions/cleanup", response_model=CleanupSessionsResponse)
+async def clean_up_sessions(
+    req: CleanupSessionsRequest, request: Request
+) -> CleanupSessionsResponse:
+    """Delete the organization's sessions that nobody has used for `idle_days` days, with their
+    workspaces, snapshots and files (administrators only).
+
+    One that is working or waiting for something is kept however old it is, and a shared one
+    unless `include_shared` says otherwise. A call deletes at most 200: call again until
+    `cleaned_sessions` is 0.
+    """
     org_id, _, _ = _require_admin(request)
-
-    cleaned_count = 0
-    sessions = await store.list_sessions(tenant_org_id=org_id, limit=200)
-    for s in sessions:
-        await purge_session(request.app.state, s)
-        cleaned_count += 1
-
-    return {"status": "ok", "cleaned_sessions": cleaned_count}
+    cleaned = await expire_sessions(
+        request.app.state,
+        org_id,
+        int(time.time()) - req.idle_days * 86_400,
+        include_shared=req.include_shared,
+        limit=CLEANUP_BATCH,
+    )
+    return CleanupSessionsResponse(status="ok", cleaned_sessions=cleaned)
 
 
 @router.post("/sessions/reset", response_model=ResetSessionsResponse)
@@ -478,7 +544,8 @@ async def reset_all_sessions(request: Request) -> ResetSessionsResponse:
     and other members' sessions are kept.
     """
     store: SessionStoreProtocol = request.app.state.session_store
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "reset their sessions")
 
     deleted_count = 0
     attempted: set[str] = set()

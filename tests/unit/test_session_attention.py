@@ -66,7 +66,12 @@ async def test_sidebars_hear_a_turn_start_and_end_on_the_organization_topic() ->
     assert all(update["session_id"] == "session_attention_sidebar" for update in updates)
     processing = [u["is_processing"] for u in updates if "is_processing" in u]
     assert processing == [True, False]
-    assert updates[-1]["last_turn_status"] == "completed"
+    # How it ended is heard first: a sidebar told the session is free decides from it whether
+    # the turn finished or only paused.
+    freed = next(n for n, u in enumerate(updates) if u.get("is_processing") is False)
+    assert [u.get("last_turn_status") for u in updates[:freed] if "last_turn_status" in u] == [
+        "completed"
+    ]
 
 
 def test_the_settings_schema_says_what_is_advanced_and_what_a_number_counts(

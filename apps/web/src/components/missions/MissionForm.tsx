@@ -1,5 +1,6 @@
 "use client";
 
+import { useUnsavedGuard } from "../../lib/useUnsavedGuard";
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, FilePlus, SlidersHorizontal, Sparkles } from "lucide-react";
 import { Button } from "../ui/Button";
@@ -213,6 +214,9 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
   const [refused, setRefused] = useState<{ step: MissionStep | null; text: string }[]>([]);
   const [busy, setBusy] = useState(false);
   // Opening or following up a pull request needs GitHub writes: ticked with it, never left off.
+  const guard = useUnsavedGuard(
+    JSON.stringify([draft, owner, schemas]) !== JSON.stringify([initial, ownerKey(initial), schemaTexts(initial.deliveries)]),
+  );
   const patch = (changes: Partial<MissionBody>) =>
     setDraft((current) => {
       const next = { ...current, ...changes };
@@ -376,10 +380,11 @@ export const MissionForm: React.FC<MissionFormProps> = ({ initial, editingId, pr
         >
           {editingId ? "Save mission" : "Create mission"}
         </Button>
-        <Button variant="ghost" onClick={onCancel}>
+        <Button variant="ghost" onClick={() => void guard.leave().then((agreed) => agreed && onCancel())}>
           Cancel
         </Button>
       </div>
+      {guard.dialog}
     </form>
   );
 };

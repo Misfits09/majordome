@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from agent_core.tools.globbing import glob_to_regex, whole_path_globs
 from sandbox_driver.workspace import WORKSPACE
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.db.models import CodeEmbeddingModel
@@ -118,6 +118,11 @@ class IndexedChunk:
 
     chunk: CodeChunk
     embedding: array[float]
+    # Measured once: a search reads every vector of the index.
+    norm: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.norm = math.sqrt(math.sumprod(self.embedding, self.embedding))
 
 
 @dataclass
@@ -153,8 +158,11 @@ class CodeIndex:
     def search(
         self, query_vector: Sequence[float], limit: int = 8, query_text: str | None = None
     ) -> list[tuple[float, CodeChunk]]:
-        """Return the ``limit`` most similar chunks by cosine similarity with symbol boosting."""
-        scored = [(_cosine(query_vector, e.embedding), e.chunk) for e in self.entries]
+        """Return the ``limit`` most similar chunks by cosine similarity with symbol boosting.
+
+        It reads the whole index: tens of milliseconds, so async code runs it in a thread."""
+        query_norm = math.sqrt(math.sumprod(query_vector, query_vector))
+        scored = [(_cosine(query_vector, query_norm, e), e.chunk) for e in self.entries]
         if query_text:
             for idx, (score, chunk) in enumerate(scored):
                 boost = _symbol_boost(chunk.text, query_text)
@@ -164,17 +172,11 @@ class CodeIndex:
         return scored[: max(1, limit)]
 
 
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    """Cosine similarity, truncating to the shorter vector on length mismatch."""
-    length = min(len(a), len(b))
-    if length == 0:
+def _cosine(query: Sequence[float], query_norm: float, entry: IndexedChunk) -> float:
+    """Cosine similarity; 0 for a vector of another length (another model's: not comparable)."""
+    if len(query) != len(entry.embedding) or not query_norm or not entry.norm:
         return 0.0
-    dot = sum(a[i] * b[i] for i in range(length))
-    norm_a = math.sqrt(sum(a[i] * a[i] for i in range(length)))
-    norm_b = math.sqrt(sum(b[i] * b[i] for i in range(length)))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
+    return math.sumprod(query, entry.embedding) / (query_norm * entry.norm)
 
 
 def chunk_source(
@@ -272,6 +274,7 @@ def _budget_exhausted(index: CodeIndex, max_chunks: int, max_bytes: int) -> bool
 
 
 EMBEDDING_CONCURRENCY = 8
+USE_NOTED_EVERY_SECONDS = 86_400
 
 
 class CodeEmbeddings:
@@ -315,14 +318,30 @@ class CodeEmbeddings:
                 if o == org_id and m == model and h in hashes
             }
         async with self._db.session(tenant_org_id=org_id) as session:  # type: ignore[attr-defined]
-            rows = await session.execute(
-                select(CodeEmbeddingModel.content_hash, CodeEmbeddingModel.embedding).where(
-                    CodeEmbeddingModel.org_id == org_id,
-                    CodeEmbeddingModel.model == model,
-                    CodeEmbeddingModel.content_hash.in_(hashes),
-                )
+            wanted = (
+                CodeEmbeddingModel.org_id == org_id,
+                CodeEmbeddingModel.model == model,
+                CodeEmbeddingModel.content_hash.in_(hashes),
             )
-            return {h: [float(x) for x in v] for h, v in rows.all()}
+            rows = await session.execute(
+                select(CodeEmbeddingModel.content_hash, CodeEmbeddingModel.embedding).where(*wanted)
+            )
+            found = {h: [float(x) for x in v] for h, v in rows.all()}
+            now = int(time.time())
+            # Kept from retention, once a day. A row another session is noting is left to it: two
+            # that waited for each other's rows would end in a deadlock.
+            stale = (
+                select(CodeEmbeddingModel.id)
+                .where(*wanted, CodeEmbeddingModel.last_used_at < now - USE_NOTED_EVERY_SECONDS)
+                .with_for_update(skip_locked=True)
+            )
+            await session.execute(
+                update(CodeEmbeddingModel)
+                .where(CodeEmbeddingModel.id.in_(stale))
+                .values(last_used_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            return found
 
     async def _save(self, org_id: str, model: str, vectors: dict[str, list[float]]) -> None:
         if self._db is None:
@@ -440,7 +459,7 @@ async def search_code_index(
         query_vector = await compute_embedding(query, index.model)
     except EmbeddingError:
         query_vector = generate_deterministic_embedding(query)
-    return index.search(query_vector, limit=limit, query_text=query)
+    return await asyncio.to_thread(index.search, query_vector, limit, query)
 
 
 def _shown_line(chunk: CodeChunk, words: set[str]) -> tuple[int, str]:
@@ -490,7 +509,7 @@ async def related_code(
         return ""
     close = [
         (score, chunk)
-        for score, chunk in index.search(vector, limit=index.size)
+        for score, chunk in await asyncio.to_thread(index.search, vector, index.size)
         if score >= MIN_RELATED_SCORE
         and _asked(posixpath.join(index.root, chunk.path), folder, file_glob)
     ]

@@ -186,7 +186,8 @@ def test_a_member_who_lost_their_role_loses_it_on_the_open_socket_too(
     with TestClient(app) as client:
         body = {"email": f"{uuid.uuid4().hex[:8]}@acme.test", "name": "Mel", "role": "member"}
         user_id = client.post("/v1/admin/users", json=body, headers=admin).json()["user"]["id"]
-        token = create_session_token(user_id, "test_org", roles=["member"])
+        # Signed in through the company's provider: the temporary password does not hold them.
+        token = create_session_token(user_id, "test_org", roles=["member"], password_sign_in=False)
         cookie = {"Cookie": f"{SESSION_COOKIE_NAME}={token}"}
         session_id = client.post("/v1/sessions", json={"title": "t"}, headers=cookie).json()[
             "session_id"

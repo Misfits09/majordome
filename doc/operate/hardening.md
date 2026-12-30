@@ -15,6 +15,14 @@ In enterprise production, do not run stateful PostgreSQL containers inside your 
 - **Azure:** Azure Database for PostgreSQL Flexible Server (v16).
 - **Google Cloud:** Cloud SQL for PostgreSQL (v16).
 
+Use `pgvector` 0.8 or later: from that version, knowledge base searches go through a vector index. With an older one they compare the question with every chunk of the collections a person may read, which is slow from tens of thousands of chunks on. The upgrade builds the index when it finds the right version, and logs a warning when it does not. A newer server image or package does not update the extension of an existing database: `SELECT extversion FROM pg_extension WHERE extname = 'vector'` says which version it has. To update it afterwards, run the first statement as the role that installed the extension, then the second as the schema owner:
+
+```sql
+ALTER EXTENSION vector UPDATE;
+CREATE INDEX CONCURRENTLY ix_knowledge_chunks_embedding
+  ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+```
+
 ### Provisioning Application Roles for Row-Level Security
 Run this one-time provisioning script as the database superuser (`postgres` / `cloudsqladmin` / `rds_superuser`):
 
@@ -176,6 +184,17 @@ With `backend.eventBus: auto` (the default) the chart switches the backend to th
 - **Slack Socket Mode runs on one elected replica.** Slack delivers every event to every open connection, so the replicas elect a leader through a PostgreSQL advisory lock; the others stay on standby (they still serve account connection and workspace binding) and one takes over within seconds if the leader stops.
 - Still per pod: the code-index cache (derived, rebuilt on demand) and the API rate-limit counters (effective ceiling up to N times the configured value). `ClientIP` affinity on the backend Service remains as a safety net, not a requirement.
 - An open **terminal** belongs to the pod that holds its connection. A page reload gets the shell back only on that pod; on another one it gets a new shell, and the old one ends with what runs in it after `MAJORDOME_TERMINAL_RECONNECT_SECONDS`. Ingress controllers that send requests straight to the pods, as ingress-nginx does, skip the Service's `ClientIP` affinity: to keep shells across reloads, turn on their own (for ingress-nginx, `nginx.ingress.kubernetes.io/affinity: cookie` in `ingress.annotations`).
+
+### Database connections
+
+Each API process opens at most this many connections to PostgreSQL, whatever the number of turns that run or wait for a person:
+
+- three pools (requests and turns, background jobs, Slack) of `MAJORDOME_DB_POOL_SIZE` + `MAJORDOME_DB_MAX_OVERFLOW` each: 45 with the defaults;
+- one that listens to the other replicas, one that holds the locks of the sessions with a turn, and one for each job or chat bot this replica is the leader of (three jobs).
+
+So plan about 50 connections per replica plus one per connected bot. PostgreSQL accepts 100 by default (`max_connections`): with three replicas or more, raise it or lower the two variables. Pools reach their maximum only under load.
+
+After a failover each pooled connection is checked before it is used, so requests go on without an error once the server is back.
 
 ## 6. Observability: `/metrics`, Alerts & Dashboard
 

@@ -24,6 +24,7 @@ test.describe("Repository setups", () => {
     await expect(row).toContainText("required");
 
     await row.getByRole("button", { name: "Delete the setup of acme/e2e-services" }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(row).toHaveCount(0);
   });
 });

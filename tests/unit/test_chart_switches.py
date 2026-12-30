@@ -40,6 +40,9 @@ def test_the_content_security_policy_can_be_switched_off_in_a_values_file(
         ("SANDBOX_KEEP_TERMINAL_PROCESSES", "true"),
         ("SANDBOX_FILE_TOOLS_AS_ROOT", "true"),
         ("MAJORDOME_CLUSTER_COORDINATION", "off"),
+        ("MAJORDOME_DB_POOL_SIZE", "3"),
+        ("MAJORDOME_DB_MAX_OVERFLOW", "0"),
+        ("MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS", "0"),
     ],
 )
 def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, value: str) -> None:
@@ -216,6 +219,14 @@ def test_compose_lets_turn_coordination_be_switched_off(name: str) -> None:
     assert environment["MAJORDOME_CLUSTER_COORDINATION"] == "${MAJORDOME_CLUSTER_COORDINATION:-on}"
 
 
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_compose_passes_the_size_of_the_database_pools(name: str) -> None:
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / name).read_text())
+    environment = compose["services"]["backend"]["environment"]
+    for variable in ("POOL_SIZE", "MAX_OVERFLOW", "COMMAND_TIMEOUT_SECONDS"):
+        assert environment[f"MAJORDOME_DB_{variable}"].startswith(f"${{MAJORDOME_DB_{variable}:-")
+
+
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
 def test_a_new_chart_version_leaves_the_database_claim_template_alone(tmp_path: Path) -> None:
     """Kubernetes rejects ``helm upgrade`` when a StatefulSet's claim template changes."""
@@ -235,3 +246,59 @@ def test_a_new_chart_version_leaves_the_database_claim_template_alone(tmp_path: 
         return statefulset["spec"]["volumeClaimTemplates"]
 
     assert claim_templates("1.0.0") == claim_templates("2.0.0")
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (None, "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"),
+        ('""', None),
+        ("10.9.0.0/24", "10.9.0.0/24"),
+    ],
+)
+def test_the_trusted_proxies_reach_the_api(
+    tmp_path: Path, written: str | None, expected: str | None
+) -> None:
+    values = tmp_path / "values.yaml"
+    values.write_text(
+        "" if written is None else f"backend:\n  env:\n    MAJORDOME_TRUSTED_PROXIES: {written}\n"
+    )
+    chart = "deploy/helm/platform"
+    command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml", "-f", str(values)]
+    command += ["--show-only", "templates/configmap.yaml"]
+    rendered = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    assert yaml.safe_load(rendered.stdout)["data"].get("MAJORDOME_TRUSTED_PROXIES") == expected
+
+
+@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_the_compose_files_trust_their_gateway_unless_told_not_to(compose: str) -> None:
+    services = yaml.safe_load((REPO_ROOT / "deploy" / compose).read_text())["services"]
+    # ``-`` and not ``:-``: a variable set to nothing switches the trust off.
+    assert services["backend"]["environment"]["MAJORDOME_TRUSTED_PROXIES"].startswith(
+        "${MAJORDOME_TRUSTED_PROXIES-10.0.0.0/8,"
+    )
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+@pytest.mark.parametrize(("written", "expected"), [(None, "false"), ("true", "true")])
+def test_the_web_apps_forwarded_address_switch_reaches_it(
+    tmp_path: Path, written: str | None, expected: str
+) -> None:
+    values = tmp_path / "values.yaml"
+    values.write_text("" if written is None else f"frontend:\n  trustForwardedFor: {written}\n")
+    chart = "deploy/helm/platform"
+    command = ["helm", "template", "t", chart, "-f", f"{chart}/ci/values.yaml", "-f", str(values)]
+    command += ["--show-only", "templates/frontend/deployment.yaml"]
+    rendered = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    spec = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]
+    env = {entry["name"]: entry.get("value") for entry in spec["containers"][0]["env"]}
+    assert env["MAJORDOME_WEB_TRUST_FORWARDED_FOR"] == expected
+
+
+@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_the_compose_files_hand_the_web_app_its_forwarded_address_switch(compose: str) -> None:
+    services = yaml.safe_load((REPO_ROOT / "deploy" / compose).read_text())["services"]
+    assert services["frontend"]["environment"]["MAJORDOME_WEB_TRUST_FORWARDED_FOR"] == (
+        "${MAJORDOME_WEB_TRUST_FORWARDED_FOR:-false}"
+    )

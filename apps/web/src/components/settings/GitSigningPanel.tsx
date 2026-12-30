@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useAccess } from "../../lib/access";
-import { useConfirm } from "../ui/ConfirmDialog";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 import { AlertCircle, CheckCircle2, Copy, ExternalLink, KeyRound, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Field, Input, Textarea } from "../ui/Field";
+import { copyText } from "../../lib/clipboard";
 
 interface GitSigningStatus {
   available: boolean;
@@ -34,11 +37,12 @@ function formatFingerprint(fingerprint: string): string {
   return fingerprint.replace(/(.{4})/g, "$1 ").trim();
 }
 
+const readSigning = () => getJson<GitSigningStatus>("/v1/user/git-signing");
+
 /** Import a GPG key so commits the agent makes as you are signed (verified on GitHub). */
 export const GitSigningPanel: React.FC = () => {
   const { githubUrl } = useAccess();
-  const [confirm, confirmDialog] = useConfirm();
-  const [status, setStatus] = useState<GitSigningStatus | null>(null);
+  const deletion = useDelete();
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [commitEmail, setCommitEmail] = useState("");
@@ -47,20 +51,9 @@ export const GitSigningPanel: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch("/v1/user/git-signing");
-      if (res.ok) setStatus(await res.json());
-    } catch {
-      // The rest of the page still works without the signing section.
-    }
-  }, []);
+  const { data: status, error: loadError, reload: load, setData: setStatus } = useLoad(readSigning);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  if (!status) return null;
+  if (!status) return <LoadError what="commit signing" error={loadError} onRetry={() => void load()} />;
 
   const handleImport = async () => {
     setBusy(true);
@@ -78,7 +71,7 @@ export const GitSigningPanel: React.FC = () => {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not import the key");
-      setStatus(body);
+      setStatus(() => body);
       setPrivateKey("");
       setPassphrase("");
       setCommitEmail("");
@@ -91,35 +84,29 @@ export const GitSigningPanel: React.FC = () => {
   };
 
   const handleRemove = async () => {
-    if (!(await confirm({ title: "Remove your signing key?", message: "Commits will no longer be signed with it.", confirmLabel: "Remove key", tone: "danger" }))) return;
-    setBusy(true);
-    try {
-      const res = await fetch("/v1/user/git-signing", { method: "DELETE" });
-      if (res.ok) {
-        setStatus(await res.json());
-        setNotice(null);
-      }
-    } finally {
-      setBusy(false);
-    }
+    const done = await deletion.remove({
+      title: "Remove your signing key?",
+      message: "Commits will no longer be signed with it.",
+      confirmLabel: "Remove key",
+      url: "/v1/user/git-signing",
+    });
+    if (!done) return;
+    setNotice(null);
+    await load();
   };
 
   const handleCopy = async () => {
     if (!status.public_key) return;
-    try {
-      await navigator.clipboard.writeText(status.public_key);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Copy failed; select the key and copy it manually.");
-    }
+    if (!(await copyText(status.public_key))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const usesKeys = status.mode === "member_gpg";
 
   return (
     <section data-testid="git-signing" className="space-y-3 rounded-lg border border-border bg-surface-card p-4">
-      {confirmDialog}
+      {deletion.ui}
       <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
         <KeyRound className="h-4 w-4 text-brand" aria-hidden="true" />
         Commit signing

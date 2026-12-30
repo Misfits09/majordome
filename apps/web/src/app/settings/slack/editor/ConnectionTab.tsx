@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Copy, Download, RefreshCw } from "lucide-react";
 import { Field, Input } from "../../../../components/ui/Field";
 import type { BotEditorState } from "./useBotEditor";
+import { copyText } from "../../../../lib/clipboard";
 
 function useManifest(botId: string | undefined): { manifest: string | null; loading: boolean } {
   const [manifest, setManifest] = useState<string | null>(null);
@@ -79,7 +80,7 @@ const Manifest: React.FC<{ manifest: string; loading: boolean; fileName: string 
           <p className="text-[11px] text-muted-foreground">Paste this manifest into api.slack.com to configure scopes and Socket Mode events.</p>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void navigator.clipboard.writeText(manifest)} className={action}>
+          <button type="button" onClick={() => void copyText(manifest)} className={action}>
             <Copy className="h-3 w-3" aria-hidden="true" /> <span>Copy</span>
           </button>
           <button type="button" onClick={download} className={action}>

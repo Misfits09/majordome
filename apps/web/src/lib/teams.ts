@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { detailOf } from "./responseDetail";
 
 /** A team of the organization, with the signed-in member's place in it. */
 export interface Team {
@@ -16,6 +17,8 @@ export interface Team {
 export interface TeamsState {
   teams: Team[];
   loaded: boolean;
+  /** Why the teams could not be read: an empty list then says nothing about the person. */
+  failed?: string;
 }
 
 const NONE: TeamsState = { teams: [], loaded: false };
@@ -27,11 +30,11 @@ const listeners = new Set<(state: TeamsState) => void>();
 async function fetchTeams(): Promise<TeamsState> {
   try {
     const res = await fetch("/v1/teams", { cache: "no-store" });
-    if (!res.ok) return { teams: [], loaded: true };
+    if (!res.ok) return { teams: [], loaded: true, failed: await detailOf(res, `The server answered ${res.status}.`) };
     const body = (await res.json()) as { teams?: Team[] };
     return { teams: body.teams ?? [], loaded: true };
   } catch {
-    return { teams: [], loaded: true };
+    return { teams: [], loaded: true, failed: "The server could not be reached." };
   }
 }
 

@@ -24,7 +24,13 @@ def _providers(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"access_token": "google-token"})
     if host == "www.googleapis.com":
         return httpx.Response(
-            200, json={"id": "g-1", "email": "Alice@Acme.Test", "name": "Alice Doe"}
+            200,
+            json={
+                "id": "g-1",
+                "email": "Alice@Acme.Test",
+                "name": "Alice Doe",
+                "verified_email": True,
+            },
         )
     if host == "github.com" and path == "/login/oauth/access_token":
         return httpx.Response(200, json={"access_token": "gh-token", "token_type": "bearer"})

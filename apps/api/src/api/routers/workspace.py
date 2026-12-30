@@ -7,6 +7,7 @@ so they do not go through the agent's approval gate.
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -47,11 +48,34 @@ class FileContent(BaseModel):
     path: str
     content: str
     size_bytes: int
+    version: str = Field(..., description="Identifies these bytes; send it back with a save")
 
 
 class WriteFileRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     content: str
+    base_version: str | None = Field(
+        default=None,
+        description="The version that was read: the save is refused if the file changed since",
+    )
+
+
+def _version_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def _refuse_stale(
+    driver: SandboxDriverProtocol, session_id: str, target: str, version: str
+) -> None:
+    """409 when ``target`` is no longer what was read (the agent works in the same files)."""
+    try:
+        data = await read_bytes(driver, session_id, target, max_bytes=MAX_FILE_BYTES)
+    except (FileNotFoundError, BlobTooLargeError):
+        data = None
+    if data is None or _version_of(data) != version:
+        raise HTTPException(
+            status_code=409, detail="The file changed or was removed since you opened it"
+        )
 
 
 def confine(path: str) -> str:
@@ -83,7 +107,7 @@ async def _driver_for(
 ) -> SandboxDriverProtocol:
     _, user_id, roles = _get_request_identity(request)
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=require_write)
@@ -162,7 +186,9 @@ async def read_workspace_file(
         ) from err
     if "\x00" in content:
         raise HTTPException(status_code=415, detail="Binary files cannot be shown")
-    return FileContent(path=target, content=content, size_bytes=len(data))
+    return FileContent(
+        path=target, content=content, size_bytes=len(data), version=_version_of(data)
+    )
 
 
 _IMAGE_TYPES = {
@@ -213,7 +239,10 @@ async def write_workspace_file(
     if len(body.content.encode("utf-8")) > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="File is larger than 512 KiB")
     try:
+        if body.base_version is not None:
+            await _refuse_stale(driver, session_id, target, body.base_version)
         await driver.write_file(session_id, target, body.content)
     except SandboxError as err:
         raise HTTPException(status_code=500, detail=str(err)) from err
-    return {"status": "saved", "path": target}
+    version = _version_of(body.content.encode("utf-8"))
+    return {"status": "saved", "path": target, "version": version}

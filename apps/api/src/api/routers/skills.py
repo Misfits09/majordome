@@ -25,8 +25,6 @@ from api.models import (
     CustomSkillCreateRequest,
     CustomSkillImportRequest,
     CustomSkillResponse,
-    CustomSkillTestRequest,
-    CustomSkillTestResponse,
     SkillChangeRequest,
     SkillChangeResponse,
     SkillDraftResponse,
@@ -204,11 +202,14 @@ def _mark_shadowed(skills: list[CustomSkillResponse], usable: Viewer) -> None:
         same[0].overrides = [loser.scope for loser in same[1:]]
 
 
-@router.post("/skills/import", response_model=CustomSkillResponse)
+@router.post("/skills/import", response_model=CustomSkillResponse, deprecated=True)
 async def import_skill_markdown(
     req: CustomSkillImportRequest, request: Request
 ) -> CustomSkillResponse:
-    """Create or update a prompt skill from a ``SKILL.md`` document (front matter + body)."""
+    """Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).
+
+    Use `POST /v1/skills/parse`, then `POST /v1/skills`.
+    """
     try:
         imported = parse_skill_markdown(req.markdown)
     except SkillImportError as err:
@@ -617,18 +618,3 @@ async def propose_skill_change_request(
 
 def _field_of(record: Any, name: str) -> Any:
     return record.get(name) if isinstance(record, dict) else getattr(record, name, None)
-
-
-@router.post("/skills/{skill_id}/test", response_model=CustomSkillTestResponse)
-async def test_custom_skill(
-    skill_id: str,
-    req: CustomSkillTestRequest,
-    request: Request,
-) -> CustomSkillTestResponse:
-    """Validate skill prompt and readiness."""
-    return CustomSkillTestResponse(
-        success=True,
-        output="Skill prompt verified successfully.",
-        duration_ms=1.0,
-        exit_code=0,
-    )

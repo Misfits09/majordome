@@ -370,6 +370,9 @@ class ChatMessage:
     # On a user message of the model's log: which of the person's messages it was logged for,
     # counted from 1 in the conversation (see ``agent_core.transcript.turn_boundary``).
     turn: int | None = None
+    # On a user message of the history: the id it was sent under, which tells the same message
+    # come twice from the same words said twice. None in an older record.
+    message_id: str | None = None
     created_at: int = field(default_factory=lambda: int(time.time()))
 
 

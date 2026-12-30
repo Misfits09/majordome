@@ -95,3 +95,13 @@ def test_no_internal_tracking_references_remain() -> None:
         and pattern.search((ROOT / name).read_text(errors="ignore"))
     ]
     assert offenders == []
+
+
+def test_the_callback_addresses_to_register_exist(tmp_path: Path, monkeypatch) -> None:
+    checks = _checks()
+    assert checks.check_sign_in_callbacks() == []
+
+    page = tmp_path / "sso.md"
+    page.write_text("Register `https://x.test/api/auth/callback/google`.", encoding="utf-8")
+    monkeypatch.setattr(checks, "DOC", tmp_path)
+    assert len(checks.check_sign_in_callbacks()) == 1

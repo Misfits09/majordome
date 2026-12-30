@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -20,12 +21,14 @@ from pydantic import BaseModel, Field
 from sandbox_driver.seeding import seed_workspace_from
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.routers.attachments import get_attachment_service, with_file_ids
 from api.routers.sessions_list import (
     SessionListItem,
     _publish_session_updated,
     session_list_item,
 )
 from api.services.artifacts import get_artifact_store
+from api.services.attachments import AttachmentRecord
 from api.services.opened_repositories import OPENED_REPOSITORIES_KEY
 from api.services.repository_skills import REPOSITORY_SKILLS_KEY
 from api.services.sandbox_network import NETWORK_ACCESS_KEY
@@ -143,6 +146,20 @@ async def fork_session(
         # It holds what the caller's credentials gave access to, without holding them.
         metadata[RESTRICTED_KEY] = {"readers": [], "running": False}
 
+    history = await with_file_ids(
+        request,
+        parent.session_id,
+        parent.tenant_org_id,
+        truncate_history(parent.conversation_history, req.up_to_turn),
+    )
+    sent = _sent_file_ids(history)
+    attachments = get_attachment_service(request) if sent else None
+    copies = (
+        await attachments.records_for_fork(parent.session_id, child_id, parent.tenant_org_id, sent)
+        if attachments
+        else {}
+    )
+
     record = SessionRecord(
         session_id=child_id,
         tenant_org_id=parent.tenant_org_id,
@@ -154,16 +171,15 @@ async def fork_session(
         container_image=parent.container_image,
         git_repo=parent.git_repo,
         git_branch=parent.git_branch,
-        conversation_history=[
-            _without_file_ids(m)
-            for m in truncate_history(parent.conversation_history, req.up_to_turn)
-        ],
+        conversation_history=[_with_fork_files(m, copies) for m in history],
         metadata=metadata,
         checklist=list(parent.checklist or []),
     )
 
     await _seed_child_workspace(request.app.state, parent, record, user_id)
     await store.create_session(record)
+    if attachments:
+        await attachments.keep_fork_records(list(copies.values()))
 
     art_store = get_artifact_store(getattr(request.app.state, "db_manager", None))
     parent_artifacts = await art_store.list_artifacts(parent.session_id, parent.tenant_org_id)
@@ -194,15 +210,25 @@ async def fork_session(
             req.up_to_turn,
         )
     await _publish_session_updated(request, record)
-    return session_list_item(record)
+    return session_list_item(record, whole=True)
 
 
-def _without_file_ids(message: ChatMessage) -> ChatMessage:
-    """The files sent with a message belong to the parent session, which alone can send them
-    again: the fork names them only."""
+def _sent_file_ids(history: Sequence[ChatMessage]) -> set[str]:
+    return {
+        str(file["id"]) for message in history for file in message.files or [] if file.get("id")
+    }
+
+
+def _with_fork_files(message: ChatMessage, copies: Mapping[str, AttachmentRecord]) -> ChatMessage:
+    """The files sent with a message, under the fork's own ids. One whose record is gone is
+    only named: its id is the parent's."""
     if not message.files:
         return message
-    return replace(message, files=[{**file, "id": None} for file in message.files])
+    files = [
+        {**file, "id": copy.id if (copy := copies.get(str(file.get("id")))) else None}
+        for file in message.files
+    ]
+    return replace(message, files=files)
 
 
 async def _seed_child_workspace(

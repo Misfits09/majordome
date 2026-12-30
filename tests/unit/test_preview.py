@@ -328,3 +328,39 @@ def test_forged_or_expired_links_and_stopped_sandboxes_are_refused(
     url = _link(client, session_id)
     app.state.sandbox_driver = FakeSandboxDriver()
     assert client.get(url).status_code == 409
+
+
+ADMIN = {**ALICE, "X-Tenant-User-Id": "pv_admin", "X-User-Role": "admin"}
+
+
+@pytest.mark.parametrize("shared_with", ["everyone", "a team"])
+def test_a_link_takes_write_access_and_stops_working_once_it_is_lost(
+    served: tuple[TestClient, str, _AppDriver], shared_with: str
+) -> None:
+    client, session_id, driver = served
+    session = f"/v1/sessions/{session_id}"
+    team = ""
+    if shared_with == "a team":
+        created = client.post("/v1/teams", json={"name": "Preview crew"}, headers=ADMIN)
+        team = created.json()["id"]
+        client.put(f"/v1/teams/{team}/members/pv_bob", json={"role": "member"}, headers=ADMIN)
+        sharing = {"team_ids": [team]}
+    else:
+        sharing = {"org_wide": True}
+    shared = client.put(f"{session}/sharing", json=sharing, headers=ALICE)
+    assert shared.status_code == 200, shared.text
+    viewer = {**BOB, "X-User-Role": "viewer"}
+    refused = client.post(f"{session}/preview", json={"port": 3000}, headers=viewer)
+    assert refused.status_code == 403, "a reader must not send requests into the sandbox"
+    url = _link(client, session_id, headers=BOB)
+    assert client.post(url).status_code == 200
+
+    if team:
+        client.delete(f"/v1/teams/{team}/members/pv_bob", headers=ADMIN)
+    else:
+        client.put(f"{session}/sharing", json={}, headers=ALICE)
+    reached = len(driver.seen)
+
+    assert client.post(url).status_code == 403
+    assert client.get(url).status_code == 403
+    assert len(driver.seen) == reached, "nothing reached the sandbox"

@@ -116,6 +116,31 @@ async def test_a_dropped_connection_stops_the_workload_before_the_next_leader_st
             await task
 
 
+@pytest.mark.parametrize("error", [asyncpg.InterfaceError, asyncpg.InternalClientError])
+async def test_a_leader_whose_connection_breaks_inside_the_driver_leads_again(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    replica = _Replica("a", _Cluster())
+    task = asyncio.create_task(
+        _election(f"test-role-{uuid.uuid4().hex}").run(replica.workload, replica.stop)
+    )
+    await _eventually(lambda: replica.running)
+    real_fetchval, broken = asyncpg.Connection.fetchval, True
+
+    async def fetchval(self: asyncpg.Connection, *args: object, **kwargs: object) -> object:
+        nonlocal broken
+        if broken:
+            broken = False
+            raise error("connection is closed")
+        return await real_fetchval(self, *args, **kwargs)
+
+    monkeypatch.setattr(asyncpg.Connection, "fetchval", fetchval)
+    await _eventually(lambda: replica.starts == 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 async def test_a_workload_that_fails_is_tried_again_later_and_later_and_says_why(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

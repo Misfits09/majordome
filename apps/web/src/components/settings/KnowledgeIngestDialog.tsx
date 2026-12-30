@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Field, Input, Select, Textarea } from "../ui/Field";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 interface KnowledgeIngestDialogProps {
   kbId: string;
@@ -39,6 +40,8 @@ export const KnowledgeIngestDialog: React.FC<KnowledgeIngestDialogProps> = ({ kb
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, true, onClose);
 
   const request = async (): Promise<Response> => {
     if (source === "text") {
@@ -83,6 +86,8 @@ export const KnowledgeIngestDialog: React.FC<KnowledgeIngestDialogProps> = ({ kb
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="kb-ingest-title"

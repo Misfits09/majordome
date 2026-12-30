@@ -346,7 +346,7 @@ async def _expected_head(ctx: _Watching, repo: str, branch: str, sha: str | None
     """
     if sha:
         return sha
-    record = await ctx.req.store.get_session(ctx.session_id)
+    record = await ctx.req.store.get_session(ctx.session_id, include_history=False)
     return pushed_head(record.metadata if record is not None else None, repo, branch)
 
 
@@ -657,7 +657,7 @@ async def adopt_unwatched_waits(app: FastAPI, admin_db: DatabaseSessionManager |
 
 async def _adopt(app: FastAPI, wait: SessionWait) -> None:
     state, org = app.state, wait.tenant_org_id
-    record = await state.session_store.get_session(wait.session_id, org)
+    record = await state.session_store.get_session(wait.session_id, org, include_history=False)
     if record is None:
         return
     requester = str(wait.metadata.get("requester") or "") or None

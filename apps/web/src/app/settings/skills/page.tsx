@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { askToLeave } from "../../../lib/useUnsavedGuard";
+import React, { useState } from "react";
 import { AlertCircle, CheckCircle2, Code2, GitBranch, Paperclip, Sparkles } from "lucide-react";
 import { useConfirm } from "../../../components/ui/ConfirmDialog";
 import { Disclosure } from "../../../components/ui/Disclosure";
@@ -13,33 +14,23 @@ import { Badge } from "../../../components/ui/Badge";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { canManageOwner, ownerKey } from "../../../lib/ownership";
 import type { CustomSkillConfig } from "../../../types/mission";
+import { getJson, useLoad } from "../../../lib/useLoad";
 
 /** What the right pane shows: a stored skill, a new one, or nothing yet. */
 type Selection = { kind: "skill"; id: string } | { kind: "new"; seq: number } | null;
 
+const listSkills = () => getJson<CustomSkillConfig[]>("/v1/skills");
+const NONE: CustomSkillConfig[] = [];
+
 export default function SkillsSettingsPage() {
   const [confirm, confirmDialog] = useConfirm();
   const [confirmMove, moveDialog] = useMoveConfirmation();
-  const [skills, setSkills] = useState<CustomSkillConfig[]>([]);
+  const { data, error: loadError, reload: fetchSkills, setData: setSkills } = useLoad(listSkills);
+  const skills = data ?? NONE;
   const [selection, setSelection] = useState<Selection>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<React.ReactNode>(null);
 
-  const fetchSkills = useCallback(async () => {
-    try {
-      const res = await fetch("/v1/skills");
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) setSkills(data);
-      }
-    } catch (err) {
-      console.warn("Failed fetching skills:", err);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchSkills();
-  }, [fetchSkills]);
 
   const sections = useOwnedSections(skills);
   const { access, teams } = sections;
@@ -159,11 +150,16 @@ export default function SkillsSettingsPage() {
         }}
         searchTextOf={(skill) => [skill.name, skill.source?.repository, skill.source?.plugin, ...(skill.files ?? [])].join(" ")}
         selectedId={selection?.kind === "skill" ? selection.id : null}
-        onSelect={(skill) => setSelection({ kind: "skill", id: skill.id })}
+        onSelect={(skill) =>
+          (selection?.kind !== "skill" || selection.id !== skill.id) &&
+          void askToLeave().then((agreed) => agreed && setSelection({ kind: "skill", id: skill.id }))
+        }
         testIdPrefix="skill"
+        status={data !== null ? undefined : loadError ? "failed" : "loading"}
+        onRetry={() => void fetchSkills()}
         create={{
           label: "New skill",
-          onClick: () => setSelection({ kind: "new", seq: Date.now() }),
+          onClick: () => void askToLeave().then((agreed) => agreed && setSelection({ kind: "new", seq: Date.now() })),
           disabled: sections.creatable.length === 0,
         }}
         detail={editor}

@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 from contextlib import nullcontext
 
+from agent_core.turn_requests import compaction_payload
 from fastapi import APIRouter, HTTPException, Request
 from llm_gateway.errors import DataGovernanceError
 from pydantic import BaseModel
 
 from api.auth.access import session_for_caller
 from api.services.agent_access import AgentAccessDenied
+from api.services.goals import pause_goal, publish_goal
 from api.services.metrics import SessionWriteLocks
 from api.turns.maintenance import session_model
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
@@ -36,6 +38,11 @@ class GoalResponse(BaseModel):
     created_at: int | None = None
     updated_at: int | None = None
     completed_at: int | None = None
+
+
+class GoalCancelled(BaseModel):
+    status: str
+    session_id: str
 
 
 class WaitResponse(BaseModel):
@@ -102,9 +109,10 @@ async def get_session_goal(session_id: str, request: Request) -> GoalResponse:
     )
 
 
-@router.post("/sessions/{session_id}/goals/cancel")
-async def cancel_session_goal(session_id: str, request: Request) -> dict[str, str]:
-    """Halt an autonomous goal and its continuation chain immediately."""
+@router.post("/sessions/{session_id}/goals/cancel", response_model=GoalCancelled)
+async def cancel_session_goal(session_id: str, request: Request) -> GoalCancelled:
+    """Stop a long task from continuing by itself. A turn that is running finishes (Stop ends
+    it); no further one is started until someone sends a message."""
     record, _ = await session_for_caller(request, session_id, write=True)
     req_org = record.tenant_org_id
 
@@ -116,19 +124,13 @@ async def cancel_session_goal(session_id: str, request: Request) -> dict[str, st
     if not goal:
         raise HTTPException(status_code=404, detail="No goal found for this session")
 
-    goal.status = GoalStatus.CANCELLED
-    await goal_store.update_goal(goal)
-
-    event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
-    if event_bus:
-        await event_bus.publish(
-            SessionEvent(
-                session_id=session_id,
-                event_type=EventType.STATUS_CHANGED,
-                payload={"status": "cancelled", "message": "Goal cancelled by user."},
-            )
-        )
-    return {"status": "cancelled", "session_id": session_id}
+    if goal.status in (GoalStatus.ACTIVE, GoalStatus.PAUSED):
+        goal.status = GoalStatus.CANCELLED
+        await goal_store.update_goal(goal)
+        event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
+        if event_bus:
+            await publish_goal(event_bus, goal)
+    return GoalCancelled(status=goal.status.value, session_id=session_id)
 
 
 @router.get("/sessions/{session_id}/waits", response_model=list[WaitResponse])
@@ -174,6 +176,11 @@ async def cancel_session_wait(session_id: str, wait_id: str, request: Request) -
         raise HTTPException(status_code=404, detail="Wait not found")
 
     event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
+    goal_store = getattr(request.app.state, "goal_store", None)
+    # The last thing that would have woken an idle session is gone.
+    if goal_store and not record.is_processing:
+        if not await wait_store.list_active_waits(session_id, req_org):
+            await pause_goal(goal_store, event_bus, session_id, req_org)
     if event_bus:
         await event_bus.publish(
             SessionEvent(
@@ -233,27 +240,29 @@ async def trigger_session_compaction(session_id: str, request: Request) -> Compa
             SessionEvent(
                 session_id=session_id,
                 event_type=EventType.CONTEXT_COMPACTED,
-                payload={
-                    "tokens_before": getattr(result, "tokens_before", 0),
-                    "tokens_after": getattr(result, "tokens_after", 0),
-                    "compacted_messages_count": getattr(result, "compacted_count", 0),
-                    "summary": getattr(result, "summary", None),
-                },
+                payload=compaction_payload(result),
             )
         )
     return CompactSessionResponse(
         status="compacted",
-        tokens_before=getattr(result, "tokens_before", 0),
-        tokens_after=getattr(result, "tokens_after", 0),
-        compacted_messages_count=getattr(result, "compacted_count", 0),
+        tokens_before=result.tokens_before,
+        tokens_after=result.tokens_after,
+        compacted_messages_count=result.compacted_count,
     )
 
 
-@router.get("/sessions/{session_id}/compactions", response_model=list[CompactionSummaryResponse])
+@router.get(
+    "/sessions/{session_id}/compactions",
+    response_model=list[CompactionSummaryResponse],
+    deprecated=True,
+)
 async def list_session_compactions(
     session_id: str, request: Request
 ) -> list[CompactionSummaryResponse]:
-    """List historical compaction checkpoints for a session."""
+    """List historical compaction checkpoints for a session.
+
+    Each compaction is also an event of the session's history (`GET /v1/sessions/{session_id}`).
+    """
     record, _ = await session_for_caller(request, session_id)
     req_org = record.tenant_org_id
 

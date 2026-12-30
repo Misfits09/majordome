@@ -1,6 +1,7 @@
 """Pydantic request and response models for FastAPI endpoints."""
 
-from typing import Any, Literal, cast
+from collections.abc import Sequence
+from typing import Any, Literal, Self, cast
 
 from agent_core.guidance import MAX_GUIDANCE_CHARS
 from pydantic import BaseModel, Field, model_validator
@@ -166,6 +167,21 @@ class AgentLimitsResponse(BaseModel):
     max_turns: int = Field(description="The organization's step limit: the ceiling for an agent")
 
 
+# What a message made only of files says, to the agent and in the conversation.
+FILES_ONLY_MESSAGE = "See the attached files."
+
+
+def message_text(prompt: str, attachment_ids: Sequence[str]) -> str:
+    """What the person wrote, or the words that stand for a message made only of files."""
+    if prompt.strip():
+        return prompt
+    return FILES_ONLY_MESSAGE if attachment_ids else ""
+
+
+# What a client may name a message with.
+MESSAGE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
+
+
 class CreateSessionRequest(BaseModel):
     """Payload for creating a new mission session."""
 
@@ -184,6 +200,12 @@ class CreateSessionRequest(BaseModel):
     )
     initial_prompt: str | None = Field(
         default=None, description="Initial prompt to ignite the first turn on creation"
+    )
+    message_id: str | None = Field(
+        default=None,
+        pattern=MESSAGE_ID_PATTERN,
+        description="Your own id for the first message. Creating again with it returns the session "
+        "it made and starts nothing twice, so a request whose answer was lost can be repeated",
     )
     sandbox_id: str | None = Field(
         default=None,
@@ -278,14 +300,14 @@ class SessionResponse(BaseModel):
     )
 
 
-# What a client may name a message with.
-MESSAGE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
-
-
 class UserTurnRequest(BaseModel):
     """Payload to trigger an autonomous agent ReAct turn."""
 
-    prompt: str = Field(..., min_length=1, description="Instruction or steer message for the agent")
+    prompt: str = Field(
+        default="",
+        description="Instruction or steer message for the agent; may be empty when files are "
+        "attached",
+    )
     delivery: Literal["steer", "queue"] = Field(
         default="steer",
         description=(
@@ -316,6 +338,13 @@ class UserTurnRequest(BaseModel):
         default=None,
         description="Override reasoning effort for this turn ('none', 'minimal', 'low', 'medium', 'high')",
     )
+
+    @model_validator(mode="after")
+    def _says_something(self) -> Self:
+        self.prompt = message_text(self.prompt, self.attachment_ids)
+        if not self.prompt:
+            raise ValueError("Write a message or attach a file")
+        return self
 
 
 class AnswerQuestionRequest(BaseModel):
@@ -362,6 +391,21 @@ class UpdateOrgSettingsRequest(BaseModel):
         ),
     )
     base_locked_keys: list[str] | None = Field(None, description="The locks the form showed")
+
+
+class CleanupSessionsRequest(BaseModel):
+    """Which of the organization's sessions to delete."""
+
+    idle_days: int = Field(..., ge=1, le=36_500, description="Unused for at least this many days")
+    include_shared: bool = Field(
+        default=False,
+        description="Shared sessions too: those opened to others, and the threads of chats",
+    )
+
+
+class CleanupSessionsResponse(BaseModel):
+    status: str = "ok"
+    cleaned_sessions: int = Field(..., description="Sessions deleted by this call")
 
 
 class ResetSessionsResponse(BaseModel):
@@ -733,7 +777,6 @@ class KnowledgeBaseCreateRequest(BaseModel):
     description: str = Field(default="", description="Collection description")
     scope: str = Field(default="org", description="Owner: 'org', 'team' or 'user'")
     team_id: str | None = Field(default=None, description="Owning team for team objects")
-    vector_index: str = Field(default="pgvector_hnsw_default", description="Index name")
     embedding_model: str = Field(
         default="text-embedding-3-small (1536d)", description="Embedding model identifier"
     )
@@ -756,7 +799,6 @@ class KnowledgeBaseResponse(BaseModel):
     scope: str = "org"
     user_id: str | None = None
     team_id: str | None = None
-    vector_index: str
     embedding_model: str
     hybrid_search: bool
     documents_count: int = 0
@@ -947,16 +989,3 @@ class SkillChangeResponse(BaseModel):
     repository: str
     number: int
     url: str
-
-
-class CustomSkillTestRequest(BaseModel):
-    test_arguments: dict[str, Any] = Field(
-        default_factory=dict, description="Arguments to invoke skill with"
-    )
-
-
-class CustomSkillTestResponse(BaseModel):
-    success: bool
-    output: str
-    duration_ms: float
-    exit_code: int = 0

@@ -1511,7 +1511,7 @@ class SlackAssistant(
             channel_id
         )
         try:
-            existing = await self.session_store.get_session(session_id)
+            existing = await self.session_store.get_session(session_id, include_history=False)
             if existing is not None:
                 if bool((existing.metadata or {}).get(PUBLIC_THREAD_KEY)) != public:
                     # What the channel is now: one made private stops being readable by link.

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect } from "@playwright/test";
+import { expectAccessible, PHONE } from "./support/accessibility";
 
 const PAGES = [
   "/",
@@ -20,6 +21,8 @@ const PAGES = [
   "/settings/org/automation",
   "/settings/user",
   "/settings/user/api-tokens",
+  "/settings/user/preferences",
+  "/settings/github",
 ];
 
 for (const scheme of ["light", "dark"] as const) {
@@ -68,4 +71,51 @@ test.describe("mobile cockpit", () => {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
   });
+});
+
+test.describe("WCAG 2.1 AA on a phone (light)", () => {
+  test.use({ colorScheme: "light", viewport: PHONE });
+  for (const path of PAGES) {
+    test(`${path} has no serious or critical violations on a phone`, async ({ page }) => {
+      await page.goto(path);
+      await page.waitForLoadState("networkidle");
+      await expectAccessible(page);
+    });
+  }
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a conversation list with one that needs an answer reads well (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.route(/\/v1\/sessions\?/, (route) =>
+      route.fulfill({
+        json: [
+          {
+            session_id: "session_waiting",
+            title: "Waiting for you",
+            tenant_org_id: "default_org",
+            tenant_user_id: "dev_user",
+            sandbox_status: "running",
+            updated_at: Math.floor(Date.now() / 1000),
+            metadata: { awaiting_input: "approval" },
+          },
+        ],
+      })
+    );
+    await page.goto("/chat/draft");
+    await expect(page.getByRole("heading", { name: /^Needs you/ })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await expectAccessible(page);
+  });
+}
+
+test("the account badge of a signed-in person reads well in the light theme", async ({ page }) => {
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({ json: { user_id: "dev_user", name: "Ada Lovelace", email: "ada@example.invalid", org_id: "default_org", roles: ["owner"] } })
+  );
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/chat/draft");
+  await expect(page.getByTestId("user-menu-trigger")).toContainText("A");
+  await page.waitForLoadState("networkidle");
+  await expectAccessible(page);
 });

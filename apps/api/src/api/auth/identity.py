@@ -9,9 +9,9 @@ a trusted proxy or the explicit development bypass is enabled), then credentials
 (signed session token or cookie, OIDC bearer JWT), then the
 development fallback identity (development bypass only). Anything else is anonymous.
 
-A personal API token needs a database lookup, so this synchronous resolver ignores it:
-``attach_api_token_identity`` verifies it first and attaches the identity, which every later
-call then returns.
+A personal API token needs a database lookup, and an OpenID Connect bearer token the provider's
+keys and a membership, so this synchronous resolver ignores both: ``attach_api_token_identity``
+verifies them first and attaches the identity, which every later call then returns.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from starlette.requests import HTTPConnection
 from api.auth.api_tokens import ApiTokens, is_api_token
 from api.auth.context import RequestContext
 from api.auth.jwt_validator import JWTValidationError, JWTValidator
+from api.auth.oidc_bearer import oidc_member
 from api.auth.roles import expand_roles
 from api.auth.session_manager import extract_session_context, verify_session_token
 
@@ -58,10 +59,6 @@ def trust_proxy_headers() -> bool:
     return _flag("MAJORDOME_TRUST_PROXY_HEADERS")
 
 
-def oidc_configured() -> bool:
-    return bool(os.getenv("OIDC_JWKS_URL") or os.getenv("OIDC_PUBLIC_KEY"))
-
-
 def _header_context(conn: HTTPConnection) -> RequestContext | None:
     if not (trust_proxy_headers() or dev_identity_enabled()):
         return None
@@ -80,12 +77,10 @@ def _bearer_context(token: str, validator: JWTValidator | None) -> RequestContex
     if is_api_token(token):
         return None
     signed = verify_session_token(token)
-    if signed is not None:
+    if signed is not None or validator is None:
         return signed
-    if validator is None and not oidc_configured():
-        return None
     try:
-        return (validator or JWTValidator()).validate_token(token)
+        return validator.validate_token(token)
     except JWTValidationError as err:
         logger.warning("Rejected bearer token: %s", err)
         return None
@@ -122,26 +117,40 @@ def resolve_identity(
 
 
 def resolve_token_identity(token: str) -> RequestContext | None:
-    """Identity for a credential passed outside headers (WebSocket ``?token=``)."""
+    """Identity for a session token passed outside headers (WebSocket ``?token=``)."""
     return _bearer_context(token, None) if token else None
 
 
 async def attach_api_token_identity(
     conn: HTTPConnection, db_mgr: DatabaseSessionManager | None, token: str = ""
 ) -> None:
-    """Verify a personal API token (the ``Authorization`` header, else ``token``) and attach
-    the member it acts as to the connection. Tenant headers keep their precedence."""
+    """Verify a personal API token or an OpenID Connect token (the ``Authorization`` header, else
+    ``token``) and attach the member it acts as to the connection. Tenant headers keep their
+    precedence."""
     if isinstance(getattr(conn.state, "context", None), RequestContext) or _header_context(conn):
         return
-    context = await verify_api_token(conn, db_mgr, token)
+    context = await token_member(_bearer_of(conn) or token, db_mgr)
     if context is not None:
         conn.state.context = context
+
+
+def _bearer_of(conn: HTTPConnection) -> str:
+    auth_header = conn.headers.get("Authorization", "")
+    return auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+
+
+async def token_member(raw: str, db_mgr: DatabaseSessionManager | None) -> RequestContext | None:
+    """The member a personal API token or an OpenID Connect token acts as now."""
+    if is_api_token(raw):
+        return await ApiTokens(db_mgr).authenticate(raw)
+    if not raw or verify_session_token(raw) is not None:
+        return None
+    return await oidc_member(raw, db_mgr)
 
 
 async def verify_api_token(
     conn: HTTPConnection, db_mgr: DatabaseSessionManager | None, token: str = ""
 ) -> RequestContext | None:
     """The member the connection's personal API token acts as now; ``None`` without a valid one."""
-    auth_header = conn.headers.get("Authorization", "")
-    raw = auth_header[7:].strip() if auth_header.startswith("Bearer ") else token
+    raw = _bearer_of(conn) or token
     return await ApiTokens(db_mgr).authenticate(raw) if is_api_token(raw) else None

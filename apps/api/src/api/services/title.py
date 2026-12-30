@@ -31,6 +31,8 @@ TITLE_SOURCE_USER = "user"
 
 _PLACEHOLDER_TITLES = {"", "new session", "new chat", "mission", "new conversation"}
 _MAX_TITLE_LENGTH = 60
+# How many turns may name the session: a title that could not be made is tried again.
+TITLED_TURNS = 3
 
 
 class SessionTitle(BaseModel):
@@ -63,7 +65,7 @@ def should_auto_title(session: SessionRecord) -> bool:
     # A single failed structured call on turn 1 (e.g. a provider that ignores the schema)
     # must not strand the session on its placeholder forever: retry over the first few
     # turns until a real title lands, or the user renames it themselves.
-    if _user_turns(session.conversation_history) > 3:
+    if _user_turns(session.conversation_history) > TITLED_TURNS:
         return False
     source = title_source(session.metadata)
     if source == TITLE_SOURCE_USER:

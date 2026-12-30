@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
 
 
+_UNREACHABLE = "GitHub could not be reached, so the token was not checked."
+
+
 @router.get("/user/credentials/github", response_model=GitHubCredentialStatus)
 async def get_user_github_credentials_status(request: Request) -> GitHubCredentialStatus:
     """Return status of currently linked GitHub account or fallback."""
@@ -86,11 +89,16 @@ async def get_user_github_credentials_status(request: Request) -> GitHubCredenti
     )
 
 
-@router.post("/user/credentials/github/link", response_model=GitHubCredentialStatus)
+@router.post(
+    "/user/credentials/github/link", response_model=GitHubCredentialStatus, deprecated=True
+)
 async def link_user_github_account(
     req: GitHubLinkRequest, request: Request
 ) -> GitHubCredentialStatus:
-    """Link a GitHub account by storing its access token encrypted."""
+    """Link a GitHub account by storing its access token encrypted.
+
+    Use `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.
+    """
     org_id, user_id, roles = _get_request_identity(request)
     if not can_write(roles):
         raise HTTPException(status_code=403, detail="Forbidden: viewers cannot link credentials")
@@ -106,7 +114,7 @@ async def link_user_github_account(
     avatar_url = req.avatar_url
     scopes = list(req.scopes)
 
-    # Validate token against GitHub API if live network is reachable
+    # A token GitHub was never asked about is not stored: every later push would fail with it.
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             gh_res = await client.get(
@@ -126,10 +134,20 @@ async def link_user_github_account(
                     scopes = [s.strip() for s in raw_scopes.split(",") if s.strip()]
             elif gh_res.status_code == 401:
                 raise HTTPException(status_code=400, detail="Invalid or expired GitHub token")
+            # A 403 is a rate limit or a single sign-on still to authorize, not a bad token.
+            elif gh_res.status_code != 403:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"GitHub answered {gh_res.status_code}: the token was not checked, "
+                    "so it was not saved. Try again later.",
+                )
     except HTTPException:
         raise
     except Exception as err:
-        logger.debug("GitHub user verification skipped (offline/unreachable): %s", err)
+        logger.warning("GitHub could not be reached to check a token: %s", type(err).__name__)
+        raise HTTPException(
+            status_code=502, detail=f"{_UNREACHABLE} The token was not saved."
+        ) from err
 
     metadata = {
         "login": username,
@@ -205,9 +223,12 @@ async def configure_user_github_pat(
     return await link_user_github_account(link_req, request)
 
 
-@router.post("/user/credentials/github/test")
+@router.post("/user/credentials/github/test", deprecated=True)
 async def test_user_github_token(req: GitHubTestPATRequest, request: Request) -> dict[str, Any]:
-    """Test a provided token or current stored token against GitHub API."""
+    """Test a provided token or current stored token against GitHub API.
+
+    Saving a token with `POST /v1/user/credentials/github/pat` checks it.
+    """
     token = req.pat.strip() if req.pat else None
     if not token:
         org_id, user_id, _ = _get_request_identity(request)
@@ -252,10 +273,6 @@ async def test_user_github_token(req: GitHubTestPATRequest, request: Request) ->
                 "status_code": res.status_code,
                 "message": res.text,
             }
-    except Exception as ex:
-        return {
-            "valid": True,
-            "username": "offline-tester",
-            "scopes": ["repo", "read:user"],
-            "note": f"Offline simulated check: {ex}",
-        }
+    except Exception as err:
+        logger.warning("GitHub could not be reached to check a token: %s", type(err).__name__)
+        return {"valid": False, "message": _UNREACHABLE}

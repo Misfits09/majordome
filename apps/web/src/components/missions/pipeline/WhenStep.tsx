@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import {
   TriangleAlert,
   Clock,
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Button } from "../../ui/Button";
 import { Field, Input, Select } from "../../ui/Field";
+import { ListInput } from "../../ui/ListInput";
 import {
   MAX_TRIGGER_DELAY_MINUTES,
   MAX_TRIGGERS,
@@ -67,12 +68,6 @@ const SOURCE_ICONS: Record<string, LucideIcon> = {
 const SIMPLE_SOURCES = new Set(["schedule", "webhook", "live", "github_pr", "github_issue_label", "github_workflow_failed"]);
 
 const tileLabel = (label: string, group: string) => (group === "Its own" ? label : `${group}: ${label}`);
-
-const list = (value: string) =>
-  value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
 
 const SchedulePicker: React.FC<{ index: number; trigger: MissionTrigger; advanced: boolean; onChange: (t: MissionTrigger) => void }> = ({
   index,
@@ -197,30 +192,31 @@ const SchedulePicker: React.FC<{ index: number; trigger: MissionTrigger; advance
 };
 
 const EventFilters: React.FC<{ trigger: MissionTrigger; onChange: (t: MissionTrigger) => void }> = ({ trigger, onChange }) => {
-  const setFilter = (key: keyof MissionTrigger["filter"], value: string) =>
-    onChange({ ...trigger, filter: { ...trigger.filter, [key]: list(value) } });
+  const setFilter = (key: keyof MissionTrigger["filter"], value: string[]) =>
+    onChange({ ...trigger, filter: { ...trigger.filter, [key]: value } });
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <Field label="Repositories" hint="owner/name, globs allowed; empty: any">
         {(control) => (
-          <Input {...control} placeholder="acme/*" value={trigger.filter.repositories.join(", ")} onChange={(e) => setFilter("repositories", e.target.value)} />
+          <ListInput {...control} data-testid="mission-trigger-repositories" placeholder="acme/*" value={trigger.filter.repositories} onChange={(v) => setFilter("repositories", v)} />
         )}
       </Field>
       <Field label="Labels" hint="Any of these; empty: any">
-        {(control) => <Input {...control} value={trigger.filter.labels.join(", ")} onChange={(e) => setFilter("labels", e.target.value)} />}
+        {(control) => <ListInput {...control} data-testid="mission-trigger-labels" value={trigger.filter.labels} onChange={(v) => setFilter("labels", v)} />}
       </Field>
       <Field label="Branches" hint="Globs; empty: any">
-        {(control) => <Input {...control} value={trigger.filter.branches.join(", ")} onChange={(e) => setFilter("branches", e.target.value)} />}
+        {(control) => <ListInput {...control} data-testid="mission-trigger-branches" value={trigger.filter.branches} onChange={(v) => setFilter("branches", v)} />}
       </Field>
       {trigger.source.startsWith("github_") && (
         <Field label="Repository topics" hint="Any of these GitHub topics; empty: any">
           {(control) => (
-            <Input
+            <ListInput
               {...control}
               data-testid="mission-trigger-topics"
               placeholder="sandbox-internal"
-              value={trigger.filter.topics.join(", ")}
-              onChange={(e) => setFilter("topics", e.target.value.toLowerCase())}
+              lowercase
+              value={trigger.filter.topics}
+              onChange={(v) => setFilter("topics", v)}
             />
           )}
         </Field>
@@ -375,7 +371,13 @@ export const WhenStep: React.FC<{
   runByHand: boolean;
   onChange: (triggers: MissionTrigger[]) => void;
   onRunByHand: (runByHand: boolean) => void;
-}> = ({ triggers, advanced, runByHand, onChange, onRunByHand }) => (
+}> = ({ triggers, advanced, runByHand, onChange, onRunByHand }) => {
+  // A trigger has no id of its own; its editor keeps state (typed text) that must leave with it.
+  const keys = useRef<number[]>([]);
+  const issued = useRef(0);
+  while (keys.current.length < triggers.length) keys.current.push(issued.current++);
+  keys.current.length = triggers.length;
+  return (
   <div className="space-y-3">
     {triggers.length === 0 ? (
       <StartChooser
@@ -392,12 +394,15 @@ export const WhenStep: React.FC<{
         <ul className="space-y-3">
           {triggers.map((trigger, index) => (
             <TriggerEditor
-              key={index}
+              key={keys.current[index]}
               index={index}
               trigger={trigger}
               advanced={advanced}
               onChange={(next) => onChange(triggers.map((t, i) => (i === index ? next : t)))}
-              onRemove={() => onChange(triggers.filter((_, i) => i !== index))}
+              onRemove={() => {
+                keys.current.splice(index, 1);
+                onChange(triggers.filter((_, i) => i !== index));
+              }}
             />
           ))}
         </ul>
@@ -412,4 +417,5 @@ export const WhenStep: React.FC<{
       </>
     )}
   </div>
-);
+  );
+};

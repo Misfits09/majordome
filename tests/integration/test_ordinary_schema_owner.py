@@ -43,7 +43,8 @@ class Database:
     app_url: str
     admin: DatabaseSessionManager
 
-    async def alembic(self, *args: str) -> None:
+    async def alembic(self, *args: str) -> str:
+        """Run the command; what it logged."""
         done = await asyncio.to_thread(
             subprocess.run,
             [sys.executable, "-m", "alembic", *args],
@@ -53,6 +54,7 @@ class Database:
             text=True,
         )
         assert done.returncode == 0, done.stderr[-2000:]
+        return done.stderr
 
     async def seed(self, table: str, **values: Any) -> None:
         """Insert a row, filling the mandatory columns the test does not care about."""

@@ -235,6 +235,21 @@ async def test_work_that_cannot_be_brought_back_is_kept_said_and_collected_later
     assert await work.child_status(result) in (SandboxStatus.NON_EXISTENT, SandboxStatus.DESTROYED)
 
 
+async def test_work_brought_back_later_is_merged_even_if_its_sandbox_cannot_be_deleted(
+    work: Delegation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the cluster does not answer")
+
+    with monkeypatch.context() as down:
+        down.setattr(isolation, "bring_back_branch", fails)
+        result = await work.delegate("sandbox", "echo feature > feature.txt")
+    monkeypatch.setattr(work.sandboxes, "destroy_workspace", fails)
+
+    assert (await work.merge(result.subagent_id)).startswith("Merged")
+    assert (work.repo / "feature.txt").read_text() == "feature\n"
+
+
 async def test_a_worktree_is_only_removed_once_its_branch_holds_the_work(
     work: Delegation,
 ) -> None:

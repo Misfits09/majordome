@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from api.services.mission_records import RUN_ID_KEY, RunStore
+from api.services.session_purge import purge_session
 from api.services.waits import get_wait_store
 from api.turns.stop import withdraw_what_follows
 from specifications.interfaces.automation import MissionRun
@@ -63,6 +64,6 @@ async def drop_unused_session(app: FastAPI, run: MissionRun) -> bool:
     if record is not None:
         if record.conversation_history or metadata_of(record).get(RUN_ID_KEY) != run.id:
             return False
-        await sessions.delete_session(run.session_id, run.org_id)
+        await purge_session(app.state, record)
     await RunStore(getattr(app.state, "db_manager", None)).forget_session(run.org_id, run.id)
     return True

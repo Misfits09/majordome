@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, Suspense } from "react";
-import { useConfirm } from "../../../components/ui/ConfirmDialog";
+import { useDelete } from "../../../lib/useDelete";
 import { useSearchParams } from "next/navigation";
 import { SchemaSettingsForm } from "../../../components/settings/SchemaSettingsForm";
 import { Badge } from "../../../components/ui/Badge";
@@ -50,7 +50,7 @@ const IDENTITY_SOURCES: Record<string, string> = {
 };
 
 function GitHubSettingsContent() {
-  const [confirm, confirmDialog] = useConfirm();
+  const deletion = useDelete();
   const searchParams = useSearchParams();
   const urlStatus = searchParams?.get("status");
   const urlError = searchParams?.get("error");
@@ -113,24 +113,16 @@ function GitHubSettingsContent() {
   };
 
   const handleUnlinkUserGit = async () => {
-    if (!(await confirm({ title: "Unlink your GitHub credentials?", message: "The agent will no longer push or open pull requests as you.", confirmLabel: "Unlink", tone: "danger" }))) return;
-    try {
-      const res = await fetch("/v1/user/credentials/github", { method: "DELETE" });
-      if (res.ok) {
-        setCredStatus({
-          is_linked: false,
-          username: null,
-          avatar_url: null,
-          scopes: [],
-          auth_type: "none",
-          injection_mode: "public",
-        });
-        setSuccessBanner("GitHub credentials unlinked");
-        setTimeout(() => setSuccessBanner(null), 3000);
-      }
-    } catch {
-      setErrorBanner("Failed to unlink GitHub credentials");
-    }
+    const done = await deletion.remove({
+      title: "Unlink your GitHub credentials?",
+      message: "The agent will no longer push or open pull requests as you.",
+      confirmLabel: "Unlink",
+      url: "/v1/user/credentials/github",
+    });
+    if (!done) return;
+    setCredStatus({ is_linked: false, username: null, avatar_url: null, scopes: [], auth_type: "none", injection_mode: "public" });
+    setSuccessBanner("GitHub credentials unlinked");
+    setTimeout(() => setSuccessBanner(null), 3000);
   };
 
   return (
@@ -140,7 +132,7 @@ function GitHubSettingsContent() {
       icon={<GitPullRequest className="h-5 w-5" aria-hidden="true" />}
       description="Personal Git identity, PAT tokens, and organization-wide GitHub App governance policies."
     >
-      {confirmDialog}
+      {deletion.ui}
 
       {errorBanner && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-rose-950/60 border border-rose-800/60 text-rose-400 text-xs">
@@ -265,7 +257,9 @@ function GitHubSettingsContent() {
                 <button
                   type="button"
                   onClick={() => setShowPat(!showPat)}
-                  className="absolute right-3 top-2 text-neutral-400 hover:text-white"
+                  aria-label={showPat ? "Hide the token" : "Show the token"}
+                  aria-pressed={showPat}
+                  className="absolute right-3 top-2 text-neutral-500 hover:text-foreground"
                 >
                   {showPat ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>

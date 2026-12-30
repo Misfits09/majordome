@@ -21,7 +21,6 @@ const STATUS_LABEL: Record<ChecklistTaskStatus, string> = {
 
 export const TaskChecklist: React.FC = () => {
   const checklist = useMissionStore((state) => state.checklist);
-  const goal = useMissionStore((state) => state.goal);
   if (checklist.length === 0) return null;
 
   const completedCount = checklist.filter((task) => task.status === "completed").length;
@@ -40,11 +39,6 @@ export const TaskChecklist: React.FC = () => {
         <span>Tasks</span>
         {current && !allDone && <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground">Now: {current.title}</span>}
         {allDone && <span className="flex-1 font-normal text-emerald-600 dark:text-emerald-400">All done</span>}
-        {goal && goal.status === "active" && (
-          <span data-testid="goal-inline" className="hidden shrink-0 font-normal text-muted-foreground sm:inline">
-            {goal.continuationCount}/{goal.maxContinuations || "∞"} continuations
-          </span>
-        )}
         <span className="ml-auto shrink-0 font-mono text-[12px] text-muted-foreground">
           {completedCount}/{checklist.length}
         </span>

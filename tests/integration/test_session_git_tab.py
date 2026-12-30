@@ -40,6 +40,9 @@ class Clone:
         said = next((out for needle, out in answers.items() if needle in command), "")
         return ExecResult(0, said, "", 1)
 
+    async def destroy_workspace(self, session_id: str) -> None:
+        """Nothing is kept: the session is deleted at the end of the test."""
+
 
 @pytest.fixture
 def tab(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:

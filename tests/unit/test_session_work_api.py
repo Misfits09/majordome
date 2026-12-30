@@ -144,6 +144,7 @@ async def test_manual_compact_and_list() -> None:
     mock_result.tokens_after = 1200
     mock_result.compacted_count = 8
     mock_result.summary = "Compacted summary of previous conversation"
+    mock_result.summary_status = "model"
     app.state.orchestrator.compact_history = AsyncMock(return_value=mock_result)
 
     # Pre-seed one compaction checkpoint

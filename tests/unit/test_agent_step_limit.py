@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from api.services.settings import reset_memory_settings, save_org_config
+from api.services.turn_service import step_limit_for
 from fastapi.testclient import TestClient
 
-from specifications.interfaces.agent import NO_STEP_LIMIT, combine_step_limits
+from specifications.interfaces.agent import NO_STEP_LIMIT
 
 ORG = "agent_limit_org"
 ADMIN = {"X-Tenant-Org-Id": ORG, "X-Tenant-User-Id": "admin_user", "X-User-Role": "admin"}
@@ -76,9 +79,20 @@ async def test_an_organization_without_a_limit_accepts_agents_without_one(
     assert saved.json()["max_turns"] == 0
 
 
-def test_step_limits_combine_with_no_limit_as_the_largest_value() -> None:
-    assert combine_step_limits(None, 40) == 40
-    assert combine_step_limits(25, 40) == 25
-    assert combine_step_limits(NO_STEP_LIMIT, 40) == 40
-    assert combine_step_limits(None, NO_STEP_LIMIT) == NO_STEP_LIMIT
-    assert combine_step_limits(300, NO_STEP_LIMIT) == 300
+@pytest.mark.parametrize(
+    "organization, own, expected",
+    [
+        (40, None, 40),
+        (40, 25, 25),
+        (40, NO_STEP_LIMIT, 40),
+        (NO_STEP_LIMIT, None, NO_STEP_LIMIT),
+        (NO_STEP_LIMIT, 300, 300),
+    ],
+)
+async def test_no_limit_is_the_largest_limit_of_a_turn(
+    organization: int, own: int | None, expected: int
+) -> None:
+    org = f"combine_{organization}_{own}"
+    await save_org_config(None, org, "general", {"max_turns": organization}, [])
+
+    assert await step_limit_for(None, org, SimpleNamespace(id="a", max_turns=own)) == expected

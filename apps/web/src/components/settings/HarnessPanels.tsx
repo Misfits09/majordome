@@ -20,6 +20,7 @@ import {
 } from "../../lib/harness";
 import type { HarnessKind } from "../../types/mission";
 import { PlanWindows } from "../PlanUsage";
+import { copyText } from "../../lib/clipboard";
 
 const card = "space-y-3 rounded-xl border border-border bg-surface p-4";
 
@@ -37,7 +38,7 @@ function CommandLine({ line }: { line: string }) {
   return (
     <div className="flex items-center gap-2">
       <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono">{line}</code>
-      <button type="button" aria-label="Copy the command" onClick={() => void navigator.clipboard?.writeText(line)} className="rounded border border-border p-1">
+      <button type="button" aria-label="Copy the command" onClick={() => void copyText(line)} className="rounded border border-border p-1">
         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>

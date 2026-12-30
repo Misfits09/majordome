@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { tabKeyHandler } from "../../lib/tab-keys";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface Group {
   key: string;
@@ -39,22 +41,19 @@ type View = (typeof VIEWS)[number]["key"];
 
 /** This month's spend, in total and grouped by agent, credential, member or model. */
 export const UsageBreakdown: React.FC<{ scope: "org" | "user" }> = ({ scope }) => {
-  const [usage, setUsage] = useState<Usage | null>(null);
+  const readUsage = useCallback(() => getJson<Usage>(scope === "org" ? "/v1/settings/org/usage" : "/v1/settings/user/usage"), [scope]);
+  const { data: usage, error, reload } = useLoad(readUsage);
   const [view, setView] = useState<View>(scope === "org" ? "by_agent" : "models");
   const [names, setNames] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    fetch(scope === "org" ? "/v1/settings/org/usage" : "/v1/settings/user/usage")
-      .then((res) => (res.ok ? res.json() : null))
-      .then(setUsage)
-      .catch(() => setUsage(null));
     fetch("/v1/agents")
       .then((res) => (res.ok ? res.json() : []))
       .then((agents: { id: string; name: string }[]) =>
         setNames(Object.fromEntries(agents.map((a) => [a.id, a.name]))),
       )
       .catch(() => undefined);
-  }, [scope]);
+  }, []);
 
   const rows: Group[] =
     view === "models"
@@ -66,18 +65,20 @@ export const UsageBreakdown: React.FC<{ scope: "org" | "user" }> = ({ scope }) =
           completion_tokens: m.completion_tokens,
         }))
       : (usage?.[view] ?? []);
-  const views = scope === "org" ? VIEWS : VIEWS.filter((v) => v.key === "models");
+  // The API leaves out the groupings the person may not see (by member, by credential).
+  const views = VIEWS.filter((v) => v.key === "models" || (scope === "org" && usage?.[v.key] !== undefined));
 
   return (
     <section className="space-y-3" data-testid={`usage-breakdown-${scope}`}>
       <h2 className="font-display text-base font-semibold text-foreground">
         {scope === "org" ? "This month's spend" : "Your usage this month"}
       </h2>
+      <LoadError what="the usage" error={error} onRetry={() => void reload()} />
       <div className="grid gap-3 sm:grid-cols-3">
         {[
-          ["Spent", `$${(usage?.total_cost_usd ?? 0).toFixed(2)}`],
-          ["Tokens", (usage?.total_tokens ?? 0).toLocaleString()],
-          ["On members' own keys", `$${(usage?.own_key_cost_usd ?? 0).toFixed(2)}`],
+          ["Spent", usage ? `$${(usage.total_cost_usd ?? 0).toFixed(2)}` : "…"],
+          ["Tokens", usage ? (usage.total_tokens ?? 0).toLocaleString() : "…"],
+          ["On members' own keys", usage ? `$${(usage.own_key_cost_usd ?? 0).toFixed(2)}` : "…"],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border border-surface-border bg-surface-card p-4">
             <p className="text-[12px] text-neutral-500">{label}</p>
@@ -120,7 +121,7 @@ export const UsageBreakdown: React.FC<{ scope: "org" | "user" }> = ({ scope }) =
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && (
+            {usage && rows.length === 0 && (
               <tr>
                 <td colSpan={3} className="px-4 py-4 text-center text-neutral-500">
                   Nothing spent yet this month.

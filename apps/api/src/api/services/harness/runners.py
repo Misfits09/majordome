@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from api.db.models import HarnessRunnerModel
+from api.services.memberships import was_removed
 from api.services.settings import effective_settings
 
 # A runner that has not been heard from for this long is offline.
@@ -222,6 +223,8 @@ async def authenticate(db_mgr: Any, raw: str) -> RunnerInfo | None:
         if row is None or row.revoked_at is not None:
             return None
         if not hmac.compare_digest(row.secret_hash, _hash(token.secret)):
+            return None
+        if await was_removed(session, row.user_id, token.org_id):
             return None
         return replace(_info(row), org_id=token.org_id)
 

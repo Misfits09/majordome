@@ -1,6 +1,6 @@
 import { recordedWaitIndex } from "../waits";
 import type { StateCreator } from "zustand";
-import { formatEventTime, matchesPendingEcho } from "./helpers";
+import { formatEventTime, matchesPendingEcho, ownPromptEntry } from "./helpers";
 import type { MissionStore, StreamSlice, TurnProgress } from "./types";
 
 const TERMINAL_MAX_CHARS = 400_000;
@@ -14,15 +14,14 @@ const MAX_SUBAGENT_STEPS = 50;
 
 export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> = (set, get) => ({
   connected: false,
+  liveRefusal: null,
+  setLiveRefusal: (liveRefusal) => set({ liveRefusal }),
   statusMessage: "System Ready. Standing by for instructions.",
   isExecuting: false,
   isStreamContinuous: true,
   pendingSelfPrompts: [],
   flightLog: [],
-  reasoningStream: "",
   isReasoningActive: false,
-  activeDecision: null,
-  activeApproval: null,
   checklist: [],
   fileDiffs: [],
   goal: null,
@@ -35,7 +34,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   terminalBase: 0,
   terminalEpoch: 0,
   liveToolOutput: {},
-  tokenRate: 0,
   contextTokens: null,
   contextLimit: null,
   contextModelLimit: null,
@@ -164,19 +162,11 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   appendOwnUserMessage: (message) =>
     set((state) => {
       const content = message.content.trim();
-      if (!content) return state;
+      if (!content || state.flightLog.some((entry) => entry.messageId === message.messageId)) return state;
       return {
         flightLog: [
           ...state.flightLog,
-          {
-            id: message.messageId,
-            role: "USER" as const,
-            content,
-            timestamp: formatEventTime(),
-            messageId: message.messageId,
-            authorUserId: message.authorUserId ?? null,
-            attachments: message.attachments,
-          },
+          ownPromptEntry({ ...message, content }),
         ],
         pendingSelfPrompts: [...state.pendingSelfPrompts, { ...message, content }],
       };
@@ -266,7 +256,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
         };
         return {
           flightLog: logs,
-          reasoningStream: state.reasoningStream + delta,
           isReasoningActive: true,
         };
       }
@@ -282,24 +271,21 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
             isReasoningActive: true,
           },
         ],
-        reasoningStream: state.reasoningStream + delta,
         isReasoningActive: true,
       };
     }),
-  clearReasoning: () => set({ reasoningStream: "", isReasoningActive: false, suggestedFollowup: null }),
+  clearReasoning: () => set({ isReasoningActive: false, suggestedFollowup: null }),
   discardPartialTokens: () =>
     set((state) => {
       const logs = [...state.flightLog];
       const last = logs[logs.length - 1];
       if (last && last.role === "AGENT" && !last.isPersisted) {
         logs.pop();
-        return { flightLog: logs, reasoningStream: "", isReasoningActive: false };
+        return { flightLog: logs, isReasoningActive: false };
       }
-      return { reasoningStream: "", isReasoningActive: false };
+      return { isReasoningActive: false };
     }),
-  setIsReasoningActive: (active) => set({ activeDecision: null, isReasoningActive: active }),
-  setActiveDecision: (decision) => set({ activeDecision: decision }),
-  setActiveApproval: (approval) => set({ activeApproval: approval }),
+  setIsReasoningActive: (active) => set({ isReasoningActive: active }),
   setChecklist: (tasks) => set({ checklist: tasks }),
   addFileDiff: (diff) =>
     set((state) => {
@@ -333,5 +319,4 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       delete rest[callId];
       return { liveToolOutput: rest };
     }),
-  setTokenRate: (rate) => set({ tokenRate: rate }),
 });

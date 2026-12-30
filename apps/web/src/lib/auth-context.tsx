@@ -1,6 +1,8 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import { claimBrowserData, forgetPersonalData } from "./browser-data";
+import { changePasswordUrl, safeReturnPath, signInUrl } from "./return-path";
 
 export interface AuthUser {
   id: string;
@@ -11,7 +13,11 @@ export interface AuthUser {
   roles: string[];
   groups?: string[];
   accessToken?: string;
+  must_change_password?: boolean;
 }
+
+/** The pages people read without signing in; the others lead to the sign-in page (`proxy.ts`). */
+const OPEN_PAGES = /^\/(login|invite|shared\/)/;
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -41,13 +47,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.ok) {
         const data: AuthUser = await res.json();
+        if (claimBrowserData(data.org_id, data.user_id)) {
+          window.location.reload();
+          return data;
+        }
         setUser(data);
+        // The API refuses everything else until then.
+        const here = new URL(window.location.href);
+        if (data.must_change_password && here.searchParams.get("change_password") !== "1") {
+          window.location.replace(changePasswordUrl(safeReturnPath(here.pathname + here.search)));
+        }
         return data;
       }
       setUser(null);
       // The browser held a sign-in this installation does not know (its cookie is gone now).
       const refused = (await res.json().catch(() => null)) as { code?: string } | null;
-      if (refused?.code === "signed_out" && window.location.pathname !== "/login") window.location.replace("/login");
+      if (refused?.code === "signed_out" && !OPEN_PAGES.test(window.location.pathname)) window.location.replace(signInUrl());
       return null;
     } catch (err) {
       console.warn("[Auth] Failed to resolve active session:", err);
@@ -68,6 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn("[Auth] Logout request error:", err);
     } finally {
+      forgetPersonalData();
       setUser(null);
       window.location.href = redirectUrl;
     }
@@ -131,6 +147,7 @@ export function signOut(options?: { callbackUrl?: string }) {
   fetch("/api/auth/logout", { method: "POST" })
     .catch(() => {})
     .finally(() => {
+      forgetPersonalData();
       window.location.href = options?.callbackUrl || "/login";
     });
 }

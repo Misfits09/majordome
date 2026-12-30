@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from llm_gateway.gateway import LiteLLMGateway
 from llm_gateway.model_policy import model_refusal
 
+from specifications.interfaces.events import EventType
 from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableError
 from specifications.interfaces.llm import ChatMessage, ModelRules, ModelScope, UsageEvent
 from specifications.interfaces.session import SessionRecord
@@ -232,3 +233,27 @@ def test_documents_are_embedded_under_the_rules_and_a_failure_is_shown(
             assert booked.cost_usd > 0
         finally:
             client.put(org_models, json={"config": {}, "locked_keys": []})
+
+
+def test_a_manual_compaction_says_when_its_summary_was_rebuilt(
+    monkeypatch: pytest.MonkeyPatch, ledger: list[UsageEvent]
+) -> None:
+    monkeypatch.setattr(litellm, "acompletion", fake_completions([], ""))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-invented")
+    with TestClient(app) as client:
+        session_id = client.post("/v1/sessions", json={"title": "t"}).json()["session_id"]
+        org = client.get(f"/v1/sessions/{session_id}").json()["tenant_org_id"]
+
+        async def seed() -> None:
+            conversation = await app.state.orchestrator.conversations.of(session_id, org)
+            for n in range(8):
+                for role in ("user", "assistant"):
+                    conversation.append(ChatMessage(role=role, content=f"message {n} " * 200))
+
+        client.portal.call(seed)  # type: ignore[union-attr]
+        compacted = client.post(f"/v1/sessions/{session_id}/compact")
+        assert compacted.json()["status"] == "compacted", compacted.text
+        events, _ = app.state.event_bus.replay_since(session_id, 0)
+
+    (card,) = [e for e in events if e.event_type is EventType.CONTEXT_COMPACTED]
+    assert card.payload["summary_status"] == "digest"

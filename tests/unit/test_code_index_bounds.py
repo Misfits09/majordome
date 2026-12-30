@@ -7,6 +7,8 @@ long-lived pod serving many sessions).
 
 from __future__ import annotations
 
+import asyncio
+import random
 import time
 from array import array
 
@@ -14,10 +16,12 @@ import pytest
 from api.services import code_index as code_index_module
 from api.services.code_index import (
     CHUNK_OVERHEAD_BYTES,
+    DEFAULT_MAX_CHUNKS,
     EMBEDDING_BYTES,
     CodeIndex,
     CodeIndexCache,
     build_code_index,
+    related_code,
 )
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
@@ -196,3 +200,35 @@ def test_hit_and_miss_counters_are_observable() -> None:
     assert stats["misses"] == 1
     assert stats["max_sessions"] == 2
     assert stats["max_bytes"] == 10**9
+
+
+async def test_searching_a_full_index_leaves_the_event_loop_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every turn's streaming shares the loop with every search."""
+    pick = random.Random(1)
+    index = CodeIndex(root="/workspace")
+    for number in range(DEFAULT_MAX_CHUNKS):
+        vector = [pick.random() for _ in range(VECTOR_DIM)]
+        index.add(f"src/file_{number}.py", 1, f"def handler_{number}():\n    pass", vector)
+    wanted = list(index.entries[700].embedding)
+
+    async def embedding(_text: str, _model: str) -> list[float]:
+        return wanted
+
+    monkeypatch.setattr("api.services.code_index.compute_embedding", embedding)
+    gaps: list[float] = []
+
+    async def tick() -> None:
+        while True:
+            before = time.perf_counter()
+            await asyncio.sleep(0.001)
+            gaps.append(time.perf_counter() - before)
+
+    ticking = asyncio.create_task(tick())
+    await asyncio.sleep(0.01)
+    found = [await related_code(index, "a handler", "/workspace") for _ in range(4)]
+    ticking.cancel()
+
+    assert all("src/file_700.py:1 (score 1.00)" in answer for answer in found)
+    assert max(gaps) < 0.1, "an ordinary search took 0.4 s of the loop"

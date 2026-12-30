@@ -8,7 +8,7 @@ from typing import Any
 from api.services.interrupted_work import drop_saved_work
 from api.services.metrics import record_turn
 from api.services.settings import effective_settings
-from api.services.title import apply_ai_title
+from api.services.title import TITLED_TURNS, apply_ai_title
 from api.services.turn_trace import (
     INTERRUPTED_TURN_ERROR,
     TAKEN_OVER_TURN_ERROR,
@@ -275,6 +275,8 @@ def record_metrics(state: TurnState) -> None:
 async def housekeeping(req: TurnRequest, state: TurnState) -> None:
     """AI titling, for a turn that reached an answer."""
     if state.turn_error or getattr(state, "is_continuation", False):
+        return
+    if state.trace is not None and state.trace.turn_index > TITLED_TURNS:
         return
     session = await req.store.get_session(req.session_id)
     if not session:

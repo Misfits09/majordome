@@ -1394,6 +1394,37 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             for name in ("session", "trace", "memory", "session_file", "attachment", "audit")
         ),
         _spec(
+            "session_retention_includes_shared",
+            "bool",
+            False,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Whether session_retention_days also deletes shared sessions: those opened to the "
+            "organization, a team, collaborators or by a public link, the runs of team missions, "
+            "and the threads of Slack and other chats. Off, they are kept until someone deletes them.",
+        ),
+        _spec(
+            "usage_detail_months",
+            "int",
+            13,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Keep each model call of the usage ledger for this many months, then sum them up per "
+            "day and turn: totals and their split by person, agent, key and model stay the same. "
+            "0 keeps every call.",
+            minimum=0,
+        ),
+        _spec(
+            "code_embedding_retention_days",
+            "int",
+            60,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Delete the stored embeddings of code that no semantic code search has used for this "
+            "many days; they are computed again when needed. 0 keeps them.",
+            minimum=0,
+        ),
+        _spec(
             "mission_run_retention_days",
             "int",
             90,
@@ -1474,7 +1505,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
         _spec(
             "decay_half_life_days",
             "float",
-            90.0,
+            30.0,
             "org",
             "apps/api/src/api/services/memory.py",
             "Half-life of a memory's ranking weight since last use.",
@@ -1640,8 +1671,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "member",
             _TURN_ATTENTION,
-            "Show a browser notification when a turn ends, or waits for an approval or an answer, "
-            "while its tab is in the background. The browser asks for permission once.",
+            "Show a browser notification when a turn of one of your conversations ends, or waits "
+            "for an approval or an answer, while you are not looking at it. The browser asks for "
+            "permission when you switch this on.",
             label="Browser notifications",
         ),
         _spec(
@@ -1650,8 +1682,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "member",
             _TURN_ATTENTION,
-            "Play a short sound when a turn ends, or waits for an approval or an answer, while its "
-            "tab is in the background.",
+            "Play a short sound when a turn of one of your conversations ends, or waits for an "
+            "approval or an answer, while you are not looking at it.",
             label="Notification sound",
         ),
     ),
@@ -1734,6 +1766,9 @@ _ADVANCED: dict[str, frozenset[str]] = {
             "session_file_retention_days",
             "attachment_retention_days",
             "audit_retention_days",
+            "session_retention_includes_shared",
+            "usage_detail_months",
+            "code_embedding_retention_days",
             "mission_run_retention_days",
             "mission_concurrent_runs",
             "auto_resume_turns",
@@ -1777,6 +1812,8 @@ _UNITS: dict[str, str] = {
     "proposal_max_change_chars": "characters",
     "attachment_retention_days": "days",
     "audit_retention_days": "days",
+    "usage_detail_months": "months",
+    "code_embedding_retention_days": "days",
     "mission_run_retention_days": "days",
     "mission_concurrent_runs": "runs",
     "top_k": "memories",
@@ -1993,52 +2030,3 @@ def validate_locked_keys(domain: str, locked_keys: list[str]) -> list[FieldError
         elif spec.policy != "org_default":
             errors.append(FieldError(key, "only organization defaults can be locked"))
     return errors
-
-
-@dataclass(frozen=True)
-class LegacyKey:
-    """A key a release retired, still read (with a warning) from rows not migrated yet."""
-
-    domain: str
-    key: str
-    new_domain: str
-    new_key: str
-    translate: Callable[[Any], Any] = lambda value: value
-
-
-# Read for one release after the merge (a stored row the migration did not reach, or the
-# in-memory store), then removed: ``api.services.settings`` logs every use.
-LEGACY_KEYS: tuple[LegacyKey, ...] = (
-    LegacyKey("routing", "mode", "models", "routing_mode"),
-    LegacyKey("routing", "fast_model", "models", "fast_model"),
-    LegacyKey("routing", "economy_model", "models", "economy_model"),
-    LegacyKey("governance", "provider_allowlist", "models", "provider_allowlist"),
-    LegacyKey("governance", "zero_retention", "models", "zero_retention"),
-    LegacyKey("governance", "region", "models", "region"),
-    LegacyKey(
-        "budgets",
-        "byok_policy",
-        "models",
-        "member_keys",
-        lambda value: "preferred" if value == "user_keys" else "off",
-    ),
-    LegacyKey(
-        "github",
-        "pr_creation_policy",
-        "github",
-        "publish_as",
-        lambda value: "bot" if value == "as_bot" else "member",
-    ),
-    LegacyKey(
-        "github",
-        "commit_signing_mode",
-        "github",
-        "signing",
-        lambda value: {"github_app": "github", "gpg_key": "member_gpg"}.get(value, "none"),
-    ),
-)
-
-
-def legacy_keys_for(domain: str) -> tuple[LegacyKey, ...]:
-    """The retired keys whose value lands in ``domain``."""
-    return tuple(legacy for legacy in LEGACY_KEYS if legacy.new_domain == domain)

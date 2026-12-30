@@ -28,8 +28,11 @@ def create_session_token(
     roles: list[str] | None = None,
     groups: list[str] | None = None,
     expires_in: int = SESSION_DURATION_SECONDS,
+    session_version: int = 0,
+    password_sign_in: bool | None = None,
 ) -> str:
-    """Create a signed HS256 JWT session token."""
+    """Create a signed HS256 JWT session token. ``session_version``: the person's at sign-in
+    (``session_versions``); the token opens nothing once it was raised."""
     now = int(time.time())
     user_email = email or f"{user_id}@{org_id}.internal"
     user_roles = expand_roles(roles if roles is not None else ["member"])
@@ -43,9 +46,12 @@ def create_session_token(
         "name": name or user_id,
         "roles": user_roles,
         "groups": user_groups,
+        "sv": session_version,
         "iat": now,
         "exp": now + expires_in,
     }
+    if password_sign_in is not None:
+        payload["pwd"] = password_sign_in
 
     return sign(TokenPurpose.SESSION, payload)
 
@@ -76,6 +82,9 @@ def verify_session_token(token: str) -> RequestContext | None:
             roles=expand_roles(roles),
             groups=groups,
             source="session",
+            # A token from before versions says none: it holds until the first raise.
+            session_version=int(claims.get("sv") or 0),
+            password_sign_in=claims.get("pwd"),
         )
     except jwt.ExpiredSignatureError:
         logger.debug("Session token expired")

@@ -28,6 +28,11 @@ export interface GoalSummary {
   consumedCostUsd: number;
   continuationCount: number;
   maxContinuations: number;
+  maxTokens: number | null;
+  /** Seconds since the epoch. */
+  startedAt: number | null;
+  maxSeconds: number | null;
+  warning: string | null;
 }
 
 export interface OwnUserMessage {
@@ -35,6 +40,8 @@ export interface OwnUserMessage {
   content: string;
   authorUserId?: string | null;
   attachments?: AttachmentInfo[];
+  /** The person pressed Stop before it was sent. */
+  stopped?: boolean;
 }
 
 export interface IncomingUserMessage {
@@ -73,7 +80,6 @@ export interface SessionsSlice {
   hydratedSessionId: string | null;
   /** Adopts a full session record: the socket's snapshot or a direct read, never a list row. */
   setSession: (session: SessionData | null) => void;
-  setSessions: (sessions: SessionData[]) => void;
   /** Re-lists page one; arguments left out keep the current archived view and scope. */
   fetchSessions: (includeArchived?: boolean, scope?: SessionsScope, view?: SessionsView) => Promise<void>;
   /** Re-reads the first page and merges it into the list, so sessions other than the open one show their live status. */
@@ -86,8 +92,8 @@ export interface SessionsSlice {
     messageId?: string,
     files?: File[]
   ) => Promise<SessionData | null>;
-  createSession: (title?: string, agentId?: string) => Promise<SessionData | null>;
-  deleteSession: (sessionId: string) => Promise<boolean>;
+  /** Null once deleted, else what the server said, for the person to read. */
+  deleteSession: (sessionId: string) => Promise<string | null>;
   /** Deletes every session the caller owns; null when the API refused. */
   resetAllSessions: () => Promise<SessionData | null>;
   updateSessionTitle: (sessionId: string, newTitle: string) => void;
@@ -122,12 +128,14 @@ export interface AgentsSlice {
   permissionMode: PermissionMode | "";
   /** Sandbox the next new session starts in ("" = the organization default). */
   selectedSandboxId: string;
-  setActiveAgent: (agent: AgentPersonaConfig) => void;
   setAvailableAgents: (agents: AgentPersonaConfig[]) => void;
-  setInferenceMode: (mode: "agent" | "direct") => void;
   selectAgent: (agent: AgentPersonaConfig) => void;
   selectDirectModel: (modelId: string) => void;
-  setPermissionMode: (mode: PermissionMode) => void;
+  setPermissionMode: (mode: PermissionMode | "") => void;
+  /** Shows the mode the server says the session runs in now (a plan approved in it). */
+  adoptPermissionMode: (mode: PermissionMode) => void;
+  /** The conversation's reasoning effort (`session.metadata.reasoning_effort`); undefined is automatic. */
+  setReasoningEffort: (effort: string | undefined) => void;
   setSelectedSandboxId: (id: string) => void;
   /** True when the server's list arrived; false keeps the placeholders, which settings must not edit. */
   fetchAgents: () => Promise<boolean>;
@@ -138,8 +146,6 @@ export interface AgentsSlice {
   /** The full catalogue arrived (the placeholder list is shown until then). */
   modelsLoaded: boolean;
   fetchModels: () => Promise<void>;
-  setSelectedModel: (model: string) => void;
-  setAvailableModels: (models: ModelOption[]) => void;
   /** The agent or subagent role open in the settings editor, as edited, and as stored. */
   agentDraft: AgentDraft | null;
   agentDraftSaved: AgentDraft | null;
@@ -162,13 +168,13 @@ export interface HarnessStatusInfo {
 
 export interface StreamSlice {
   connected: boolean;
+  /** Why the server refused the live connection for good; null while it is open or tries again. */
+  liveRefusal: "signed_out" | "no_access" | "missing" | null;
+  setLiveRefusal: (refusal: StreamSlice["liveRefusal"]) => void;
   statusMessage: string;
   isExecuting: boolean;
   flightLog: FlightLogEntry[];
-  reasoningStream: string;
   isReasoningActive: boolean;
-  activeDecision: DecisionQuestion | null;
-  activeApproval: ApprovalRequestInfo | null;
   checklist: ChecklistTask[];
   fileDiffs: FileDiffItem[];
   /** Which changed file the Changes view should show (set from a step in the conversation). */
@@ -188,7 +194,6 @@ export interface StreamSlice {
   terminalEpoch: number;
   /** What running tool calls have printed so far, by call id (the tail only). */
   liveToolOutput: Record<string, string>;
-  tokenRate: number;
   /** Where the running turn stands, for its progress line. */
   turnProgress: TurnProgress;
   /** Merges what an event says about the running turn (times are epoch milliseconds). */
@@ -239,8 +244,6 @@ export interface StreamSlice {
   clearReasoning: () => void;
   discardPartialTokens: () => void;
   setIsReasoningActive: (active: boolean) => void;
-  setActiveDecision: (decision: DecisionQuestion | null) => void;
-  setActiveApproval: (approval: ApprovalRequestInfo | null) => void;
   setChecklist: (tasks: ChecklistTask[]) => void;
   addFileDiff: (diff: FileDiffItem) => void;
   selectChange: (path: string | null) => void;
@@ -248,7 +251,6 @@ export interface StreamSlice {
   appendTerminalLog: (text: string) => void;
   appendToolOutput: (callId: string, text: string) => void;
   clearToolOutput: (callId: string) => void;
-  setTokenRate: (rate: number) => void;
   updateToolCall: (nameOrId: string, data: Partial<ToolCallData>) => void;
   updateSubagent: (subagentId: string, data: Partial<SubagentExecutionData>) => void;
   /** Add or settle one of a subagent's own steps on its card. */
@@ -265,6 +267,25 @@ export interface StreamSlice {
   selectArtifact: (id: string | null) => void;
   /** Shows one artifact in the inspector, as a click on its card in the conversation asks. */
   openArtifact: (id: string) => void;
+}
+
+/** What the running turn waits for a person to answer: several at once when subagents ask. */
+export interface GatesSlice {
+  /** Oldest first. */
+  approvals: ApprovalRequestInfo[];
+  decisions: DecisionQuestion[];
+  /** Answered here, and not yet settled by the server: their cards stay away meanwhile. */
+  answeredGates: string[];
+  /** The gates the server holds, in place of the ones shown. */
+  setGates: (approvals: ApprovalRequestInfo[], decisions: DecisionQuestion[]) => void;
+  openApproval: (approval: ApprovalRequestInfo) => void;
+  openDecision: (decision: DecisionQuestion) => void;
+  setGateAnswered: (id: string, answered: boolean) => void;
+  closeGate: (id: string) => void;
+  closeAllGates: () => void;
+  /** Why this person cannot write in the open conversation, as the server puts it; null when they can. */
+  readOnlyReason: string | null;
+  setReadOnlyReason: (reason: string | null) => void;
 }
 
 /** A message sent while a turn ran, not yet taken by a turn. */
@@ -290,8 +311,14 @@ export interface ComposerSlice {
   suggestedFollowup: string | null;
   setSuggestedFollowup: (followup: string | null) => void;
   /** Text the empty state or a template drops into the composer; the nonce re-fires an identical seed. */
-  composerSeed: { text: string; nonce: number } | null;
+  composerSeed: { text: string; nonce: number; messageId?: string } | null;
   seedComposer: (text: string) => void;
+  /**
+   * Gives a message that was not sent back to the person: out of the conversation and into the
+   * composer, before anything typed since, with its files and the reason. Sent again as it is, it
+   * keeps its id, so the server takes it once even if it had arrived.
+   */
+  giveBackMessage: (message: OwnUserMessage, reason: string) => void;
   /** A seed is applied once; leaving it in the store would refill every composer that mounts later. */
   clearComposerSeed: () => void;
   /** Files staged in the composer for the *next* turn. */
@@ -347,6 +374,7 @@ export type InspectorTab = "changes" | "git" | "files" | "processes" | "subagent
 export type MissionStore = SessionsSlice &
   AgentsSlice &
   StreamSlice &
+  GatesSlice &
   ComposerSlice &
   LayoutSlice &
   SettingsSlice;

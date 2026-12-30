@@ -55,6 +55,8 @@ pnpm --filter web build
 
 - `NEXT_PUBLIC_API_URL`: (Optional) Base HTTP URL for the FastAPI Control Plane (default: `http://localhost:8000`).
 - `NEXT_PUBLIC_WS_URL`: (Optional) Base WebSocket URL for telemetry streaming (default: `ws://localhost:8000`).
+- `BACKEND_URL` (or `BACKEND_INTERNAL_URL`): where this server passes `/v1`, `/api` and `/health` (default: `http://127.0.0.1:8000`).
+- `MAJORDOME_WEB_TRUST_FORWARDED_FOR`: (Optional) `true` passes a request's `X-Forwarded-For` on to the API; only behind a proxy that writes it (default: the header is dropped).
 
 ## Documentation images
 

@@ -67,6 +67,15 @@ def turn_excerpts(history: list[ChatMessage], turn_number: int) -> tuple[str, st
     raise FeedbackError(f"The session has no turn {turn_number}.")
 
 
+def rates_current_answer(history: list[ChatMessage], feedback: Feedback) -> bool:
+    """False once a rewind replaced what was rated; the row stays for the export."""
+    try:
+        excerpts = turn_excerpts(history, feedback.turn_number)
+    except FeedbackError:
+        return False
+    return excerpts == (feedback.prompt_excerpt, feedback.answer_excerpt)
+
+
 def _view(row: AnswerFeedbackModel) -> Feedback:
     return Feedback(
         session_id=row.session_id,

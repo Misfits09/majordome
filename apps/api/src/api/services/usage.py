@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import ColumnElement, Select, case, func, literal, literal_column, select
 
 from api.db.models import UsageEventModel
 from specifications.interfaces.llm import UsageEvent
@@ -25,6 +27,13 @@ def month_start(now: float | None = None) -> int:
     """Epoch seconds of 00:00 UTC on the first day of the current month."""
     moment = datetime.fromtimestamp(now if now is not None else time.time(), tz=UTC)
     return int(moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+@dataclass(frozen=True)
+class UsageReport:
+    summary: dict[str, Any]
+    # The groups of each grouping asked for, the most expensive first.
+    groups: dict[str, list[dict[str, Any]]]
 
 
 class UsageLedger:
@@ -86,70 +95,40 @@ class UsageLedger:
         async with self._db.session(tenant_org_id=org_id) as session:
             return [dict(row) for row in (await session.execute(statement)).mappings()]
 
-    async def summary(
-        self, org_id: str, *, since: int, user_id: str | None = None
-    ) -> dict[str, Any]:
-        """Tokens and cost since ``since``, in total and per model (own-key calls included)."""
-        rows = await self._rows(org_id, since, user_id)
-        by_model: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            entry = by_model.setdefault(
-                row["model"], {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
-            )
-            entry["prompt_tokens"] += row["prompt_tokens"]
-            entry["completion_tokens"] += row["completion_tokens"]
-            entry["cost_usd"] = round(entry["cost_usd"] + row["cost_usd"], 6)
-        prompt = sum(r["prompt_tokens"] for r in rows)
-        completion = sum(r["completion_tokens"] for r in rows)
-        return {
-            "total_tokens": prompt + completion,
-            "prompt_tokens": prompt,
-            "completion_tokens": completion,
-            "total_cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
-            "cache_read_tokens": sum(r["cache_read_tokens"] for r in rows),
-            "cache_creation_tokens": sum(r["cache_creation_tokens"] for r in rows),
-            "own_key_cost_usd": round(
-                sum(r["cost_usd"] for r in rows if r["key_source"] == "user"), 4
-            ),
-            "calls": len(rows),
-            "models": by_model,
-        }
-
-    async def grouped(
-        self, org_id: str, *, since: int, by: str, user_id: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Cost, tokens and calls since ``since`` per agent, credential or member.
+    async def report(
+        self,
+        org_id: str,
+        *,
+        since: int,
+        user_id: str | None = None,
+        by: Sequence[str] = (),
+    ) -> UsageReport:
+        """Tokens and cost since ``since``, in total, per model and for each of ``by`` (agent,
+        credential, member); with ``user_id``, of what that person asked for, in their own
+        sessions or a colleague's.
 
         Calls from before attribution existed have no agent or credential and are reported
         as ``unattributed``; a member is the requester, else the session's owner.
         """
-        if by not in GROUPINGS:
+        if not set(by) <= set(GROUPINGS):
             raise ValueError(f"group by one of {GROUPINGS}")
-        totals: dict[str, dict[str, Any]] = {}
-        for row in await self._rows(org_id, since, user_id):
-            key = {
-                "agent": row["agent_id"],
-                "credential": row["credential_id"],
-                "member": row["requester_user_id"] or row["user_id"],
-            }[by] or UNATTRIBUTED
-            entry = totals.setdefault(
-                key,
-                {
-                    "key": key,
-                    "cost_usd": 0.0,
-                    "calls": 0,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                },
-            )
-            entry["cost_usd"] = round(entry["cost_usd"] + row["cost_usd"], 6)
-            entry["calls"] += 1
-            entry["prompt_tokens"] += row["prompt_tokens"]
-            entry["completion_tokens"] += row["completion_tokens"]
-        return sorted(totals.values(), key=lambda e: -e["cost_usd"])
+        if self._db is None:
+            rows = self._memory_totals(org_id, since, user_id, by)
+        else:
+            statement = _totals_statement(org_id, since, user_id, by)
+            async with self._db.session(tenant_org_id=org_id) as session:
+                rows = [dict(row) for row in (await session.execute(statement)).mappings()]
+        return _as_report(rows, by)
+
+    async def summary(
+        self, org_id: str, *, since: int, user_id: str | None = None
+    ) -> dict[str, Any]:
+        """Tokens and cost since ``since``, in total and per model (own-key calls included)."""
+        return (await self.report(org_id, since=since, user_id=user_id)).summary
 
     async def session_events(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
-        """Every call of one session, oldest first, as plain rows."""
+        """The calls of one session, oldest first, as plain rows; old ones are summed up per turn
+        and day (``calls`` says how many a row is)."""
         if self._db is None:
             return sorted(
                 (
@@ -167,30 +146,116 @@ class UsageLedger:
         async with self._db.session(tenant_org_id=org_id) as session:
             return [_event_row(r) for r in (await session.execute(statement)).scalars()]
 
-    async def _rows(self, org_id: str, since: int, user_id: str | None) -> list[dict[str, Any]]:
-        """Calls since ``since``; with ``user_id``, those that person asked for, in their own
-        sessions or a colleague's."""
-        if self._db is None:
-            events: list[Any] = [
-                e for e in self._memory if e.org_id == org_id and e.created_at >= since
-            ]
-        else:
-            statement = select(UsageEventModel).where(
-                UsageEventModel.org_id == org_id, UsageEventModel.created_at >= since
-            )
-            if user_id is not None:
-                requester = func.coalesce(
-                    func.nullif(UsageEventModel.requester_user_id, ""), UsageEventModel.user_id
+    def _memory_totals(
+        self, org_id: str, since: int, user_id: str | None, by: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        """What ``_totals_statement`` answers, from the in-process list."""
+        totals: dict[tuple[str, str | None], dict[str, Any]] = {}
+        for event in self._memory:
+            member = event.requester_user_id or event.user_id
+            if event.org_id != org_id or event.created_at < since:
+                continue
+            if user_id is not None and member != user_id:
+                continue
+            keys = {
+                "total": None,
+                "model": event.model,
+                "agent": event.agent_id or UNATTRIBUTED,
+                "credential": event.credential_id or UNATTRIBUTED,
+                "member": member or UNATTRIBUTED,
+            }
+            for level in ("total", "model", *by):
+                entry = totals.setdefault(
+                    (level, keys[level]),
+                    {"level": level, "key": keys[level], "calls": 0, **dict.fromkeys(_SUMMED, 0)},
                 )
-                statement = statement.where(requester == user_id)
-            async with self._db.session(tenant_org_id=org_id) as session:
-                events = list((await session.execute(statement)).scalars())
-        fields = ("agent_id", "credential_id", "requester_user_id", "user_id")
-        return [
-            {**_event_row(e), **{f: getattr(e, f, None) for f in fields}}
-            for e in events
-            if user_id is None or (e.requester_user_id or e.user_id) == user_id
+                entry["calls"] += 1
+                for name in _SUMMED[:-1]:
+                    entry[name] += getattr(event, name)
+                entry["own_key_cost_usd"] += event.cost_usd if event.key_source == "user" else 0
+        return list(totals.values())
+
+
+_SUMMED = (
+    "prompt_tokens",
+    "completion_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cost_usd",
+    "own_key_cost_usd",
+)
+
+
+def _totals_statement(
+    org_id: str, since: int, user_id: str | None, by: Sequence[str]
+) -> Select[Any]:
+    """One pass over the calls, one row per group: the total, each model and each of ``by``."""
+    usage = UsageEventModel
+    member = func.coalesce(func.nullif(usage.requester_user_id, ""), usage.user_id)
+
+    def named(column: ColumnElement[Any]) -> ColumnElement[Any]:
+        return func.coalesce(func.nullif(column, ""), UNATTRIBUTED)
+
+    picked = select(
+        usage.model,
+        named(usage.agent_id.expression).label("agent"),
+        named(usage.credential_id.expression).label("credential"),
+        named(member).label("member"),
+        func.coalesce(usage.daily_calls, 1).label("calls"),
+        *(getattr(usage, name) for name in _SUMMED[:-1]),
+        case((usage.key_source == "user", usage.cost_usd), else_=0.0).label("own_key_cost_usd"),
+    ).where(usage.org_id == org_id, usage.created_at >= since)
+    if user_id is not None:
+        picked = picked.where(member == user_id)
+    calls = picked.subquery("calls")
+    levels = ("model", *by)
+    return select(
+        case(
+            *((func.grouping(calls.c[level]) == 0, level) for level in levels), else_="total"
+        ).label("level"),
+        func.coalesce(*(calls.c[level] for level in levels), None).label("key"),
+        func.coalesce(func.sum(calls.c.calls), 0).label("calls"),
+        *(func.coalesce(func.sum(calls.c[name]), 0).label(name) for name in _SUMMED),
+    ).group_by(func.grouping_sets(literal_column("()"), *(calls.c[level] for level in levels)))
+
+
+def _as_report(rows: Sequence[Mapping[str, Any]], by: Sequence[str]) -> UsageReport:
+    total: Mapping[str, Any] = next(
+        (row for row in rows if row["level"] == "total"), {"calls": 0, **dict.fromkeys(_SUMMED, 0)}
+    )
+
+    def of(level: str) -> list[dict[str, Any]]:
+        """The groups of one level, the most expensive first."""
+        groups = [
+            {
+                "key": row["key"],
+                "cost_usd": round(float(row["cost_usd"]), 6),
+                "calls": int(row["calls"]),
+                "prompt_tokens": int(row["prompt_tokens"]),
+                "completion_tokens": int(row["completion_tokens"]),
+            }
+            for row in rows
+            if row["level"] == level
         ]
+        return sorted(groups, key=lambda group: (-group["cost_usd"], group["key"]))
+
+    shown = ("prompt_tokens", "completion_tokens", "cost_usd")
+    return UsageReport(
+        summary={
+            "total_tokens": int(total["prompt_tokens"]) + int(total["completion_tokens"]),
+            "prompt_tokens": int(total["prompt_tokens"]),
+            "completion_tokens": int(total["completion_tokens"]),
+            "total_cost_usd": round(float(total["cost_usd"]), 4),
+            "cache_read_tokens": int(total["cache_read_tokens"]),
+            "cache_creation_tokens": int(total["cache_creation_tokens"]),
+            "own_key_cost_usd": round(float(total["own_key_cost_usd"]), 4),
+            "calls": int(total["calls"]),
+            "models": {
+                group["key"]: {name: group[name] for name in shown} for group in of("model")
+            },
+        },
+        groups={level: of(level) for level in by},
+    )
 
 
 def _event_row(event: Any) -> dict[str, Any]:
@@ -204,4 +269,5 @@ def _event_row(event: Any) -> dict[str, Any]:
         "cost_usd": event.cost_usd,
         "key_source": event.key_source,
         "created_at": event.created_at,
+        "calls": getattr(event, "daily_calls", None) or 1,
     }

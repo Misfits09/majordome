@@ -29,22 +29,6 @@ async def test_compute_embedding_returns_unit_vector() -> None:
     assert isinstance(embedding[0], float)
 
 
-class _RecordingSession:
-    """Just enough of AsyncSession for ingestion: collects adds, no database."""
-
-    def __init__(self) -> None:
-        self.added: list[object] = []
-
-    def add(self, row: object) -> None:
-        self.added.append(row)
-
-    async def flush(self) -> None:
-        return None
-
-    async def refresh(self, row: object) -> None:
-        return None
-
-
 @pytest.mark.asyncio
 async def test_oversized_document_is_refused_before_any_embedding(
     monkeypatch: pytest.MonkeyPatch,
@@ -59,10 +43,9 @@ async def test_oversized_document_is_refused_before_any_embedding(
         return [0.0]
 
     monkeypatch.setattr(knowledge, "embed_text", spy)
-    session = _RecordingSession()
     with pytest.raises(knowledge.IngestionLimitError, match="limit is 100"):
-        await knowledge.ingest_document(session, "kb", "org", "t", "x" * 101)  # type: ignore[arg-type]
-    assert embedded == [] and session.added == []
+        await knowledge.embed_document("org", "x" * 101)
+    assert embedded == []
 
 
 @pytest.mark.asyncio
@@ -72,7 +55,7 @@ async def test_too_many_chunks_is_refused(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT", "2")
     content = "\n\n".join("paragraph " * 150 for _ in range(6))
     with pytest.raises(knowledge.IngestionLimitError, match="chunks"):
-        await knowledge.ingest_document(_RecordingSession(), "kb", "org", "t", content)  # type: ignore[arg-type]
+        await knowledge.embed_document("org", content)
 
 
 @pytest.mark.asyncio
@@ -95,11 +78,9 @@ async def test_chunks_are_embedded_in_order_with_bounded_concurrency(
 
     monkeypatch.setattr(knowledge, "embed_text", fake)
     content = "\n\n".join(f"paragraph {i} " * 120 for i in range(30))
-    session = _RecordingSession()
-    await knowledge.ingest_document(session, "kb", "org", "t", content)  # type: ignore[arg-type]
+    document = await knowledge.embed_document("org", content)
 
-    chunks = [row for row in session.added if hasattr(row, "chunk_index")]
-    assert len(chunks) > knowledge.EMBEDDING_CONCURRENCY
-    assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
-    assert all(c.embedding == [float(len(c.content))] for c in chunks)
+    assert len(document.chunks) > knowledge.EMBEDDING_CONCURRENCY
+    assert [text for text, _ in document.chunks] == knowledge.chunk_text(content)
+    assert all(vector == [float(len(text))] for text, vector in document.chunks)
     assert peak <= knowledge.EMBEDDING_CONCURRENCY

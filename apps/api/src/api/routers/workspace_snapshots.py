@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sandbox_driver.exceptions import SandboxError
 
 from api.auth.session_lookup import session_for_request
+from api.routers.rewind import between_turns
 from api.services.workspace_snapshots import (
     SnapshotsUnavailable,
     delete_snapshot,
@@ -76,19 +77,21 @@ async def create_snapshot(session_id: str, body: SnapshotRequest, request: Reque
 async def restore(session_id: str, snapshot_id: str, request: Request) -> SnapshotView:
     """Replace the workspace with a snapshot; the sandbox restarts on it at the next command.
     Refused while a turn runs."""
-    caller = await session_for_request(request, session_id, require_write=True)
-    if caller.record.is_processing:
-        raise HTTPException(status_code=409, detail="Stop the running turn before restoring.")
-    try:
-        snapshot = await restore_snapshot(
-            getattr(request.app.state, "sandbox_driver", None), caller.record, snapshot_id
-        )
-    except KeyError as err:
-        raise HTTPException(status_code=404, detail="Snapshot not found") from err
-    except SnapshotsUnavailable as err:
-        raise HTTPException(status_code=501, detail=str(err)) from err
-    except SandboxError as err:
-        raise HTTPException(status_code=409, detail=str(err)) from err
+    await session_for_request(request, session_id, require_write=True)
+    # Under the session's lock: no replica starts a turn on a workspace being replaced.
+    async with between_turns(request.app.state, session_id):
+        # As it stands now: a turn may have ended while this waited.
+        caller = await session_for_request(request, session_id, require_write=True)
+        try:
+            snapshot = await restore_snapshot(
+                getattr(request.app.state, "sandbox_driver", None), caller.record, snapshot_id
+            )
+        except KeyError as err:
+            raise HTTPException(status_code=404, detail="Snapshot not found") from err
+        except SnapshotsUnavailable as err:
+            raise HTTPException(status_code=501, detail=str(err)) from err
+        except SandboxError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from err
     return _view(snapshot)
 
 

@@ -177,6 +177,9 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `session_file_retention_days` | Organization | min 1 | unset | Delete session_file data older than this many days; empty keeps it. |
 | `attachment_retention_days` | Organization | min 1 | unset | Delete attachment data older than this many days; empty keeps it. |
 | `audit_retention_days` | Organization | min 1 | unset | Delete audit data older than this many days; empty keeps it. |
+| `session_retention_includes_shared` | Organization | bool | `False` | Whether session_retention_days also deletes shared sessions: those opened to the organization, a team, collaborators or by a public link, the runs of team missions, and the threads of Slack and other chats. Off, they are kept until someone deletes them. |
+| `usage_detail_months` | Organization | min 0 | `13` | Keep each model call of the usage ledger for this many months, then sum them up per day and turn: totals and their split by person, agent, key and model stay the same. 0 keeps every call. |
+| `code_embedding_retention_days` | Organization | min 0 | `60` | Delete the stored embeddings of code that no semantic code search has used for this many days; they are computed again when needed. 0 keeps them. |
 | `mission_run_retention_days` | Organization | min 0 | `90` | Delete finished mission runs, with what they received and delivered, after this many days (sooner when sessions are kept for less); 0 keeps them as long as sessions. |
 | `mission_concurrent_runs` | Organization | min 0, max 100 | `5` | How many runs one mission may have at once; further events wait for one to end. 0 sets no limit. |
 
@@ -190,7 +193,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `top_k` | Organization | min 1, max 50 | `5` | Memories recalled per turn. |
 | `min_similarity` | Organization | min 0, max 1 | unset | Cosine similarity a memory needs to be recalled without being asked for; empty uses the embedding model's own floor, 0 recalls the nearest whatever they are about. |
 | `dedupe_similarity` | Organization | min 0, max 1 | `0.95` | Cosine similarity above which a new memory updates an existing one. |
-| `decay_half_life_days` | Organization | min 1 | `90.0` | Half-life of a memory's ranking weight since last use. |
+| `decay_half_life_days` | Organization | min 1 | `30.0` | Half-life of a memory's ranking weight since last use. |
 | `embedding_model` | Organization | str | empty | Embedding model for semantic recall (1536 dimensions, called like any model: with the organization's keys, data rules and spend limits). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither key, recall falls back to keyword matching and Setup health says so. |
 
 ## Access (capabilities by role) (`access`)
@@ -216,5 +219,5 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `git_branch_prefix` | Org default, member override | str | `majordome/` | Prefix the agent uses for the branches it creates. |
 | `preferred_model` | Org default, member override | str | empty | Preferred model (below the agent, above the organization default); empty uses the organization default. |
 | `suggest_next_questions` | Org default, member override | bool | `True` | Suggest a probable next prompt after each turn. |
-| `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn ends, or waits for an approval or an answer, while its tab is in the background. The browser asks for permission once. |
-| `notification_sound` | Member | bool | `False` | Play a short sound when a turn ends, or waits for an approval or an answer, while its tab is in the background. |
+| `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. The browser asks for permission when you switch this on. |
+| `notification_sound` | Member | bool | `False` | Play a short sound when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. |

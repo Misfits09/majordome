@@ -1094,7 +1094,11 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                     now - last_time,
                     threshold,
                 )
-                await self.destroy_workspace(session_id)
+                try:
+                    await self.destroy_workspace(session_id)
+                except Exception as err:
+                    logger.warning("Orphaned workspace %s is still there: %s", session_id, err)
+                    continue
                 cleaned.append(session_id)
                 self._last_activity.pop(session_id, None)
         return cleaned

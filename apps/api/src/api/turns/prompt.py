@@ -31,7 +31,7 @@ from api.services.settings import effective_settings
 from api.services.skills_lookup import list_visible_skills
 from api.services.workspace_release import RELEASED_AT, released_notice
 from api.turns.context import TurnContext
-from api.turns.working_memory import session_plan_parts
+from api.turns.working_memory import kept_parts, session_plan_parts
 from specifications.interfaces.agent import GitPolicy, SystemPrompt, TurnPolicy
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git_host import FORGE_LABELS
@@ -590,7 +590,7 @@ async def build_system_prompt(
         "routing": f"Active model: {ctx.effective_model} ({ctx.routing_reason}).",
         "repository": instructions,
         "workspace": await _released_workspace_note(ctx),
-        **await session_plan_parts(ctx.session, ctx.req.driver),
+        **await session_plan_parts(ctx.session, ctx.req.driver, ctx.state.unrestored),
         **await _live_state_parts(ctx),
         **overlay_parts,
     }
@@ -653,6 +653,7 @@ async def _harness_prompt(
         _session_env_note(ctx.binding.policy),
         overlay.others_wrote if overlay and not on_runner else "",
         overlay.dynamic if overlay else "",
+        *kept_parts(ctx.session, ctx.state.unrestored).values(),
     ]
     return SystemPrompt(
         stable="\n\n".join(part for part in stable if part and part.strip()),

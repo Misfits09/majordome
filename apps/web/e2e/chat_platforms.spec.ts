@@ -62,6 +62,13 @@ test("Discord works only for linked people, in a thread of its own", async ({ pa
   await page.goto(`/chat/discord_general_${asked}`);
   await expect(page.getByText("what broke?").first()).toBeVisible();
   await expect(page.getByText("and since when?").first()).toBeVisible();
+
+  // The session says where it lives, leads back there and is listed with the chats.
+  await expect(page.getByTestId("thread-banner")).toHaveAttribute("data-platform", "discord");
+  await expect(page.getByTestId("open-thread-header")).toHaveAttribute("href", /^https:\/\/discord\.com\//);
+  await page.getByRole("button", { name: "Slack", exact: true }).click();
+  const row = page.locator(`[data-testid="session-row"][data-session-id="discord_general_${asked}"]`);
+  await expect(row.getByTestId("session-platform")).toHaveAttribute("data-platform", "discord");
 });
 
 test("a question asked in a direct chat without threads is answered by its number", async ({ request }) => {

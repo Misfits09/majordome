@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from api.db.models import SessionModel
 from api.db.session import DatabaseSessionManager
+from api.db.store import has_workspace
 from api.services.sandbox_catalogue import SandboxCatalogue
 from api.services.session_purge import destroy_workspaces
 from api.services.settings import effective_settings
@@ -90,22 +91,20 @@ def _mark(moment: float, days: int) -> Callable[[SessionRecord], None]:
 async def idle_candidates(owner_db: DatabaseSessionManager) -> list[IdleWorkspace]:
     """Sessions that still have a workspace, across every organization (schema-owner read)."""
     async with owner_db.session() as session:
-        rows = (
-            await session.execute(
-                select(SessionModel).where(
-                    SessionModel.sandbox_status != SandboxStatus.NON_EXISTENT.value
-                )
-            )
-        ).scalars()
+        # Only what is used: a session's conversation alone can weigh megabytes, and there may be a
+        # week of sessions.
+        rows = await session.execute(
+            select(
+                SessionModel.id,
+                SessionModel.org_id,
+                SessionModel.updated_at,
+                SessionModel.metadata_json["sandbox_id"].as_string(),
+                SessionModel.container_image,
+            ).where(has_workspace())
+        )
         return [
-            IdleWorkspace(
-                session_id=row.id,
-                org_id=row.org_id,
-                idle_since=int(row.updated_at),
-                sandbox_id=(row.metadata_json or {}).get("sandbox_id"),
-                image=row.container_image,
-            )
-            for row in rows
+            IdleWorkspace(session_id, org_id, int(updated_at), sandbox_id, image)
+            for session_id, org_id, updated_at, sandbox_id, image in rows.all()
         ]
 
 

@@ -86,11 +86,13 @@ Upload documents (architecture notes, runbooks, API docs) and the agent searches
 
 ## Agents (personas)
 
-An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with three built-in agents:
+An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with five built-in agents:
 
 * **Rocky (`persona-general`)**: the default agent, a versatile full-stack engineer with access to all runtime tools. Rocky is also the name of the robot in the logo.
 * **Backend Developer (`persona-backend`)**: optimized for complex, long-running backend engineering tasks (APIs, microservices, databases, durable waits, and subagent worktrees), with `medium` reasoning effort and a 100-step turn budget.
-* **Security & Penetration Auditor (`persona-security`)**: focused read-only code auditor checking for OWASP vulnerabilities, RLS leaks, and secret exposure.
+* **Reviewer (`persona-reviewer`)**: reviews a change or a pull request and ranks its findings by severity.
+* **Architect (`persona-architect`)**: runs on the organization's frontier model and starts in plan mode: it investigates, proposes a plan for approval, then carries it out.
+* **Security Auditor (`persona-security`)**: a read-only auditor of entry points, untrusted input, secrets and access control.
 
 The built-in **Reviewer** and **Security Auditor** change nothing: they clone the repository they are asked about, read it and its history, search knowledge bases and load skills.
 
@@ -168,7 +170,7 @@ The agent can remember durable facts about you and your projects ("we use pnpm",
 * A memory is a sentence or two (2,000 characters at most); keep a document in a knowledge base or a session file.
 * Only memories related to your message are added to a turn by themselves. Administrators tune how close that has to be with `memory.min_similarity` (`0` adds the closest ones whatever they are about).
 * A `session` memory applies to the session it was written in.
-* Say "forget that" or "we moved to pnpm": the agent deletes or replaces your own memory. Organization memories are removed in the inspector.
+* Say "forget that" or "we moved to pnpm": the agent deletes or replaces your own memory. Organization memories are removed in the inspector, by whoever wrote them or by an administrator, and the removal is recorded in the audit log.
 * Your personal memories are used only while the turn is yours: in a session you shared, once somebody else sends a message of the turn (or writes into a running one), only organization memories are read or proposed. The same holds for your personal and team knowledge bases.
 * When the embedding provider fails, a memory is kept and found by its words.
 

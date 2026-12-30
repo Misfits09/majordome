@@ -1,7 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
+import { getJson, UNREACHABLE, useLoad } from "../lib/useLoad";
+import { LoadError } from "./ui/LoadError";
+import { formatMoment } from "../lib/time";
 
 interface Checkpoint {
   name: string;
@@ -9,31 +12,20 @@ interface Checkpoint {
   created_at: number;
 }
 
-/** Snapshots of the files the agent (or you) took, each with a way back to it. */
+/** Git checkpoints of the files, the agent's or yours, each with a way back to it. */
 export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId }) => {
-  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [available, setAvailable] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`/v1/sessions/${sessionId}/checkpoints`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) return;
-      const body = await res.json();
-      setAvailable(Boolean(body.available));
-      setCheckpoints(Array.isArray(body.checkpoints) ? body.checkpoints : []);
-    } catch {
-      setAvailable(false);
-    }
-  }, [sessionId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const load = useCallback(
+    () => getJson<{ available?: boolean; checkpoints?: Checkpoint[] }>(`/v1/sessions/${sessionId}/checkpoints`),
+    [sessionId],
+  );
+  const { data, error, reload } = useLoad(load);
+  // null until the server has said: nothing is offered that may be taken away under the focus.
+  const available = data ? Boolean(data.available) : null;
+  const checkpoints = data?.checkpoints ?? [];
 
   const call = async (url: string, body: unknown, success: (answer: { saved_as?: string }) => string) => {
     setBusy(true);
@@ -49,8 +41,10 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
         setMessage(err.detail || `Failed (HTTP ${res.status}).`);
       } else {
         setMessage(success(await res.json().catch(() => ({}))));
-        await load();
+        await reload();
       }
+    } catch {
+      setMessage(UNREACHABLE);
     } finally {
       setBusy(false);
       setConfirming(null);
@@ -73,12 +67,13 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           <Save className="w-3 h-3" /> Save now
         </button>
       </div>
-      {!available && (
+      {available === false && (
         <p className="text-[12px] text-neutral-500">
           Available once the sandbox is running a git workspace.
         </p>
       )}
-      {available && checkpoints.length === 0 && (
+      <LoadError what="the checkpoints" error={error} onRetry={() => void reload()} />
+      {data && available && checkpoints.length === 0 && (
         <p className="text-[12px] text-neutral-500">
           None yet. One is saved automatically before the agent first changes anything in a turn.
         </p>
@@ -92,7 +87,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           >
             <span className="truncate" title={`${c.name} @ ${c.sha}`}>
               {c.name.replace("majordome-checkpoint-", "#")} ·{" "}
-              {new Date(c.created_at * 1000).toLocaleTimeString()}
+              {formatMoment(c.created_at * 1000)}
             </span>
             {confirming === c.name ? (
               <span className="flex gap-1">
@@ -108,7 +103,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
                         `Files restored.${saved_as ? ` What they were is saved in ${saved_as}.` : ""}`,
                     )
                   }
-                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 cursor-pointer"
                 >
                   Restore files
                 </button>
@@ -136,7 +131,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
         ))}
       </ul>
       {message && (
-        <p role="status" className="text-[12px] text-sky-300">
+        <p role="status" className="text-[12px] text-sky-800 dark:text-sky-300">
           {message}
         </p>
       )}

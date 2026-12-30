@@ -4,6 +4,8 @@ import React, { useId, useState } from "react";
 import { HelpCircle, Send } from "lucide-react";
 import { DecisionQuestion } from "../types/mission";
 import { useAuth } from "./AuthProvider";
+import { Button } from "./ui/Button";
+import { isComposing } from "../lib/composing";
 
 interface DecisionCardProps {
   decision: DecisionQuestion;
@@ -17,19 +19,27 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
   const viewer = useAuth().user?.user_id;
   const notTheirs = decision.answerer_user_id !== undefined && decision.answerer_user_id !== viewer;
   const recommended = decision.default_recommended_option || "";
-  const [selected, setSelected] = useState<string[]>(
-    recommended ? [recommended] : multi || decision.options.length === 0 ? [] : [decision.options[0]]
-  );
+  // Only a recommendation is chosen in advance, and only until the person says something else.
+  const [selected, setSelected] = useState<string[]>(recommended ? [recommended] : []);
+  const [chosenByHand, setChosenByHand] = useState(false);
   const [other, setOther] = useState("");
   const groupName = useId();
   const otherId = useId();
 
-  const toggle = (option: string) =>
+  const toggle = (option: string) => {
+    setChosenByHand(true);
     setSelected((current) =>
       multi ? (current.includes(option) ? current.filter((o) => o !== option) : [...current, option]) : [option]
     );
+  };
+
+  const write = (text: string) => {
+    setOther(text);
+    if (text.trim() && !chosenByHand) setSelected([]);
+  };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (isComposing(event)) return;
     if (event.target instanceof HTMLInputElement && event.target.type === "text") return;
     const index = Number.parseInt(event.key, 10);
     if (index >= 1 && index <= decision.options.length) {
@@ -101,9 +111,17 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
             type="text"
             data-testid="decision-other"
             value={other}
-            onChange={(e) => setOther(e.target.value)}
+            onChange={(e) => write(e.target.value)}
             className="w-full rounded border border-border bg-surface-base px-3 py-2 text-sm text-foreground focus:border-cyan focus:outline-none"
           />
+          {!multi && selected.length > 0 && other.trim() && (
+            <p className="flex flex-wrap items-center gap-x-2 text-xs text-foreground" data-testid="decision-both">
+              Sent with your choice, “{selected[0]}”.
+              <button type="button" onClick={() => setSelected([])} className="cursor-pointer underline">
+                Answer with this text only
+              </button>
+            </p>
+          )}
         </div>
         {notTheirs && (
           <p className="text-xs text-foreground" data-testid="decision-not-yours">
@@ -112,15 +130,15 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
           </p>
         )}
         <div className="flex justify-end">
-          <button
+          <Button
             type="submit"
-            disabled={notTheirs}
+            variant="primary"
+            disabled={notTheirs || (selected.length === 0 && !other.trim())}
             data-testid="decision-submit"
-            className="flex items-center gap-2 rounded bg-flame px-4 py-2 text-xs font-semibold text-white hover:bg-flame-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
             Answer
-          </button>
+          </Button>
         </div>
       </form>
     </div>

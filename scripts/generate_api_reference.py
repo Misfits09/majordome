@@ -79,6 +79,8 @@ def _table(rows: list[tuple[str, ...]], header: tuple[str, ...]) -> list[str]:
 
 def _operation(schemas: dict[str, Any], path: str, method: str, op: dict[str, Any]) -> list[str]:
     lines = [f"### `{method.upper()} {path}`", ""]
+    if op.get("deprecated"):
+        lines += ["**Deprecated**: kept for one release, then removed.", ""]
     summary = str(op.get("summary", "")).strip()
     description = str(op.get("description", "")).strip()
     if description:

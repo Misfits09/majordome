@@ -8,6 +8,7 @@ import { InlineDiff } from "./InlineDiff";
 import { PLAN_APPROVAL_ACTION, PlanCard } from "./PlanCard";
 import { Field, Input } from "./ui/Field";
 import { useAuth } from "./AuthProvider";
+import { isComposing } from "../lib/composing";
 
 interface ApprovalCardProps {
   approval: ApprovalRequestInfo;
@@ -51,6 +52,7 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
   // anywhere else on the page (the composer, the sidebar, a dialog) must never answer a gate.
   // An irreversible action is never approved by a key alone: the word has to be typed.
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -136,11 +138,11 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
           data-testid="approval-approve"
           disabled={!confirmed}
           onClick={() => onApprove(approval.action_id)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Approve</span>
-          {!critical && <kbd className="rounded bg-white/20 px-1 text-[11px] font-mono">Enter</kbd>}
+          {!critical && <kbd className="rounded border border-white/60 px-1 text-[11px] font-mono">Enter</kbd>}
         </button>
         {!critical &&
           !notTheirs &&

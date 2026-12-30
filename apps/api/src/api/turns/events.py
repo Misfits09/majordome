@@ -28,6 +28,7 @@ from api.services.session_support import _new_message_id
 from api.services.turn_trace import record_running_tool_call, user_turn_index
 from api.turns.attention import update_attention
 from api.turns.context import TurnContext, approver_of, sole_member
+from api.turns.continuation import start_task
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
 from api.turns.held_stream import HeldStream
 from api.turns.model_usage import record_model_call
@@ -294,12 +295,19 @@ class TurnEventHandlers:
         if event.payload.get("answered") and state.open_decision is not None:
             if state.open_decision.get("question_id") == gate_id:
                 state.open_decision = None
-        if self._open_gates.pop(gate_id, None) is not None:
+        kind = self._open_gates.pop(gate_id, None)
+        if kind is not None:
             await self.ctx.req.store.mutate_session(
                 self.ctx.session_id,
                 self.ctx.session.tenant_org_id,
                 lambda record: drop_gate(record, gate_id),
             )
+            if kind == "approval":
+                # Whoever answered, wherever: every other place that shows the request drops it.
+                decided: dict[str, Any] = {"action_id": gate_id}
+                if event.payload.get("answered"):
+                    decided["approved"] = bool(event.payload.get("approved"))
+                await self._publish(EventType.APPROVAL_DECIDED, decided)
             await self._mark_awaiting(next(reversed(self._open_gates.values()), None))
 
     def _take_step_reasoning(self, call_id: str) -> None:
@@ -762,6 +770,8 @@ class TurnEventHandlers:
         """
         ctx, state = self.ctx, self.ctx.state
         self._commit_step_text()
+        # A new request like any other: the long task it joins starts its budgets again.
+        await start_task(ctx.req, ctx.session.tenant_org_id)
         content = str(event.payload.get("content") or "")
         author = str(event.payload.get("author_user_id") or ctx.session.tenant_user_id)
         so_far = ChatMessage(
@@ -770,8 +780,13 @@ class TurnEventHandlers:
             reasoning="".join(state.reasoning_parts[state.reasoning_attached :]).strip() or None,
             tool_calls=list(state.executed_tools) or None,
         )
+        message_id = str(event.payload.get("message_id") or "")
         message = ChatMessage(
-            role="user", content=content, author_user_id=author, name="user_steering"
+            role="user",
+            content=content,
+            author_user_id=author,
+            name="user_steering",
+            message_id=message_id or None,
         )
 
         def split_turn(record: SessionRecord) -> None:
@@ -782,7 +797,7 @@ class TurnEventHandlers:
         saved = await ctx.req.store.mutate_session(
             ctx.session_id, ctx.session.tenant_org_id, split_turn
         )
-        if message_id := str(event.payload.get("message_id") or ""):
+        if message_id:
             # Taken by this turn: the end of the turn must not run it again.
             await QueuedMessageStore(ctx.req.db_mgr).mark_taken(
                 ctx.session.tenant_org_id, ctx.session_id, message_id
@@ -801,7 +816,7 @@ class TurnEventHandlers:
         await self._publish(
             EventType.USER_MESSAGE,
             {
-                "message_id": str(event.payload.get("message_id") or _new_message_id()),
+                "message_id": message_id or _new_message_id(),
                 "role": "user",
                 "content": content,
                 "author_user_id": author,

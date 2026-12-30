@@ -2,11 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { safeReturnPath } from "../../lib/return-path";
 import { KeyRound, AlertCircle, CheckCircle2 } from "lucide-react";
 
 /** Change the signed-in member's password. Only shown on installs with password sign-in. */
 export function ChangePasswordPanel() {
-  const forced = useSearchParams().get("change_password") === "1";
+  const query = useSearchParams();
+  const forced = query.get("change_password") === "1";
+  const returnTo = query.get("return_to");
   const [available, setAvailable] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -38,6 +41,10 @@ export function ChangePasswordPanel() {
       if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not change the password");
       setCurrent("");
       setNext("");
+      if (forced && returnTo) {
+        window.location.assign(safeReturnPath(returnTo));
+        return;
+      }
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not change the password");
@@ -64,15 +71,15 @@ export function ChangePasswordPanel() {
         </p>
       </div>
       {error && (
-        <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-rose-950/60 border border-rose-800/60 text-rose-400 text-xs">
+        <div role="alert" className="flex items-center gap-2 p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
       {done && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-950/60 border border-emerald-800/60 text-emerald-400 text-xs">
+        <div role="status" className="flex items-center gap-2 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 text-xs">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>Password changed</span>
+          <span>Password changed. Your other sign-ins have ended.</span>
         </div>
       )}
       <div className="grid gap-2 md:grid-cols-2">

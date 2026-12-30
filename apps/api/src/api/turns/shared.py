@@ -6,12 +6,14 @@ import os
 from typing import Any
 
 from config_engine import CascadingSettingsResolver
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from api.bootstrap.runtime import default_model
 from api.services.audit import (
     GovernanceRateLimiter,
 )
+from api.services.metrics import record_quota_rejection
 from api.services.turn_service import TurnService
 from api.turns.routing import (
     _resolve_turn_routing,
@@ -38,6 +40,23 @@ _api_rate_limiter = GovernanceRateLimiter(
     per_user_per_minute=_api_rate_limit_setting("MAJORDOME_API_RATE_LIMIT_PER_USER", 60),
     per_org_per_minute=_api_rate_limit_setting("MAJORDOME_API_RATE_LIMIT_PER_ORG", 300),
 )
+
+
+def admit_turn(org_id: str, user_id: str) -> None:
+    """Count a turn a person asks for against their rate and their organization's: 429 past it.
+
+    Every way to ask for one goes through here (the REST route, the socket, a session opened
+    with a prompt, a template). The buckets are this replica's."""
+    decision, scope = _api_rate_limiter.check(org_id=org_id, user_id=user_id)
+    if decision.allowed:
+        return
+    record_quota_rejection(scope or "api_user")
+    raise HTTPException(
+        status_code=429,
+        detail="Rate limit exceeded for this "
+        f"{'organization' if scope == 'api_org' else 'user'}; retry shortly.",
+        headers={"Retry-After": str(decision.retry_after_seconds)},
+    )
 
 
 class FollowUpSuggestion(BaseModel):

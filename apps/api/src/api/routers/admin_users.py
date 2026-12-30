@@ -19,7 +19,13 @@ from api.auth.roles import ADMIN, OWNER, ROLES, assignable_role, invalidate_role
 from api.auth.user_ids import random_user_id
 from api.db.models import UserModel
 from api.services.audit import AuditService
-from api.services.memberships import Member, admin_count, may_act_on, members, membership_row
+from api.services.member_removal import (
+    RemovalRefused,
+    lock_members,
+    remove_member,
+    require_leadership_without,
+)
+from api.services.memberships import Member, may_act_on, members, membership_row
 
 router = APIRouter(prefix="/v1", tags=["Admin · Users"])
 
@@ -111,6 +117,7 @@ async def update_user_role(
         raise HTTPException(status_code=503, detail="Database is not available")
 
     async with db_mgr.session(tenant_org_id=org_id) as session:
+        await lock_members(session, org_id)
         membership = await membership_row(session, user_id, org_id)
         person = await session.get(UserModel, user_id)
         if membership is None or person is None:
@@ -119,17 +126,13 @@ async def update_user_role(
 
         # Never strand the organization without an owner (an administrator could then become one) or
         # administrator.
-        if membership.role == OWNER != new_role:
-            if await admin_count(session, org_id, (OWNER,)) <= 1:
-                raise HTTPException(
-                    status_code=409, detail="Cannot remove the last owner of the organization."
+        if membership.role in _ADMIN_ROLES and membership.role != new_role:
+            try:
+                await require_leadership_without(
+                    session, org_id, membership.role, still_admin=new_role in _ADMIN_ROLES
                 )
-        if membership.role in _ADMIN_ROLES and new_role not in _ADMIN_ROLES:
-            if await admin_count(session, org_id) <= 1:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Cannot remove the last administrator of the organization.",
-                )
+            except RemovalRefused as err:
+                raise HTTPException(status_code=err.status_code, detail=str(err)) from err
 
         membership.role = new_role
         if person.org_id == org_id:
@@ -152,6 +155,68 @@ async def update_user_role(
         metadata={"target_user_id": user_id, "role": new_role},
     )
     return UpdateUserRoleResponse(user=summary)
+
+
+class RemovedMember(BaseModel):
+    id: str
+    email: str
+    role: str = Field(..., description="The role they held")
+    revoked: dict[str, int] = Field(
+        ..., description="How many keys, tokens and links of each kind were deleted"
+    )
+    runners: int = Field(..., description="How many runners were disconnected")
+    guest_tokens: list[str] = Field(
+        ..., description="Names of the guest API tokens they had made, which stopped working"
+    )
+    paused_missions: int
+    stopped_sessions: int
+    still_working: list[str] = Field(
+        ..., description="What could not be stopped; send the request again to retry"
+    )
+
+
+@router.delete("/admin/users/{user_id}", response_model=RemovedMember)
+async def remove_org_member(user_id: str, request: Request) -> RemovedMember:
+    """Remove a member from the organization (admin/owner only; an owner, by an owner).
+
+    Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their
+    personal missions are paused and their work is stopped. Their sessions, agents and other
+    objects are kept: see ``/v1/admin/former-members``. They come back only by an invitation.
+    Refused (409) for yourself and for the last owner or administrator.
+    """
+    org_id, admin_id, roles = _require_admin(request)
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    if db_mgr is None:
+        raise HTTPException(status_code=503, detail="Database is not available")
+    try:
+        removal = await remove_member(request.app, org_id, user_id, by=admin_id, roles=roles)
+    except RemovalRefused as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err)) from err
+    await AuditService(db_mgr).record(
+        "settings_change",
+        org_id=org_id,
+        actor_user_id=admin_id,
+        result_summary=f"removed {removal.email} from the organization",
+        metadata={
+            "target_user_id": user_id,
+            "role": removal.role,
+            "revoked": removal.revoked,
+            "runners": removal.runners,
+            "guest_tokens": removal.guest_tokens,
+            "paused_missions": removal.paused_missions,
+        },
+    )
+    return RemovedMember(
+        id=user_id,
+        email=removal.email,
+        role=removal.role,
+        revoked=removal.revoked,
+        runners=len(removal.runners),
+        guest_tokens=removal.guest_tokens,
+        paused_missions=len(removal.paused_missions),
+        stopped_sessions=len(removal.stopped_sessions),
+        still_working=removal.still_working,
+    )
 
 
 class CreateLocalUserRequest(BaseModel):

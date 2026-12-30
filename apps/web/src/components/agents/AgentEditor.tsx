@@ -1,5 +1,6 @@
 "use client";
 
+import { useUnsavedGuard } from "../../lib/useUnsavedGuard";
 import React, { useRef, useState } from "react";
 import { tabKeyHandler } from "../../lib/tab-keys";
 import { AlertCircle, CheckCircle2, Copy, Download, RotateCcw, Save, Upload } from "lucide-react";
@@ -53,6 +54,7 @@ export const AgentEditor: React.FC<AgentEditorProps> = ({ canEdit, isAdmin, stor
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const guard = useUnsavedGuard(!!draft && JSON.stringify(draft) !== JSON.stringify(saved));
 
   if (!draft) return <p className="text-xs text-neutral-500">Choose an agent to edit.</p>;
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -93,6 +95,7 @@ export const AgentEditor: React.FC<AgentEditorProps> = ({ canEdit, isAdmin, stor
   const Component = current.Component;
   return (
     <div className="space-y-4" data-testid="agent-editor">
+      {guard.dialog}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
         <div>
           <h2 className="text-sm font-bold text-foreground" data-testid="agent-editor-title">

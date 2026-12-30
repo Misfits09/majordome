@@ -28,8 +28,8 @@ const NoteStrip: React.FC<{ testId: string; icon: React.ReactNode; text: string;
 
 const actionLink = "inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline";
 
-/** A strip above the conversation of a session bound to a thread elsewhere (Slack, Teams,
- * Mattermost, a GitHub issue): where the conversation also lives, and a link to it. */
+/** A strip above the conversation of a session that lives elsewhere too (a chat thread, a GitHub
+ * issue) or that an event there started (a merge request, a ticket): where, and a link to it. */
 export const ThreadBanner: React.FC = () => {
   const session = useMissionStore((state) => state.session);
   const binding = threadBindingOf(session);
@@ -46,7 +46,11 @@ export const ThreadBanner: React.FC = () => {
       testId="thread-banner"
       data={{ "data-platform": binding.platform }}
       icon={<ChannelIcon platform={binding.platform} />}
-      text={`This session is bound to ${where}: answers are posted there too.`}
+      text={
+        binding.startedBy
+          ? `${binding.label} started this session: ${binding.startedBy}.`
+          : `This session is bound to ${where}: answers are posted there too.`
+      }
       action={
         binding.url && (
           <a href={binding.url} target="_blank" rel="noopener noreferrer" data-testid="open-thread" className={actionLink}>

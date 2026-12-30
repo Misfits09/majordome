@@ -8,6 +8,7 @@ import pytest
 from api.main import app
 from api.services.session_usage import TurnWindow, summarize_session_usage
 from api.services.usage import UsageLedger
+from config_engine.registry import system_defaults
 from fastapi.testclient import TestClient
 
 from specifications.interfaces.llm import UsageEvent
@@ -175,12 +176,25 @@ async def _with_snapshot(session_id: str, snapshot: dict[str, Any]) -> None:
     await app.state.session_store.mutate_session(session_id, "usage_org", keep)
 
 
+@pytest.fixture
+def whole_window(client: TestClient):
+    """The organization keeps no working size: the gauge is the measuring model's window."""
+    admin = {**OWNER, "X-User-Role": "admin"}
+    none = {"context_target_tokens": 0}
+    url = "/v1/admin/settings/models"
+    assert client.put(url, headers=admin, json={"config": none}).status_code == 200
+    yield
+    assert (
+        client.put(url, headers=admin, json={"config": {}, "base_config": none}).status_code == 200
+    )
+
+
 LARGE_WINDOW = {"tokens": 300_000, "limit": 1_048_576, "model_limit": 1_048_576}
 
 
 @pytest.mark.parametrize("recorded_model", ["gemini/gemini-2.5-pro", None])
 def test_a_turn_on_a_larger_window_is_not_read_against_the_selections(
-    client: TestClient, recorded_model: str | None
+    client: TestClient, whole_window: None, recorded_model: str | None
 ) -> None:
     """The turn ran on its agent's 1M-token model; the session selects none (the default has
     200k). Measured against the default's window the figure read as over 100%."""
@@ -207,7 +221,7 @@ async def _call_on(ledger: UsageLedger, session_id: str, model: str, prompt: int
 
 
 def test_a_session_without_a_snapshot_is_read_against_its_last_calls_model(
-    client: TestClient,
+    client: TestClient, whole_window: None
 ) -> None:
     """Sessions from before the snapshot recorded its model: 281k tokens on a 1M-token DeepSeek
     read as '281K / 200k (100%)' against the platform default's window."""
@@ -224,7 +238,9 @@ def test_a_session_without_a_snapshot_is_read_against_its_last_calls_model(
     assert context["limit"] == 1_048_576
 
 
-def test_a_session_with_no_calls_is_read_against_its_selected_model(client: TestClient) -> None:
+def test_a_session_with_no_calls_is_read_against_its_selected_model(
+    client: TestClient, whole_window: None
+) -> None:
     created = client.post("/v1/sessions", json={"title": "Selected"}, headers=OWNER)
     session_id = created.json()["session_id"]
 
@@ -237,3 +253,22 @@ def test_a_session_with_no_calls_is_read_against_its_selected_model(client: Test
     context = client.get(f"/v1/sessions/{session_id}/usage", headers=OWNER).json()["active_context"]
 
     assert context["limit"] == 1_048_576
+
+
+def test_the_gauge_reads_the_working_size_turns_use_when_none_is_stored(
+    client: TestClient,
+) -> None:
+    created = client.post("/v1/sessions", json={"title": "Defaults"}, headers=OWNER)
+    session_id = created.json()["session_id"]
+
+    def select(record: Any) -> None:
+        record.metadata = {**(record.metadata or {}), "selected_model": "gemini/gemini-2.5-pro"}
+
+    assert client.portal is not None
+    client.portal.call(app.state.session_store.mutate_session, session_id, "usage_org", select)
+
+    context = client.get(f"/v1/sessions/{session_id}/usage", headers=OWNER).json()["active_context"]
+
+    # A turn compacts at the platform's working size, not at the model's whole window.
+    assert context["target_tokens"] == system_defaults("models")["context_target_tokens"]
+    assert context["tier3_tokens"] < context["target_tokens"]

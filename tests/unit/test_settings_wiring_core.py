@@ -173,7 +173,7 @@ async def test_output_tokens_setting_overrides_max_tokens() -> None:
 async def test_balanced_routing_sends_auxiliary_work_to_the_fast_model() -> None:
     org = "wire_balanced"
     await save_org_config(
-        None, org, "routing", {"mode": "balanced", "fast_model": "cheap/fast"}, []
+        None, org, "models", {"routing_mode": "balanced", "fast_model": "cheap/fast"}, []
     )
 
     router = (await _plan(org)).model_router
@@ -185,7 +185,9 @@ async def test_balanced_routing_sends_auxiliary_work_to_the_fast_model() -> None
 @pytest.mark.setting("models.economy_model")
 async def test_economy_routing_uses_the_economy_model_for_everything() -> None:
     org = "wire_economy"
-    await save_org_config(None, org, "routing", {"mode": "economy", "economy_model": "cheap/e"}, [])
+    await save_org_config(
+        None, org, "models", {"routing_mode": "economy", "economy_model": "cheap/e"}, []
+    )
 
     router = (await _plan(org)).model_router
 

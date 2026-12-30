@@ -277,7 +277,7 @@ def plan_decision_reader(
     """
 
     async def read(session_id: str, since: float) -> PlanDecision | None:
-        record = await store.get_session(session_id)
+        record = await store.get_session(session_id, include_history=False)
         decision = plan_decision_of(record.metadata if record else None, since)
         if decision is None or not decision.permission_mode:
             return decision

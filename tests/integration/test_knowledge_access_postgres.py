@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import litellm
 import pytest
@@ -15,13 +17,23 @@ from api.db.session import DatabaseSessionManager
 from api.main import app
 from api.services import knowledge
 from api.services.embeddings import EmbeddingError
-from api.services.knowledge import ingest_document, query_knowledge_base, search_knowledge
+from api.services.knowledge import (
+    embed_document,
+    query_knowledge_base,
+    search_knowledge,
+    store_document,
+)
+from api.services.knowledge_import import ImportedDocument
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 
 pytestmark = pytest.mark.skipif(not TEST_DB_URL, reason="TEST_DATABASE_URL not configured")
+
+
+async def ingest_document(s: Any, kb_id: str, org_id: str, title: str, content: str) -> None:
+    await store_document(s, kb_id, org_id, title, await embed_document(org_id, content))
 
 
 @pytest.fixture
@@ -61,14 +73,13 @@ async def manager(tenant_rows: None) -> AsyncIterator[DatabaseSessionManager]:
 
 
 async def _search(db: DatabaseSessionManager, user: str, **kwargs: object) -> str:
-    async with db.session(tenant_org_id="test_org") as s:
-        return await search_knowledge(
-            s,
-            org_id="test_org",
-            user_id=user,
-            query_text="policy notes restart",
-            **kwargs,  # type: ignore[arg-type]
-        )
+    return await search_knowledge(
+        db,
+        org_id="test_org",
+        user_id=user,
+        query_text="policy notes restart",
+        **kwargs,  # type: ignore[arg-type]
+    )
 
 
 @pytest.mark.asyncio
@@ -191,12 +202,12 @@ async def test_every_collection_is_searched_and_named(manager: DatabaseSessionMa
         for n in range(5):
             await _add_base(s, f"kb-{n}", f"A collection {n}", "nothing of interest here")
         await _add_base(s, "kb-z", "Zulu", "the failover drill happens on Friday")
-        found = await search_knowledge(
-            s, org_id="test_org", user_id="member_user", query_text="failover drill"
-        )
-        unknown = await search_knowledge(
-            s, org_id="test_org", user_id="member_user", query_text="x", kb_ref="nope"
-        )
+    found = await search_knowledge(
+        manager, org_id="test_org", user_id="member_user", query_text="failover drill"
+    )
+    unknown = await search_knowledge(
+        manager, org_id="test_org", user_id="member_user", query_text="x", kb_ref="nope"
+    )
 
     assert "failover drill happens on Friday" in found and "Zulu" in found
     assert "A collection 4" in unknown and "Zulu" in unknown
@@ -227,10 +238,9 @@ async def test_without_a_working_embedding_model_an_exact_identifier_is_found(
     assert stored is None  # no stand-in vector under the model's name
 
     monkeypatch.setattr(knowledge, "embed_text", failing)
-    async with manager.session(tenant_org_id="test_org") as s:
-        hits = await query_knowledge_base(s, "kb-errors", "test_org", "ERR_QUOTA_EXCEEDED")
-        with pytest.raises(EmbeddingError):
-            await ingest_document(s, "kb-errors", "test_org", "More", "another page")
+    hits = await query_knowledge_base(manager, "kb-errors", "test_org", "ERR_QUOTA_EXCEEDED")
+    with pytest.raises(EmbeddingError):
+        await embed_document("test_org", "another page")
     assert [hit["content"] for hit in hits] == ["Retry later when ERR_QUOTA_EXCEEDED appears"]
 
 
@@ -251,8 +261,8 @@ async def test_a_hybrid_collection_finds_the_exact_code_the_vectors_miss(
         await _add_base(
             s, "kb-vector", "Vector", *pages, "page for code E-4042", hybrid_search=False
         )
-        hybrid = await query_knowledge_base(s, "kb-hybrid", "test_org", "E-4042", limit=3)
-        vector_only = await query_knowledge_base(s, "kb-vector", "test_org", "E-4042", limit=3)
+    hybrid = await query_knowledge_base(manager, "kb-hybrid", "test_org", "E-4042", limit=3)
+    vector_only = await query_knowledge_base(manager, "kb-vector", "test_org", "E-4042", limit=3)
 
     assert "page for code E-4042" in [hit["content"] for hit in hybrid]
     assert "page for code E-4042" not in [hit["content"] for hit in vector_only]
@@ -272,7 +282,109 @@ async def test_a_chunk_stored_without_a_model_is_still_found_once_there_is_one(
     async with manager.session(tenant_org_id="test_org") as s:
         await _add_base(s, "kb-early", "Early", "the badge code is 7781", hybrid_search=False)
     monkeypatch.setattr(knowledge, "embed_text", model)
-    async with manager.session(tenant_org_id="test_org") as s:
-        hits = await query_knowledge_base(s, "kb-early", "test_org", "badge code")
+    hits = await query_knowledge_base(manager, "kb-early", "test_org", "badge code")
 
     assert [hit["content"] for hit in hits] == ["the badge code is 7781"]
+
+
+def test_a_slow_embedding_provider_holds_no_database_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held: list[int] = []
+
+    async def slow(_text: str, _model: str) -> list[float]:
+        pool = app.state.db_manager.engine.pool
+        # A background job may use one for a moment; the request would keep its own until we end.
+        for _ in range(100):
+            if pool.checkedout() == 0:
+                break
+            await asyncio.sleep(0.02)
+        held.append(pool.checkedout())
+        return [1.0] + [0.0] * 1535
+
+    monkeypatch.setattr(knowledge, "embed_text", slow)
+    page = ImportedDocument("Page", "deploy on tuesday", "https://docs.example.test")
+    monkeypatch.setattr("api.routers.knowledge._imported", AsyncMock(return_value=[page]))
+    headers = {
+        "X-Tenant-Org-Id": "test_org",
+        "X-Tenant-User-Id": "admin_user",
+        "X-User-Role": "admin",
+    }
+    with TestClient(app) as client:
+        base = client.post(
+            "/v1/knowledge/bases", json={"name": "Slow", "scope": "org"}, headers=headers
+        )
+        url = f"/v1/knowledge/bases/{base.json()['id']}"
+        for path, body in (
+            ("documents", {"title": "D", "content": "deploy on tuesday"}),
+            ("import", {"kind": "url", "url": page.source}),
+            ("query", {"query": "tuesday"}),
+        ):
+            done = client.post(f"{url}/{path}", json=body, headers=headers)
+            assert done.status_code == 200, done.text
+
+        async def by_the_agent() -> str:
+            return await search_knowledge(
+                app.state.db_manager, org_id="test_org", user_id="admin_user", query_text="tuesday"
+            )
+
+        assert "tuesday" in client.portal.call(by_the_agent)  # type: ignore[union-attr]
+    assert held == [0, 0, 0, 0]
+
+
+async def test_a_collection_is_searched_whole_among_much_larger_ones(
+    manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index covers every organization: a small collection's chunks are far from the nearest."""
+    admin = DatabaseSessionManager(os.environ["ADMIN_DATABASE_URL"])
+    near = [1.0, 0.0] + [0.0] * 1534
+
+    async def embed(_text: str, _model: str) -> list[float]:
+        return near
+
+    monkeypatch.setattr(knowledge, "embed_text", embed)
+    # Everything of the other organization is nearer to the question than the small collection.
+    fill = text(
+        "INSERT INTO knowledge_chunks (id, org_id, kb_id, doc_id, content, chunk_index, "
+        "metadata_json, embedding, created_at) SELECT :p || n, :o, :kb, :d, :p || n, n, '{}', "
+        "('[1,' || (:far + n * 0.001)::text || repeat(',0', 1534) || ']')::vector, 0 "
+        "FROM generate_series(1, :count) n"
+    )
+    try:
+        async with admin.session() as s:
+            for kb, org in (("kb-handbook", "test_org"), ("kb-other-org", "usage_org")):
+                doc = await s.scalar(
+                    text("SELECT id FROM knowledge_documents WHERE kb_id = :kb"), {"kb": kb}
+                )
+                await s.execute(text("DELETE FROM knowledge_chunks WHERE kb_id = :kb"), {"kb": kb})
+                small = kb == "kb-handbook"
+                await s.execute(
+                    fill,
+                    {
+                        "p": "s" if small else "b", "o": org, "kb": kb, "d": doc,
+                        "far": 5.0 if small else 0.5, "count": 8 if small else 3000,
+                    },
+                )  # fmt: skip
+
+        # The planner may well choose the index for a collection this small: it has to be right then.
+        @event.listens_for(manager.engine.sync_engine, "begin")
+        def prefer_the_index(connection: Any) -> None:
+            connection.exec_driver_sql("SET LOCAL enable_sort = off")
+
+        async with manager.session(tenant_org_id="test_org") as s:
+            plan = await s.execute(
+                text(
+                    "EXPLAIN SELECT id FROM knowledge_chunks WHERE kb_id = 'kb-handbook' "
+                    "ORDER BY embedding <=> CAST(:v AS vector) LIMIT 5"
+                ),
+                {"v": str(near)},
+            )
+            assert "ix_knowledge_chunks_embedding" in "".join(plan.scalars())
+
+        hits = await query_knowledge_base(manager, "kb-handbook", "test_org", "zz", limit=5)
+        assert [hit["id"] for hit in hits] == ["s1", "s2", "s3", "s4", "s5"]
+        theirs = await query_knowledge_base(manager, "kb-other-org", "usage_org", "zz", limit=5)
+        assert [hit["id"] for hit in theirs] == ["b1", "b2", "b3", "b4", "b5"]
+        assert await query_knowledge_base(manager, "kb-other-org", "test_org", "zz") == []
+    finally:
+        await admin.close()

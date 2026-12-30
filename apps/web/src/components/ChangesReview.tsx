@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useKept } from "../lib/useKept";
 import { MessageSquarePlus, Send, Undo2, X } from "lucide-react";
 import { requestSend } from "../lib/cockpit-events";
+import { isComposing } from "../lib/composing";
 
 interface Hunk {
   index: number;
@@ -18,6 +20,8 @@ interface ReviewComment {
   text: string;
 }
 
+const NO_COMMENTS: ReviewComment[] = [];
+
 interface ChangesReviewProps {
   sessionId: string;
   repository: string;
@@ -25,16 +29,25 @@ interface ChangesReviewProps {
   scope: string;
   /** Called once a hunk was undone, to reload the diff. */
   onChanged: () => void;
+  /** A line clicked in the diff: the comment being written is about it. */
+  picked?: { line: number } | null;
 }
 
 /** Comments anchored to a file and line, collected into one review the agent reads; and the
  * file's changed regions, each of which can be undone alone. */
-export const ChangesReview: React.FC<ChangesReviewProps> = ({ sessionId, repository, path, scope, onChanged }) => {
+export const ChangesReview: React.FC<ChangesReviewProps> = ({ sessionId, repository, path, scope, onChanged, picked }) => {
   const [hunks, setHunks] = useState<Hunk[]>([]);
   const [error, setError] = useState("");
-  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const [comments, setComments] = useKept<ReviewComment[]>(`review:${sessionId}`, NO_COMMENTS);
   const [line, setLine] = useState("");
   const [text, setText] = useState("");
+  const commentField = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!picked) return;
+    setLine(String(picked.line));
+    commentField.current?.focus();
+  }, [picked]);
 
   const loadHunks = useCallback(async () => {
     const query = new URLSearchParams({ repository, path, scope });
@@ -118,10 +131,12 @@ export const ChangesReview: React.FC<ChangesReviewProps> = ({ sessionId, reposit
         <label className="flex min-w-[12rem] flex-1 flex-col gap-0.5">
           <span className="text-neutral-700 dark:text-neutral-300">Comment on {path}</span>
           <input
+            ref={commentField}
             data-testid="review-comment-input"
+            placeholder="Click a line number in the diff to comment on it"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && addComment()}
+            onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && addComment()}
             className="rounded border border-border bg-surface-base px-1.5 py-1"
           />
         </label>

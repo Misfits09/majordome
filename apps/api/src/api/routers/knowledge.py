@@ -33,11 +33,13 @@ from api.services.embeddings import EmbeddingError
 from api.services.git_credentials import resolve_session_git_credentials
 from api.services.git_gateway_env import github_api_url_of
 from api.services.knowledge import (
+    EmbeddedDocument,
     IngestionLimitError,
     _kb_fallback_store,
-    ingest_document,
+    embed_document,
     max_document_chars,
     query_knowledge_base,
+    store_document,
 )
 from api.services.knowledge_import import (
     ImportedDocument,
@@ -90,7 +92,6 @@ def _base_response(kb: Any, documents_count: int) -> KnowledgeBaseResponse:
         scope=field("scope", "org"),
         user_id=field("user_id"),
         team_id=field("team_id"),
-        vector_index=field("vector_index"),
         embedding_model=field("embedding_model"),
         hybrid_search=field("hybrid_search", True),
         documents_count=documents_count,
@@ -193,7 +194,6 @@ async def create_knowledge_base(
                 org_id=org_id,
                 name=req.name,
                 description=req.description,
-                vector_index=req.vector_index,
                 embedding_model=req.embedding_model,
                 hybrid_search=req.hybrid_search,
                 created_at=now,
@@ -209,7 +209,6 @@ async def create_knowledge_base(
         "org_id": org_id,
         "name": req.name,
         "description": req.description,
-        "vector_index": req.vector_index,
         "embedding_model": req.embedding_model,
         "hybrid_search": req.hybrid_search,
         "documents": {},
@@ -308,6 +307,29 @@ async def delete_knowledge_base(kb_id: str, request: Request) -> dict[str, bool]
     return {"deleted": True}
 
 
+async def _embedded(
+    org_id: str, content: str, model: str, user_id: str, named: str = ""
+) -> EmbeddedDocument:
+    """The document's chunks and vectors; no database session is open while the provider works."""
+    try:
+        return await embed_document(org_id, content, model, user_id)
+    except IngestionLimitError as err:
+        raise HTTPException(status_code=413, detail=f"{named}{err}") from err
+    except EmbeddingError as err:
+        raise HTTPException(status_code=502, detail=f"Not indexed. {named}{err}") from err
+
+
+def _document_response(doc: KnowledgeDocumentModel) -> KnowledgeDocumentResponse:
+    return KnowledgeDocumentResponse(
+        id=doc.id,
+        kb_id=doc.kb_id,
+        title=doc.title,
+        source_type=doc.source_type,
+        chunk_count=doc.chunk_count,
+        created_at=doc.created_at,
+    )
+
+
 @router.post("/knowledge/bases/{kb_id}/documents", response_model=KnowledgeDocumentResponse)
 async def ingest_knowledge_document(
     kb_id: str,
@@ -321,31 +343,16 @@ async def ingest_knowledge_document(
     if db_mgr:
         async with db_mgr.session() as session:
             await _readable_base(session, org_id, kb_id, viewer, to_change=True)
-
-            try:
-                doc = await ingest_document(
-                    session=session,
-                    kb_id=kb_id,
-                    org_id=org_id,
-                    title=req.title,
-                    content=req.content,
-                    source_type=req.source_type,
-                    metadata_json=req.metadata,
-                    embedding_model=await _embedding_model(db_mgr, org_id),
-                    user_id=viewer.user_id,
-                )
-            except IngestionLimitError as err:
-                raise HTTPException(status_code=413, detail=str(err)) from err
-            except EmbeddingError as err:
-                raise HTTPException(status_code=502, detail=f"Not indexed. {err}") from err
-            return KnowledgeDocumentResponse(
-                id=doc.id,
-                kb_id=doc.kb_id,
-                title=doc.title,
-                source_type=doc.source_type,
-                chunk_count=doc.chunk_count,
-                created_at=doc.created_at,
+        document = await _embedded(
+            org_id, req.content, await _embedding_model(db_mgr, org_id), viewer.user_id
+        )
+        async with db_mgr.session() as session:
+            # Asked again: the vectors may have taken minutes.
+            await _readable_base(session, org_id, kb_id, viewer, to_change=True)
+            doc = await store_document(
+                session, kb_id, org_id, req.title, document, req.source_type, req.metadata
             )
+            return _document_response(doc)
 
     # In-memory fallback
     _readable_memory_base(org_id, kb_id, viewer, to_change=True)
@@ -430,37 +437,21 @@ async def import_knowledge(
     except KnowledgeImportError as err:
         raise HTTPException(status_code=422, detail=str(err)) from err
     model = await _embedding_model(db_mgr, org_id)
-    created: list[KnowledgeDocumentResponse] = []
+    embedded = [
+        await _embedded(org_id, document.content, model, user_id, f"{document.title}: ")
+        for document in documents
+    ]
     async with db_mgr.session() as session:
-        for document in documents:
-            try:
-                doc = await ingest_document(
-                    session=session,
-                    kb_id=kb_id,
-                    org_id=org_id,
-                    title=document.title,
-                    content=document.content,
-                    source_type=req.kind,
-                    metadata_json={"source": document.source},
-                    embedding_model=model,
-                    user_id=user_id,
-                )
-            except IngestionLimitError as err:
-                raise HTTPException(status_code=413, detail=f"{document.title}: {err}") from err
-            except EmbeddingError as err:
-                raise HTTPException(
-                    status_code=502, detail=f"Not indexed: {document.title}. {err}"
-                ) from err
-            created.append(
-                KnowledgeDocumentResponse(
-                    id=doc.id,
-                    kb_id=doc.kb_id,
-                    title=doc.title,
-                    source_type=doc.source_type,
-                    chunk_count=doc.chunk_count,
-                    created_at=doc.created_at,
+        await _readable_base(session, org_id, kb_id, viewer, to_change=True)
+        created = [
+            _document_response(
+                await store_document(
+                    session, kb_id, org_id, document.title, vectors, req.kind,
+                    {"source": document.source},
                 )
             )
+            for document, vectors in zip(documents, embedded, strict=True)
+        ]  # fmt: skip
     return KnowledgeImportResponse(documents=created)
 
 
@@ -477,27 +468,27 @@ async def query_knowledge_collection(
     if db_mgr:
         async with db_mgr.session() as session:
             await _readable_base(session, org_id, kb_id, viewer, to_change=False)
-            chunks = await query_knowledge_base(
-                session=session,
-                kb_id=kb_id,
-                org_id=org_id,
-                query_text=req.query,
-                limit=req.limit,
-                embedding_model=await _embedding_model(db_mgr, org_id),
-            )
-            return KnowledgeQueryResponse(
-                query=req.query,
-                results=[
-                    KnowledgeQueryResultItem(
-                        id=c["id"],
-                        score=c["score"],
-                        title=c["title"],
-                        content=c["content"],
-                        chunk_index=c["chunk_index"],
-                    )
-                    for c in chunks
-                ],
-            )
+        chunks = await query_knowledge_base(
+            db_mgr,
+            kb_id,
+            org_id,
+            req.query,
+            limit=req.limit,
+            embedding_model=await _embedding_model(db_mgr, org_id),
+        )
+        return KnowledgeQueryResponse(
+            query=req.query,
+            results=[
+                KnowledgeQueryResultItem(
+                    id=c["id"],
+                    score=c["score"],
+                    title=c["title"],
+                    content=c["content"],
+                    chunk_index=c["chunk_index"],
+                )
+                for c in chunks
+            ],
+        )
 
     # In-memory fallback search
     _readable_memory_base(org_id, kb_id, viewer, to_change=False)

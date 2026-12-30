@@ -17,6 +17,44 @@ For live updates use the [WebSocket protocol](/api/websocket).
 
 ## Admin · Users
 
+### `GET /v1/admin/former-members`
+
+The people removed from the organization, the latest first (admin/owner only).
+
+**Responses:** `200`
+
+### `GET /v1/admin/former-members/{user_id}`
+
+What a removed person left, with their agents' instructions (admin/owner only). Any of the
+sessions opens like another one.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/former-members/{user_id}/transfer`
+
+Give a removed person's sessions and objects to a member (admin/owner only). Their missions
+stay paused, their keys were deleted and their personal memories go to nobody.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| to_user_id | string | yes | The member who gets everything |
+
+**Responses:** `200`
+
 ### `GET /v1/admin/users`
 
 List the organization's members (admin/owner only).
@@ -60,6 +98,23 @@ Change a member's role (admin/owner only). Applies to their open sessions within
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | role | string | yes | One of owner \| admin \| member \| viewer |
+
+**Responses:** `200`
+
+### `DELETE /v1/admin/users/{user_id}`
+
+Remove a member from the organization (admin/owner only; an owner, by an owner).
+
+Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their
+personal missions are paused and their work is stopped. Their sessions, agents and other
+objects are kept: see ``/v1/admin/former-members``. They come back only by an invitation.
+Refused (409) for yourself and for the last owner or administrator.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
 
 **Responses:** `200`
 
@@ -506,7 +561,8 @@ Every version the artifact has had, oldest first.
 
 ### `GET /v1/sessions/{session_id}/attachments`
 
-List the attachments already stored for a session (cockpit reload).
+List the attachments already stored for a session, each with a fresh retrieval token
+(how a reloaded conversation opens the files its messages name).
 
 **Parameters**
 
@@ -542,6 +598,37 @@ Signed retrieval of an attachment's bytes for a preview or download.
 
 **Responses:** `200`
 
+## Authentication
+
+### `POST /api/auth/invitations/accept`
+
+Accept an invitation by choosing a name and a password for its address, and sign in. Needs
+`LOCAL_AUTH_ENABLED`; refused (409) when the address has an account already, which its own
+sign-in opens.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+| name | string | yes |  |
+| password | string | yes |  |
+
+**Responses:** `200`
+
+### `POST /api/auth/invitations/lookup`
+
+What the invitation of a link is for; needs no sign-in. 410 when it was used, withdrawn or
+has expired.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+
+**Responses:** `200`
+
 ## authentication
 
 ### `GET /api/auth/configured-providers`
@@ -574,12 +661,15 @@ Sign in with an e-mail and password (self-hosted installs without an identity pr
 | :--- | :--- | :--- | :--- |
 | email | string | yes |  |
 | password | string | yes |  |
+| invitation | string | no | An invitation's token, accepted when the person belongs to no organization |
 
 **Responses:** `200`
 
 ### `POST /api/auth/local/password`
 
-Change the signed-in member's password (also clears an administrator-issued one).
+Change the signed-in member's password (also clears an administrator-issued one). Every
+other sign-in of theirs ends; this browser stays signed in. Wrong guesses of the current
+password count, and lock the account, as at sign-in.
 
 **Request body**
 
@@ -593,6 +683,13 @@ Change the signed-in member's password (also clears an administrator-issued one)
 ### `POST /api/auth/logout`
 
 Terminate current user session by clearing the cookie.
+
+**Responses:** `200`
+
+### `POST /api/auth/logout-everywhere`
+
+End every sign-in of the caller, on every device, this one included. Other browsers and
+open pages are refused within 15 seconds; API tokens and runners are not sign-ins and stay.
 
 **Responses:** `200`
 
@@ -1171,7 +1268,7 @@ the prompt and answer excerpts (administrators).
 
 ### `GET /v1/sessions/{session_id}/feedback`
 
-The caller's own ratings on the session.
+The caller's own ratings of the answers the conversation still holds.
 
 **Parameters**
 
@@ -1297,11 +1394,15 @@ GitHub's post-install redirect: map the installation to the organization in ``st
 
 ### `GET /api/v1/admin/webhook-secret`
 
+**Deprecated**: kept for one release, then removed.
+
 Whether the organization has its own webhook secret, and the addresses that use it.
 
 **Responses:** `200`
 
 ### `POST /api/v1/admin/webhook-secret`
+
+**Deprecated**: kept for one release, then removed.
 
 Make the organization's webhook secret, or replace it. It is returned once. From then on
 the deployment's shared secrets no longer open this organization.
@@ -1310,11 +1411,15 @@ the deployment's shared secrets no longer open this organization.
 
 ### `DELETE /api/v1/admin/webhook-secret`
 
+**Deprecated**: kept for one release, then removed.
+
 Remove the organization's webhook secret: its own addresses stop answering.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/bitbucket`
+
+**Deprecated**: kept for one release, then removed.
 
 Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several
 organizations, use ``/webhooks/bitbucket/{org_id}``.
@@ -1322,6 +1427,8 @@ organizations, use ``/webhooks/bitbucket/{org_id}``.
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/github`
+
+**Deprecated**: kept for one release, then removed.
 
 GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for
 the sessions that follow a pull request, and events for the organization's missions
@@ -1333,6 +1440,8 @@ mission's run once, whatever the number of replicas.
 
 ### `POST /api/v1/webhooks/gitlab`
 
+**Deprecated**: kept for one release, then removed.
+
 GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
 ``GITLAB_WEBHOOK_SECRET``). With several organizations, use
 ``/webhooks/gitlab/{org_id}``.
@@ -1341,6 +1450,8 @@ GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
 
 ### `POST /api/v1/webhooks/jira`
 
+**Deprecated**: kept for one release, then removed.
+
 Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,
 use ``/webhooks/jira/{org_id}``.
 
@@ -1348,12 +1459,16 @@ use ``/webhooks/jira/{org_id}``.
 
 ### `POST /api/v1/webhooks/linear`
 
+**Deprecated**: kept for one release, then removed.
+
 Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several
 organizations, use ``/webhooks/linear/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/{kind}/{org_id}`
+
+**Deprecated**: kept for one release, then removed.
 
 An organization's own webhook address: signed with its webhook secret
 (``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira
@@ -1462,7 +1577,11 @@ turn runs, which compacts its own context as it fills up.
 
 ### `GET /v1/sessions/{session_id}/compactions`
 
+**Deprecated**: kept for one release, then removed.
+
 List historical compaction checkpoints for a session.
+
+Each compaction is also an event of the session's history (`GET /v1/sessions/{session_id}`).
 
 **Parameters**
 
@@ -1486,7 +1605,8 @@ Retrieve the current autonomous goal and budget caps for a session.
 
 ### `POST /v1/sessions/{session_id}/goals/cancel`
 
-Halt an autonomous goal and its continuation chain immediately.
+Stop a long task from continuing by itself. A turn that is running finishes (Stop ends
+it); no further one is started until someone sends a message.
 
 **Parameters**
 
@@ -1533,6 +1653,11 @@ List the caller organisation's audit trail, newest first (admin only).
 | :--- | :--- | :--- | :--- |
 | limit | query | no | integer |
 | cursor | query | no | string |
+| event_type | query | no | string |
+| actor | query | no | string |
+| session_id | query | no | string |
+| since | query | no | integer |
+| until | query | no | integer |
 
 **Responses:** `200`
 
@@ -1737,7 +1862,8 @@ List the caller's visible long-term memories for the cockpit inspector.
 ### `DELETE /v1/memories/{memory_id}`
 
 Delete one memory the caller can see (the inspector's "forget" action), or reject a
-pending one (an administrator, or its author).
+pending one. A pending or an organization memory is its author's or an administrator's to
+remove.
 
 **Parameters**
 
@@ -2510,6 +2636,13 @@ to show; the API enforces each of them again).
 
 **Responses:** `200`
 
+### `GET /v1/me/model-access`
+
+Whether a message of the caller can reach a model at all (the cockpit says so before
+the first one is sent).
+
+**Responses:** `200`
+
 ### `GET /v1/me/organizations`
 
 Every organization the caller belongs to, the active one marked.
@@ -2644,7 +2777,8 @@ administrator, and the mode must pass the organization's lock and, for ``bypass`
 
 ### `POST /v1/sessions/{session_id}/preview`
 
-Create Preview Link
+A link to what the session's sandbox serves on a port. It takes write access to the
+session: the link sends requests of any method into the sandbox.
 
 **Parameters**
 
@@ -3014,7 +3148,11 @@ The organization's values, locks and where each value comes from (admin only).
 
 ### `PUT /v1/admin/settings/{domain}`
 
-Replace the organization's defaults and locked keys for a domain (admin only).
+Save the organization's defaults and locked keys for a domain (admin only).
+
+Without ``base_config`` the body replaces what is stored. With it (the values the caller was
+shown for the keys it changes), only those keys change: a key in ``base_config`` and not in
+``config`` is removed and follows the default again.
 
 **Parameters**
 
@@ -3052,7 +3190,6 @@ organization.
 | description | string | no | Collection description |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team objects |
-| vector_index | string | no | Index name |
 | embedding_model | string | no | Embedding model identifier |
 | hybrid_search | boolean | no | Enable hybrid BM25/vector search |
 
@@ -3204,6 +3341,7 @@ Create a new agent session with optional sandbox provisioning.
 | model | string | no | Optional model override |
 | mode | `agent` / `direct` | no | 'direct' runs the first turn without an agent, on `model` with every tool |
 | initial_prompt | string | no | Initial prompt to ignite the first turn on creation |
+| message_id | string | no | Your own id for the first message. Creating again with it returns the session it made and starts nothing twice, so a request whose answer was lost can be repeated |
 | sandbox_id | string | no | A sandbox from the organization's catalogue (GET /v1/sandboxes); empty uses the catalogue's default |
 | container_image | string | no | An image from the catalogue; prefer sandbox_id |
 | is_shared | boolean | no | Whether session is shared with organization |
@@ -3215,7 +3353,19 @@ Create a new agent session with optional sandbox provisioning.
 
 ### `POST /v1/sessions/cleanup`
 
-Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance.
+Delete the organization's sessions that nobody has used for `idle_days` days, with their
+workspaces, snapshots and files (administrators only).
+
+One that is working or waiting for something is kept however old it is, and a shared one
+unless `include_shared` says otherwise. A call deletes at most 200: call again until
+`cleaned_sessions` is 0.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| idle_days | integer | yes | Unused for at least this many days |
+| include_shared | boolean | no | Shared sessions too: those opened to others, and the threads of chats |
 
 **Responses:** `200`
 
@@ -3244,6 +3394,8 @@ Retrieve session record and metadata.
 ### `PATCH /v1/sessions/{session_id}`
 
 Update an existing session's bound agent persona, title, sharing status, or metadata.
+
+The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
 
 **Parameters**
 
@@ -3422,7 +3574,13 @@ taken yet.
 
 ### `POST /v1/sessions/{session_id}/share`
 
+**Deprecated**: kept for one release, then removed.
+
 Share session across organization members or configure specific collaborators.
+
+Use `PUT /v1/sessions/{session_id}/sharing`.
+
+The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
 
 **Parameters**
 
@@ -3453,7 +3611,7 @@ Dispatch user prompt to the ReAct engine in the background.
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| prompt | string | yes | Instruction or steer message for the agent |
+| prompt | string | no | Instruction or steer message for the agent; may be empty when files are attached |
 | delivery | `steer` / `queue` | no | While a turn of the session runs: 'steer' joins it at its next step, 'queue' runs after it as a turn of its own. Ignored when no turn runs |
 | message_id | string | no | Your own id for this message. Posting it again to the same session does nothing, so a request whose answer was lost can safely be repeated |
 | model | string | no | Override LLM model name |
@@ -3504,7 +3662,7 @@ exists in the UI if and only if it is declared in the registry.
 ### `GET /v1/settings/org/usage`
 
 This month's token and dollar spend for the organization, from the persisted ledger,
-in total and grouped by agent, credential and member.
+in total and grouped by agent; administrators also get it grouped by credential and member.
 
 **Responses:** `200`
 
@@ -3603,7 +3761,11 @@ per name: saving a name they use updates it, and renaming onto one is refused (4
 
 ### `POST /v1/skills/import`
 
+**Deprecated**: kept for one release, then removed.
+
 Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).
+
+Use `POST /v1/skills/parse`, then `POST /v1/skills`.
 
 **Request body**
 
@@ -3678,24 +3840,6 @@ skills names their paths, never their text.
 
 **Responses:** `200`
 
-### `POST /v1/skills/{skill_id}/test`
-
-Validate skill prompt and readiness.
-
-**Parameters**
-
-| Name | In | Required | Type |
-| :--- | :--- | :--- | :--- |
-| skill_id | path | yes | string |
-
-**Request body**
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| test_arguments | object | no | Arguments to invoke skill with |
-
-**Responses:** `200`
-
 ### `GET /v1/skills/{skill_id}/versions`
 
 The last versions kept of a skill, latest first: what it held before each change.
@@ -3748,7 +3892,11 @@ Unlink and delete stored GitHub credentials for the current user.
 
 ### `POST /v1/user/credentials/github/link`
 
+**Deprecated**: kept for one release, then removed.
+
 Link a GitHub account by storing its access token encrypted.
+
+Use `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.
 
 **Request body**
 
@@ -3776,7 +3924,11 @@ Validate and store a Personal Access Token (PAT) for the current user.
 
 ### `POST /v1/user/credentials/github/test`
 
+**Deprecated**: kept for one release, then removed.
+
 Test a provided token or current stored token against GitHub API.
+
+Saving a token with `POST /v1/user/credentials/github/pat` checks it.
 
 **Request body**
 
@@ -4602,6 +4754,7 @@ Write Workspace File
 | :--- | :--- | :--- | :--- |
 | path | string | yes |  |
 | content | string | yes |  |
+| base_version | string | no | The version that was read: the save is refused if the file changed since |
 
 **Responses:** `200`
 

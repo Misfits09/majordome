@@ -11,7 +11,7 @@ import { useAuth } from "./AuthProvider";
 import { DecisionCard } from "./DecisionCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { TranscriptSearchResults } from "./TranscriptSearchResults";
-import { AnswerActions, UserMessageActions } from "./MessageActions";
+import { AnswerActions, UserMessageActions, useMyRatings } from "./MessageActions";
 import { useCockpitRequest } from "../lib/cockpit-events";
 import { numberTurns } from "../lib/turns";
 import { ActionGroup } from "./ActionGroup";
@@ -20,6 +20,7 @@ import { EventPill, SystemNoticeCard } from "./SystemNoticeCard";
 import { storedWake } from "../lib/stored-wakes";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TaskChecklist } from "./TaskChecklist";
+import { LongTaskStatus } from "./LongTaskStatus";
 import { TurnSummaryCard } from "./TurnSummaryCard";
 import { waitOf } from "../lib/waits";
 import { WaitCard } from "./WaitCard";
@@ -35,17 +36,20 @@ import { describeArtifactCall, isArtifactCall, mentionOfArtifact, type ArtifactM
 import { ArtifactCard } from "./ArtifactCard";
 import { CockpitEmptyState } from "./CockpitEmptyState";
 import { SessionLoadingScreen } from "./SessionLoadingScreen";
+import { SessionOpenFailed } from "./SessionOpenFailed";
+import { SentAttachments } from "./SentAttachments";
 import { IconButton } from "./ui/IconButton";
 import {
   ArrowDown,
   Check,
   Copy,
-  FileText,
   GitFork,
   Loader2,
   Search,
   X,
 } from "lucide-react";
+import { copyText } from "../lib/clipboard";
+import { showMoment } from "../lib/time";
 
 interface FlightLogStreamProps {
   onAnswerQuestion: (questionId: string, selectedOptions: string[], customText?: string) => void;
@@ -54,6 +58,8 @@ interface FlightLogStreamProps {
   /** Sends a failed turn's instruction again, on another model when one is given. */
   onRetryTurn?: (prompt: string, model?: string) => void;
   opening?: boolean;
+  /** Set when the conversation could not be read: it is offered again. */
+  onRetryOpen?: () => void;
 }
 
 interface ActionGroupData {
@@ -93,6 +99,9 @@ const toolsFollowInTurn = (logs: FlightLogEntry[]): boolean[] => {
   }
   return follows;
 };
+
+const streamItemKey = (item: StreamItem): string =>
+  item.type === "action_group" ? item.data.id : `${item.type}-${item.entry.id}`;
 
 /**
  * The conversation as the stream shows it: consecutive steps folded into action groups between
@@ -205,12 +214,14 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   onReject,
   onRetryTurn,
   opening,
+  onRetryOpen,
 }) => {
   const {
     flightLog,
     artifacts,
-    activeDecision,
-    activeApproval,
+    approvals,
+    decisions,
+    answeredGates,
     isExecuting,
     statusMessage,
     turnBinding,
@@ -224,8 +235,9 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     useShallow((state) => ({
       flightLog: state.flightLog,
       artifacts: state.artifacts,
-      activeDecision: state.activeDecision,
-      activeApproval: state.activeApproval,
+      approvals: state.approvals,
+      decisions: state.decisions,
+      answeredGates: state.answeredGates,
       isExecuting: state.isExecuting,
       statusMessage: state.statusMessage,
       turnBinding: state.turnBinding,
@@ -238,7 +250,10 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     }))
   );
 
-  const quip = useLoadingQuip(isExecuting && !activeDecision);
+  const openApprovals = approvals.filter((a) => !answeredGates.includes(a.action_id));
+  const openDecisions = decisions.filter((d) => !answeredGates.includes(d.question_id));
+  const openGates = openApprovals.length + openDecisions.length;
+  const quip = useLoadingQuip(isExecuting && openDecisions.length === 0);
   const turnStartedAt = useMissionStore((state) => state.turnProgress.startedAt);
   const historyUserTurnsBefore = useMissionStore((state) => state.historyUserTurnsBefore);
   const now = useNow(isExecuting);
@@ -290,8 +305,8 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     stream.scrollTo({ top: stream.scrollHeight, behavior: "smooth" });
   };
 
-  const handleCopy = (entryId: string, text: string) => {
-    void navigator.clipboard.writeText(text);
+  const handleCopy = async (entryId: string, text: string) => {
+    if (!(await copyText(text))) return;
     setCopiedEntryId(entryId);
     setTimeout(() => setCopiedEntryId((current) => (current === entryId ? null : current)), 1500);
   };
@@ -299,6 +314,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   // An answer belongs to the turn of the message before it: "Fork from here" on it branches
   // *through* that turn.
   const turns = numberTurns(flightLog, historyUserTurnsBefore);
+  const ratings = useMyRatings(session && !session.is_draft ? session.session_id : null, isExecuting);
 
   const handleForkFrom = async (entryId: string) => {
     if (!session || session.is_draft || session.session_id === "draft") return;
@@ -344,7 +360,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     // instant: an animated one would fire scroll events that look like the reader leaving.
     const stream = streamRef.current;
     stream?.scrollTo({ top: stream.scrollHeight, behavior: "auto" });
-  }, [flightLog, activeDecision, activeApproval, isExecuting, statusMessage, followingRef, setFollowing]);
+  }, [flightLog, openGates, isExecuting, statusMessage, followingRef, setFollowing]);
 
   // Aggregate consecutive actions into distinct ActionGroups (once per change of the log).
   const rawStreamItems = useMemo(() => groupFlightLog(flightLog, isExecuting, artifacts), [flightLog, isExecuting, artifacts]);
@@ -365,12 +381,19 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     count: filteredItems.length,
     getScrollElement: () => streamRef.current,
     estimateSize: () => 140,
+    // Measured heights follow their row, not its place: a group can appear above it.
+    getItemKey: (index) => streamItemKey(filteredItems[index]),
     overscan: 8,
   });
-  // Measuring a row above the viewport normally shifts the scroll to keep what is shown in place;
-  // that shift fires a scroll event far from the end, which reads as the reader leaving it. While
-  // following, the end is held by useKeepAtBottom instead.
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => !followingRef.current;
+  // A reader who scrolled up keeps what they read: a row above it that measures taller or shorter
+  // moves the offset by as much, a row below it does not. The row the view starts in counts only
+  // when first measured: later it grows below what is read. While following, the end is held by
+  // useKeepAtBottom instead (a shift here would read as the reader leaving it).
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (followingRef.current) return false;
+    const offset = instance.scrollOffset ?? 0;
+    return instance.itemSizeCache.has(item.key) ? item.end <= offset : item.start < offset;
+  };
 
   const renderItem = (item: StreamItem) => {
     if (item.type === "artifact") {
@@ -404,26 +427,10 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
               <MarkdownRenderer content={text} />
             </div>
             {item.entry.attachments && item.entry.attachments.length > 0 && (
-              <div data-testid="user-attachments" className="mt-2 flex flex-wrap gap-1.5">
-                {item.entry.attachments.map((att, index) => (
-                  <span
-                    key={att.attachmentId || index}
-                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-surface-border bg-surface/60 text-[12px] font-mono text-neutral-300"
-                  >
-                    {att.preview ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={att.preview}
-                        alt={att.name}
-                        className="w-5 h-5 rounded object-cover border border-surface-border"
-                      />
-                    ) : (
-                      <FileText className="w-3.5 h-3.5 text-neutral-400" />
-                    )}
-                    <span className="max-w-[150px] truncate" title={att.name}>{att.name}</span>
-                  </span>
-                ))}
-              </div>
+              <SentAttachments
+                sessionId={session && !session.is_draft ? session.session_id : null}
+                files={item.entry.attachments}
+              />
             )}
             <div className="mt-1 flex items-center justify-end gap-1">
               <UserMessageActions
@@ -436,7 +443,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
               />
               {item.entry.timestamp && (
                 <span suppressHydrationWarning className="text-right text-[12px] text-neutral-500">
-                  {item.entry.timestamp}
+                  {showMoment(item.entry.timestamp)}
                 </span>
               )}
             </div>
@@ -483,8 +490,8 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
             </span>
             <div className="flex items-center gap-2">
               {item.entry.timestamp && (
-                <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
-                  {item.entry.timestamp}
+                <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
+                  {showMoment(item.entry.timestamp)}
                 </span>
               )}
               <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
@@ -508,6 +515,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
                 prompt={asked?.content ?? null}
                 attachments={asked?.attachments}
                 busy={isExecuting}
+                saved={ratings.get(turns.ofEntry.get(item.entry.id) ?? 0)}
                 onFork={() => void handleForkFrom(item.entry.id)}
               />
               <button
@@ -540,7 +548,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
         data-testid="flight-log-stream"
         className="flex flex-1 h-full w-full items-center justify-center bg-surface-base select-none"
       >
-        <SessionLoadingScreen />
+        {onRetryOpen ? <SessionOpenFailed onRetry={onRetryOpen} /> : <SessionLoadingScreen />}
       </div>
     );
   }
@@ -595,6 +603,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
       {/* Progress stays in view while the conversation scrolls */}
       <div className="shrink-0 px-4 pt-3 sm:px-6 empty:hidden">
+        <LongTaskStatus />
         <TaskChecklist />
       </div>
 
@@ -663,7 +672,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
         )}
 
       {/* Real-time Processing Indicator */}
-      {isExecuting && !activeDecision && (
+      {isExecuting && openDecisions.length === 0 && (
         <div data-testid="processing-indicator" className="flex items-center gap-3">
           <MajordomeLoader size="lg" pose={activityPose(flightLog)} />
           <div className="min-w-0 font-sans text-xs">
@@ -691,27 +700,27 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
     </div>
     {/* Questions and approvals wait here, above the composer, whatever the stream is scrolled to */}
-    {(activeDecision || activeApproval) && (
+    {openGates > 0 && (
       <div data-testid="gate-dock" role="alert" aria-live="assertive" className="max-h-[50vh] shrink-0 space-y-3 overflow-y-auto border-t border-amber-500/40 bg-surface-base px-4 py-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl space-y-3">
-      {/* Decision Card */}
-      {activeDecision && (
-        <DecisionCard
-          decision={activeDecision}
-          onSubmit={(selected, text) =>
-            onAnswerQuestion(activeDecision.question_id, selected, text)
-          }
-        />
-      )}
-
-      {/* Approval Gate */}
-      {activeApproval && (
-        <ApprovalCard
-          approval={activeApproval}
-          onApprove={(actionId, remember) => onApprove?.(actionId, remember)}
-          onReject={(actionId) => onReject?.(actionId)}
-        />
-      )}
+          {openGates > 1 && (
+            <p className="text-xs font-medium text-foreground">{openGates} requests wait for you. Each is answered on its own.</p>
+          )}
+          {openDecisions.map((decision) => (
+            <DecisionCard
+              key={decision.question_id}
+              decision={decision}
+              onSubmit={(selected, text) => onAnswerQuestion(decision.question_id, selected, text)}
+            />
+          ))}
+          {openApprovals.map((approval) => (
+            <ApprovalCard
+              key={approval.action_id}
+              approval={approval}
+              onApprove={(actionId, remember) => onApprove?.(actionId, remember)}
+              onReject={(actionId) => onReject?.(actionId)}
+            />
+          ))}
         </div>
       </div>
     )}

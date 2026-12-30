@@ -103,7 +103,7 @@ export const PermissionModePicker: React.FC<{ disabled?: boolean; bare?: boolean
           aria-label="Permission mode"
           value={permissionMode}
           disabled={disabled}
-          onChange={(e) => e.target.value && setPermissionMode(e.target.value as PermissionMode)}
+          onChange={(e) => setPermissionMode(e.target.value as PermissionMode | "")}
           className="bg-transparent text-xs text-foreground focus:outline-none cursor-pointer"
         >
           <option value="" title="Supervision follows organization default">
@@ -186,7 +186,7 @@ export const PermissionModePicker: React.FC<{ disabled?: boolean; bare?: boolean
           </div>
 
           <div className="mt-2.5 pt-2 border-t border-border text-[11px] text-muted-foreground leading-normal">
-            💡 <strong>No approvals</strong> runs everything unattended. It needs <code className="text-foreground">Allow bypass permissions</code> enabled in Settings &gt; Security &amp; data.
+            <strong>No approvals</strong> runs everything unattended. It needs <code className="text-foreground">Allow bypass permissions</code> enabled in Settings &gt; Security &amp; data.
           </div>
         </div>
       )}

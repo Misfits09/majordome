@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from api.auth.access import _require_admin
 from api.bootstrap.runtime import default_model
+from api.services.client_address import behind_unlisted_proxy
 from api.services.setup_health import setup_health
 
 router = APIRouter(prefix="/v1", tags=["Administration"])
@@ -33,5 +34,6 @@ async def get_setup_health(request: Request) -> list[HealthCheckView]:
         org_id,
         getattr(request.app.state, "sandbox_driver", None),
         default_model(),
+        unlisted_proxy=behind_unlisted_proxy(request),
     )
     return [HealthCheckView(**asdict(check)) for check in checks]

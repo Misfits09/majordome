@@ -6,13 +6,16 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.permissions import approval_needed
 from agent_core.tools.registry import ToolRegistry
-from api.services.turn_service import resolve_permission_mode
+from api.services.settings import save_org_config, save_user_config
+from api.services.turn_service import permission_mode_for
 from fastapi.testclient import TestClient
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
@@ -71,6 +74,27 @@ def test_the_prompt_describes_the_call_and_is_bounded() -> None:
 # --- resolution --------------------------------------------------------------------------
 
 
+async def _resolved_mode(
+    session: str | None,
+    preferred: str,
+    locked: bool,
+    allow_bypass: bool,
+    agent_default: str | None = None,
+) -> str:
+    """The mode of a turn for a member who prefers ``preferred`` (the value an organization
+    that locks the mode holds instead)."""
+    org = f"mode_{uuid4().hex}"
+    roles = ["member"] if allow_bypass else []
+    await save_org_config(None, org, "access", {"use_bypass_mode": roles}, [])
+    mine = {"permission_mode": preferred} if preferred else {}
+    if locked:
+        await save_org_config(None, org, "user_preferences", mine, ["permission_mode"])
+    else:
+        await save_user_config(None, org, "u", "user_preferences", mine)
+    agent = SimpleNamespace(id="a", default_permission_mode=agent_default, scope="org")
+    return await permission_mode_for(None, org, "u", agent, session)
+
+
 @pytest.mark.parametrize(
     "session, preferred, locked, allow_bypass, expected",
     [
@@ -86,13 +110,10 @@ def test_the_prompt_describes_the_call_and_is_bounded() -> None:
         (None, "", False, False, "auto"),
     ],
 )
-def test_mode_resolution_prefers_the_most_specific_and_never_loosens_by_default(
+async def test_mode_resolution_prefers_the_most_specific_and_never_loosens_by_default(
     session: str | None, preferred: str, locked: bool, allow_bypass: bool, expected: str
 ) -> None:
-    assert (
-        resolve_permission_mode(session, preferred, locked=locked, allow_bypass=allow_bypass)
-        == expected
-    )
+    assert await _resolved_mode(session, preferred, locked, allow_bypass) == expected
 
 
 @pytest.mark.parametrize(
@@ -105,13 +126,10 @@ def test_mode_resolution_prefers_the_most_specific_and_never_loosens_by_default(
         (None, "nonsense", False, "ask"),
     ],
 )
-def test_an_agent_default_never_escapes_an_organization_lock(
+async def test_an_agent_default_never_escapes_an_organization_lock(
     session: str | None, agent: str, locked: bool, expected: str
 ) -> None:
-    assert (
-        resolve_permission_mode(session, "ask", locked=locked, allow_bypass=True, agent_mode=agent)
-        == expected
-    )
+    assert await _resolved_mode(session, "ask", locked, True, agent) == expected
 
 
 # --- enforcement through the orchestrator -------------------------------------------------

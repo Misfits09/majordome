@@ -321,6 +321,7 @@ test.describe("a team's keys and limits", () => {
     expect((await rotated).status()).toBe(200);
 
     await row.getByRole("button", { name: "Delete Team Anthropic" }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(panel.getByTestId(`credential-${credential.id}`)).toHaveCount(0);
 
     // The Everything view of an administrator shows the organization's keys and each team's.
@@ -366,6 +367,7 @@ test.describe("a team's keys and limits", () => {
     await teamRow.getByRole("button", { name: "block" }).click();
     await expect(teamRow.getByRole("button", { name: "warn" })).toBeVisible();
     await teamRow.getByRole("button", { name: /Delete the limit/ }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(panel.getByTestId(`spend-limit-${created.id}`)).toHaveCount(0);
   });
 
@@ -433,6 +435,28 @@ test.describe("a team's defaults and sandboxes", () => {
     } finally {
       await put(stored.locked_keys);
     }
+  });
+
+  test("choosing another team asks before dropping what one team's defaults hold unsaved", async ({ page }) => {
+    const first = await createTeam(page, "Unsaved team");
+    const second = await createTeam(page, "Other team");
+    await page.getByTestId(`team-item-${first.id}`).click();
+    const panel = page.getByTestId("team-defaults");
+    const scope = `team-${first.id}-user_preferences`;
+    await panel.getByTestId(`settings-advanced-${scope}`).click();
+    const prefix = page.getByTestId(`settings-field-${scope}-git_branch_prefix`);
+    await expect(prefix).toBeEnabled();
+    await prefix.fill("half/");
+
+    await page.getByTestId(`team-item-${second.id}`).click();
+    await expect(page.getByTestId("confirm-dialog")).toContainText("Discard your unsaved changes?");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(prefix).toHaveValue("half/");
+    await page.getByTestId(`team-item-${second.id}`).click();
+    await page.getByTestId("confirm-accept").click();
+    await expect(prefix).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("settings-unsaved")).toHaveCount(0);
   });
 
   test("a team's sandbox types are added, edited and removed; a team agent may pick one", async ({ page }) => {

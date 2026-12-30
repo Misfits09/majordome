@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from agent_core.tools.lsp import _Checker, _diagnostic_command, run_diagnostics_on_file
 from agent_core.tools.processes import is_valid_id
-from api.auth.context import RequestContext
+from api.auth.access import _check_session_access
+from api.auth.context import RequestContext, current_caller_teams
 from api.bootstrap.chat import _follow_sessions
 from api.events import AsyncIOEventBus
 from api.routers.fork import ForkSessionRequest, fork_session
@@ -19,6 +20,7 @@ from api.services.goals import InMemoryGoalStore
 from api.services.session_updates import publish_session_update
 from api.services.waits import InMemoryWaitStore, SessionWait, claim_due_waits
 from api.store import InMemorySessionStore
+from fastapi import HTTPException
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import FileDiff
@@ -109,7 +111,7 @@ async def test_goal_ceilings_and_wall_time_enforcement() -> None:
         "s_goal", "org1", tokens=100, cost_usd=0.01
     )
     assert exceeded is True
-    assert "Wall time limit exceeded" in str(warning)
+    assert "Time budget used up" in str(warning)
     assert updated_goal.status == GoalStatus.FAILED
 
     # Subsequent record_consumption on FAILED goal must return exceeded=True
@@ -229,6 +231,12 @@ async def test_a_fork_of_a_thread_answers_in_no_thread(source: SessionSource) ->
         "toolsets": ["slack", "slack_read"],
         "mission_id": "m1",
         "mission_run_id": "r1",
+        "shared_teams": ["team_x"],
+        "ticket_key": "ACME-1",
+        "trigger_source": "jira",
+        "mission_output": {"kind": "comment"},
+        "workspace_snapshots": [{"id": "snap1"}],
+        "pushed_heads": {"acme/widgets": "abc"},
         "harness_threads": {"claude_code:runner": {"id": "th", "seen": 1}},
         "a_binding_added_later": "x",
     }
@@ -257,6 +265,10 @@ async def test_a_fork_of_a_thread_answers_in_no_thread(source: SessionSource) ->
     child = await store.get_session(forked.session_id)
     assert child is not None and child.source == SessionSource.WEB_UI
     assert set(child.metadata) & set(binding) == set()
+    # Neither the parent's team nor the thread's link opens the fork to anyone else.
+    current_caller_teams.set(("mate", {"team_x": "member"}))
+    with pytest.raises(HTTPException):
+        _check_session_access(child, "mate", ["member"])
     assert child.metadata["plan_md"] == "# Plan" and child.metadata["agent_id"] == "reviewer"
 
     # Forks made before the list above existed kept the thread they came from.

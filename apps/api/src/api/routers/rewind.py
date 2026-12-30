@@ -90,7 +90,7 @@ async def rewind_session(
     await session_for_caller(request, session_id, write=True)
     async with between_turns(state, session_id):
         # Read again: a turn may have ended between the check above and the lock.
-        record, _ = await session_for_caller(request, session_id, write=True)
+        record, _ = await session_for_caller(request, session_id, write=True, include_history=True)
         turns = user_turns_in(record.conversation_history)
         if req.expected_turns is not None and req.expected_turns != turns:
             raise HTTPException(
@@ -114,6 +114,6 @@ async def rewind_session(
             raise HTTPException(status_code=404, detail="Session not found")
         await _publish_session_updated(request, updated)
     return RewoundSession(
-        **session_list_item(updated).model_dump(),
+        **session_list_item(updated, whole=True).model_dump(),
         files=[RestoredRepository(**vars(outcome)) for outcome in files],
     )

@@ -107,7 +107,7 @@ async def test_without_a_timeout_a_question_waits_for_its_answer() -> None:
 @pytest.mark.setting("models.region")
 async def test_data_rules_reach_every_model_call_of_the_turn_including_auxiliary_ones() -> None:
     org = "wire_data_rules"
-    await _governance(org, zero_retention=True, region="eu")
+    await save_org_config(None, org, "models", {"zero_retention": True, "region": "eu"}, [])
 
     outcome = await run_turn(org)
 
@@ -122,7 +122,7 @@ async def test_a_model_from_a_provider_outside_the_allowlist_does_not_run() -> N
     assert blocked.model.requests, "control: with no allowlist the turn reaches the model"
 
     org = "wire_provider_only"
-    await _governance(org, provider_allowlist=["somewhere-else"])
+    await save_org_config(None, org, "models", {"provider_allowlist": ["somewhere-else"]}, [])
     outcome = await run_turn(org)
 
     assert outcome.model.requests == []

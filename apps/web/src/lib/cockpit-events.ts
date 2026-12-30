@@ -7,7 +7,7 @@ import type { AttachmentInfo } from "../types/mission";
  * Requests one part of the cockpit makes of another that has no shared parent state to hold
  * them (the command palette asking the conversation to open its search, say).
  */
-type CockpitRequest = "open-transcript-search";
+type CockpitRequest = "open-transcript-search" | "approval-rules-changed";
 
 const EVENT = "majordome:cockpit-request";
 

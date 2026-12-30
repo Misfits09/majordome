@@ -11,14 +11,16 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, cast
 
 from agent_core.permissions import SLACK_READ_TOOLSET
+from agent_core.turn_context import PLAN, PROGRESS
 from agent_core.turn_stop import TurnStop, TurnStoppedError
 
+from api.auth.origin import public_base_url
 from api.db.store import auto_provision_tenants_enabled
 from api.services import outbound_webhooks, ticket_trackers
 from api.services.accepted_turns import AcceptedTurnStore
@@ -44,12 +46,14 @@ from api.services.github_watches import (
     event_line,
     keep_event_lines,
 )
+from api.services.goals import pause_goal
 from api.services.harness.admission import RUNNING_KEY, admit, running_marker
 from api.services.harness.catalogue import shown_model
 from api.services.harness.launch import note_thread_seen
 from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
+from api.services.memberships import require_access
 from api.services.memory import others_answered, others_take_part
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore, turn_running
@@ -92,7 +96,11 @@ from api.turns.context import (
     requester_of,
     sole_member,
 )
-from api.turns.continuation import check_and_schedule_continuation
+from api.turns.continuation import (
+    check_and_schedule_continuation,
+    get_goal_store,
+    start_task,
+)
 from api.turns.events import TurnEventHandlers
 from api.turns.failure import (
     FAILED_ANSWER_PREFIX,
@@ -116,7 +124,7 @@ from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
 from api.turns.shared import _turn_service, platform_default_model
-from api.turns.working_memory import sandbox_running
+from api.turns.working_memory import restore_working_memory, sandbox_running
 from specifications.interfaces.agent import (
     DEFAULT_MAX_TURNS,
     AgentBinding,
@@ -165,6 +173,18 @@ def _with_slack_access(
     elif isinstance(session.metadata, dict) and session.metadata.get(MISSION_RUN_KEY):
         toolsets = toolsets - {SLACK_READ_TOOLSET}
     return replace(binding, policy=replace(binding.policy, slack=access), enabled_toolsets=toolsets)
+
+
+async def _first_file(driver: Any, session_id: str, paths: list[str]) -> str | None:
+    """The first of ``paths`` that has some text, bounded; None when none has."""
+    for path in paths:
+        try:
+            text = await driver.read_file(session_id, path)
+        except Exception:
+            continue  # not there
+        if isinstance(text, str) and text.strip():
+            return text[:50000]
+    return None
 
 
 class TurnRunner:
@@ -414,24 +434,12 @@ class TurnRunner:
 
     async def _restore_working_memory(self, ctx: TurnContext) -> None:
         driver = self.req.driver
-        if driver is None or not hasattr(driver, "write_file"):
+        # A stopped sandbox is restored when a tool first starts it.
+        if driver is None or not await sandbox_running(driver, self.req.session_id):
             return
-        meta = ctx.session.metadata if isinstance(ctx.session.metadata, dict) else {}
-        session_id = self.req.session_id
-        if plan_md := meta.get("plan_md"):
-            try:
-                await driver.write_file(
-                    session_id, ".majordome/PLAN.md", str(plan_md), overwrite=False
-                )
-            except Exception:
-                pass
-        if progress_md := meta.get("progress_md"):
-            try:
-                await driver.write_file(
-                    session_id, ".majordome/PROGRESS.md", str(progress_md), overwrite=False
-                )
-            except Exception:
-                pass
+        self.state.unrestored |= await restore_working_memory(
+            driver, self.req.session_id, ctx.session.metadata
+        )
 
     async def _backup_working_memory(self, ctx: TurnContext) -> None:
         driver = self.req.driver
@@ -453,24 +461,8 @@ class TurnRunner:
             if repo_slug
             else [".majordome/PROGRESS.md"]
         )
-        found_plan: str | None = None
-        for p in plan_paths:
-            try:
-                plan = await driver.read_file(session_id, p)
-                if isinstance(plan, str) and plan.strip():
-                    found_plan = plan[:50000]
-                    break
-            except Exception:
-                pass
-        found_prog: str | None = None
-        for p in prog_paths:
-            try:
-                prog = await driver.read_file(session_id, p)
-                if isinstance(prog, str) and prog.strip():
-                    found_prog = prog[:50000]
-                    break
-            except Exception:
-                pass
+        found_plan = await _first_file(driver, session_id, plan_paths)
+        found_prog = await _first_file(driver, session_id, prog_paths)
 
         # Written by the model, or by a command that may have pasted a secret into them.
         if ctx.redactor:
@@ -480,13 +472,14 @@ class TurnRunner:
         def update_metadata(rec: SessionRecord) -> None:
             if not isinstance(rec.metadata, dict):
                 rec.metadata = {}
+            # A file that is missing because it could not be restored keeps its copy.
             if found_plan is not None:
                 rec.metadata["plan_md"] = found_plan
-            else:
+            elif PLAN not in self.state.unrestored:
                 rec.metadata.pop("plan_md", None)
             if found_prog is not None:
                 rec.metadata["progress_md"] = found_prog
-            else:
+            elif PROGRESS not in self.state.unrestored:
                 rec.metadata.pop("progress_md", None)
 
         if isinstance(ctx.session.metadata, dict):
@@ -509,6 +502,9 @@ class TurnRunner:
         )
         await self._record_user_message(session)
         trace = await self._open_trace(session)
+        await require_access(
+            req.db_mgr, session.tenant_org_id, req.author_user_id or session.tenant_user_id
+        )
 
         # Governance: the redaction pipeline scrubs tool output before it is
         # stored in the trace/history, the audit trail records every sensitive action, and
@@ -616,22 +612,23 @@ class TurnRunner:
         req = self.req
         # A resumed turn continues the user's last instruction: the notice in `prompt` is for
         # the model only and must not appear as something the user said.
+        message_id = req.message_id or (req.accepted.id if req.accepted else _new_message_id())
         if (
             req.synthetic_prompt
             or req.resume_attempt
-            or (
-                session.conversation_history
-                and session.conversation_history[-1].content == req.prompt
-            )
+            or _is_recorded(session.conversation_history, message_id, req.prompt)
         ):
             return
+        await start_task(req, session.tenant_org_id)
         author = req.author_user_id or session.tenant_user_id
         if req.author_user_id:
             # A person wrote: pull requests the session follows may wake it again.
             await GithubWatchStore(req.db_mgr).person_wrote(
                 session.tenant_org_id, session.session_id
             )
-        message = ChatMessage(role="user", content=req.prompt, author_user_id=author)
+        message = ChatMessage(
+            role="user", content=req.prompt, author_user_id=author, message_id=message_id
+        )
         saved = await req.store.mutate_session(
             session.session_id,
             session.tenant_org_id,
@@ -643,12 +640,12 @@ class TurnRunner:
             session.conversation_history.append(message)
         # Multi-participant prompt propagation: the author renders the
         # instruction optimistically, so every other participant learns what was asked only
-        # from this event. An identical trailing prompt is not re-appended, and must not be
-        # re-broadcast either.
+        # from this event. A message recorded already (by the session's creation, or by a replica
+        # that stopped before the turn began) is not re-broadcast either.
         await self._publish(
             EventType.USER_MESSAGE,
             {
-                "message_id": req.message_id or _new_message_id(),
+                "message_id": message_id,
                 "role": "user",
                 "content": req.prompt,
                 "author_user_id": author,
@@ -1180,8 +1177,11 @@ class TurnRunner:
         )
         if ENDINGS[outcome].answered:
             # A Jira or Linear ticket that started the session hears how it went.
+            base = public_base_url()
             await ticket_trackers.post_outcome(
-                session.metadata or {}, str(details.get("answer") or "")
+                session.metadata or {},
+                str(details.get("answer") or ""),
+                f"{base}/chat/{session.session_id}" if base else "",
             )
 
     async def _publish_refusal(self, err: Exception) -> None:
@@ -1218,8 +1218,12 @@ class TurnRunner:
             ("save the trace", self._save_trace),
             ("settle its record", self._settle_record),
             ("record the metrics", self._record_metrics),
-            ("clear the session's busy flag", self._clear_processing),
+            # Before the flag: whoever hears that the session is free must already know how the
+            # turn ended, or one paused for CI reads as finished.
             ("mark how it ended", self._mark_ending),
+            # And before it too: a message that comes once it is clear starts a task of its own.
+            ("pause the long task", self._pause_long_task),
+            ("clear the session's busy flag", self._clear_processing),
             ("start what follows", self._start_what_follows),
         ):
             try:
@@ -1304,6 +1308,17 @@ class TurnRunner:
             clear_awaiting=True,
         )
 
+    async def _pause_long_task(self) -> None:
+        """A turn that no continuation, wait or restart follows leaves no long task running."""
+        outcome = self.state.outcome
+        follows = (Outcome.WAITING, Outcome.INTERRUPTED, Outcome.SUPERSEDED)
+        if self._org_id is None or self.state.is_continuation or outcome in (None, *follows):
+            return
+        if was_taken_over(self._holder):
+            return
+        goals = get_goal_store(self.req.db_mgr)
+        await pause_goal(goals, self.req.event_bus, self.req.session_id, self._org_id)
+
     async def _start_what_follows(self) -> None:
         if self._org_id is None:
             return
@@ -1367,6 +1382,21 @@ async def execute_turn_background(**request: Any) -> None:
     runner = TurnRunner(TurnRequest(**request))
     await run_traced(runner.req.session_id, runner)
     await runner.aftercare()
+
+
+def _is_recorded(history: Sequence[ChatMessage], message_id: str, content: str) -> bool:
+    """Whether the history has this very message already. The same words under another id were
+    said again: they are a message of their own. An entry from before ids were kept is told by
+    its words, as the last thing said."""
+    if any(m.message_id == message_id for m in history if m.role == "user"):
+        return True
+    last = history[-1] if history else None
+    return (
+        last is not None
+        and last.role == "user"
+        and last.message_id is None
+        and last.content == content
+    )
 
 
 def _restriction(whitelist: list[str] | None) -> list[str] | None:

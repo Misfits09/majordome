@@ -9,17 +9,20 @@ import { useMissionStore } from "../lib/store";
 import { newMessageId } from "../lib/message-id";
 import { loadDraft, saveDraft } from "../lib/draft";
 import { useAuth } from "./AuthProvider";
-import { AlertTriangle, Book, Bot, Brain, Bug, Check, ChevronDown, Compass, ConciergeBell, FileText, GitBranch, ListPlus, MessageSquarePlus, Paperclip, Search, SearchCheck, Shield, Square, X, Zap } from "lucide-react";
+import { AlertTriangle, Book, Bot, Brain, Bug, Check, ChevronDown, Compass, ConciergeBell, Eye, FileText, GitBranch, ListPlus, MessageSquarePlus, Paperclip, Search, SearchCheck, Shield, Square, X, Zap } from "lucide-react";
 import { AgentPersonaConfig, ModelOption } from "../types/mission";
 import { PermissionModePicker } from "./PermissionModePicker";
+import { SessionApprovals } from "./SessionApprovals";
 import { SandboxPicker } from "./SandboxPicker";
 import { SlashCommandMenu, useSlashMatches, type SlashCommand } from "./SlashCommandMenu";
 import { builtinCommand, runBuiltin } from "../lib/composer-commands";
 import { useRouter } from "next/navigation";
 import { MentionMenu } from "./composer/MentionMenu";
 import { ComposerHints } from "./composer/ComposerHints";
+import { ModelKeyNotice } from "./composer/ModelKeyNotice";
 import { IconButton } from "./ui/IconButton";
 import { mentionAt, useMentions, type MentionItem } from "./composer/useMentions";
+import { isComposing } from "../lib/composing";
 
 interface IgnitionConsoleProps {
   onIgnite: (
@@ -77,6 +80,9 @@ const SandboxState: React.FC<{ status?: string; isDraft: boolean }> = ({ status,
   );
 };
 
+/** What a message made only of files says, as the server words it (`FILES_ONLY_MESSAGE`). */
+const FILES_ONLY_MESSAGE = "See the attached files.";
+
 const REASONING_CHOICES: { value: string; label: string }[] = [
   { value: "", label: "Auto" },
   { value: "none", label: "Off" },
@@ -94,7 +100,6 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   loading = false,
 }) => {
   const [prompt, setPrompt] = useState<string>(initialPrompt);
-  const [reasoningEffort, setReasoningEffort] = useState<string | undefined>(undefined);
   const [slashIndex, setSlashIndex] = useState(0);
   const [commandNotice, setCommandNotice] = useState("");
   const router = useRouter();
@@ -106,6 +111,8 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
       textareaRef.current?.focus();
     }
   }, [initialPrompt]);
+  /** The last message given back: sent again as it is, it is the same message to the server. */
+  const givenBack = useRef<{ text: string; messageId: string } | null>(null);
   const composerSeed = useMissionStore((state) => state.composerSeed);
   const clearComposerSeed = useMissionStore((state) => state.clearComposerSeed);
   const draftSessionId = useMissionStore((state) => state.session?.session_id);
@@ -129,7 +136,12 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   // another conversation) from filling the field with it again.
   useEffect(() => {
     if (composerSeed) {
-      setPrompt(composerSeed.text);
+      const { text, messageId } = composerSeed;
+      // A message given back never replaces what was typed since.
+      if (messageId) {
+        givenBack.current = { text, messageId };
+        setPrompt((current) => [text, current].filter((part) => part.trim()).join("\n\n"));
+      } else setPrompt(text);
       textareaRef.current?.focus();
       clearComposerSeed();
     }
@@ -152,7 +164,6 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   }, [prompt]);
 
   const {
-    flightLog,
     isExecuting,
     appendOwnUserMessage,
     session,
@@ -176,8 +187,10 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     pendingMessages,
     addPendingMessage,
   } = useMissionStore(
-    useShallow((state) => ({ flightLog: state.flightLog, isExecuting: state.isExecuting, appendOwnUserMessage: state.appendOwnUserMessage, session: state.session, clearReasoning: state.clearReasoning, setIsExecuting: state.setIsExecuting, setStatusMessage: state.setStatusMessage, selectedModel: state.selectedModel, availableModels: state.availableModels, activeAgent: state.activeAgent, availableAgents: state.availableAgents, inferenceMode: state.inferenceMode, selectAgent: state.selectAgent, selectDirectModel: state.selectDirectModel, suggestedFollowup: state.suggestedFollowup, setSuggestedFollowup: state.setSuggestedFollowup, pendingAttachments: state.pendingAttachments, attachmentError: state.attachmentError, uploadAttachment: state.uploadAttachment, removeAttachment: state.removeAttachment, clearAttachments: state.clearAttachments, pendingMessages: state.pendingMessages, addPendingMessage: state.addPendingMessage }))
+    useShallow((state) => ({ isExecuting: state.isExecuting, appendOwnUserMessage: state.appendOwnUserMessage, session: state.session, clearReasoning: state.clearReasoning, setIsExecuting: state.setIsExecuting, setStatusMessage: state.setStatusMessage, selectedModel: state.selectedModel, availableModels: state.availableModels, activeAgent: state.activeAgent, availableAgents: state.availableAgents, inferenceMode: state.inferenceMode, selectAgent: state.selectAgent, selectDirectModel: state.selectDirectModel, suggestedFollowup: state.suggestedFollowup, setSuggestedFollowup: state.setSuggestedFollowup, pendingAttachments: state.pendingAttachments, attachmentError: state.attachmentError, uploadAttachment: state.uploadAttachment, removeAttachment: state.removeAttachment, clearAttachments: state.clearAttachments, pendingMessages: state.pendingMessages, addPendingMessage: state.addPendingMessage }))
   );
+  const setReasoningEffort = useMissionStore((state) => state.setReasoningEffort);
+  const readOnlyReason = useMissionStore((state) => state.readOnlyReason);
   const { user } = useAuth();
   // The model this message would run on: the agent's, else the one picked in the composer.
   const turnModel = inferenceMode === "agent" ? activeAgent?.model || selectedModel : selectedModel;
@@ -228,19 +241,8 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   };
 
   // The reasoning level is the conversation's (saved on the session), not the next message's.
-  useEffect(() => {
-    const saved = session?.metadata?.reasoning_effort;
-    setReasoningEffort(typeof saved === "string" && saved ? saved : undefined);
-  }, [session?.session_id, session?.metadata?.reasoning_effort]);
-  const chooseReasoning = (value: string | undefined) => {
-    setReasoningEffort(value);
-    if (!session || session.is_draft || session.session_id === "draft") return;
-    fetch(`/v1/sessions/${session.session_id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ metadata: { reasoning_effort: value ?? null } }),
-    }).catch(() => undefined);
-  };
+  const savedEffort = session?.metadata?.reasoning_effort;
+  const reasoningEffort = typeof savedEffort === "string" && savedEffort ? savedEffort : undefined;
 
   const runCommand = (command: { name: string; argument: string }) => {
     setPrompt("");
@@ -263,6 +265,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   };
 
   const handleIgnite = (delivery: "steer" | "queue" = "steer") => {
+    if (readOnlyReason) return;
     const trimmed = prompt.trim();
     if (!trimmed && pendingAttachments.length === 0) return;
     const command = builtinCommand(trimmed);
@@ -286,7 +289,8 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     // next turn when it cannot): the running turn's state is left as it is.
     if (!isExecuting) {
       // Rocky flies from the Run button to the conversation on its first message
-      const hasUserMessages = flightLog.some((e) => e.role === "USER");
+      // Read now: subscribing to the log would redraw the composer at every streamed fragment.
+      const hasUserMessages = useMissionStore.getState().flightLog.some((e) => e.role === "USER");
       if (!hasUserMessages) {
         const run = document.querySelector('[data-testid="ignite-button"]')?.getBoundingClientRect();
         if (run) launchAnimation({ x: run.left + run.width / 2, y: run.top + run.height / 2 });
@@ -301,21 +305,23 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
       setStatusMessage("Sending your message…");
     }
 
-    const messageId = newMessageId();
+    const text = trimmed || FILES_ONLY_MESSAGE;
+    const messageId = givenBack.current?.text === text ? givenBack.current.messageId : newMessageId();
+    givenBack.current = null;
     // During a turn the message waits above the composer until a turn takes it; it enters the
     // conversation where the agent read it, not where it was typed.
     const waitsForATurn = isExecuting;
     if (waitsForATurn) {
       addPendingMessage({
         messageId,
-        content: trimmed,
+        content: text,
         delivery,
         ...(readyAttachments.length ? { attachments: readyAttachments.map((a) => a.name) } : {}),
       });
     } else {
       appendOwnUserMessage({
         messageId,
-        content: trimmed,
+        content: text,
         authorUserId: user?.user_id ?? null,
         attachments: readyAttachments,
       });
@@ -324,7 +330,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     // An agent's model is the server's to decide: its own, the member's, the organization's default.
     const targetModel = inferenceMode === "agent" ? undefined : selectedModel;
     onIgnite(
-      trimmed,
+      text,
       targetModel,
       messageId,
       attachmentIds.length ? attachmentIds : undefined,
@@ -338,8 +344,18 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     clearAttachments();
   };
 
+  // A new conversation is there to be written in. Not on a touch screen, where focusing would
+  // raise the keyboard over the page.
+  // The terminal's epoch moves with each new conversation, and not when the draft's agent, model
+  // or mode is chosen: that must not pull the focus out of where the person is.
+  const newConversation = useMissionStore((state) => (state.session?.is_draft ? state.terminalEpoch : null));
+  useEffect(() => {
+    if (newConversation !== null && window.matchMedia("(pointer: fine)").matches) textareaRef.current?.focus();
+  }, [newConversation]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Tab key: Autocomplete LLM-suggested follow-up question into composer
+    if (isComposing(e)) return;
     if (e.key === "Tab" && !prompt && suggestedFollowup && !isExecuting) {
       e.preventDefault();
       setPrompt(suggestedFollowup);
@@ -417,6 +433,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
 
   return (
     <div data-composer className="relative shrink-0 border-t border-border bg-surface/90 backdrop-blur-md p-3.5 select-none transition-colors">
+      <ModelKeyNotice />
       <div
         data-testid="composer"
         className={`bg-surface-card border rounded-2xl shadow-xl transition-all p-3 ${
@@ -436,6 +453,12 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
             Drop files to attach them to your next message
           </p>
         )}
+        {readOnlyReason && (
+          <p id="composer-read-only" role="status" data-testid="composer-read-only" className="mb-2 flex items-center gap-2 text-xs text-foreground">
+            <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {readOnlyReason}
+          </p>
+        )}
         {/* Attachment staging row */}
         {(pendingAttachments.length > 0 || attachmentError) && (
           <div data-testid="attachment-tray" className="mb-2 flex flex-wrap gap-2">
@@ -446,7 +469,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                 data-status={att.status}
                 className={`group flex items-center gap-2 pl-1.5 pr-1 py-1 rounded-xl border text-xs ${
                   att.status === "error"
-                    ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
                     : att.status === "uploading"
                     ? "border-border bg-surface text-muted-foreground"
                     : "border-border bg-surface text-foreground"
@@ -554,8 +577,9 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
           )}
           <textarea
             ref={textareaRef}
+            id="instruction-input"
             data-testid="instruction-input"
-            readOnly={loading}
+            readOnly={loading || readOnlyReason !== null}
             aria-busy={loading}
             value={prompt}
             onChange={(e) => {
@@ -568,11 +592,14 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             aria-label="Message the agent"
+            aria-describedby={readOnlyReason ? "composer-read-only" : undefined}
             aria-controls={slashMatches.length > 0 ? "slash-menu" : undefined}
             aria-activedescendant={slashMatches.length > 0 ? `slash-option-${Math.min(slashIndex, slashMatches.length - 1)}` : undefined}
             placeholder={
               loading
                 ? "Opening the conversation…"
+                : readOnlyReason
+                ? "You are following this conversation"
                 : isExecuting
                 ? "Send a message: the agent reads it at its next step"
                 : suggestedFollowup
@@ -622,6 +649,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
             {/* One status line, read left to right: how closely it is supervised, who works, where. */}
             <div className="flex min-w-0 flex-wrap items-center divide-x divide-border rounded-xl border border-border bg-surface">
             <PermissionModePicker disabled={isExecuting} bare />
+            <SessionApprovals />
             <div className="relative" ref={dropdownRef}>
               <button
                 type="button"
@@ -677,6 +705,11 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                         Specialized Agents
                       </div>
                       <div className="space-y-1">
+                        {availableAgents.length === 0 && (
+                          <p data-testid="agents-unread" className="px-2 py-1 text-xs text-muted-foreground">
+                            No agent has been read from the server yet.
+                          </p>
+                        )}
                         {availableAgents
                           .filter((agent: AgentPersonaConfig) => agent.enabled !== false)
                           .map((agent: AgentPersonaConfig) => {
@@ -790,7 +823,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                 id="composer-reasoning"
                 data-testid="reasoning-effort-selector"
                 value={reasoningEffort ?? ""}
-                onChange={(e) => chooseReasoning(e.target.value || undefined)}
+                onChange={(e) => setReasoningEffort(e.target.value || undefined)}
                 title="How much the model reasons in this conversation (Auto follows the agent and the organization)"
                 className="cursor-pointer bg-transparent font-medium text-foreground focus:outline-none"
               >
@@ -832,7 +865,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
               <button
                 type="button"
                 onClick={() => handleIgnite("queue")}
-                disabled={!prompt.trim()}
+                disabled={!prompt.trim() || readOnlyReason !== null}
                 data-testid="queue-button"
                 className={`relative px-3 py-1.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all active:scale-95 border ${
                   !prompt.trim()
@@ -849,7 +882,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
               <button
                 type="button"
                 onClick={() => handleIgnite("steer")}
-                disabled={!prompt.trim()}
+                disabled={!prompt.trim() || readOnlyReason !== null}
                 data-testid="steer-button"
                 className={`relative px-3.5 py-1.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all shadow-sm active:scale-95 ${
                   !prompt.trim()
@@ -865,7 +898,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
               <button
                 data-testid="ignite-button"
                 onClick={() => handleIgnite()}
-                disabled={!prompt.trim() && pendingAttachments.length === 0}
+                disabled={(!prompt.trim() && pendingAttachments.length === 0) || readOnlyReason !== null}
                 className={`relative px-4 py-1.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all shadow-sm active:scale-95 overflow-hidden ${
                   isThrustPulsing ? "animate-thrust-pulse" : ""
                 } ${

@@ -21,6 +21,8 @@ Every setting has a **policy**, and each field shows where its value comes from:
 
 Agents, Slack bots and channel profiles are *presets*: they offer values for a session, which apply only where the organization's policy allows (an agent cannot get around a locked permission mode). A **ceiling** (the steps per turn) lets an agent lower the organization's value, never raise it.
 
+Saving a settings page stores only the settings you changed, and **Back to default** removes your organization's value: what it does not set follows the platform's default, also when a later release changes it. An upgrade removes stored values that were a copy of the default (locked ones, and the few settings for which setting the value means something, are kept).
+
 ## Setup health
 
 The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), where model prices and sizes come from (the table shipped with the release, unless the operator has it downloaded), whether anyone with a Google or GitHub account can become a member, the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
@@ -36,7 +38,7 @@ Organization name, how visible new sessions are by default (private to the creat
 People can belong to several organizations and switch between them from the organization menu at the top of the sidebar. **Settings → Members & teams** has two tabs, *Members* and [*Teams*](#teams). In *Members*:
 
 * **Roles**: `owner`, `admin`, `member` and `viewer`. A viewer can open what is shared with them but change nothing. Only an owner can add an owner, change an owner's role or reset an owner's password, and the last owner and the last administrator cannot be demoted. An organization without an owner, as a new installation is, lets any of its administrators name the first, themselves included: change your own role to `owner`. Do it soon after the installation, because from then on only owners decide who else is one; the audit log records who made whom an owner. A role change applies to the person's open sessions within 15 seconds. (`developer` and `readonly` from earlier versions are read as `member` and `viewer`.)
-* **Invite people**: enter an e-mail address, a role (only an owner can invite an owner, once there is one) and a lifetime (7 days by default, 30 at most), then copy the link, which is shown once, and send it to the person: Majordome does not send e-mail. The link works once, only for that address. The person signs in with an account that has that address (with SSO, the first sign-in creates it), accepts, and the organization is added to theirs. Pending invitations are listed, and can be withdrawn, on the same page.
+* **Invite people**: enter an e-mail address, a role (only an owner can invite an owner, once there is one) and a lifetime (7 days by default, 30 at most), then copy the link, which is shown once, and send it to the person: Majordome does not send e-mail. The link works once, only for that address. The person signs in with an account that has that address (with SSO, the first sign-in creates it), accepts, and the organization is added to theirs. Where [password accounts](/administer/sso#password-sign-in-no-identity-provider) are on, somebody without an account needs none: the link asks for their name and a password, and signs them in. Pending invitations are listed, and can be withdrawn, on the same page.
 * **Capabilities**: what each role may do beyond its own work. Owners hold every capability.
 
 | Capability | Default | What it allows |
@@ -48,7 +50,25 @@ People can belong to several organizations and switch between them from the orga
 | `use_bypass_mode` | nobody | Sessions where nothing waits for approval. A request for bypass without it runs in *ask* mode. |
 | `manage_spend_limits` | admin | Creating and changing spend limits. |
 
-With SSO, members are created at first sign-in in the organization the sign-in maps to (see [SSO](/administer/sso)). Someone who already belongs to another organization becomes a member of this one too; their role elsewhere never applies here.
+With SSO, members are created at first sign-in in the organization the sign-in maps to (see [SSO](/administer/sso)). Someone who belongs to another organization joins this one too only when the provider or their mail domain names it; their role elsewhere never applies here.
+
+### A forgotten password
+
+With [password accounts](/administer/sso#password-sign-in-no-identity-provider), the key button on a member's row issues a temporary password, shown once, which they replace at their next sign-in.
+
+### Removing a member
+
+**Remove** on a member's row (administrators; for an owner, owners) ends their access at once:
+
+* their sign-ins, on every device (within 15 seconds when Majordome runs on several servers), their API tokens and their [runners](/use/external-harnesses) stop working, and so do the guest API tokens they had made, which the result names;
+* their provider keys, connected GitHub and MCP accounts, chat accounts, team memberships and the agent access given to them by name are deleted, as are pending invitations to their address and the ones they made;
+* their personal missions are paused, the turns and runs working for them stop, and their goals, waits and queued messages are cancelled. Nothing starts for them again.
+
+Nobody removes themselves, and the last owner and the last administrator cannot be removed.
+
+What they made is kept. **Former members**, below the list, shows it: administrators open their sessions, read their agents' instructions, and use **Transfer** to give all of it to a member. Transferred missions stay paused, with new webhook secrets, until the new owner switches them on, because they then run with that person's permissions. Keys and connected accounts are never transferred, and neither are their personal memories and the runs that used a caller's own credentials.
+
+A removed person comes back only by an [invitation](#members-teams), with the role it gives. Signing in through the company's provider is not enough, and neither is another account with the same address: a new colleague who gets that address needs an invitation too. They still enter the other organizations they belong to. Remove them there too, revoke the public links they shared, and change what they may know of the organization's own secrets: shared webhook addresses, organization provider keys, the credentials of shared MCP servers. Majordome deletes its copy of their GitHub or provider tokens, but does not revoke them at the provider.
 
 ## Teams
 
@@ -98,7 +118,7 @@ A limit for one member replaces the *each member* limit; when that default is a 
 
 When a limit stops a turn, the conversation shows which limit, how much was spent (and how much calls still running hold), when it resets, and that an administrator can raise it. The session header shows the tightest limit left ("$3.10 left today").
 
-Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*), and **turn and task limits** bound one turn's cost and automatic continuations.
+Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*; the grouping by member and by credential is shown to owners and administrators only), and **turn and task limits** bound one turn's cost and automatic continuations.
 
 ## Agents
 
@@ -122,7 +142,7 @@ The GitHub App installations, **Publish as** (`member`: pull requests opened wit
 
 * **Approval policy**: for each risk level, require a human, approve automatically, or deny. This sits on top of each session's permission mode.
 * **Hooks**: commands run in the sandbox before or after a tool call (a failing pre-tool command blocks the call).
-* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments, mission runs (90 days by default) and audit events.
+* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments, mission runs (90 days by default) and audit events. [What each one deletes](/administer/security).
 * **Memory**: turn the agent's long-term memory on or off and limit what it may store.
 
 ## Sandboxes
@@ -131,7 +151,9 @@ See [Sandboxes](/administer/sandboxes).
 
 ## Audit
 
-Approvals, tool calls, credential changes (organization and member keys: created, rotated, deleted, bound to an agent, unbound), settings changes (each changed key with its old and new value, secrets never), invitations, access changes and logins are recorded with the actor, the session and a redacted summary. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
+Approvals, tool calls, credential changes (model keys, forge tokens, API tokens, connected accounts), settings changes (each changed key with its old and new value), invitations, access changes and logins are recorded with the actor, the session and a short summary. So is every other change a person makes to what the organization holds: sessions deleted or shared, agents, roles, skills, knowledge bases, templates, repository setups, tool servers, missions and runs started or cancelled by hand, Slack bots and workspaces, teams, webhooks, sandbox types and spend limits. Such a record names who, what (its ids) and which fields were sent; it never holds a value, a token, a secret or a message. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
+
+The log can be narrowed by kind of event, by who did it, by session and by date, and each filter searches the whole log, not only the rows on screen (`event_type`, `actor`, `session_id`, `since` and `until` on the API). *Details* on a row shows the session and what the event is about. There is no export.
 
 ## Starter content
 
@@ -139,4 +161,4 @@ Every organization starts with six instruction skills members run with `/name` i
 
 ## Answer feedback
 
-Members rate answers with a thumbs up or down and an optional comment. `GET /v1/admin/feedback?since=<epoch>` exports the organization's ratings with the prompt and answer excerpts, newest first, to build evaluation sets.
+Members rate answers with a thumbs up or down and an optional comment, and see their ratings again when they reopen a conversation. **Export answer ratings** on the *Audit log* page (or `GET /v1/admin/feedback?since=<epoch>`) downloads the organization's ratings with the prompt and answer excerpts, newest first, to build evaluation sets.

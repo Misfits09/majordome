@@ -1,7 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React from "react";
 import { Trash2 } from "lucide-react";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface Rule {
   id: string;
@@ -12,36 +15,38 @@ interface Rule {
   last_used_at: number | null;
 }
 
+const readRules = () => getJson<{ allowed_scopes: string[]; rules: Rule[] }>("/v1/approval-rules");
+
 /** The approvals you chose to remember for a repository, each revocable. */
 export const RememberedApprovalsPanel: React.FC = () => {
-  const [rules, setRules] = useState<Rule[] | null>(null);
-  const [allowed, setAllowed] = useState<string[]>([]);
+  const deletion = useDelete();
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/approval-rules").catch(() => null);
-    if (!res || !res.ok) return setRules([]);
-    const body = (await res.json()) as { allowed_scopes: string[]; rules: Rule[] };
-    setRules(body.rules);
-    setAllowed(body.allowed_scopes);
-  }, []);
+  const { data, error: loadError, reload: load } = useLoad(readRules);
+  const rules = data?.rules ?? null;
+  const allowed = data?.allowed_scopes ?? [];
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const revoke = async (id: string) => {
-    await fetch(`/v1/approval-rules/${id}`, { method: "DELETE" }).catch(() => null);
-    await load();
+  const revoke = async (rule: Rule) => {
+    const done = await deletion.remove({
+      title: "Revoke this approval?",
+      message: `The agent asks again before ${rule.command ? `running “${rule.command}”` : `using ${rule.tool}`} in ${rule.repository}.`,
+      confirmLabel: "Revoke",
+      url: `/v1/approval-rules/${rule.id}`,
+    });
+    if (done) await load();
   };
 
   return (
     <section className="space-y-2" data-testid="remembered-approvals">
       <h2 className="font-display text-base font-semibold text-foreground">Remembered approvals</h2>
-      <p className="text-xs text-neutral-600 dark:text-neutral-400">
-        {allowed.includes("repository")
-          ? "Commands you allowed for good in a repository. Approvals remembered for one session end with it."
-          : "Your organization does not let approvals be remembered for a repository."}
-      </p>
+      {data && (
+        <p className="text-xs text-neutral-600 dark:text-neutral-400">
+          {allowed.includes("repository")
+            ? "Commands you allowed for good in a repository. Approvals remembered for one session are listed and revoked beside its permission mode."
+            : "Your organization does not let approvals be remembered for a repository."}
+        </p>
+      )}
+      {deletion.ui}
+      <LoadError what="the remembered approvals" error={loadError} onRetry={() => void load()} />
       {rules && rules.length > 0 && (
         <ul className="divide-y divide-border rounded-lg border border-border text-xs">
           {rules.map((rule) => (
@@ -51,7 +56,7 @@ export const RememberedApprovalsPanel: React.FC = () => {
               <button
                 type="button"
                 aria-label={`Revoke ${rule.command || rule.tool} in ${rule.repository}`}
-                onClick={() => void revoke(rule.id)}
+                onClick={() => void revoke(rule)}
                 className="ml-auto rounded p-1 text-neutral-600 hover:bg-surface-elevated dark:text-neutral-400"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

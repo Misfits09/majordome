@@ -79,13 +79,33 @@ def test_a_successful_callback_creates_a_session_for_the_verified_identity(
     assert session.user_id == "idp-user-1"
 
 
-def test_an_unverified_email_is_refused(client: TestClient, idp: FakeProvider) -> None:
-    code, state = _start(client, idp, email_verified=False)
+@pytest.mark.parametrize(
+    ("said", "assumed", "enters"),
+    [
+        (True, "", True),
+        ("true", "", True),
+        (False, "", False),
+        (None, "", False),
+        (None, "true", True),
+        (False, "true", False),
+    ],
+)
+def test_only_a_verified_address_enters(
+    client: TestClient,
+    idp: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    said: object,
+    assumed: str,
+    enters: bool,
+) -> None:
+    """``None``: the provider says nothing, which only the operator may take for a yes."""
+    monkeypatch.setenv("OIDC_ASSUME_EMAIL_VERIFIED", assumed)
+    code, state = _start(client, idp, email_verified=said)
 
     done = client.get("/api/auth/oidc/callback", params={"code": code, "state": state})
 
-    assert "error=EmailNotVerified" in done.headers["location"]
-    assert SESSION_COOKIE_NAME not in client.cookies
+    assert ("error=EmailNotVerified" in done.headers["location"]) is not enters
+    assert (SESSION_COOKIE_NAME in client.cookies) is enters
 
 
 def test_a_forged_state_parameter_is_refused(client: TestClient, idp: FakeProvider) -> None:

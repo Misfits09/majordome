@@ -216,7 +216,7 @@ async def save_interrupted_turns(
     traces = TurnTraceStore(admin_manager)
     cutoff = since if since is not None else int(time.time()) - LOOKBACK_SECONDS
     saved = 0
-    for trace in await traces.interrupted_since(cutoff):
+    for trace in await traces.interrupted_since(cutoff, SAVED_KEY):
         try:
             if await _save_one(trace, sessions, transcripts, traces):
                 saved += 1

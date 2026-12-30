@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "AcceptInvitationRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 500,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "name",
+          "password"
+        ],
+        "title": "AcceptInvitationRequest",
+        "type": "object"
+      },
       "AcceptInviteRequest": {
         "properties": {
           "token": {
@@ -916,7 +943,7 @@
             "type": "integer"
           },
           "event_type": {
-            "description": "tool_call | approval_request | approval_decision | model_call | credential_change | settings_change | git_publish",
+            "description": "Kind of event, one of the page's event_types",
             "title": "Event Type",
             "type": "string"
           },
@@ -924,6 +951,12 @@
             "description": "Audit event identifier",
             "title": "Id",
             "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "What the event is about (ids, field names, settings changes), bounded",
+            "title": "Metadata",
+            "type": "object"
           },
           "redacted": {
             "description": "Whether redaction was applied to this event",
@@ -997,6 +1030,14 @@
       "AuditPage": {
         "description": "One page of the audit log plus the retention policy governing it.",
         "properties": {
+          "event_types": {
+            "description": "Every kind of event that can be asked for",
+            "items": {
+              "type": "string"
+            },
+            "title": "Event Types",
+            "type": "array"
+          },
           "events": {
             "description": "Audit rows",
             "items": {
@@ -1023,7 +1064,8 @@
           }
         },
         "required": [
-          "retention"
+          "retention",
+          "event_types"
         ],
         "title": "AuditPage",
         "type": "object"
@@ -1637,6 +1679,48 @@
         "title": "CheckpointResponse",
         "type": "object"
       },
+      "CleanupSessionsRequest": {
+        "description": "Which of the organization's sessions to delete.",
+        "properties": {
+          "idle_days": {
+            "description": "Unused for at least this many days",
+            "maximum": 36500.0,
+            "minimum": 1.0,
+            "title": "Idle Days",
+            "type": "integer"
+          },
+          "include_shared": {
+            "default": false,
+            "description": "Shared sessions too: those opened to others, and the threads of chats",
+            "title": "Include Shared",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idle_days"
+        ],
+        "title": "CleanupSessionsRequest",
+        "type": "object"
+      },
+      "CleanupSessionsResponse": {
+        "properties": {
+          "cleaned_sessions": {
+            "description": "Sessions deleted by this call",
+            "title": "Cleaned Sessions",
+            "type": "integer"
+          },
+          "status": {
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cleaned_sessions"
+        ],
+        "title": "CleanupSessionsResponse",
+        "type": "object"
+      },
       "CommitItem": {
         "properties": {
           "author": {
@@ -2121,6 +2205,19 @@
             "description": "Whether session is shared with organization",
             "title": "Is Shared",
             "type": "boolean"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own id for the first message. Creating again with it returns the session it made and starts nothing twice, so a request whose answer was lost can be repeated",
+            "title": "Message Id"
           },
           "metadata": {
             "additionalProperties": true,
@@ -3038,46 +3135,6 @@
         "title": "CustomSkillResponse",
         "type": "object"
       },
-      "CustomSkillTestRequest": {
-        "properties": {
-          "test_arguments": {
-            "additionalProperties": true,
-            "description": "Arguments to invoke skill with",
-            "title": "Test Arguments",
-            "type": "object"
-          }
-        },
-        "title": "CustomSkillTestRequest",
-        "type": "object"
-      },
-      "CustomSkillTestResponse": {
-        "properties": {
-          "duration_ms": {
-            "title": "Duration Ms",
-            "type": "number"
-          },
-          "exit_code": {
-            "default": 0,
-            "title": "Exit Code",
-            "type": "integer"
-          },
-          "output": {
-            "title": "Output",
-            "type": "string"
-          },
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success",
-          "output",
-          "duration_ms"
-        ],
-        "title": "CustomSkillTestResponse",
-        "type": "object"
-      },
       "DefaultAgentLevel": {
         "properties": {
           "agent_id": {
@@ -3659,12 +3716,18 @@
           "size_bytes": {
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "version": {
+            "description": "Identifies these bytes; send it back with a save",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
           "path",
           "content",
-          "size_bytes"
+          "size_bytes",
+          "version"
         ],
         "title": "FileContent",
         "type": "object"
@@ -3813,6 +3876,70 @@
           }
         },
         "title": "ForkSessionRequest",
+        "type": "object"
+      },
+      "FormerMemberList": {
+        "properties": {
+          "former_members": {
+            "items": {
+              "$ref": "#/components/schemas/FormerMemberSummary"
+            },
+            "title": "Former Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "former_members"
+        ],
+        "title": "FormerMemberList",
+        "type": "object"
+      },
+      "FormerMemberSummary": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owns": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many of each they still own: sessions, agents, skills, missions and other objects",
+            "title": "Owns",
+            "type": "object"
+          },
+          "removed_at": {
+            "title": "Removed At",
+            "type": "integer"
+          },
+          "removed_by": {
+            "title": "Removed By",
+            "type": "string"
+          },
+          "role": {
+            "description": "The role they held",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "name",
+          "role",
+          "removed_by",
+          "removed_at",
+          "owns"
+        ],
+        "title": "FormerMemberSummary",
         "type": "object"
       },
       "GitActionResult": {
@@ -4151,6 +4278,24 @@
           "configured"
         ],
         "title": "GitSigningStatus",
+        "type": "object"
+      },
+      "GoalCancelled": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "session_id"
+        ],
+        "title": "GoalCancelled",
         "type": "object"
       },
       "GoalResponse": {
@@ -4728,6 +4873,83 @@
         "title": "InstallationList",
         "type": "object"
       },
+      "InvitationAccepted": {
+        "properties": {
+          "org_id": {
+            "title": "Org Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "org_id",
+          "role"
+        ],
+        "title": "InvitationAccepted",
+        "type": "object"
+      },
+      "InvitationRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 500,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "InvitationRequest",
+        "type": "object"
+      },
+      "InvitationView": {
+        "properties": {
+          "can_set_password": {
+            "description": "Whether `accept` makes an account with a password for the address",
+            "title": "Can Set Password",
+            "type": "boolean"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "has_account": {
+            "description": "The address has an account already: sign in with it to accept",
+            "title": "Has Account",
+            "type": "boolean"
+          },
+          "organization": {
+            "title": "Organization",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization",
+          "email",
+          "role",
+          "expires_at",
+          "has_account",
+          "can_set_password"
+        ],
+        "title": "InvitationView",
+        "type": "object"
+      },
       "InviteList": {
         "properties": {
           "invites": {
@@ -4835,12 +5057,6 @@
             ],
             "description": "Owning team for team objects",
             "title": "Team Id"
-          },
-          "vector_index": {
-            "default": "pgvector_hnsw_default",
-            "description": "Index name",
-            "title": "Vector Index",
-            "type": "string"
           }
         },
         "required": [
@@ -4910,17 +5126,12 @@
               }
             ],
             "title": "User Id"
-          },
-          "vector_index": {
-            "title": "Vector Index",
-            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "description",
-          "vector_index",
           "embedding_model",
           "hybrid_search",
           "created_at",
@@ -5204,6 +5415,53 @@
         "title": "KnowledgeQueryResultItem",
         "type": "object"
       },
+      "LeftObjectView": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "description": "An agent's instructions",
+            "title": "Instructions",
+            "type": "string"
+          },
+          "kind": {
+            "description": "sessions, agents, skills, mcp_servers, knowledge_bases, missions, templates or external_sources",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "title": "LeftObjectView",
+        "type": "object"
+      },
+      "LeftObjects": {
+        "properties": {
+          "objects": {
+            "description": "At most 200 of each kind",
+            "items": {
+              "$ref": "#/components/schemas/LeftObjectView"
+            },
+            "title": "Objects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "objects"
+        ],
+        "title": "LeftObjects",
+        "type": "object"
+      },
       "LiveOptionsBody": {
         "properties": {
           "allowed_misses": {
@@ -5270,6 +5528,13 @@
           "email": {
             "maxLength": 255,
             "title": "Email",
+            "type": "string"
+          },
+          "invitation": {
+            "default": "",
+            "description": "An invitation's token, accepted when the person belongs to no organization",
+            "maxLength": 500,
+            "title": "Invitation",
             "type": "string"
           },
           "password": {
@@ -6005,6 +6270,12 @@
       "MemoryResponse": {
         "description": "One durable memory the agent wrote, as shown in the cockpit inspector.",
         "properties": {
+          "can_forget": {
+            "default": true,
+            "description": "Whether the caller may remove it: an organization memory is removed by its author or an administrator",
+            "title": "Can Forget",
+            "type": "boolean"
+          },
           "confidence": {
             "description": "Writer-assigned confidence, 0..1",
             "title": "Confidence",
@@ -6675,6 +6946,20 @@
           "updated_at"
         ],
         "title": "MissionView",
+        "type": "object"
+      },
+      "ModelAccess": {
+        "properties": {
+          "available": {
+            "description": "False when no provider key exists that a turn of the caller could use",
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "ModelAccess",
         "type": "object"
       },
       "ModelUsage": {
@@ -7885,6 +8170,73 @@
           }
         },
         "title": "RejectRequest",
+        "type": "object"
+      },
+      "RemovedMember": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "guest_tokens": {
+            "description": "Names of the guest API tokens they had made, which stopped working",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guest Tokens",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "paused_missions": {
+            "title": "Paused Missions",
+            "type": "integer"
+          },
+          "revoked": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many keys, tokens and links of each kind were deleted",
+            "title": "Revoked",
+            "type": "object"
+          },
+          "role": {
+            "description": "The role they held",
+            "title": "Role",
+            "type": "string"
+          },
+          "runners": {
+            "description": "How many runners were disconnected",
+            "title": "Runners",
+            "type": "integer"
+          },
+          "still_working": {
+            "description": "What could not be stopped; send the request again to retry",
+            "items": {
+              "type": "string"
+            },
+            "title": "Still Working",
+            "type": "array"
+          },
+          "stopped_sessions": {
+            "title": "Stopped Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "revoked",
+          "runners",
+          "guest_tokens",
+          "paused_missions",
+          "stopped_sessions",
+          "still_working"
+        ],
+        "title": "RemovedMember",
         "type": "object"
       },
       "RenameOrganizationRequest": {
@@ -12989,6 +13341,38 @@
         "title": "TranscriptSearchResult",
         "type": "object"
       },
+      "TransferRequest": {
+        "properties": {
+          "to_user_id": {
+            "description": "The member who gets everything",
+            "maxLength": 64,
+            "title": "To User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to_user_id"
+        ],
+        "title": "TransferRequest",
+        "type": "object"
+      },
+      "Transferred": {
+        "properties": {
+          "moved": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many of each kind changed hands",
+            "title": "Moved",
+            "type": "object"
+          }
+        },
+        "required": [
+          "moved"
+        ],
+        "title": "Transferred",
+        "type": "object"
+      },
       "TreeEntry": {
         "properties": {
           "is_dir": {
@@ -13419,6 +13803,18 @@
             "description": "The number of the last message this turn answered: each message sent while it ran has a number of its own. Fork or rewind to it to keep the whole turn",
             "title": "Last Turn Index",
             "type": "integer"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message that opened the turn; only for a turn that can be retried",
+            "title": "Prompt"
           },
           "reasoning_summary": {
             "anyOf": [
@@ -13992,6 +14388,12 @@
             "title": "Id",
             "type": "string"
           },
+          "must_change_password": {
+            "default": false,
+            "description": "Signed in with a temporary password: change it to go on",
+            "title": "Must Change Password",
+            "type": "boolean"
+          },
           "name": {
             "anyOf": [
               {
@@ -14138,8 +14540,8 @@
             "title": "Model"
           },
           "prompt": {
-            "description": "Instruction or steer message for the agent",
-            "minLength": 1,
+            "default": "",
+            "description": "Instruction or steer message for the agent; may be empty when files are attached",
             "title": "Prompt",
             "type": "string"
           },
@@ -14163,9 +14565,6 @@
             "title": "Reasoning Effort"
           }
         },
-        "required": [
-          "prompt"
-        ],
         "title": "UserTurnRequest",
         "type": "object"
       },
@@ -14615,6 +15014,18 @@
       },
       "WriteFileRequest": {
         "properties": {
+          "base_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version that was read: the save is refused if the file changed since",
+            "title": "Base Version"
+          },
           "content": {
             "title": "Content",
             "type": "string"
@@ -14708,6 +15119,90 @@
         ]
       }
     },
+    "/api/auth/invitations/accept": {
+      "post": {
+        "description": "Accept an invitation by choosing a name and a password for its address, and sign in. Needs\n`LOCAL_AUTH_ENABLED`; refused (409) when the address has an account already, which its own\nsign-in opens.",
+        "operationId": "accept_invitation_api_auth_invitations_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Invitation",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/auth/invitations/lookup": {
+      "post": {
+        "description": "What the invitation of a link is for; needs no sign-in. 410 when it was used, withdrawn or\nhas expired.",
+        "operationId": "look_up_invitation_api_auth_invitations_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Look Up Invitation",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
     "/api/auth/local/login": {
       "post": {
         "description": "Sign in with an e-mail and password (self-hosted installs without an identity provider).",
@@ -14754,7 +15249,7 @@
     },
     "/api/auth/local/password": {
       "post": {
-        "description": "Change the signed-in member's password (also clears an administrator-issued one).",
+        "description": "Change the signed-in member's password (also clears an administrator-issued one). Every\nother sign-in of theirs ends; this browser stays signed in. Wrong guesses of the current\npassword count, and lock the account, as at sign-in.",
         "operationId": "change_local_password_api_auth_local_password_post",
         "requestBody": {
           "content": {
@@ -14819,6 +15314,32 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/auth/logout-everywhere": {
+      "post": {
+        "description": "End every sign-in of the caller, on every device, this one included. Other browsers and\nopen pages are refused within 15 seconds; API tokens and runners are not sign-ins and stay.",
+        "operationId": "logout_everywhere_api_auth_logout_everywhere_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Logout Everywhere Api Auth Logout Everywhere Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Logout Everywhere",
         "tags": [
           "authentication"
         ]
@@ -15042,6 +15563,7 @@
     },
     "/api/v1/admin/webhook-secret": {
       "delete": {
+        "deprecated": true,
         "description": "Remove the organization's webhook secret: its own addresses stop answering.",
         "operationId": "delete_webhook_secret_api_v1_admin_webhook_secret_delete",
         "responses": {
@@ -15066,6 +15588,7 @@
         ]
       },
       "get": {
+        "deprecated": true,
         "description": "Whether the organization has its own webhook secret, and the addresses that use it.",
         "operationId": "get_webhook_settings_api_v1_admin_webhook_secret_get",
         "responses": {
@@ -15086,6 +15609,7 @@
         ]
       },
       "post": {
+        "deprecated": true,
         "description": "Make the organization's webhook secret, or replace it. It is returned once. From then on\nthe deployment's shared secrets no longer open this organization.",
         "operationId": "create_webhook_secret_api_v1_admin_webhook_secret_post",
         "responses": {
@@ -15108,6 +15632,7 @@
     },
     "/api/v1/webhooks/bitbucket": {
       "post": {
+        "deprecated": true,
         "description": "Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/bitbucket/{org_id}``.",
         "operationId": "bitbucket_webhook_endpoint_api_v1_webhooks_bitbucket_post",
         "responses": {
@@ -15132,6 +15657,7 @@
     },
     "/api/v1/webhooks/github": {
       "post": {
+        "deprecated": true,
         "description": "GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for\nthe sessions that follow a pull request, and events for the organization's missions\n(issues, comments, pull requests, review comments, failed workflow runs). The organization\nis the one the installation is mapped to, else the default. Each delivery starts each\nmission's run once, whatever the number of replicas.",
         "operationId": "github_webhook_endpoint_api_v1_webhooks_github_post",
         "responses": {
@@ -15156,6 +15682,7 @@
     },
     "/api/v1/webhooks/gitlab": {
       "post": {
+        "deprecated": true,
         "description": "GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =\n``GITLAB_WEBHOOK_SECRET``). With several organizations, use\n``/webhooks/gitlab/{org_id}``.",
         "operationId": "gitlab_webhook_endpoint_api_v1_webhooks_gitlab_post",
         "responses": {
@@ -15180,6 +15707,7 @@
     },
     "/api/v1/webhooks/jira": {
       "post": {
+        "deprecated": true,
         "description": "Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,\nuse ``/webhooks/jira/{org_id}``.",
         "operationId": "jira_webhook_endpoint_api_v1_webhooks_jira_post",
         "responses": {
@@ -15204,6 +15732,7 @@
     },
     "/api/v1/webhooks/linear": {
       "post": {
+        "deprecated": true,
         "description": "Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/linear/{org_id}``.",
         "operationId": "linear_webhook_endpoint_api_v1_webhooks_linear_post",
         "responses": {
@@ -15228,6 +15757,7 @@
     },
     "/api/v1/webhooks/{kind}/{org_id}": {
       "post": {
+        "deprecated": true,
         "description": "An organization's own webhook address: signed with its webhook secret\n(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira\nsign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into\n``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as\n``X-Gitlab-Token``.",
         "operationId": "organization_webhook_endpoint_api_v1_webhooks__kind___org_id__post",
         "parameters": [
@@ -15475,6 +16005,101 @@
               ],
               "description": "Opaque cursor from a previous page",
               "title": "Cursor"
+            }
+          },
+          {
+            "description": "Kind of event",
+            "in": "query",
+            "name": "event_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Kind of event",
+              "title": "Event Type"
+            }
+          },
+          {
+            "description": "Id of who did it",
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Id of who did it",
+              "title": "Actor"
+            }
+          },
+          {
+            "description": "Session concerned",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Session concerned",
+              "title": "Session Id"
+            }
+          },
+          {
+            "description": "Epoch seconds, inclusive",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Epoch seconds, inclusive",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Epoch seconds, exclusive",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Epoch seconds, exclusive",
+              "title": "Until"
             }
           }
         ],
@@ -15788,6 +16413,124 @@
         "summary": "Export Feedback",
         "tags": [
           "Feedback"
+        ]
+      }
+    },
+    "/v1/admin/former-members": {
+      "get": {
+        "description": "The people removed from the organization, the latest first (admin/owner only).",
+        "operationId": "list_former_members_v1_admin_former_members_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerMemberList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Former Members",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/former-members/{user_id}": {
+      "get": {
+        "description": "What a removed person left, with their agents' instructions (admin/owner only). Any of the\nsessions opens like another one.",
+        "operationId": "get_left_objects_v1_admin_former_members__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeftObjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Left Objects",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/former-members/{user_id}/transfer": {
+      "post": {
+        "description": "Give a removed person's sessions and objects to a member (admin/owner only). Their missions\nstay paused, their keys were deleted and their personal memories go to nobody.",
+        "operationId": "transfer_left_objects_v1_admin_former_members__user_id__transfer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transferred"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transfer Left Objects",
+        "tags": [
+          "Admin \u00b7 Users"
         ]
       }
     },
@@ -16191,7 +16934,7 @@
         ]
       },
       "put": {
-        "description": "Replace the organization's defaults and locked keys for a domain (admin only).",
+        "description": "Save the organization's defaults and locked keys for a domain (admin only).\n\nWithout ``base_config`` the body replaces what is stored. With it (the values the caller was\nshown for the keys it changes), only those keys change: a key in ``base_config`` and not in\n``config`` is removed and follows the default again.",
         "operationId": "update_org_admin_settings_v1_admin_settings__domain__put",
         "parameters": [
           {
@@ -17021,6 +17764,47 @@
       }
     },
     "/v1/admin/users/{user_id}": {
+      "delete": {
+        "description": "Remove a member from the organization (admin/owner only; an owner, by an owner).\n\nTheir sign-ins, API tokens, keys, connected accounts and runners stop working at once, their\npersonal missions are paused and their work is stopped. Their sessions, agents and other\nobjects are kept: see ``/v1/admin/former-members``. They come back only by an invitation.\nRefused (409) for yourself and for the last owner or administrator.",
+        "operationId": "remove_org_member_v1_admin_users__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedMember"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Org Member",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      },
       "patch": {
         "description": "Change a member's role (admin/owner only). Applies to their open sessions within 15 seconds.",
         "operationId": "update_user_role_v1_admin_users__user_id__patch",
@@ -20117,6 +20901,28 @@
         ]
       }
     },
+    "/v1/me/model-access": {
+      "get": {
+        "description": "Whether a message of the caller can reach a model at all (the cockpit says so before\nthe first one is sent).",
+        "operationId": "my_model_access_v1_me_model_access_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAccess"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "My Model Access",
+        "tags": [
+          "Organizations"
+        ]
+      }
+    },
     "/v1/me/organizations": {
       "get": {
         "description": "Every organization the caller belongs to, the active one marked.",
@@ -20207,7 +21013,7 @@
     },
     "/v1/memories/{memory_id}": {
       "delete": {
-        "description": "Delete one memory the caller can see (the inspector's \"forget\" action), or reject a\npending one (an administrator, or its author).",
+        "description": "Delete one memory the caller can see (the inspector's \"forget\" action), or reject a\npending one. A pending or an organization memory is its author's or an administrator's to\nremove.",
         "operationId": "forget_memory_v1_memories__memory_id__delete",
         "parameters": [
           {
@@ -21888,23 +22694,41 @@
     },
     "/v1/sessions/cleanup": {
       "post": {
-        "description": "Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance.",
-        "operationId": "cleanup_database_and_sessions_v1_sessions_cleanup_post",
+        "description": "Delete the organization's sessions that nobody has used for `idle_days` days, with their\nworkspaces, snapshots and files (administrators only).\n\nOne that is working or waiting for something is kept however old it is, and a shared one\nunless `include_shared` says otherwise. A call deletes at most 200: call again until\n`cleaned_sessions` is 0.",
+        "operationId": "clean_up_sessions_v1_sessions_cleanup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupSessionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cleanup Database And Sessions V1 Sessions Cleanup Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CleanupSessionsResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Cleanup Database And Sessions",
+        "summary": "Clean Up Sessions",
         "tags": [
           "Sessions & Telemetry"
         ]
@@ -22038,7 +22862,7 @@
         ]
       },
       "patch": {
-        "description": "Update an existing session's bound agent persona, title, sharing status, or metadata.",
+        "description": "Update an existing session's bound agent persona, title, sharing status, or metadata.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
         "operationId": "update_session_v1_sessions__session_id__patch",
         "parameters": [
           {
@@ -22474,7 +23298,7 @@
     },
     "/v1/sessions/{session_id}/attachments": {
       "get": {
-        "description": "List the attachments already stored for a session (cockpit reload).",
+        "description": "List the attachments already stored for a session, each with a fresh retrieval token\n(how a reloaded conversation opens the files its messages name).",
         "operationId": "list_session_attachments_v1_sessions__session_id__attachments_get",
         "parameters": [
           {
@@ -23239,7 +24063,8 @@
     },
     "/v1/sessions/{session_id}/compactions": {
       "get": {
-        "description": "List historical compaction checkpoints for a session.",
+        "deprecated": true,
+        "description": "List historical compaction checkpoints for a session.\n\nEach compaction is also an event of the session's history (`GET /v1/sessions/{session_id}`).",
         "operationId": "list_session_compactions_v1_sessions__session_id__compactions_get",
         "parameters": [
           {
@@ -23286,7 +24111,7 @@
     },
     "/v1/sessions/{session_id}/feedback": {
       "get": {
-        "description": "The caller's own ratings on the session.",
+        "description": "The caller's own ratings of the answers the conversation still holds.",
         "operationId": "my_feedback_v1_sessions__session_id__feedback_get",
         "parameters": [
           {
@@ -23725,7 +24550,7 @@
     },
     "/v1/sessions/{session_id}/goals/cancel": {
       "post": {
-        "description": "Halt an autonomous goal and its continuation chain immediately.",
+        "description": "Stop a long task from continuing by itself. A turn that is running finishes (Stop ends\nit); no further one is started until someone sends a message.",
         "operationId": "cancel_session_goal_v1_sessions__session_id__goals_cancel_post",
         "parameters": [
           {
@@ -23743,11 +24568,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Cancel Session Goal V1 Sessions  Session Id  Goals Cancel Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/GoalCancelled"
                 }
               }
             },
@@ -23943,6 +24764,7 @@
     },
     "/v1/sessions/{session_id}/preview": {
       "post": {
+        "description": "A link to what the session's sandbox serves on a port. It takes write access to the\nsession: the link sends requests of any method into the sandbox.",
         "operationId": "create_preview_link_v1_sessions__session_id__preview_post",
         "parameters": [
           {
@@ -24441,7 +25263,8 @@
     },
     "/v1/sessions/{session_id}/share": {
       "post": {
-        "description": "Share session across organization members or configure specific collaborators.",
+        "deprecated": true,
+        "description": "Share session across organization members or configure specific collaborators.\n\nUse `PUT /v1/sessions/{session_id}/sharing`.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
         "operationId": "share_session_v1_sessions__session_id__share_post",
         "parameters": [
           {
@@ -25576,7 +26399,7 @@
     },
     "/v1/settings/org/usage": {
       "get": {
-        "description": "This month's token and dollar spend for the organization, from the persisted ledger,\nin total and grouped by agent, credential and member.",
+        "description": "This month's token and dollar spend for the organization, from the persisted ledger,\nin total and grouped by agent; administrators also get it grouped by credential and member.",
         "operationId": "get_org_usage_telemetry_v1_settings_org_usage_get",
         "responses": {
           "200": {
@@ -25928,7 +26751,8 @@
     },
     "/v1/skills/import": {
       "post": {
-        "description": "Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).",
+        "deprecated": true,
+        "description": "Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).\n\nUse `POST /v1/skills/parse`, then `POST /v1/skills`.",
         "operationId": "import_skill_markdown_v1_skills_import_post",
         "requestBody": {
           "content": {
@@ -26178,59 +27002,6 @@
           }
         },
         "summary": "List Skill Files",
-        "tags": [
-          "Sessions & Telemetry"
-        ]
-      }
-    },
-    "/v1/skills/{skill_id}/test": {
-      "post": {
-        "description": "Validate skill prompt and readiness.",
-        "operationId": "test_custom_skill_v1_skills__skill_id__test_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "skill_id",
-            "required": true,
-            "schema": {
-              "title": "Skill Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CustomSkillTestRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CustomSkillTestResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Test Custom Skill",
         "tags": [
           "Sessions & Telemetry"
         ]
@@ -28408,7 +29179,8 @@
     },
     "/v1/user/credentials/github/link": {
       "post": {
-        "description": "Link a GitHub account by storing its access token encrypted.",
+        "deprecated": true,
+        "description": "Link a GitHub account by storing its access token encrypted.\n\nUse `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.",
         "operationId": "link_user_github_account_v1_user_credentials_github_link_post",
         "requestBody": {
           "content": {
@@ -28492,7 +29264,8 @@
     },
     "/v1/user/credentials/github/test": {
       "post": {
-        "description": "Test a provided token or current stored token against GitHub API.",
+        "deprecated": true,
+        "description": "Test a provided token or current stored token against GitHub API.\n\nSaving a token with `POST /v1/user/credentials/github/pat` checks it.",
         "operationId": "test_user_github_token_v1_user_credentials_github_test_post",
         "requestBody": {
           "content": {

@@ -18,6 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import asyncpg
@@ -25,6 +26,7 @@ from agent_core.orchestrator import AsyncReActOrchestrator
 
 from api.db.session import current_tenant_org_id
 from api.events_shared import PostgresEventBus, connect_postgres
+from api.services.lock_connection import DATABASE_ERRORS, LockConnection
 from api.services.metrics import DEFAULT_SESSION_LOCK_CAPACITY, SessionWriteLocks
 from api.services.relayed_decisions import RelayedDecisions
 from api.services.shutdown import mark_taken_over
@@ -197,81 +199,31 @@ def _running_turn_live(raw: dict[str, Any]) -> RunningTurnLive:
     }
 
 
-_DATABASE_ERRORS = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError)
-# Which server process holds it is read in the same round trip: a waiter's hold must be brief.
-_TRY_LOCK = (
-    "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked, pid, backend_start "
-    "FROM pg_stat_activity WHERE pid = pg_backend_pid()"
-)
-_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended($1, 0))"
 _RETAKE_ATTEMPTS = 3
 
 
+@dataclass(eq=False)
 class _SessionHold:
-    """One session's advisory lock, on a connection of its own."""
+    """A session's lock, held by ``holder`` since connection ``generation``."""
 
-    def __init__(
-        self, connect: Callable[[], Awaitable[asyncpg.Connection]], session_id: str
-    ) -> None:
-        self._connect = connect
-        self.session_id = session_id
-        self.connection: asyncpg.Connection | None = None
-        self._backend: tuple[int, Any] | None = None
-
-    async def open(self) -> asyncpg.Connection:
-        if self.connection is None or self.connection.is_closed():
-            self.connection = await self._connect()
-        return self.connection
-
-    async def try_lock(self) -> bool:
-        connection = await self.open()
-        row = await connection.fetchrow(_TRY_LOCK, self.session_id, timeout=10)
-        if row is None or not row["locked"]:
-            return False
-        self._backend = (row["pid"], row["backend_start"])
-        return True
-
-    async def unlock(self) -> None:
-        if self.connection is not None and not self.connection.is_closed():
-            with contextlib.suppress(*_DATABASE_ERRORS):
-                await self.connection.fetchval(_UNLOCK, self.session_id, timeout=10)
-
-    def drop(self) -> None:
-        if self.connection is not None:
-            self.connection.terminate()
-            self.connection = None
-
-    async def close(self) -> None:
-        connection, self.connection = self.connection, None
-        if connection is not None:
-            with contextlib.suppress(Exception):
-                await connection.close(timeout=2)
-
-    async def end_lost_backend(self) -> None:
-        """A connection given up on here may still be open at the server, holding the lock."""
-        if self._backend is None:
-            return
-        connection = await self.open()
-        await connection.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE pid = $1 AND backend_start = $2",
-            *self._backend,
-            timeout=10,
-        )
+    session_id: str
+    holder: asyncio.Task[Any]
+    generation: int
 
 
 class ClusterSessionLocks(SessionWriteLocks):
     """Single-writer-per-session across every API process.
 
     The in-process lock still queues local contenders, so at most one task per process ever
-    contends in the database. The cluster lock is a PostgreSQL session-level advisory lock
-    held on a dedicated connection for the life of the turn: if the process dies, the
-    connection drops and the lock is released with it.
+    contends in the database. The cluster lock is a PostgreSQL session-level advisory lock. All
+    those of a replica are held on one connection (``LockConnection``), so a turn that waits for a
+    person for days costs the database nothing: if the process dies, the connection drops and the
+    locks are released with it.
 
-    The connection can also drop under a live holder (a database failover). The holder notices
-    and takes the lock again; when another process has it by then, the holder is cancelled. A
-    process that had to wait leaves a freed lock alone for a moment, so that a live holder gets
-    there first.
+    The connection can also drop under live holders (a database failover). They are given their
+    locks again on the next one; when another process has a session by then, its holder is
+    cancelled. A process that had to wait leaves a freed lock alone for a moment, so that a live
+    holder gets there first.
     """
 
     def __init__(
@@ -288,6 +240,9 @@ class ClusterSessionLocks(SessionWriteLocks):
         self._poll_seconds = poll_seconds
         self._heartbeat_seconds = heartbeat_seconds
         self._retake_grace_seconds = retake_grace_seconds
+        self._shared = LockConnection(lambda: self._connect())
+        self._holds: set[_SessionHold] = set()
+        self._guard: asyncio.Task[None] | None = None
 
     @asynccontextmanager
     async def lock(self, session_id: str) -> AsyncIterator[None]:
@@ -306,95 +261,97 @@ class ClusterSessionLocks(SessionWriteLocks):
 
     @asynccontextmanager
     async def _hold_cluster_lock(self, session_id: str, wait: bool = True) -> AsyncIterator[bool]:
-        hold = _SessionHold(self._connect, session_id)
-        guard: asyncio.Task[None] | None = None
-        acquired = False
-        try:
-            await hold.open()
-            acquired = await self._acquire(hold, wait)
-            if acquired:
-                holder = asyncio.current_task()
-                assert holder is not None
-                guard = asyncio.create_task(self._guard(hold, holder))
-            yield acquired
-        finally:
-            if guard is not None:
-                guard.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await guard
-            if acquired:
-                await hold.unlock()
-            await hold.close()
+        async with self._shared.in_use():
+            generation = await self._acquire(session_id, wait)
+            if generation is None:
+                yield False
+                return
+            holder = asyncio.current_task()
+            assert holder is not None
+            hold = _SessionHold(session_id, holder, generation)
+            self._holds.add(hold)
+            if self._guard is None:
+                self._guard = asyncio.create_task(self._keep_holds())
+            try:
+                yield True
+            finally:
+                self._holds.discard(hold)
+                if not self._holds and self._guard is not None:
+                    self._guard.cancel()
+                    self._guard = None
+                await self._shared.unlock(session_id, hold.generation)
 
     async def _connect(self) -> asyncpg.Connection:
         return await connect_postgres(self._dsn)
 
-    async def _acquire(self, hold: _SessionHold, wait: bool) -> bool:
-        waited = False
+    async def _acquire(self, session_id: str, wait: bool) -> int | None:
+        """The connection the lock was taken on; ``None`` when it is taken and ``wait`` is false.
+        A turn that finds the database away waits for it, like one that finds the lock taken."""
+        waited = away = False
         while True:
             try:
-                if await hold.try_lock():
+                generation = await self._shared.try_lock(session_id)
+                away = False
+                if generation is not None:
                     if not waited:
-                        return True
+                        return generation
                     # Freed, or dropped under a holder that still runs: let that one retake it.
-                    await hold.unlock()
+                    await self._shared.unlock(session_id, generation)
                     waited = False
                     await asyncio.sleep(self._retake_grace_seconds)
                     continue
                 if not wait:
-                    return False
-            except _DATABASE_ERRORS as err:
+                    return None
+            except DATABASE_ERRORS as err:
                 if not wait:
                     raise
-                logger.warning("Waiting for the session lock of %s: %s", hold.session_id, err)
-                hold.drop()
+                if not away:
+                    logger.warning("Waiting for the session lock of %s: %s", session_id, err)
+                away = True
             waited = True
             await asyncio.sleep(self._poll_seconds)
 
-    async def _guard(self, hold: _SessionHold, holder: asyncio.Task[Any]) -> None:
-        """Keep the lock for as long as ``holder`` runs, or stop it."""
-        while True:
-            await self._until_lost(hold)
-            logger.warning("Lost the session lock of %s; taking it again.", hold.session_id)
-            hold.drop()
-            if not await self._retake(hold):
-                break
-        logger.error("Another process took over %s: stopping the work here.", hold.session_id)
-        mark_taken_over(holder)
-        holder.cancel()
+    async def _keep_holds(self) -> None:
+        """Keep every lock for as long as its holder runs, or stop that holder."""
+        while self._holds:
+            # Looked at before each wait: another task may have opened a new connection already.
+            lost = [h for h in self._holds if h.generation != self._shared.generation]
+            if lost:
+                logger.warning("Lost %d session lock(s); taking them again.", len(lost))
+                await asyncio.gather(*(self._retake(hold) for hold in lost))
+            else:
+                await self._shared.until_lost(self._heartbeat_seconds)
+        self._guard = None
 
-    async def _until_lost(self, hold: _SessionHold) -> None:
-        lost = asyncio.Event()
-        assert hold.connection is not None
-        connection = hold.connection
-        connection.add_termination_listener(lambda _connection: lost.set())
-        while not connection.is_closed():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(lost.wait(), self._heartbeat_seconds)
-            if lost.is_set():
-                return
-            try:
-                await connection.fetchval("SELECT 1", timeout=self._heartbeat_seconds)
-            except _DATABASE_ERRORS:
-                return
-
-    async def _retake(self, hold: _SessionHold) -> bool:
-        """Lock again, however long the database is away; False when another process has it."""
+    async def _retake(self, hold: _SessionHold) -> None:
+        """Lock again, however long the database is away; another process has it: stop the work."""
         refused = 0
-        while True:
+        while hold in self._holds:
             try:
-                await hold.end_lost_backend()
-                if await hold.try_lock():
-                    return True
-                # A waiter holds a freed lock for an instant before leaving it: ask again.
-                refused += 1
-                if refused == _RETAKE_ATTEMPTS:
-                    return False
-                await asyncio.sleep(self._retake_grace_seconds / (2 * _RETAKE_ATTEMPTS))
-            except _DATABASE_ERRORS as err:
-                logger.warning("Cannot retake the session lock of %s: %s", hold.session_id, err)
-                hold.drop()
+                generation = await self._shared.try_lock(hold.session_id)
+            except Exception as err:
+                # Any error: one that ended this task would leave every running turn without the
+                # lock that keeps other replicas out, and nothing would say so.
+                logger.warning("Cannot retake the session lock of %s: %r", hold.session_id, err)
                 await asyncio.sleep(self._poll_seconds)
+                continue
+            if generation is not None:
+                if hold in self._holds:
+                    hold.generation = generation
+                else:  # Its work ended meanwhile.
+                    await self._shared.unlock(hold.session_id, generation)
+                return
+            # A waiter holds a freed lock for an instant before leaving it: ask again.
+            refused += 1
+            if refused == _RETAKE_ATTEMPTS:
+                logger.error(
+                    "Another process took over %s: stopping the work here.", hold.session_id
+                )
+                self._holds.discard(hold)
+                mark_taken_over(hold.holder)
+                hold.holder.cancel()
+                return
+            await asyncio.sleep(self._retake_grace_seconds / (2 * _RETAKE_ATTEMPTS))
 
 
 # A workload that ran this long was working: what ended it is a new problem, tried again soon.
@@ -449,7 +406,7 @@ class LeaderElection:
             pause = self._poll_seconds
             try:
                 connection = await connect_postgres(self._dsn)
-            except (OSError, asyncpg.PostgresError, TimeoutError) as err:
+            except DATABASE_ERRORS as err:
                 logger.warning(
                     "Leader election (%s) cannot reach the database: %s", self._name, err
                 )
@@ -470,7 +427,7 @@ class LeaderElection:
                         )
                     else:
                         logger.warning("Lost %s leadership; standing by.", self._name)
-            except (OSError, asyncpg.PostgresError) as err:
+            except DATABASE_ERRORS as err:
                 logger.warning("Leader election (%s) interrupted: %s", self._name, err)
             finally:
                 with contextlib.suppress(Exception):
@@ -504,7 +461,7 @@ class LeaderElection:
                     break
                 try:
                     await connection.fetchval("SELECT 1", timeout=self._heartbeat_seconds)
-                except (OSError, asyncpg.PostgresError, TimeoutError):
+                except DATABASE_ERRORS:
                     return False
         finally:
             lost.cancel()

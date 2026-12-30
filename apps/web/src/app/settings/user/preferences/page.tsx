@@ -4,6 +4,7 @@ import React from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { SchemaSettingsForm, type CustomControl } from "../../../../components/settings/SchemaSettingsForm";
 import { RememberedApprovalsPanel } from "../../../../components/settings/RememberedApprovalsPanel";
+import { NotificationSwitch } from "../../../../components/settings/NotificationSwitch";
 import { DefaultAgentPanel } from "../../../../components/settings/DefaultAgentPanel";
 import { SettingsPage } from "../../../../components/settings/SettingsPage";
 import { ThemeToggle } from "../../../../components/Theme/ThemeToggle";
@@ -19,6 +20,12 @@ const CONTROLS = {
       onChange={onChange}
       inheritLabel="Organization default"
     />
+  ),
+};
+
+const NOTIFICATION_CONTROLS = {
+  turn_notifications: ({ id, value, disabled, onChecked }: CustomControl) => (
+    <NotificationSwitch id={id} checked={value === "true"} disabled={disabled} onChange={(checked) => onChecked?.(checked)} />
   ),
 };
 
@@ -44,8 +51,9 @@ export default function Page() {
         idScope="notify"
         mode="user"
         title="Notifications"
-        description="Tell you when a turn ends or waits for you while its tab is in the background."
+        description="Tell you when a turn of one of your conversations ends or waits for you while you are not looking at it."
         only={["turn_notifications", "notification_sound"]}
+        controls={NOTIFICATION_CONTROLS}
       />
       <RememberedApprovalsPanel />
       <section className="space-y-3">

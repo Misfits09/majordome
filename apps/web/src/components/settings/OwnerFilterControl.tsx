@@ -1,5 +1,6 @@
 "use client";
 
+import { askToLeave } from "../../lib/useUnsavedGuard";
 import React from "react";
 import { Field, Select } from "../ui/Field";
 import { useAccess } from "../../lib/access";
@@ -22,7 +23,10 @@ export const OwnerFilterControl: React.FC = () => {
     <div data-testid="owner-filter" className="px-0.5">
       <Field label="Showing">
         {(control) => (
-          <Select {...control} data-testid="owner-filter-select" value={owner} onChange={(e) => setOwner(parseOwnerFilter(e.target.value))}>
+          <Select {...control} data-testid="owner-filter-select" value={owner} onChange={(e) => {
+            const next = parseOwnerFilter(e.target.value);
+            void askToLeave().then((agreed) => agreed && setOwner(next));
+          }}>
             <option value="all">Everything</option>
             <option value="me">Me</option>
             {listed.map((team) => (

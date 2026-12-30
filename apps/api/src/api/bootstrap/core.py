@@ -31,7 +31,6 @@ from api.services.cluster import ClusterRelay, ClusterSessionLocks
 from api.services.compaction import InMemoryCompactionStore, PostgresCompactionStore
 from api.services.embeddings import bind_embeddings
 from api.services.git_gateway import GitGateway
-from api.services.goals import InMemoryGoalStore, PostgresGoalStore
 from api.services.harness.runner_hub import RUNNER_HUB
 from api.services.live.wake import wake_of
 from api.services.memory import bind_context_memory_callbacks
@@ -52,6 +51,7 @@ from api.services.transcript import InMemoryTranscriptStore, PostgresTranscriptS
 from api.services.turn_limits import deployment_max_turns
 from api.services.usage import UsageLedger
 from api.services.waits import get_wait_store
+from api.turns.continuation import get_goal_store
 from api.turns.stop import stop_recorder
 from specifications.interfaces.compaction import CompactionStoreProtocol
 from specifications.interfaces.events import EventBusProtocol
@@ -145,7 +145,8 @@ async def assemble_core(app: FastAPI) -> CoreServices:
     app.state.attachment_service = attachment_service
     app.state.transcript_store = transcript_store
     app.state.compaction_store = compaction_store
-    app.state.goal_store = PostgresGoalStore(db_manager) if db_manager else InMemoryGoalStore()
+    # The one the turns use: in memory, a second store would not see their goals.
+    app.state.goal_store = get_goal_store(db_manager)
     app.state.wait_store = get_wait_store(db_manager)
     if db_manager:
         app.state.db_manager = db_manager

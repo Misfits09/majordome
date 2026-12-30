@@ -26,6 +26,7 @@ from agent_core.tools.safe_http import UnsafeURLError, resolve_public_target
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from api.auth.user_ids import SERVICE_MEMBER_PREFIX
 from api.db.models import (
     MissionDelayedRunModel,
     MissionModel,
@@ -86,7 +87,6 @@ logger = logging.getLogger(__name__)
 MAX_MISSIONS_PER_USER = 20
 MAX_MISSIONS_PER_ORG = 200
 MAX_INSTRUCTIONS_CHARS = 20_000
-SERVICE_MEMBER_PREFIX = "mission_"
 # Sources whose events name an item (a pull request, an issue) a delivery can post on.
 _SLACK_CHANNEL = re.compile(r"^[CGD][A-Z0-9]{2,31}$")
 # GitHub's own rule for a topic: lowercase letters, digits and hyphens, at most 50.

@@ -144,3 +144,27 @@ def test_a_sandbox_reads_a_forge_with_its_capability_and_never_pushes(
     assert client.get(push_advert, headers=mine).status_code == 403
     assert client.post(f"{repository}/git-receive-pack", headers=mine).status_code == 403
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize("answer", ["unreachable", 502])
+def test_a_token_github_could_not_check_is_neither_called_valid_nor_saved(
+    client: TestClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch, answer: str | int
+) -> None:
+    def github(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, str):
+            raise httpx.ConnectError("no route to host", request=request)
+        return httpx.Response(answer, text="Bad gateway")
+
+    monkeypatch.setattr(
+        github_credentials.httpx,
+        "AsyncClient",
+        lambda **options: stubbed_client(github, **options),
+    )
+    base = "/v1/user/credentials/github"
+
+    tested = client.post(f"{base}/test", json={"pat": TOKEN}, headers=tenant.owner)
+    linked = client.post(f"{base}/pat", json={"pat": TOKEN}, headers=tenant.owner)
+
+    assert tested.json()["valid"] is False, tested.text
+    assert linked.status_code == 502 and "not" in linked.json()["detail"], linked.text
+    assert client.get(base, headers=tenant.owner).json()["is_linked"] is False

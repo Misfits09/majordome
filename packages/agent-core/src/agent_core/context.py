@@ -564,23 +564,6 @@ class ContextManager:
         composed = repair_tool_pairs([*head, bridge, *tail])
         return _Compaction(middle, summary, status, composed)
 
-    async def compact_with_summary(
-        self,
-        messages: list[ChatMessage],
-        summarize: Summarizer | None = None,
-        recent_turns_to_preserve: int | None = None,
-        max_tail_tokens: int | None = None,
-    ) -> list[ChatMessage]:
-        """Tier 3: anchors kept, the middle replaced by a bridge (with a model-written summary
-        when ``summarize`` is given, and when it fails the bridge alone)."""
-        compaction = await self._compact(
-            messages,
-            summarize,
-            recent_turns_to_preserve,
-            max_tail_tokens=max_tail_tokens,
-        )
-        return list(messages) if compaction is None else compaction.composed
-
     def ratios(self) -> tuple[float, float]:
         """(prune, compact) shares of the window for the running turn: its organization's
         settings when the turn carries them, else this manager's own."""

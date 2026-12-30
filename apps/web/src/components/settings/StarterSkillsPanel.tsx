@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface StarterSkill {
   name: string;
@@ -9,19 +11,15 @@ interface StarterSkill {
   enabled: boolean;
 }
 
+const listStarters = () => getJson<StarterSkill[]>("/v1/skills/starter");
+const NONE: StarterSkill[] = [];
+
 /** The shipped instruction skills; an administrator switches each on or off in one click. */
 export const StarterSkillsPanel: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) => {
-  const [skills, setSkills] = useState<StarterSkill[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/skills/starter");
-    if (res.ok) setSkills(await res.json());
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(listStarters);
+  const skills = data ?? NONE;
 
   const toggle = async (name: string, on: boolean) => {
     setError(null);
@@ -47,7 +45,7 @@ export const StarterSkillsPanel: React.FC<{ isAdmin: boolean }> = ({ isAdmin }) 
     await load();
   };
 
-  if (skills.length === 0) return null;
+  if (skills.length === 0) return <LoadError what="the starter skills" error={loadError} onRetry={() => void load()} />;
   return (
     <section className="space-y-2" data-testid="starter-skills">
       <div>

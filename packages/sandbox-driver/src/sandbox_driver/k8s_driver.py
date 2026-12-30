@@ -388,6 +388,10 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         )
 
         # e.g. gvisor / kata-qemu for kernel-level isolation of untrusted agent code.
+        # "Always" has every new pod walk the volume and give the group what the user may do.
+        self.fs_group_change_policy: str = (
+            "Always" if os.getenv("K8S_FS_GROUP_CHANGE_POLICY") == "Always" else "OnRootMismatch"
+        )
         self.runtime_class_name: str | None = os.getenv("K8S_SANDBOX_RUNTIME_CLASS") or None
         self.profiles: dict[str, PlacementProfile] = configured_profiles()
 
@@ -600,12 +604,15 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
     def _pod_security_context(self, spec: WorkspaceSpec) -> client.V1PodSecurityContext | None:
         # fs_group makes the PVC writable by the unprivileged user. It is set even when the
         # organization does not *require* non-root: the default devbox image runs as uid 1000
-        # on its own, and a root-owned volume would be read-only to it.
-        if not spec.require_non_root:
-            return client.V1PodSecurityContext(fs_group=SANDBOX_UID)
-        return client.V1PodSecurityContext(
-            run_as_non_root=True, run_as_user=SANDBOX_UID, fs_group=SANDBOX_UID
+        # on its own, and a root-owned volume would be read-only to it. Applied to a new volume
+        # only: at each pod it would undo the modes the files were given (a private key's 0600).
+        context = client.V1PodSecurityContext(
+            fs_group=SANDBOX_UID, fs_group_change_policy=self.fs_group_change_policy
         )
+        if spec.require_non_root:
+            context.run_as_non_root = True
+            context.run_as_user = SANDBOX_UID
+        return context
 
     def _build_labels(self, spec: WorkspaceSpec) -> dict[str, str]:
         labels = {
@@ -1283,8 +1290,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
 
     async def _delete_claim(
         self, core_v1: Any, name: str, *, uid: str = "", resource_version: str | None = None
-    ) -> None:
-        """Delete the claim; with ``uid``, only if it is still that one."""
+    ) -> str:
+        """Delete the claim; with ``uid``, only if it is still that one. Why it could not, or
+        nothing."""
         only: dict[str, Any] = {}
         if uid:
             preconditions = client.V1Preconditions(uid=uid, resource_version=resource_version)
@@ -1296,6 +1304,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         except ApiException as err:
             if err.status != 404:
                 logger.warning("Could not delete the volume claim %s: %s", name, err)
+                return _api_message(err)
+        return ""
 
     def _restore_spec(self, session_id: str, claim: Any) -> WorkspaceSpec:
         """The session's spec, or after a restart of the API one placed as its claim says."""
@@ -1445,11 +1455,13 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 raise SandboxError(f"Could not delete snapshot {snapshot.location}: {err}") from err
 
     async def destroy_workspace(self, session_id: str) -> None:
-        """Purge both the ephemeral compute Pod and the persistent storage PVC."""
+        """Purge both the ephemeral compute Pod and the persistent storage PVC. Raises when one of
+        them may still be there, once the rest is deleted: the caller is to try again."""
         # Counted before the lock: a start waiting for it must see that it was overtaken.
         self._deletions[session_id] = self._deletions.get(session_id, 0) + 1
         async with self._lifecycle_lock(session_id):
             core_v1, _ = await self._ensure_clients()
+            failed: list[str] = []
             for pod_name in {self._pod_name(session_id), await self._pod_name_of(session_id)}:
                 try:
                     await core_v1.delete_namespaced_pod(
@@ -1459,17 +1471,22 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                     )
                 except ApiException as err:
                     if err.status != 404:
-                        logger.debug("Pod deletion error during destroy: %s", err)
+                        failed.append(f"pod {pod_name}: {_api_message(err)}")
 
             names = {self._pvc_name(session_id)}
             try:
                 names.update(c.metadata.name for c in await self._claims(core_v1, session_id))
             except ApiException as err:
-                logger.warning("Could not list the volumes of %s: %s", session_id, err)
+                failed.append(f"listing its volumes: {_api_message(err)}")
             for name in sorted(names):
-                await self._delete_claim(core_v1, name)
+                if problem := await self._delete_claim(core_v1, name):
+                    failed.append(f"volume {name}: {problem}")
 
             await self._delete_egress_policy(session_id)
+            if failed:
+                raise SandboxError(
+                    f"The workspace of {session_id} is not wholly deleted ({'; '.join(failed)})."
+                )
 
             self._destroyed_sessions.add(session_id)
             self._specs.pop(session_id, None)
@@ -2217,7 +2234,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                     now - last_time,
                     threshold,
                 )
-                await self.destroy_workspace(session_id)
+                try:
+                    await self.destroy_workspace(session_id)
+                except Exception as err:
+                    logger.warning("Orphaned workspace %s is still there: %s", session_id, err)
+                    continue
                 cleaned.append(session_id)
                 self._last_activity.pop(session_id, None)
         return cleaned

@@ -39,12 +39,14 @@ from api.routers.external_sources import router as external_sources_router
 from api.routers.feedback import router as feedback_router
 from api.routers.forge_credentials import router as forge_credentials_router
 from api.routers.fork import router as fork_router
+from api.routers.former_members import router as former_members_router
 from api.routers.git_gateway import router as git_gateway_router
 from api.routers.git_signing import router as git_signing_router
 from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
+from api.routers.invitations import router as invitations_router
 from api.routers.knowledge import router as knowledge_router
 from api.routers.live_missions import router as live_missions_router
 from api.routers.mcp_oauth import router as mcp_oauth_router
@@ -95,6 +97,7 @@ from api.routers.workspace import router as workspace_router
 from api.routers.workspace_snapshots import router as workspace_snapshots_router
 from api.sandbox_mcp.server import sandbox_mcp_http_app
 from api.security_guards import enforce_production_config
+from api.services.audit_trail import AuditTrail
 from api.services.embeddings import bind_embeddings
 from api.services.metrics import (
     drain_endpoint,
@@ -205,6 +208,8 @@ cors_origins = [
     for origin in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip()
 ]
+# Innermost, so it sees the route that was matched and the caller the layers above resolved.
+app.add_middleware(AuditTrail)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -309,6 +314,8 @@ async def _provision_identity_if_enabled(request: Request, org_id: str, user_id:
 app.include_router(admin_audit_router)
 app.include_router(harness_router)
 app.include_router(admin_users_router)
+app.include_router(former_members_router)
+app.include_router(invitations_router)
 app.include_router(organizations_router)
 app.include_router(teams_router)
 app.include_router(ownership_router)
@@ -385,8 +392,9 @@ app.include_router(approval_rules_router)
 app.include_router(workspace_router)
 app.include_router(webhooks_router, prefix="/v1")
 app.include_router(webhook_settings_router, prefix="/v1")
-app.include_router(webhooks_router, prefix="/api/v1")
-app.include_router(webhook_settings_router, prefix="/api/v1")
+# The former addresses, for one more release: forges may still be configured with them.
+app.include_router(webhooks_router, prefix="/api/v1", deprecated=True)
+app.include_router(webhook_settings_router, prefix="/api/v1", deprecated=True)
 # Behind the same authentication and tenant middlewares as every route.
 app.mount(SANDBOX_MCP_PATH, sandbox_mcp_app)
 

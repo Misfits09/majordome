@@ -27,6 +27,13 @@ export function withUpdate<T extends SessionData>(session: T, update: SessionUpd
 let reading = 0;
 let heard: { sessionId: string; update: SessionUpdate }[] = [];
 
+// Deleted from this page: a list asked for before the server committed it still holds them.
+const deleted = new Set<string>();
+
+export function hearDelete(sessionId: string): void {
+  deleted.add(sessionId);
+}
+
 export function hearUpdate(sessionId: string, update: SessionUpdate): void {
   if (reading > 0) heard.push({ sessionId, update });
 }
@@ -43,12 +50,40 @@ export async function readSessions(
     const listed: unknown = await res.json();
     if (!Array.isArray(listed)) return null;
     const since = heard.slice(before);
-    const sessions = (listed as SessionData[]).map((session) =>
-      since.filter((h) => h.sessionId === session.session_id).reduce((s, h) => withUpdate(s, h.update), session)
-    );
+    const sessions = (listed as SessionData[])
+      .filter((session) => !deleted.has(session.session_id))
+      .map((session) =>
+        since.filter((h) => h.sessionId === session.session_id).reduce((s, h) => withUpdate(s, h.update), session)
+      );
     return { sessions, nextCursor: res.headers.get("X-Next-Cursor") };
   } finally {
     reading -= 1;
     if (reading === 0) heard = [];
   }
+}
+
+/** Where a session sorts in the server's list: newest `(updated_at, session_id)` first. */
+function listedBefore(a: SessionData, b: SessionData): boolean {
+  const [left, right] = [Number(a.updated_at ?? 0), Number(b.updated_at ?? 0)];
+  return left > right || (left === right && a.session_id > b.session_id);
+}
+
+/**
+ * The list after its first page was read again: that page, then the sessions loaded further down
+ * ("load more"). One the page should hold and does not was deleted, or is no longer shared.
+ */
+export function refreshedList(
+  current: SessionData[],
+  page: { sessions: SessionData[]; nextCursor: string | null },
+  shown: Set<string>
+): SessionData[] {
+  const listed = new Set(page.sessions.map((s) => s.session_id));
+  const last = page.sessions[page.sessions.length - 1];
+  const kept = current.filter((session) => {
+    if (listed.has(session.session_id)) return false;
+    if (!shown.has(session.session_id)) return true;
+    // Older than everything on the page: it belongs to a page this read did not ask for.
+    return page.nextCursor !== null && last !== undefined && !listedBefore(session, last);
+  });
+  return [...page.sessions, ...kept];
 }

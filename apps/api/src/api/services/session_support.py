@@ -13,6 +13,7 @@ from api.services.repository_validation import (
     InvalidRepositoryError,
     parse_repository,
 )
+from api.services.session_metadata import shown_metadata
 from specifications.interfaces.session import (
     SessionRecord,
     SessionStoreProtocol,
@@ -160,6 +161,7 @@ def _to_response(
             "model": getattr(m, "model", None),
             "files": getattr(m, "files", None),
             "created_at": getattr(m, "created_at", None),
+            "message_id": getattr(m, "message_id", None),
         }
         for m in (source_history or [])
     ]
@@ -203,13 +205,20 @@ def _to_response(
         is_shared=is_shared,
         collaborators=collaborators,
         checklist=checklist,
-        metadata=s.metadata,
+        metadata=shown_metadata(s.metadata),
         suggested_followup=suggested_followup,
         conversation_history=history,
         has_older_history=has_older_history,
         total_messages=computed_total,
         user_turns_before=user_turns_before,
     )
+
+
+def without_conversation(record: SessionRecord) -> SessionResponse:
+    """A session as answered by what does not read its conversation, so cannot count it."""
+    answer = _to_response(record, history_override=[], total_messages=0)
+    answer.total_messages = None
+    return answer
 
 
 def _session_toolsets(session: SessionRecord) -> frozenset[str]:

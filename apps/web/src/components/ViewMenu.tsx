@@ -22,7 +22,10 @@ export const ViewMenu: React.FC<ViewMenuProps> = ({ artifactCount, onMemory, onT
 
   const item =
     "flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-foreground hover:bg-surface-elevated focus-visible:bg-surface-elevated focus-visible:outline-none";
+  const trigger = useRef<HTMLButtonElement>(null);
   const choose = (action: () => void) => () => {
+    // The item disappears with the menu: what it opens gives the focus back to the menu's button.
+    trigger.current?.focus();
     action();
     setOpen(false);
   };
@@ -30,6 +33,7 @@ export const ViewMenu: React.FC<ViewMenuProps> = ({ artifactCount, onMemory, onT
   return (
     <div className="relative" ref={ref}>
       <button
+        ref={trigger}
         type="button"
         data-testid="view-menu-trigger"
         aria-haspopup="menu"

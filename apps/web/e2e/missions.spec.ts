@@ -2,6 +2,9 @@ import { createHmac } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { removeOwnMissions } from "./support/missions";
+
+test.afterEach(removeOwnMissions);
 
 async function newTeam(request: APIRequestContext, prefix: string): Promise<{ id: string; name: string }> {
   const res = await request.post(`${API_URL}/v1/teams`, { data: { name: `${prefix} ${Date.now().toString(36)}` } });
@@ -494,6 +497,7 @@ test.describe("Session templates", () => {
       .filter({ hasText: "E2E bug hunt" })
       .getByRole("button", { name: /Delete template/ })
       .click();
+    await page.getByTestId("confirm-accept").click();
     await expect(page.getByTestId("template-item").filter({ hasText: "E2E bug hunt" })).toHaveCount(0);
   });
 
@@ -801,5 +805,72 @@ test.describe("Missions something calls", () => {
     const copy = await save<{ inbound_path: string; inbound_url_secret: string }>(page);
     expect(copy.inbound_url_secret).not.toBe(original.inbound_url_secret);
     expect(copy.inbound_path).not.toBe(original.inbound_path);
+  });
+
+  test("lists typed key by key are kept, and each trigger keeps its own", async ({ page }) => {
+    await page.goto("/missions");
+    await page.getByTestId("mission-new").click();
+    const name = `Two repositories ${Date.now().toString(36)}`;
+    await page.getByTestId("mission-name").fill(name);
+    await page.getByTestId("mission-start-github_issue_label").click();
+    await page.getByTestId("mission-advanced").click();
+    await page.getByTestId("mission-trigger-repositories").pressSequentially("acme/api, acme/web");
+    await page.getByTestId("mission-trigger-labels").pressSequentially("good first issue, help wanted");
+    await expect(page.getByTestId("mission-trigger-repositories")).toHaveValue("acme/api, acme/web");
+    await page.getByTestId("mission-step-task").click();
+    await page.getByTestId("mission-instructions").fill("Triage it");
+    await page.getByTestId("mission-step-deliver").click();
+    await page.getByTestId("mission-delivery-toggle-session").click();
+    await page.getByTestId("mission-save").click();
+
+    await page.reload();
+    await page.getByTestId("mission-item").filter({ hasText: name }).getByRole("button", { name: `Edit ${name}` }).click();
+    await expect(page.getByTestId("mission-trigger-repositories")).toHaveValue("acme/api, acme/web");
+    await expect(page.getByTestId("mission-trigger-labels")).toHaveValue("good first issue, help wanted");
+
+    // Removing the first of two webhook triggers leaves the second one's addresses, not the removed one's.
+    await page.getByRole("button", { name: "Remove trigger 1" }).click();
+    await page.getByTestId("mission-start-webhook").click();
+    await page.getByTestId("mission-access-ips").pressSequentially("10.0.0.0/8 192.0.2.1");
+    await page.getByTestId("mission-trigger-add").click();
+    await page.getByTestId("mission-trigger-1-source-webhook").click();
+    await page.getByTestId("mission-trigger-1").getByTestId("mission-access-ips").pressSequentially("203.0.113.0/24, ");
+    await page.getByRole("button", { name: "Remove trigger 1" }).click();
+    await expect(page.getByTestId("mission-access-ips")).toHaveValue("203.0.113.0/24, ");
+  });
+});
+
+test.describe("Missions page", () => {
+  const make = async (request: APIRequestContext, name: string, extra: object = {}) => {
+    const res = await request.post(`${API_URL}/v1/missions`, {
+      data: { name, instructions: "Check the queue", triggers: [{ source: "webhook" }], ...extra },
+    });
+    expect(res.status()).toBe(200);
+  };
+
+  test("a secret already renewed is shown when the next one fails", async ({ page, request }) => {
+    const name = `Half renewed ${Date.now().toString(36)}`;
+    await make(request, name, { deliveries: [{ kind: "webhook", url: "https://example.com/hook" }] });
+    let calls = 0;
+    await page.route("**/v1/missions/*/secrets/*", (route) =>
+      ++calls === 1 ? route.continue() : route.fulfill({ status: 500, json: { detail: "The vault is away." } }),
+    );
+    await page.goto("/missions");
+    await page.getByTestId("mission-item").filter({ hasText: name }).getByRole("button", { name: `Rotate the secrets of ${name}` }).click();
+    await page.getByTestId("confirm-accept").click();
+    await expect(page.getByTestId("mission-secret-problem")).toContainText("The vault is away.");
+    await expect(page.getByTestId("mission-inbound-secret").or(page.getByTestId("mission-inbound-url-secret"))).not.toBeEmpty();
+    await expect(page.getByTestId("mission-webhook-secret")).toHaveCount(0);
+  });
+
+  test("editing the last mission of a long list brings its form to the person", async ({ page, request }) => {
+    const stamp = Date.now().toString(36);
+    for (let n = 0; n < 8; n++) await make(request, `zz long ${stamp} ${n}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/missions");
+    const last = page.getByTestId("mission-item").filter({ hasText: `zz long ${stamp}` }).last();
+    await last.getByRole("button", { name: /^Edit / }).click();
+    await expect(page.getByTestId("mission-name")).toBeFocused();
+    await expect(page.getByTestId("mission-name")).toBeInViewport();
   });
 });

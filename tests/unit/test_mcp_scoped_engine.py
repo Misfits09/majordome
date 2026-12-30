@@ -178,15 +178,6 @@ def test_skills_crud_with_org_and_user_scoping(client: TestClient) -> None:
     assert skill_data["body"] == "Always reply concisely in bullet points."
     assert skill_data["scope"] == "user"
 
-    # 3. Test skill endpoint returns success
-    test_resp = client.post(
-        f"/v1/skills/{skill_data['id']}/test",
-        json={"test_arguments": {}},
-        headers=user_headers,
-    )
-    assert test_resp.status_code == 200
-    assert test_resp.json()["success"] is True
-
 
 def test_knowledge_base_scoping(client: TestClient) -> None:
     """Test multi-tenant Knowledge Base scoping: org vs user."""

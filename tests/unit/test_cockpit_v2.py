@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from api.main import app
 from api.services import plan_approval
 from api.services.answer_feedback import (
     FeedbackError,
@@ -22,6 +23,7 @@ from api.services.setup_health import setup_health
 from api.services.sharing import public_artifacts, public_transcript
 from api.services.workspace_changes import file_hunks, revert_hunk
 from api.store import InMemorySessionStore
+from fastapi.testclient import TestClient
 
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import ExecResult
@@ -143,6 +145,36 @@ async def test_remembered_approvals_follow_the_organization_and_its_lock() -> No
 
 
 # --- answer feedback ---------------------------------------------------------------------
+
+
+def test_a_rating_does_not_pass_to_the_answer_that_replaced_the_rated_one() -> None:
+    headers = {"X-Tenant-Org-Id": "rated_org", "X-Tenant-User-Id": "ada", "X-User-Role": "admin"}
+
+    def says(answer: str) -> Any:
+        def change(record: SessionRecord) -> None:
+            record.conversation_history = [
+                ChatMessage(role="user", content="fix it"),
+                ChatMessage(role="assistant", content=answer),
+            ]
+
+        return change
+
+    with TestClient(app) as client:
+        created = client.post("/v1/sessions", json={"title": "Rated"}, headers=headers)
+        session_id = created.json()["session_id"]
+        url = f"/v1/sessions/{session_id}/feedback"
+        assert client.portal is not None
+        store = app.state.session_store
+        client.portal.call(store.mutate_session, session_id, "rated_org", says("Done."))
+        rated = client.put(url, headers=headers, json={"turn_number": 1, "rating": "down"})
+        assert rated.status_code == 200, rated.text
+        assert [f["rating"] for f in client.get(url, headers=headers).json()] == ["down"]
+
+        client.portal.call(store.mutate_session, session_id, "rated_org", says("Done better."))
+
+        assert client.get(url, headers=headers).json() == []
+        exported = client.get("/v1/admin/feedback", headers=headers).json()
+        assert [f["answer_excerpt"] for f in exported] == ["Done."]
 
 
 def test_the_rated_turn_is_the_nth_message_the_person_sent_and_its_answer() -> None:

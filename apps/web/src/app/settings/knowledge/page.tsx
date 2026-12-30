@@ -4,7 +4,7 @@ import { useConfirm } from "../../../components/ui/ConfirmDialog";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
 import { Field, Input } from "../../../components/ui/Field";
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { KnowledgeBaseConfig } from "../../../types/mission";
 import {
   Database,
@@ -21,6 +21,8 @@ import { KnowledgeIngestDialog } from "../../../components/settings/KnowledgeIng
 import { OwnerBadge, OwnerSelect, useMoveConfirmation } from "../../../components/settings/Owner";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { canManageOwner, ownerFields, ownerKey, ownerLabel, type OwnerKey } from "../../../lib/ownership";
+import { getJson, useLoad } from "../../../lib/useLoad";
+import { isComposing } from "../../../lib/composing";
 
 interface ChunkResult {
   id: string;
@@ -29,11 +31,15 @@ interface ChunkResult {
   content: string;
 }
 
+const listKnowledgeBases = () => getJson<KnowledgeBaseConfig[]>("/v1/knowledge/bases");
+const NONE: KnowledgeBaseConfig[] = [];
+
 export default function KnowledgeSettingsPage() {
   const [confirm, confirmDialog] = useConfirm();
   const [confirmMove, moveDialog] = useMoveConfirmation();
 
-  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseConfig[]>([]);
+  const { data, error: loadError, reload: fetchKnowledgeBases, setData: setKnowledgeBases } = useLoad(listKnowledgeBases);
+  const knowledgeBases = data ?? NONE;
   const [selectedKbId, setSelectedKbId] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ChunkResult[]>([]);
@@ -44,7 +50,6 @@ export default function KnowledgeSettingsPage() {
   const [createOwner, setCreateOwner] = useState<OwnerKey>("me");
   const [newKbName, setNewKbName] = useState("");
   const [newKbDesc, setNewKbDesc] = useState("");
-  const [newKbIndex, setNewKbIndex] = useState("");
   // The collection the modal edits (its name, description and owner); null when it creates one.
   const [editingKb, setEditingKb] = useState<KnowledgeBaseConfig | null>(null);
 
@@ -53,26 +58,9 @@ export default function KnowledgeSettingsPage() {
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const fetchKnowledgeBases = useCallback(async () => {
-    try {
-      const res = await fetch("/v1/knowledge/bases");
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          setKnowledgeBases(data);
-          if (data.length > 0 && !selectedKbId) {
-            setSelectedKbId(data[0].id);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("Failed fetching knowledge bases:", err);
-    }
-  }, [selectedKbId]);
-
   useEffect(() => {
-    fetchKnowledgeBases();
-  }, [fetchKnowledgeBases]);
+    if (data?.length && !selectedKbId) setSelectedKbId(data[0].id);
+  }, [data, selectedKbId]);
 
   const sections = useOwnedSections(knowledgeBases);
   const { access, teams } = sections;
@@ -83,7 +71,6 @@ export default function KnowledgeSettingsPage() {
     setCreateOwner(owner);
     setNewKbName("");
     setNewKbDesc("");
-    setNewKbIndex("");
     setShowCreateModal(true);
   };
 
@@ -133,7 +120,6 @@ export default function KnowledgeSettingsPage() {
           name: newKbName.trim(),
           description: newKbDesc.trim() || undefined,
           ...ownerFields(createOwner),
-          vector_index: newKbIndex.trim() || undefined,
           embedding_model: "text-embedding-3-small",
           hybrid_search: true,
         }),
@@ -231,6 +217,8 @@ export default function KnowledgeSettingsPage() {
       )}
 
       <ResourceBrowser<KnowledgeBaseConfig>
+        status={data !== null ? undefined : loadError ? "failed" : "loading"}
+        onRetry={() => void fetchKnowledgeBases()}
         noun={{ one: "knowledge base", many: "knowledge bases" }}
         items={knowledgeBases}
         idOf={(kb) => kb.id}
@@ -316,7 +304,7 @@ export default function KnowledgeSettingsPage() {
                       placeholder="Enter query to test cosine similarity search..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleQuery()}
+                      onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && handleQuery()}
                       className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-border bg-void text-xs text-foreground focus:outline-none focus:border-cyan"
                     />
                   </div>

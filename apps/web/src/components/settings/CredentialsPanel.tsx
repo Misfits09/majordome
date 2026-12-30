@@ -9,6 +9,10 @@ import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { creatableOwners, ownerFields, ownerKey } from "../../lib/ownership";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
+import { detailOf } from "../../lib/responseDetail";
 
 /** A stored credential as the API shows it: a fingerprint, never the secret. */
 export interface Credential {
@@ -42,11 +46,26 @@ interface OrgAgent {
 }
 
 const COMMON_PROVIDERS = ["anthropic", "openrouter", "openai", "gemini", "deepseek", "ollama"];
+// Not a provider name: the person types theirs.
+const OTHER = " other";
 
-async function errorOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
+/** The common providers, then those the model catalogue routes to (the prefix of a model's id). */
+function useProviders(): string[] {
+  const [providers, setProviders] = useState(COMMON_PROVIDERS);
+  useEffect(() => {
+    fetch("/v1/models")
+      .then((res) => (res.ok ? res.json() : { models: [] }))
+      .then((body: { models?: { id: string }[] }) => {
+        const routed = (body.models ?? []).filter((m) => m.id.includes("/")).map((m) => m.id.split("/")[0]);
+        setProviders([...new Set([...COMMON_PROVIDERS, ...routed.sort()])]);
+      })
+      // Any other provider can still be typed.
+      .catch(() => undefined);
+  }, []);
+  return providers;
 }
+
+const NOTHING: { credentials: Credential[]; shared: Credential[]; platform: PlatformKey[]; agents: OrgAgent[] } = { credentials: [], shared: [], platform: [], agents: [] };
 
 /** A credential as an owned object, for its owner pill. */
 export function credentialOwner(credential: Credential): { scope: string; team_id: string | null; user_id: string | null } {
@@ -79,11 +98,10 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
   // Several team panels can share a page: their test ids carry the team.
   const suffix = mode === "team" && team ? `team-${team.id}` : mode;
   const sharedKeys = mode !== "user";
-  const [credentials, setCredentials] = useState<Credential[]>([]);
-  const [shared, setShared] = useState<Credential[]>([]);
-  const [platform, setPlatform] = useState<PlatformKey[]>([]);
-  const [agents, setAgents] = useState<OrgAgent[]>([]);
-  const [provider, setProvider] = useState("anthropic");
+  const providers = useProviders();
+  const [chosen, setChosen] = useState("anthropic");
+  const [typed, setTyped] = useState("");
+  const provider = chosen === OTHER ? typed.trim().toLowerCase() : chosen;
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiBase, setApiBase] = useState("");
@@ -93,36 +111,20 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const access = useAccess();
   const { teams } = useTeams();
+  const deletion = useDelete();
   const [, moveDialog, chooseOwner] = useMoveConfirmation();
   // A key moves to a team or the organization (never to another person).
   const moveOptions = creatableOwners(access, teams, false);
 
-  const load = useCallback(async () => {
-    const res = await fetch(base);
-    if (res.ok) {
-      const body = await res.json();
-      if (mode === "org") {
-        setCredentials(body.credentials ?? []);
-        setShared(body.shared_by_members ?? []);
-      } else {
-        setCredentials(body ?? []);
-      }
-    }
-    if (mode === "org") {
-      const keys = await fetch("/v1/admin/credentials/platform");
-      if (keys.ok) setPlatform(await keys.json());
-    } else if (mode === "user") {
-      const list = await fetch("/v1/agents");
-      if (list.ok) {
-        const all = (await list.json()) as OrgAgent[];
-        setAgents(all.filter((a) => a.scope !== "user" && !a.user_id));
-      }
-    }
+  const read = useCallback(async () => {
+    const body = await getJson<Credential[] | { credentials?: Credential[]; shared_by_members?: Credential[] }>(base);
+    const read = Array.isArray(body) ? { credentials: body, shared: [] } : { credentials: body.credentials ?? [], shared: body.shared_by_members ?? [] };
+    const platform = mode === "org" ? await getJson<PlatformKey[]>("/v1/admin/credentials/platform") : [];
+    const agents = mode === "user" ? await getJson<OrgAgent[]>("/v1/agents") : [];
+    return { ...read, platform, agents: agents.filter((a) => a.scope !== "user" && !a.user_id) };
   }, [base, mode]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(read);
+  const { credentials, shared, platform, agents } = data ?? NOTHING;
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -140,7 +142,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       }),
     });
     if (!res.ok) {
-      setError(await errorOf(res, "The key was not saved."));
+      setError(await detailOf(res, "The key was not saved."));
       return;
     }
     setApiKey("");
@@ -157,7 +159,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes),
     });
-    if (!res.ok) setError(await errorOf(res, "The change was not saved."));
+    if (!res.ok) setError(await detailOf(res, "The change was not saved."));
     await load();
   };
 
@@ -168,7 +170,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_key: rotateKey }),
     });
-    if (!res.ok) setError(await errorOf(res, "The key was not rotated."));
+    if (!res.ok) setError(await detailOf(res, "The key was not rotated."));
     setRotating(null);
     setRotateKey("");
     await load();
@@ -192,9 +194,13 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
     await load();
   };
 
-  const remove = async (id: string) => {
-    await fetch(`${base}/${id}`, { method: "DELETE" });
-    await load();
+  const remove = async (credential: Credential) => {
+    const done = await deletion.remove({
+      title: `Delete the key “${credential.label}”?`,
+      message: "Calls stop using it at once, and it cannot be recovered: keep a copy if you need it again.",
+      url: `${base}/${credential.id}`,
+    });
+    if (done) await load();
   };
 
   const toggleShare = (credential: Credential, agentId: string, on: boolean) => {
@@ -220,6 +226,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
         </p>
       </div>
       {moveDialog}
+      {deletion.ui}
 
       {error && (
         <p role="alert" className="flex items-center gap-2 text-xs text-rose-500">
@@ -229,9 +236,11 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
 
       {mode !== "team" && <ProviderSignIn owner={mode === "org" ? "org" : "member"} onError={setError} />}
 
+      <LoadError what="the keys" error={loadError} onRetry={() => void load()} />
+
       <ul className="divide-y divide-surface-border rounded-xl border border-surface-border bg-surface-card">
-        {credentials.length === 0 && platform.length === 0 && (
-          <li className="px-4 py-3 text-xs text-neutral-500">No keys stored.</li>
+        {credentials.length === 0 && platform.length === 0 && !(data === null && loadError) && (
+          <li className="px-4 py-3 text-xs text-neutral-500">{data === null ? "Loading keys…" : "No keys stored."}</li>
         )}
         {platform.map((key) => (
           <li key={`env-${key.provider}`} data-testid={`platform-key-${key.provider}`} className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
@@ -304,7 +313,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void remove(credential.id)}
+                  onClick={() => void remove(credential)}
                   aria-label={`Delete ${credential.label}`}
                   className="p-1 text-neutral-500 hover:text-rose-500"
                 >
@@ -377,15 +386,23 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       >
         <Field label="Provider">
           {(control) => (
-            <Select {...control} value={provider} onChange={(e) => setProvider(e.target.value)}>
-              {COMMON_PROVIDERS.map((name) => (
+            <Select {...control} value={chosen} data-testid={`credential-provider-${suffix}`} onChange={(e) => setChosen(e.target.value)}>
+              {providers.map((name) => (
                 <option key={name} value={name}>
                   {name}
                 </option>
               ))}
+              <option value={OTHER}>Other…</option>
             </Select>
           )}
         </Field>
+        {chosen === OTHER && (
+          <Field label="Provider name" hint="As a model id starts, for example mistral or azure">
+            {(control) => (
+              <Input {...control} required maxLength={50} value={typed} data-testid={`credential-provider-name-${suffix}`} onChange={(e) => setTyped(e.target.value)} />
+            )}
+          </Field>
+        )}
         <Field label="Label" hint="How agents and the usage page name it">
           {(control) => (
             <Input {...control} value={label} placeholder={`${provider} key`} onChange={(e) => setLabel(e.target.value)} />
@@ -470,4 +487,3 @@ function ProviderSignIn({ owner, onError }: { owner: "member" | "org"; onError: 
     </div>
   );
 }
-

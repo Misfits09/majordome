@@ -7,6 +7,9 @@ import { useSettingsFormHandle } from "./SettingsSave";
 import { humanize, settingLabel } from "../../lib/settings-labels";
 import { useAccess } from "../../lib/access";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
+import { detailOf } from "../../lib/responseDetail";
+import { useDelete } from "../../lib/useDelete";
+import { UNREACHABLE } from "../../lib/useLoad";
 
 type Kind = "bool" | "int" | "float" | "str" | "enum" | "list" | "dict";
 /** Who decides a setting (`config_engine.policy`). */
@@ -67,6 +70,8 @@ export interface CustomControl {
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
+  /** For a boolean field, whose ``value`` reads "true" or "false". */
+  onChecked?: (checked: boolean) => void;
 }
 
 type FieldValues = Record<string, unknown>;
@@ -126,6 +131,7 @@ export function SchemaSettingsForm({
   const canEdit = mode === "user" || (mode === "team" ? !!team?.canManage : isAdmin);
   const teamBase = team ? `/v1/teams/${encodeURIComponent(team.id)}/settings/${domain}` : "";
 
+  const deletion = useDelete();
   const [schema, setSchema] = useState<FieldSchema[]>([]);
   const [values, setValues] = useState<FieldValues>({});
   const [initial, setInitial] = useState<FieldValues>({});
@@ -133,6 +139,9 @@ export function SchemaSettingsForm({
   const [initialLocked, setInitialLocked] = useState<string[]>([]);
   // Organization mode: the platform default of each key, to show what was changed and reset it.
   const [defaults, setDefaults] = useState<FieldValues>({});
+  const [instance, setInstance] = useState<FieldValues>({});
+  // Keys to take out of what is stored at the next save, so that they follow the default again.
+  const [reverted, setReverted] = useState<string[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [orgLocked, setOrgLocked] = useState<string[]>([]);
@@ -156,13 +165,15 @@ export function SchemaSettingsForm({
           ? f.policy !== "member"
           : f.policy === "member" || (f.policy === "org_default" && f.member_override !== false),
     );
-    // A superseded setting only shows while it still holds a stored value.
-    const visible = writable.filter(
-      (f) => !exclude.includes(f.key) && (!f.deprecated || f.key in initial),
-    );
+    // A superseded setting only shows while the organization stores a value of its own, so
+    // that it can be seen and cleared.
+    const inForce = (f: FieldSchema) =>
+      provenance[f.key]?.source === "org" &&
+      JSON.stringify(initial[f.key]) !== JSON.stringify(toEditable(f, f.default));
+    const visible = writable.filter((f) => !exclude.includes(f.key) && (!f.deprecated || inForce(f)));
     if (!only) return visible;
     return only.map((key) => visible.find((f) => f.key === key)).filter((f): f is FieldSchema => !!f);
-  }, [schema, mode, exclude, only, initial, teamKeys]);
+  }, [schema, mode, exclude, only, initial, provenance, teamKeys]);
 
   // Loads overlap (the effect runs twice in development, a save reloads): only the latest one
   // is applied, or an earlier reply arriving later overwrites what was typed since.
@@ -207,6 +218,7 @@ export function SchemaSettingsForm({
         setLockedKeys(data.locked_keys ?? []);
         setInitialLocked(data.locked_keys ?? []);
         setDefaults(data.system_defaults ?? {});
+        setInstance(data.instance ?? {});
         setProvenance(data.provenance ?? {});
       } else {
         const res = await fetch(`/v1/settings/${domain}`);
@@ -245,9 +257,14 @@ export function SchemaSettingsForm({
 
   const issueFor = (key: string) => issues.find((i) => i.key === key)?.message;
 
+  /** The organization stores a value of its own for this key. */
+  const stored = useCallback((key: string) => provenance[key]?.source === "org", [provenance]);
   const changedKeys = useMemo(
-    () => fields.filter((f) => JSON.stringify(values[f.key]) !== JSON.stringify(initial[f.key])).map((f) => f.key),
-    [fields, values, initial],
+    () =>
+      fields
+        .filter((f) => (reverted.includes(f.key) ? stored(f.key) : JSON.stringify(values[f.key]) !== JSON.stringify(initial[f.key])))
+        .map((f) => f.key),
+    [fields, values, initial, reverted, stored],
   );
   const lockChanges =
     mode === "org"
@@ -263,11 +280,12 @@ export function SchemaSettingsForm({
     for (const field of fields) {
       if (field.policy === "instance") continue;
       const edited = values[field.key];
-      const unchanged = JSON.stringify(edited) === JSON.stringify(initial[field.key]);
-      if (mode === "user" && unchanged) continue;
+      const unchanged = !changedKeys.includes(field.key);
+      if (mode !== "team" && unchanged) continue;
       // A team stores only what it sets: its earlier values and what was just changed.
       if (mode === "team" && unchanged && !(field.key in teamConfig)) continue;
       if (orgLocked.includes(field.key) && mode !== "org") continue;
+      if (reverted.includes(field.key)) continue;
       const parsed = fromEditable(field, edited);
       if (parsed.error) local.push({ key: field.key, message: parsed.error });
       payload[field.key] = parsed.value;
@@ -295,21 +313,14 @@ export function SchemaSettingsForm({
           body: JSON.stringify({ config: payload, base_config: shownAs(Object.keys(payload)) }),
         });
       } else if (mode === "org") {
-        // Keep keys this form does not render exactly as stored.
-        const keep: Record<string, unknown> = {};
-        for (const field of schema) {
-          if (field.policy === "instance" || field.policy === "member") continue;
-          if (!(field.key in payload) && field.key in initial) {
-            keep[field.key] = fromEditable(field, initial[field.key]).value;
-          }
-        }
+        // Only what changed: every other key keeps what is stored, or keeps following the default.
         res = await fetch(`/v1/admin/settings/${domain}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            config: { ...keep, ...payload },
+            config: payload,
             locked_keys: lockedKeys,
-            base_config: shownAs(Object.keys({ ...keep, ...payload })),
+            base_config: shownAs([...Object.keys(payload), ...reverted.filter(stored)]),
             base_locked_keys: initialLocked,
           }),
         });
@@ -331,8 +342,10 @@ export function SchemaSettingsForm({
       }
       if (!res.ok) throw new Error(`Request failed with HTTP ${res.status}`);
       setIssues([]);
+      setReverted([]);
       setBanner({ kind: "ok", text: `${title} saved.` });
-      await load(values);
+      // A key sent back to its default is read again, not kept as typed.
+      await load(Object.fromEntries(Object.entries(values).filter(([k]) => !reverted.includes(k))));
       return true;
     } catch (err) {
       setBanner({ kind: "error", text: err instanceof Error ? err.message : "Save failed" });
@@ -344,6 +357,7 @@ export function SchemaSettingsForm({
 
   const discard = () => {
     setValues(initial);
+    setReverted([]);
     setLockedKeys(initialLocked);
     setIssues([]);
     setBanner(null);
@@ -351,30 +365,43 @@ export function SchemaSettingsForm({
 
   useSettingsFormHandle({ id: key, title, changes, save, discard });
 
+  const failed = async (res: Response | null) =>
+    setBanner({ kind: "error", text: res ? await detailOf(res, "The setting was not reset.") : UNREACHABLE });
+
   const resetField = async (key: string) => {
-    const res =
-      mode === "team"
-        ? await fetch(teamBase, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              config: Object.fromEntries(Object.entries(teamConfig).filter(([k]) => k !== key)),
-              base_config: teamConfig,
-            }),
-          })
-        : await fetch(`/v1/settings/${domain}/${encodeURIComponent(key)}`, { method: "DELETE" });
-    if (res.ok) {
-      setBanner({ kind: "ok", text: `${humanize(key)} follows the organization again.` });
-      await load();
-    }
+    const res = await (mode === "team"
+      ? fetch(teamBase, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            config: Object.fromEntries(Object.entries(teamConfig).filter(([k]) => k !== key)),
+            base_config: teamConfig,
+          }),
+        })
+      : fetch(`/v1/settings/${domain}/${encodeURIComponent(key)}`, { method: "DELETE" })
+    ).catch(() => null);
+    if (!res?.ok) return failed(res);
+    setBanner({ kind: "ok", text: `${humanize(key)} follows the organization again.` });
+    // What was typed in the other fields stays; this one shows what it follows now.
+    await load({ ...shown.current });
   };
 
   const reset = async () => {
-    const res = await fetch(`/v1/settings/${domain}`, { method: "DELETE" });
-    if (res.ok) {
-      setBanner({ kind: "ok", text: "Personal overrides cleared." });
-      await load();
-    }
+    const done = await deletion.remove({
+      title: "Reset your overrides?",
+      message: `Your own values under ${title} are removed; the organization's apply.`,
+      confirmLabel: "Reset",
+      url: `/v1/settings/${domain}`,
+    });
+    if (!done) return;
+    setBanner({ kind: "ok", text: "Personal overrides cleared." });
+    await load();
+  };
+
+  const backToDefault = (field: FieldSchema) => {
+    const followed = field.key in instance ? instance[field.key] : defaults[field.key];
+    setValues((prev) => ({ ...prev, [field.key]: toEditable(field, followed) }));
+    setReverted((prev) => [...prev.filter((k) => k !== field.key), field.key]);
   };
 
   const renderControl = (field: FieldSchema) => {
@@ -383,11 +410,14 @@ export function SchemaSettingsForm({
     // anything typed into them, so they stay disabled until then.
     const disabled = !canEdit || locked || !loaded;
     const value = values[field.key];
-    const set = (next: unknown) => setValues((prev) => ({ ...prev, [field.key]: next }));
+    const set = (next: unknown) => {
+      setReverted((prev) => prev.filter((k) => k !== field.key));
+      setValues((prev) => ({ ...prev, [field.key]: next }));
+    };
     const testId = `settings-field-${key}-${field.key}`;
     const custom = controls?.[field.key];
     if (custom) {
-      return custom({ id: testId, value: String(value ?? ""), disabled, onChange: set });
+      return custom({ id: testId, value: String(value ?? ""), disabled, onChange: set, onChecked: set });
     }
     switch (field.kind) {
       case "bool":
@@ -522,8 +552,9 @@ export function SchemaSettingsForm({
     const issue = issueFor(field.key);
     const memberLocked = mode !== "org" && orgLocked.includes(field.key);
     const modified = changedKeys.includes(field.key);
-    const atDefault =
-      mode === "org" && field.key in defaults && JSON.stringify(values[field.key]) === JSON.stringify(toEditable(field, defaults[field.key]));
+    const atDefault = field.key in defaults && JSON.stringify(values[field.key]) === JSON.stringify(toEditable(field, defaults[field.key]));
+    const revertible =
+      mode === "org" && canEdit && field.key in defaults && !reverted.includes(field.key) && (stored(field.key) || !atDefault);
     return (
       <div
         key={field.key}
@@ -539,15 +570,20 @@ export function SchemaSettingsForm({
           </label>
           <span className="flex flex-wrap items-center gap-2">
             {modified && <span className="text-[11px] font-medium text-brand">Edited</span>}
-            {mode === "org" && !atDefault && canEdit && field.key in defaults && (
+            {revertible && (
               <button
                 type="button"
                 data-testid={`settings-default-${key}-${field.key}`}
-                onClick={() => setValues((prev) => ({ ...prev, [field.key]: toEditable(field, defaults[field.key]) }))}
-                className="text-[11px] text-neutral-500 underline-offset-2 hover:text-foreground hover:underline"
+                onClick={() => backToDefault(field)}
+                className="text-[11px] text-neutral-600 underline-offset-2 hover:text-foreground hover:underline dark:text-neutral-400"
               >
-                Reset to default
+                Back to default
               </button>
+            )}
+            {reverted.includes(field.key) && stored(field.key) && (
+              <span data-testid={`settings-reverted-${key}-${field.key}`} className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                Follows the default once saved
+              </span>
             )}
             {memberLocked && (
               <span className="inline-flex items-center gap-1 rounded-lg border border-brand/20 bg-brand/10 px-1.5 py-0.5 text-[11px] text-brand">
@@ -630,6 +666,7 @@ export function SchemaSettingsForm({
         </div>
       )}
 
+      {deletion.ui}
       {banner && (
         <div
           // Success is announced by the page's save bar; a rejection is announced here.

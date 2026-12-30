@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "./store";
+import { claimAnnouncement, showConversation } from "./tab-presence";
 
 export type Attention = "needs-you" | "done" | null;
 
@@ -18,7 +19,7 @@ export function attentionTitle(attention: Attention, base: string): string {
   return base;
 }
 
-async function loadPreferences(): Promise<AttentionPreferences> {
+export async function loadPreferences(): Promise<AttentionPreferences> {
   try {
     const res = await fetch("/v1/settings/user_preferences");
     if (!res.ok) throw new Error(String(res.status));
@@ -33,7 +34,7 @@ async function loadPreferences(): Promise<AttentionPreferences> {
 }
 
 /** A short two-note chime, synthesised: no audio file to ship or fetch. */
-function chime(): void {
+export function chime(): void {
   try {
     const context = new AudioContext();
     const start = context.currentTime;
@@ -54,11 +55,23 @@ function chime(): void {
   }
 }
 
-function notify(attention: Exclude<Attention, null>, title: string): void {
+/** One notification per conversation: a later one, or another tab's, replaces it. */
+export function notify(
+  attention: Exclude<Attention, null>,
+  sessionId: string,
+  conversation = ""
+): void {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  const body = attention === "needs-you" ? "A turn is waiting for your approval or answer." : "The turn finished.";
+  const what = attention === "needs-you" ? "A turn is waiting for your approval or answer." : "The turn finished.";
   try {
-    new Notification(attention === "needs-you" ? "Majordome needs you" : "Majordome is done", { body, tag: title });
+    const shown = new Notification(attention === "needs-you" ? "Majordome needs you" : "Majordome is done", {
+      body: conversation ? `${conversation.slice(0, 80)}: ${what}` : what,
+      tag: `majordome:${sessionId}`,
+    });
+    shown.onclick = () => {
+      window.focus();
+      if (window.location.pathname !== `/chat/${sessionId}`) window.location.assign(`/chat/${sessionId}`);
+    };
   } catch {
     // Some browsers only allow notifications from a service worker; the title still says it.
   }
@@ -70,10 +83,11 @@ function notify(attention: Exclude<Attention, null>, title: string): void {
  * browser notification and a chime do too.
  */
 export function useTurnAttention(baseTitle: string): void {
-  const { isExecuting, waiting } = useMissionStore(
+  const { openId, isExecuting, waiting } = useMissionStore(
     useShallow((state) => ({
+      openId: state.session?.session_id,
       isExecuting: state.isExecuting,
-      waiting: state.activeApproval !== null || state.activeDecision !== null,
+      waiting: state.approvals.length + state.decisions.length > state.answeredGates.length,
     }))
   );
   const preferences = useRef<AttentionPreferences | null>(null);
@@ -89,18 +103,22 @@ export function useTurnAttention(baseTitle: string): void {
         unannounced.current = next;
         return;
       }
-      if (loaded.turn_notifications) notify(next, baseTitle);
-      if (loaded.notification_sound) chime();
+      const sessionId = useMissionStore.getState().session?.session_id ?? "";
+      // The same conversation may be open in several hidden tabs.
+      void claimAnnouncement(`${next}:${sessionId}`).then((mine) => {
+        if (!mine) return;
+        if (loaded.turn_notifications) notify(next, sessionId);
+        if (loaded.notification_sound) chime();
+      });
     },
-    [baseTitle]
+    []
   );
+
+  useEffect(() => (openId ? showConversation(openId) : undefined), [openId]);
 
   useEffect(() => {
     void loadPreferences().then((loaded) => {
       preferences.current = loaded;
-      if (loaded.turn_notifications && typeof Notification !== "undefined" && Notification.permission === "default") {
-        void Notification.requestPermission();
-      }
       const pending = unannounced.current;
       unannounced.current = null;
       if (pending && pending === attention.current && document.hidden) announce(pending);

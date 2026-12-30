@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     String,
@@ -101,6 +102,14 @@ class UserModel(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Carried by the person's session tokens: raising it ends every sign-in made before.
+    session_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # The same count for each address that failed (``auth.login_failures``).
+    login_failures: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default=text("'{}'")
+    )
 
     organization: Mapped["OrganizationModel"] = relationship(back_populates="users")
     sessions: Mapped[list["SessionModel"]] = relationship(back_populates="user")
@@ -124,6 +133,24 @@ class MembershipModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class FormerMemberModel(Base):
+    """Someone an administrator removed from the organization: they stay out until they are
+    invited again, whatever their identity provider says. Forced RLS."""
+
+    __tablename__ = "former_members"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # The role they held.
+    role: Mapped[str] = mapped_column(String(50), nullable=False)
+    removed_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    removed_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class TeamModel(Base):
@@ -206,6 +233,15 @@ class SessionModel(Base):
             text("(metadata_json ->> 'slack_user_id')"),
             "updated_at",
             postgresql_where=text("source = 'slack'"),
+        ),
+        Index("ix_sessions_org_updated", "org_id", text("updated_at DESC"), text("id DESC")),
+        Index(
+            "ix_sessions_processing", "updated_at", postgresql_where=text("is_processing IS TRUE")
+        ),
+        Index(
+            "ix_sessions_with_workspace",
+            "id",
+            postgresql_where=text("sandbox_status <> 'non_existent'"),
         ),
     )
 
@@ -628,7 +664,6 @@ class KnowledgeBaseModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
-    vector_index: Mapped[str] = mapped_column(String(100), default="pgvector_hnsw_default")
     embedding_model: Mapped[str] = mapped_column(
         String(100), default="text-embedding-3-small (1536d)"
     )
@@ -686,6 +721,13 @@ class KnowledgeChunkModel(Base):
             "ix_knowledge_chunks_words",
             text("to_tsvector('simple', content)"),
             postgresql_using="gin",
+        ),
+        # Absent where pgvector is older than 0.8 (migration 112).
+        Index(
+            "ix_knowledge_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
 
@@ -1082,6 +1124,16 @@ class TurnTraceModel(Base):
     """
 
     __tablename__ = "turn_traces"
+    __table_args__ = (
+        Index(
+            "ix_turn_traces_running", "owner_instance", postgresql_where=text("status = 'running'")
+        ),
+        Index(
+            "ix_turn_traces_cut_off",
+            "ended_at",
+            postgresql_where=text("status IN ('interrupted', 'cancelled')"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     session_id: Mapped[str] = mapped_column(
@@ -1095,6 +1147,7 @@ class TurnTraceModel(Base):
     ended_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     reasoning_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Written once, as the turn ends. Until then its calls are ``TurnToolCallModel`` rows.
     tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
@@ -1134,6 +1187,24 @@ class TurnTraceModel(Base):
     pending_decision: Mapped[dict[str, Any] | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
     )
+
+
+class TurnToolCallModel(Base):
+    """A finished tool call of a turn that has not ended: a row each, so that recording the
+    thousandth costs what the first did. Kept when the turn is cut off, and dropped once it ends
+    and its trace holds them all. Protected by PostgreSQL Row-Level Security (RLS)."""
+
+    __tablename__ = "turn_tool_calls"
+    __table_args__ = (Index("ix_turn_tool_calls_trace", "trace_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("turn_traces.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    call: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
 
 
 class SessionMessageModel(Base):
@@ -1388,6 +1459,31 @@ class AttachmentModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class SessionPurgeModel(Base):
+    """What a deleted session left behind, until all of it is gone (``session_purge.py``).
+
+    Written in the transaction that deletes the session, whose id it keeps without a foreign key.
+    Protected by RLS."""
+
+    __tablename__ = "session_purges"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Sandbox ids, ``WorkspaceSnapshot`` fields and ``[sha256, name]`` pairs still to delete.
+    workspaces: Mapped[list[str]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    snapshots: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql")
+    )
+    files: Mapped[list[list[str]]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    next_attempt_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
 
 class SessionFileModel(Base):
@@ -2231,8 +2327,9 @@ class RelayedDecisionModel(Base):
 class UsageEventModel(Base):
     """One model call's tokens and cost: the persisted usage ledger.
 
-    Append-only. Budgets, dashboards and the Slack workspace spend are all computed from
-    these rows, so they survive restarts and agree across replicas. Protected by RLS.
+    Budgets, dashboards and the Slack workspace spend are all computed from these rows, so they
+    survive restarts and agree across replicas. Written once; past ``usage_detail_months`` the
+    calls of a day are summed up into fewer rows. Protected by RLS.
     """
 
     __tablename__ = "usage_events"
@@ -2261,6 +2358,8 @@ class UsageEventModel(Base):
     call_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     requester_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # NULL: one call. Else the row sums up that many of one day (``services/usage_rollup.py``).
+    daily_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class SpendLimitModel(Base):
@@ -2387,7 +2486,6 @@ class WebhookDeliveryModel(Base):
     )
     source: Mapped[str] = mapped_column(String(40), nullable=False)
     delivery_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # ``starting`` until what the delivery starts has started: one that stays so may be taken again.
     state: Mapped[str] = mapped_column(
         String(16), nullable=False, default="started", server_default="started"
@@ -2461,4 +2559,12 @@ class CodeEmbeddingModel(Base):
     embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=False)
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False, index=True
+    )
+    # Refreshed about once a day while the chunk is searched. Not indexed: an update that changes
+    # no indexed column leaves the vector and the indexes alone.
+    last_used_at: Mapped[int] = mapped_column(
+        BigInteger,
+        default=lambda: int(time.time()),
+        server_default=text("(extract(epoch FROM now()))::bigint"),
+        nullable=False,
     )

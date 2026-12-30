@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import { useUnsavedGuard } from "../../../lib/useUnsavedGuard";
+import React, { useCallback, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { Modal } from "../../ui/Modal";
 import type { McpRunnerStatus, McpServerConfig } from "../../../types/mission";
@@ -111,8 +112,25 @@ const Footer: React.FC<{ form: McpServerFormState; onCancel: () => void }> = ({ 
 export const McpServerForm: React.FC<McpServerFormProps> = ({ owner, owners, confirmMove, isAdmin, runner, onSaved, onCancel, editing }) => {
   const form = useMcpServerForm({ owner, owners, confirmMove, isAdmin, runner, editing, onSaved });
   const CurrentStep = STEP_COMPONENTS[form.step];
+  const [touched, setTouched] = useState(false);
+  const guard = useUnsavedGuard(touched);
+  const closing = useRef({ leave: guard.leave, onCancel });
+  closing.current = { leave: guard.leave, onCancel };
+  // Stable: the dialog takes the focus again whenever what closes it changes.
+  const cancel = useCallback(() => {
+    void closing.current.leave().then((agreed) => agreed && closing.current.onCancel());
+  }, []);
   return (
-    <Modal title={titleOf(form.owner, editing)} onClose={onCancel} testId="mcp-server-modal">
+    <Modal title={titleOf(form.owner, editing)} onClose={cancel} testId="mcp-server-modal">
+      {guard.dialog}
+      <div
+        className="contents"
+        onChange={(e) => {
+          // What was typed is work to lose; a choice in a list is made again in a click.
+          const field = e.target as HTMLInputElement;
+          if (!["checkbox", "radio", "select-one"].includes(field.type)) setTouched(true);
+        }}
+      >
       {form.step !== "preset" && (
         <OwnerSelect testId="mcp-owner" value={form.owner} options={form.owners} onChange={form.setOwner} />
       )}
@@ -132,7 +150,8 @@ export const McpServerForm: React.FC<McpServerFormProps> = ({ owner, owners, con
         </p>
       )}
       <StepList form={form} />
-      <Footer form={form} onCancel={onCancel} />
+      <Footer form={form} onCancel={cancel} />
+      </div>
     </Modal>
   );
 };

@@ -32,6 +32,7 @@ import { SubagentExecutionCard } from "./SubagentExecutionCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { Badge } from "./ui/Badge";
 import { cn } from "./ui/cn";
+import { showMoment } from "../lib/time";
 
 interface ActionGroupProps {
   id: string;
@@ -238,8 +239,8 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                   label={<TitledPreview title={entry.id === liveThoughtId ? "Thinking…" : "Thought"} text={entry.reasoning} />}
                   meta={
                     entry.timestamp ? (
-                      <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
-                        {entry.timestamp}
+                      <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
+                        {showMoment(entry.timestamp)}
                       </span>
                     ) : undefined
                   }
@@ -263,8 +264,8 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                   label={<TitledPreview title="Step intent" text={entry.content} />}
                   meta={
                     entry.timestamp ? (
-                      <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
-                        {entry.timestamp}
+                      <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
+                        {showMoment(entry.timestamp)}
                       </span>
                     ) : undefined
                   }
@@ -308,8 +309,8 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                     <>
                       {entry.subagent.duration_ms ? <span>{formatElapsed(entry.subagent.duration_ms)}</span> : null}
                       {entry.timestamp ? (
-                        <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
-                          {entry.timestamp}
+                        <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
+                          {showMoment(entry.timestamp)}
                         </span>
                       ) : null}
                     </>
@@ -373,8 +374,8 @@ const ToolRow: React.FC<{
             </span>
           )}
           {timestamp && (
-            <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
-              {timestamp}
+            <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
+              {showMoment(timestamp)}
             </span>
           )}
         </>

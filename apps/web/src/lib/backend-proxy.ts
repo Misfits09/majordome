@@ -14,6 +14,10 @@ export async function proxyToBackend(request: Request): Promise<Response> {
   const headers = new Headers(request.headers);
   // This server has answered `Expect: 100-continue` already, and `fetch` refuses to send it on.
   for (const name of [...HOP_BY_HOP, "host", "content-length", "expect"]) headers.delete(name);
+  // Next.js adds the address it saw only when there is no X-Forwarded-For, so one a caller wrote
+  // arrives here untouched, and the API believes it of this server. It is passed on only when the
+  // operator says a proxy in front of the web app writes it.
+  if (process.env.MAJORDOME_WEB_TRUST_FORWARDED_FOR !== "true") headers.delete("x-forwarded-for");
   // The API builds links and cookies for the address people use, not for this hop.
   if (!headers.has("x-forwarded-host")) headers.set("x-forwarded-host", request.headers.get("host") ?? host);
   if (!headers.has("x-forwarded-proto")) headers.set("x-forwarded-proto", protocol.replace(":", ""));

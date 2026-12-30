@@ -17,10 +17,12 @@ import hashlib
 import json
 import os
 import re
+from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
 from llm_gateway.pricing import estimate_cost_usd
+from llm_gateway.usage_totals import UsageTotals
 from specifications.interfaces.llm import (
     BudgetGuardProtocol,
     CallRefusal,
@@ -52,6 +54,9 @@ STUB_WRITTEN_PATH = "notes/written_by_agent.md"
 # A text answer held back, so a test can act while the turn or the subagent still runs.
 SLOW_MARKER = "[stub:slow]"
 SLOW_SECONDS = 45.0
+# Holds back instead what comes once the marked message has had an answer and nobody has asked
+# anything since: the continuation of a long task, still running for as long as a test looks.
+SLOW_AFTER_MARKER = "[stub:slow-after]"
 
 # marker -> (tool, JSON arguments, what the stub says it is doing)
 _MARKER_CALLS: dict[str, tuple[str, str, str]] = {
@@ -120,6 +125,8 @@ def _example_for_schema(schema: dict[str, Any], name: str = "") -> Any:
 # The engine's per-request notes (``agent_core.notes``); not what a person asked.
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
+RECENT_CALLS = 1000
+
 
 class DeterministicStubGateway(LLMGatewayProtocol):
     """Scripted gateway whose streamed output depends only on the request content."""
@@ -127,7 +134,9 @@ class DeterministicStubGateway(LLMGatewayProtocol):
     def __init__(self, *, chunk_delay_seconds: float = 0.0) -> None:
         self._chunk_delay = chunk_delay_seconds
         self.call_count = 0
-        self.usage_ledger: list[dict[str, object]] = []
+        # The latest calls, for tests to assert on; the sums are what ``/metrics`` reads.
+        self.usage_ledger: deque[dict[str, object]] = deque(maxlen=RECENT_CALLS)
+        self.usage_totals = UsageTotals()
         # The same policy hooks as the real gateway, so budgets and the persisted ledger are
         # exercised end to end by suites that run on the stub.
         self.usage_sink: UsageSinkProtocol | None = None
@@ -152,9 +161,12 @@ class DeterministicStubGateway(LLMGatewayProtocol):
     @staticmethod
     def _asked_slowly(messages: list[ChatMessage]) -> bool:
         """Whether what was last asked (a person's message, a delegated task) wants it slow."""
+        answered = False
         for message in reversed(messages):
             if message.role == "user" and _REMINDER.sub("", message.content or "").strip():
-                return SLOW_MARKER in (message.content or "")
+                text = message.content or ""
+                return SLOW_MARKER in text or (answered and SLOW_AFTER_MARKER in text)
+            answered |= message.role == "assistant" and bool(message.content)
         return False
 
     def _script(self, prompt: str) -> tuple[str, str, dict[str, object] | None]:
@@ -268,6 +280,13 @@ class DeterministicStubGateway(LLMGatewayProtocol):
                     cost_usd=estimate_cost_usd(model, prompt_tokens, completion_tokens),
                 )
             )
+        self.usage_totals.add(
+            model,
+            prompt=prompt_tokens,
+            completion=completion_tokens,
+            cache_read=cache_read_tokens,
+            cache_creation=cache_creation_tokens,
+        )
         self.usage_ledger.append(
             {
                 "tenant_org_id": tenant_org_id,
@@ -281,22 +300,3 @@ class DeterministicStubGateway(LLMGatewayProtocol):
                 "cache_creation_tokens": cache_creation_tokens,
             }
         )
-
-    @staticmethod
-    def _sum_tokens(entries: list[dict[str, object]], field: str) -> int:
-        return sum(int(value) for entry in entries if isinstance(value := entry.get(field), int))
-
-    def get_user_usage_summary(self, tenant_user_id: str) -> dict[str, object]:
-        """Aggregate the ledger for a user (same shape as the real gateway)."""
-        entries = [e for e in self.usage_ledger if e.get("tenant_user_id") == tenant_user_id]
-        prompt_tokens = self._sum_tokens(entries, "prompt_tokens")
-        completion_tokens = self._sum_tokens(entries, "completion_tokens")
-        return {
-            "tenant_user_id": tenant_user_id,
-            "total_tokens": prompt_tokens + completion_tokens,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_cost_usd": 0.0,
-            "cache_read_tokens": self._sum_tokens(entries, "cache_read_tokens"),
-            "recent_turns_count": len(entries),
-        }

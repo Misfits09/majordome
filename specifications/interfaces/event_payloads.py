@@ -362,6 +362,14 @@ class AgentAccessDeniedPayload(TypedDict):
     message: str
 
 
+class ApprovalDecidedPayload(TypedDict):
+    """The approval ``action_id`` waits for nobody any more, wherever it was answered."""
+
+    action_id: str
+    # The person's yes or no; absent when it was given up on (the turn was stopped).
+    approved: NotRequired[bool]
+
+
 class PlanDecidedPayload(TypedDict):
     """A person answered a plan card: the gate ``action_id`` is released."""
 
@@ -450,6 +458,11 @@ class GoalUpdatedPayload(TypedDict):
     consumed_cost_usd: float
     continuation_count: int
     max_continuations: int
+    # The caps (None: no cap), when the task's time started, and what is nearly used up.
+    max_total_tokens: NotRequired[int | None]
+    max_wall_time_seconds: NotRequired[int | None]
+    started_at: NotRequired[int]
+    warning: NotRequired[str | None]
     stop_condition: NotRequired[str | None]
 
 
@@ -538,6 +551,7 @@ PAYLOAD_TYPES: dict[EventType, Any] = {
     EventType.CHECKPOINT_FAILED: CheckpointFailedPayload,
     EventType.BUDGET_BLOCKED: BudgetBlockedPayload,
     EventType.AGENT_ACCESS_DENIED: AgentAccessDeniedPayload,
+    EventType.APPROVAL_DECIDED: ApprovalDecidedPayload,
     EventType.PLAN_DECIDED: PlanDecidedPayload,
     EventType.GIT_PUBLISHED: GitPublishedPayload,
     EventType.HARNESS_STATUS: HarnessStatusPayload,

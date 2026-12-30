@@ -1,9 +1,11 @@
 "use client";
 
 import { CheckpointsPanel } from "./CheckpointsPanel";
+import { SnapshotsPanel } from "./SnapshotsPanel";
+import { formatBytes } from "../lib/session-usage";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { Badge } from "./ui/Badge";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useMissionStore } from "../lib/store";
 import { laterTurns, numberTurns, rewindSession, type RestoredRepository } from "../lib/turns";
 import { CHECKBOX_CLASS } from "./ui/checkbox";
@@ -26,11 +28,17 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { formatMoment } from "../lib/time";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 interface TurnInspectorProps {
   /** Re-dispatches an interrupted turn's prompt as a fresh turn. */
   onRetryTurn: (prompt: string) => void;
 }
+
+const TURNS_PER_PAGE = 50;
+/** The most one call of the API returns. */
+const TURNS_PER_READ = 100;
 
 const STATUS_STYLES: Record<string, string> = {
   completed: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -48,15 +56,9 @@ const STATUS_ICONS: Record<string, React.ReactNode> = {
   running: <CircleDashed className="w-3 h-3 animate-spin" />,
 };
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function formatEpoch(epoch: number | null): string {
   if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) return "—";
-  return new Date(epoch * 1000).toLocaleTimeString();
+  return formatMoment(epoch * 1000);
 }
 
 function formatDuration(started: number, ended: number | null): string {
@@ -70,7 +72,6 @@ const TurnRow: React.FC<{
   /** The turn's calls as the usage ledger has them: a turn still running has no tokens in its trace yet. */
   ledger?: TurnUsage;
   sessionId: string;
-  retryPrompt: string | null;
   onRetry: (prompt: string) => void;
   /** Called once a rewind is applied, so the list reads the remaining turns again. */
   onRewound?: () => void;
@@ -78,7 +79,6 @@ const TurnRow: React.FC<{
   turn,
   ledger,
   sessionId,
-  retryPrompt,
   onRetry,
   onRewound,
 }) => {
@@ -100,7 +100,8 @@ const TurnRow: React.FC<{
   const completionTokens = typeof usage.completion_tokens === "number" ? usage.completion_tokens : (typeof tokenRecord.completion_tokens === "number" ? tokenRecord.completion_tokens : undefined);
   const cacheReadTokens = typeof usage.cache_read_tokens === "number" ? usage.cache_read_tokens : (typeof tokenRecord.cache_read_tokens === "number" ? tokenRecord.cache_read_tokens : undefined);
   const rawCost = typeof usage.cost_usd === "number" ? usage.cost_usd : (typeof tokenRecord.cost_usd === "number" ? tokenRecord.cost_usd : undefined);
-  const costUsd = typeof rawCost === "number" ? (rawCost > 100 ? rawCost / 1_000_000 : rawCost) : null;
+  // Dollars, as the API reports them everywhere.
+  const costUsd = rawCost ?? null;
   const fromLedger = typeof promptTokens !== "number" && ledger && ledger.calls > 0 ? ledger : null;
   const cacheRatio =
     typeof usage.cache_hit_ratio === "number"
@@ -198,7 +199,7 @@ const TurnRow: React.FC<{
             <span
               data-testid="turn-resumed"
               title="The server restarted mid-task; the agent continued from the saved conversation."
-              className="text-[11px] font-mono uppercase tracking-wide text-sky-300"
+              className="text-[11px] font-mono uppercase tracking-wide text-sky-800 dark:text-sky-300"
             >
               resumed
             </span>
@@ -387,12 +388,12 @@ const TurnRow: React.FC<{
           <button
             type="button"
             data-testid="turn-retry"
-            disabled={!retryPrompt}
-            title={retryPrompt ? "Re-run this interrupted turn" : "No prior prompt available to retry"}
-            onClick={() => retryPrompt && onRetry(retryPrompt)}
+            disabled={!turn.prompt}
+            title={turn.prompt ? "Re-run this interrupted turn" : "No prior prompt available to retry"}
+            onClick={() => turn.prompt && onRetry(turn.prompt)}
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-              retryPrompt
-                ? "bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 cursor-pointer"
+              turn.prompt
+                ? "bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-200 cursor-pointer"
                 : "bg-surface-elevated border border-surface-border text-neutral-500 cursor-not-allowed"
             }`}
           >
@@ -425,12 +426,18 @@ const TurnRow: React.FC<{
 export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => {
   const isOpen = useMissionStore((s) => s.isTurnInspectorOpen);
   const setIsOpen = useMissionStore((s) => s.setIsTurnInspectorOpen);
+  const panelRef = useRef<HTMLElement>(null);
+  const close = useCallback(() => setIsOpen(false), [setIsOpen]);
   const session = useMissionStore((s) => s.session);
   const sessionId = session && !session.is_draft ? session.session_id : null;
   const isExecuting = useMissionStore((s) => s.isExecuting);
   const usage = useSessionUsage(sessionId ?? undefined, isExecuting);
 
   const [turns, setTurns] = useState<TurnTrace[]>([]);
+  const [total, setTotal] = useState(0);
+  // The latest turns are shown first, with the older ones a page away.
+  const [wanted, setWanted] = useState({ sessionId, count: TURNS_PER_PAGE });
+  const shown = wanted.sessionId === sessionId ? wanted.count : TURNS_PER_PAGE;
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -442,41 +449,46 @@ export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => 
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/v1/sessions/${sessionId}/turns?limit=50`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) {
-        setTurns([]);
-        setError(
-          res.status === 503
-            ? "Turn traces require the PostgreSQL-backed session store."
-            : `Failed to load turns (HTTP ${res.status}).`
-        );
-        return;
+      const read = async (offset: number, limit: number) => {
+        const res = await fetch(`/v1/sessions/${sessionId}/turns?limit=${limit}&offset=${offset}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) throw res;
+        return (await res.json()) as TurnTracePage;
+      };
+      // The API lists the oldest first: what is wanted is the end of the list.
+      let page = await read(0, Math.min(shown, TURNS_PER_READ));
+      const from = Math.max(0, page.total - shown);
+      const found = from === 0 ? [...page.turns] : [];
+      while (from + found.length < page.total) {
+        page = await read(from + found.length, Math.min(page.total - from - found.length, TURNS_PER_READ));
+        if (page.turns.length === 0) break;
+        found.push(...page.turns);
       }
-      const page = (await res.json()) as TurnTracePage;
-      setTurns(Array.isArray(page.turns) ? page.turns : []);
-    } catch {
+      setTurns(found);
+      setTotal(page.total);
+    } catch (err) {
       setTurns([]);
-      setError("Could not reach the turn-trace API.");
+      if (!(err instanceof Response)) setError("Could not reach the turn-trace API.");
+      else if (err.status === 503) setError("Turn traces require the PostgreSQL-backed session store.");
+      else setError(`Failed to load turns (HTTP ${err.status}).`);
     } finally {
       setIsLoading(false);
     }
-  }, [sessionId]);
+  }, [sessionId, shown]);
 
   useEffect(() => {
     if (isOpen) void loadTurns();
   }, [isOpen, loadTurns]);
 
-  if (!isOpen) return null;
+  useDialogFocus(panelRef, isOpen, close);
 
-  const retryPrompt =
-    [...(session?.conversation_history ?? [])]
-      .reverse()
-      .find((message) => message.role?.toLowerCase() === "user")?.content ?? null;
+  if (!isOpen) return null;
 
   return (
     <aside
+      ref={panelRef}
+      tabIndex={-1}
       role="dialog"
       aria-label="Turn inspector"
       data-testid="turn-inspector"
@@ -518,14 +530,26 @@ export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => 
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {sessionId && <CheckpointsPanel sessionId={sessionId} />}
+        {sessionId && <SnapshotsPanel sessionId={sessionId} />}
         {isLoading && turns.length === 0 && (
           <p className="text-xs text-neutral-500 font-mono">Loading turns…</p>
         )}
         {error && (
-          <p className="text-xs text-amber-300 font-sans">{error}</p>
+          <p className="text-xs text-amber-800 dark:text-amber-300 font-sans">{error}</p>
         )}
         {!isLoading && !error && turns.length === 0 && (
           <p className="text-xs text-neutral-500 font-mono">No turns recorded for this session yet.</p>
+        )}
+        {turns.length > 0 && total > turns.length && (
+          <button
+            type="button"
+            data-testid="turns-older"
+            disabled={isLoading}
+            onClick={() => setWanted({ sessionId, count: shown + TURNS_PER_PAGE })}
+            className="w-full rounded-lg border border-surface-border px-3 py-1.5 text-xs text-foreground hover:bg-surface-elevated disabled:opacity-60"
+          >
+            Show older turns ({total - turns.length})
+          </button>
         )}
         {turns.length > 0 && (
           <ul className="space-y-3">
@@ -535,7 +559,6 @@ export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => 
                 turn={turn}
                 ledger={usage?.turns.find((t) => t.turn_index === turn.turn_index)}
                 sessionId={sessionId || ""}
-                retryPrompt={retryPrompt}
                 onRetry={onRetryTurn}
                 onRewound={() => void loadTurns()}
               />

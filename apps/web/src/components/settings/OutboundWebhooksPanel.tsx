@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { AlertCircle, Copy, Plus } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Field, Input } from "../ui/Field";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { OutboundWebhookRow, type Webhook } from "./OutboundWebhookRow";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
+import { copyText } from "../../lib/clipboard";
 
 const EVENTS: { value: string; label: string }[] = [
   { value: "turn.completed", label: "A turn completed" },
@@ -16,24 +20,21 @@ const EVENTS: { value: string; label: string }[] = [
   { value: "budget.blocked", label: "A spend limit blocked a turn" },
 ];
 
+const listWebhooks = async () => (await getJson<{ webhooks?: Webhook[] }>("/v1/admin/webhooks")).webhooks ?? [];
+const NONE: Webhook[] = [];
+
 /** URLs that receive signed reports of how the organization's work went. */
 export const OutboundWebhooksPanel: React.FC = () => {
-  const [webhooks, setWebhooks] = useState<Webhook[]>([]);
   const [url, setUrl] = useState("");
   const [events, setEvents] = useState<string[]>(["turn.completed", "turn.failed"]);
   const [secret, setSecret] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, confirmDialog] = useConfirm();
+  const deletion = useDelete();
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/admin/webhooks");
-    if (res.ok) setWebhooks((await res.json()).webhooks ?? []);
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(listWebhooks);
+  const webhooks = data ?? NONE;
 
   const clearForm = () => {
     setEditing(null);
@@ -66,9 +67,14 @@ export const OutboundWebhooksPanel: React.FC = () => {
     setError(null);
   };
 
-  const remove = async (id: string) => {
-    await fetch(`/v1/admin/webhooks/${id}`, { method: "DELETE" });
-    if (editing === id) clearForm();
+  const remove = async (hook: Webhook) => {
+    const done = await deletion.remove({
+      title: "Delete this webhook?",
+      message: `${hook.url} gets no more reports.`,
+      url: `/v1/admin/webhooks/${hook.id}`,
+    });
+    if (!done) return;
+    if (editing === hook.id) clearForm();
     await load();
   };
 
@@ -104,7 +110,7 @@ export const OutboundWebhooksPanel: React.FC = () => {
           <div className="font-medium text-foreground">Signing secret (shown once)</div>
           <div className="flex items-center gap-2">
             <code className="break-all">{secret}</code>
-            <button type="button" aria-label="Copy the secret" onClick={() => navigator.clipboard?.writeText(secret)}>
+            <button type="button" aria-label="Copy the secret" onClick={() => void copyText(secret)}>
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -113,7 +119,7 @@ export const OutboundWebhooksPanel: React.FC = () => {
       {webhooks.length > 0 && (
         <ul className="divide-y divide-border rounded-lg border border-border">
           {webhooks.map((hook) => (
-            <OutboundWebhookRow key={hook.id} hook={hook} onChanged={load} onEdit={() => edit(hook)} onDelete={() => remove(hook.id)} onRotate={() => rotate(hook)} />
+            <OutboundWebhookRow key={hook.id} hook={hook} onChanged={load} onEdit={() => edit(hook)} onDelete={() => remove(hook)} onRotate={() => rotate(hook)} />
           ))}
         </ul>
       )}
@@ -147,6 +153,8 @@ export const OutboundWebhooksPanel: React.FC = () => {
         </div>
       </form>
       {confirmDialog}
+      {deletion.ui}
+      <LoadError what="the webhooks" error={loadError} onRetry={() => void load()} />
     </section>
   );
 };

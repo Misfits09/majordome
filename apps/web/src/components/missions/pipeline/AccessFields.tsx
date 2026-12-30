@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import { ListInput } from "../../ui/ListInput";
 import { Field, Input, Select } from "../../ui/Field";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
 import { useAccess } from "../../../lib/access";
@@ -21,7 +22,7 @@ interface Person {
 }
 
 /** The organization's members, when the signed-in one may list them. */
-function usePeople(enabled: boolean): Person[] {
+export function usePeople(enabled: boolean): Person[] {
   const [people, setPeople] = useState<Person[]>([]);
   useEffect(() => {
     if (!enabled) return;
@@ -37,7 +38,7 @@ function usePeople(enabled: boolean): Person[] {
   return people;
 }
 
-const nameOf = (people: Person[], id: string) => {
+export const nameOf = (people: Person[], id: string) => {
   const person = people.find((p) => p.id === id);
   return person?.name || person?.email || id;
 };
@@ -115,7 +116,6 @@ const Callers: React.FC<{ access: TriggerAccess; onChange: (access: TriggerAcces
 
 /** The address ranges calls must come from, next to the address this browser is seen at. */
 const IpRanges: React.FC<{ access: TriggerAccess; onChange: (access: TriggerAccess) => void }> = ({ access, onChange }) => {
-  const [text, setText] = useState(access.ip_ranges.join(", "));
   const [seen, setSeen] = useState("");
   useEffect(() => {
     let cancelled = false;
@@ -133,15 +133,13 @@ const IpRanges: React.FC<{ access: TriggerAccess; onChange: (access: TriggerAcce
   return (
     <Field label="Only from these IP addresses" hint={hint}>
       {(control) => (
-        <Input
+        <ListInput
           {...control}
           data-testid="mission-access-ips"
           className="font-mono"
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            onChange({ ...access, ip_ranges: e.target.value.split(/[\s,]+/).filter(Boolean) });
-          }}
+          separator={/[\s,]+/}
+          value={access.ip_ranges}
+          onChange={(ip_ranges) => onChange({ ...access, ip_ranges })}
         />
       )}
     </Field>

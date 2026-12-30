@@ -35,6 +35,10 @@ test.describe("Permission modes", () => {
     await expect(page.getByText("Applies to your next message")).toBeVisible();
     await page.getByRole("button", { name: /Security Auditor/i }).last().click();
     await expect(page.getByTestId("agent-model-picker")).toContainText(/Security/);
+
+    // The server is shared: a session left waiting shows as "Needs you" in every other spec.
+    await page.getByTestId("approval-reject").click();
+    await expect(page.getByTestId("approval-card")).toBeHidden({ timeout: 10000 });
   });
 
   test("a denied command never runs and the agent is told", async ({ page }) => {

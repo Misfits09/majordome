@@ -249,6 +249,18 @@ def _proposals(ctx: TurnContext) -> BoundProposals | None:
     )
 
 
+def _say_unrestored(ctx: TurnContext, lost: set[str]) -> None:
+    """Keep the copies of the plan files the workspace lacks, and tell the agent with its
+    next step: the turn's note has already been said."""
+    ctx.state.unrestored |= lost
+    if turn := current_execution_ctx.get():
+        files = " and ".join(f".majordome/{part.upper()}.md" for part in sorted(lost))
+        turn.folders_pending[".majordome"] = (
+            f"{files}, kept from earlier turns, could not be written back to the workspace. "
+            "Write it again from the copy you were given before you rely on it or change it."
+        )
+
+
 def _sandbox_provisioner(
     ctx: TurnContext, git_bundle: GitCredentialBundle
 ) -> Callable[[str], Awaitable[None]]:
@@ -267,7 +279,7 @@ def _sandbox_provisioner(
             and await req.driver.get_status(target_session_id) == SandboxStatus.RUNNING
         ):
             return
-        await provision_session_sandbox(
+        lost = await provision_session_sandbox(
             store=req.store,
             driver=req.driver,
             event_bus=req.event_bus,
@@ -280,6 +292,8 @@ def _sandbox_provisioner(
             check_specification=target_session_id not in checked,
         )
         checked.add(target_session_id)
+        if lost and target_session_id == ctx.session_id:
+            _say_unrestored(ctx, lost)
         publisher = publisher_of(ctx)
         if publisher != session.tenant_user_id:
             # Provisioning sets the owner's git access up; this turn publishes as its requester.
@@ -302,6 +316,28 @@ def _skill_arguments(args: dict[str, Any]) -> str:
     if len(args) == 1:
         return str(next(iter(args.values())))
     return "; ".join(f"{key}: {value}" for key, value in args.items())
+
+
+async def _repository_skill(
+    ctx: TurnContext,
+    ensure_sandbox: Callable[[str], Awaitable[None]],
+    name: str,
+    args: dict[str, Any],
+) -> str | SkillInstructions:
+    record = await ctx.req.store.get_session(ctx.session_id, include_history=False)
+    # A released sandbox is started for it: the skill's file is in the workspace.
+    if ctx.req.driver is not None and repository_skills.is_known(record, name):
+        await ensure_sandbox(ctx.session_id)
+    try:
+        text = await repository_skills.read_skill(ctx.req.driver, record, name)
+    except repository_skills.SkillUnreadableError:
+        return (
+            f"Skill '{name}' could not be read from the repository: the sandbox did not "
+            "answer. Try again."
+        )
+    if not text:
+        return f"Skill '{name}' not found."
+    return SkillInstructions(name, fill_arguments(text, _skill_arguments(args)), text)
 
 
 async def build_turn_callbacks(
@@ -336,18 +372,17 @@ async def build_turn_callbacks(
             member,
             binding.policy.attribution.team_id,
         )
-        async with db_mgr.session(tenant_org_id=session.tenant_org_id) as db_session:
-            return await search_knowledge(
-                db_session,
-                org_id=session.tenant_org_id,
-                user_id=member,
-                query_text=query,
-                kb_ref=kb_id,
-                limit=limit,
-                allowed_kb_ids=binding.knowledge_base_ids,
-                embedding_model=configured_embedding_model(memory_settings),
-                team_ids=tuple(sorted(viewer.teams)),
-            )
+        return await search_knowledge(
+            db_mgr,
+            org_id=session.tenant_org_id,
+            user_id=member,
+            query_text=query,
+            kb_ref=kb_id,
+            limit=limit,
+            allowed_kb_ids=binding.knowledge_base_ids,
+            embedding_model=configured_embedding_model(memory_settings),
+            team_ids=tuple(sorted(viewer.teams)),
+        )
 
     async def list_skills() -> list[tuple[str, str]]:
         return await list_visible_skills(
@@ -369,12 +404,7 @@ async def build_turn_callbacks(
         )
         if skill is None:
             # A skill of a repository the session cloned (``.majordome/skills``), read now.
-            record = await store.get_session(ctx.session_id, include_history=False)
-            if text := await repository_skills.read_skill(driver, record, skill_name):
-                return SkillInstructions(
-                    skill_name, fill_arguments(text, _skill_arguments(args)), text
-                )
-            return f"Skill '{skill_name}' not found."
+            return await _repository_skill(ctx, ensure_sandbox, skill_name, args)
         if skill.runtime == "python" and skill.code:
             # Only code needs the sandbox; an instructions skill is just read back.
             if driver is not None:

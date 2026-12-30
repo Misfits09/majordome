@@ -3,7 +3,7 @@
 import { useConfirm } from "../../../components/ui/ConfirmDialog";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { McpRunnerStatus, McpServerConfig } from "../../../types/mission";
 import { Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { McpServerCard, STATUS_TONE, TransportIcon, statusLabel } from "../../../components/settings/mcp/McpServerCard";
@@ -15,14 +15,19 @@ import { useMoveConfirmation } from "../../../components/settings/Owner";
 import { hasCapability } from "../../../lib/access";
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { canManageOwner, ownerKey, type OwnerKey } from "../../../lib/ownership";
+import { getJson, useLoad } from "../../../lib/useLoad";
 
 const SIGN_IN_MESSAGE = "majordome-mcp-sign-in";
+
+const listServers = () => getJson<McpServerConfig[]>("/v1/mcp/servers");
+const NONE: McpServerConfig[] = [];
 
 export default function McpSettingsPage() {
   const [confirm, confirmDialog] = useConfirm();
   const [confirmMove, moveDialog] = useMoveConfirmation();
 
-  const [servers, setServers] = useState<McpServerConfig[]>([]);
+  const { data, error: loadError, reload: fetchServers, setData: setServers } = useLoad(listServers);
+  const servers = data ?? NONE;
   const [runner, setRunner] = useState<McpRunnerStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -35,21 +40,6 @@ export default function McpSettingsPage() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  const fetchServers = useCallback(async () => {
-    try {
-      const res = await fetch("/v1/mcp/servers");
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) setServers(data);
-      }
-    } catch (err) {
-      console.warn("Failed fetching MCP servers:", err);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchServers();
-  }, [fetchServers]);
 
   // A sign-in finishes in its own tab: that tab reports to the settings page that opened it and
   // closes; reached directly (no opener), it shows the outcome itself.
@@ -259,6 +249,8 @@ export default function McpSettingsPage() {
 
 
       <ResourceBrowser<McpServerConfig>
+        status={data !== null ? undefined : loadError ? "failed" : "loading"}
+        onRetry={() => void fetchServers()}
         noun={{ one: "MCP server", many: "MCP servers" }}
         items={servers}
         idOf={(server) => server.id}

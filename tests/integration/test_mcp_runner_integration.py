@@ -308,7 +308,12 @@ async def test_changes_to_command_servers_are_audited(
         headers=ALICE,
     )
 
-    actions = [(e["actor_user_id"], e["metadata"]["action"]) for e in recorded]
+    # Beside these, every change is recorded by the route that made it, without an action.
+    actions = [
+        (e["actor_user_id"], e["metadata"]["action"])
+        for e in recorded
+        if "action" in (e.get("metadata") or {})
+    ]
     assert actions == [("admin_user", "registered"), ("alice", "member values updated")]
     assert "mine" not in str(recorded)
 

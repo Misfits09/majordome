@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
+from llm_gateway.usage_totals import UsageTotals
 from sandbox_driver.blocking import blocking_calls_in_flight
 from sqlalchemy import text
 
@@ -55,10 +56,6 @@ _TURN_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 6.0, 10.0, 30.0, 60.0
 # series and counts the drops, so the metrics endpoint can never be the cause of an
 # OOMKill.
 DEFAULT_MAX_SERIES_PER_METRIC = 200
-
-# Bound the number of distinct models surfaced from the usage ledger; the tail is
-# folded into a single ``other`` series rather than allowed to grow without limit.
-MAX_MODEL_SERIES = 50
 
 DEFAULT_DB_PING_TIMEOUT_SECONDS = 2.0
 DEFAULT_GLOBAL_CONCURRENCY_LIMIT = 16
@@ -486,22 +483,6 @@ def _quota_counters(app_state: object | None) -> dict[str, int]:
     return totals
 
 
-def _ledger_entries(app_state: object | None) -> list[dict[str, object]]:
-    """Read the LLM usage ledger defensively.
-
-    The real gateway keeps it as ``_usage_ledger`` and the deterministic stub as
-    ``usage_ledger``; neither package is owned by this session, so the metrics
-    layer reads whichever exists and no-ops otherwise. A first-class
-    ``get_usage_ledger()`` accessor is handed over in the session report.
-    """
-    gateway = getattr(app_state, "llm_gateway", None)
-    for attribute in ("usage_ledger", "_usage_ledger"):
-        ledger = getattr(gateway, attribute, None)
-        if isinstance(ledger, list):
-            return [entry for entry in ledger if isinstance(entry, dict)]
-    return []
-
-
 def _render_code_index(app_state: object | None) -> list[str]:
     stats = _code_index_stats(app_state)
     if not stats:
@@ -545,60 +526,31 @@ def _render_quota(app_state: object | None) -> list[str]:
 
 
 def _render_model_usage(app_state: object | None) -> list[str]:
-    entries = _ledger_entries(app_state)
-    if not entries:
+    totals = getattr(getattr(app_state, "llm_gateway", None), "usage_totals", None)
+    if not isinstance(totals, UsageTotals) or not totals.models:
         return []
-    per_model_tokens: dict[tuple[str, str], float] = {}
-    per_model_cost: dict[str, float] = {}
-    prompt_total = 0
-    cache_read_total = 0
-
-    def _as_int(entry: dict[str, object], key: str) -> int:
-        value = entry.get(key, 0)
-        return int(value) if isinstance(value, (int, float)) else 0
-
-    for entry in entries:
-        model = str(entry.get("model", "unknown"))
-        if model not in per_model_cost and len(per_model_cost) >= MAX_MODEL_SERIES:
-            model = "other"
-        prompt = _as_int(entry, "prompt_tokens")
-        completion = _as_int(entry, "completion_tokens")
-        cache_read = _as_int(entry, "cache_read_tokens")
-        cache_creation = _as_int(entry, "cache_creation_tokens")
-        cost = entry.get("cost_usd", 0.0)
-        prompt_total += prompt
-        cache_read_total += cache_read
-        for token_type, amount in (
-            ("prompt", prompt),
-            ("completion", completion),
-            ("cache_read", cache_read),
-            ("cache_creation", cache_creation),
-        ):
-            per_model_tokens[(model, token_type)] = (
-                per_model_tokens.get((model, token_type), 0.0) + amount
-            )
-        per_model_cost[model] = per_model_cost.get(model, 0.0) + (
-            float(cost) if isinstance(cost, (int, float)) else 0.0
-        )
-
+    models = sorted(totals.models.items())
     lines = [
         "# HELP majordome_model_tokens_total Model tokens by model and type.",
         "# TYPE majordome_model_tokens_total counter",
     ]
-    for model, token_type in sorted(per_model_tokens):
-        lines.append(
-            f'majordome_model_tokens_total{{model="{_escape_label(model)}",'
-            f'type="{token_type}"}} {per_model_tokens[(model, token_type)]}'
-        )
+    for model, spent in models:
+        lines += [
+            f'majordome_model_tokens_total{{model="{_escape_label(model)}",type="{kind}"}} '
+            f"{float(tokens)}"
+            for kind, tokens in sorted(spent.tokens.items())
+        ]
     lines += [
         "# HELP majordome_model_cost_usd_total Estimated model cost in USD by model.",
         "# TYPE majordome_model_cost_usd_total counter",
     ]
-    for model in sorted(per_model_cost):
-        lines.append(
-            f'majordome_model_cost_usd_total{{model="{_escape_label(model)}"}} {per_model_cost[model]}'
-        )
-    PROMPT_CACHE_HIT_RATIO.set(None, (cache_read_total / prompt_total) if prompt_total > 0 else 0.0)
+    lines += [
+        f'majordome_model_cost_usd_total{{model="{_escape_label(model)}"}} {spent.cost_usd}'
+        for model, spent in models
+    ]
+    prompt = sum(spent.tokens["prompt"] for _, spent in models)
+    cached = sum(spent.tokens["cache_read"] for _, spent in models)
+    PROMPT_CACHE_HIT_RATIO.set(None, cached / prompt if prompt else 0.0)
     return lines
 
 

@@ -3,6 +3,7 @@
 import React, { useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
 import { cn } from "./cn";
+import { useDialogFocus } from "./useDialogFocus";
 
 interface ModalProps {
   title: string;
@@ -18,19 +19,14 @@ export const Modal: React.FC<ModalProps> = ({ title, onClose, children, classNam
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
 
+  useDialogFocus(panelRef, true, onClose);
   useEffect(() => {
-    const previouslyFocused = document.activeElement as HTMLElement | null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    panelRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("keydown", onKey);
       document.body.style.overflow = overflow;
-      previouslyFocused?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div

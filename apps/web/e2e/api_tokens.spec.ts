@@ -74,6 +74,7 @@ test("a member creates a personal token, copies it once and revokes it", async (
   await expect(personal.getByRole("cell", { name: "ci runner", exact: true })).toBeVisible();
 
   await personal.getByRole("button", { name: "Revoke ci runner" }).click();
+  await page.getByTestId("confirm-accept").click();
   await expect(personal.getByRole("cell", { name: "ci runner", exact: true })).toHaveCount(0);
   await expect(personal.getByTestId("new-token")).toHaveCount(0);
 });
@@ -90,6 +91,7 @@ test("administrators manage guest tokens, and only guest ones are listed", async
   await expect(guest.getByRole("cell", { name: "alice's script", exact: true })).toHaveCount(0);
 
   await guest.getByRole("button", { name: "Revoke support bot" }).click();
+  await page.getByTestId("confirm-accept").click();
   await expect(guest.getByRole("cell", { name: "support bot", exact: true })).toHaveCount(0);
   expect(requests).toContain("DELETE /v1/admin/api-tokens/g1");
 });

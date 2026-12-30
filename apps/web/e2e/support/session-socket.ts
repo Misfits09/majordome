@@ -12,6 +12,8 @@ export interface SessionSocket {
   sent: Record<string, unknown>[];
   /** Deliver an event to the page as if the backend had published it. */
   emit: (eventType: string, payload: Record<string, unknown>) => void;
+  /** Deliver a control frame (a refusal, an ack) as the backend would answer this socket. */
+  answer: (frame: Record<string, unknown>) => void;
 }
 
 export interface RouteOptions {
@@ -62,6 +64,10 @@ export async function routeSessionSocket(
     emit: (eventType, payload) => {
       if (!route) throw new Error("The session socket is not open yet");
       route.send(JSON.stringify({ event_type: eventType, session_id: sessionId, payload }));
+    },
+    answer: (frame) => {
+      if (!route) throw new Error("The session socket is not open yet");
+      route.send(JSON.stringify(frame));
     },
   };
 }

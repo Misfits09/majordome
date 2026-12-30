@@ -1,5 +1,6 @@
 "use client";
 
+import { askToLeave } from "../../lib/useUnsavedGuard";
 import React, { useCallback, useEffect, useState } from "react";
 import { HarnessTag } from "../HarnessIcon";
 import { tabKeyHandler } from "../../lib/tab-keys";
@@ -9,6 +10,7 @@ import { useMissionStore } from "../../lib/store";
 import { hasCapability, useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter } from "../../lib/useOwnerFilter";
+import { useDelete } from "../../lib/useDelete";
 import { Badge } from "../ui/Badge";
 import { ResourceBrowser } from "../settings/resources/ResourceBrowser";
 import {
@@ -23,11 +25,7 @@ import { useMoveConfirmation } from "../settings/Owner";
 import { AgentEditor } from "./AgentEditor";
 import { blankDraft, fromAgent, fromSubagent, toAgent, toSubagent, type AgentDraft, type AgentKind } from "./draft";
 import { useAgentRegistries } from "./useAgentRegistries";
-
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
+import { detailOf } from "../../lib/responseDetail";
 
 /** Every agent the person may use, grouped by owner (theirs, each team's, the organization's)
  * and narrowed by the settings' owner filter; administrators also edit the subagent roles. */
@@ -36,6 +34,7 @@ export const AgentsManager: React.FC = () => {
   const { teams } = useTeams();
   const [owner] = useOwnerFilter();
   const [confirmMove, moveDialog] = useMoveConfirmation();
+  const deletion = useDelete();
   const registries = useAgentRegistries(access.isAdmin);
   const showRoles = access.isAdmin && (owner === "all" || owner === "org");
   const { agents, agentsLoaded, setAgents, fetchAgents, draft, open } = useMissionStore(
@@ -117,11 +116,20 @@ export const AgentsManager: React.FC = () => {
 
   const reset = async (d: AgentDraft) => {
     const url = d.kind === "subagent" ? `/v1/subagents/${d.id}` : `/v1/agents/${d.id}`;
-    await fetch(url, { method: "DELETE" });
+    const done = await deletion.remove({
+      title: `Reset ${d.name} to how it ships?`,
+      message: "Your changes to it are discarded.",
+      confirmLabel: "Reset",
+      url,
+    });
+    if (!done) return;
     if (d.kind === "subagent") await loadRoles();
     else await fetchAgents();
     open(null);
   };
+
+  /** Runs `leave` once the person agrees to lose what the editor holds unsaved. */
+  const unlessUnsaved = (leave: () => void) => void askToLeave().then((agreed) => agreed && leave());
 
   const create = () => {
     if (kind === "subagent") {
@@ -132,6 +140,12 @@ export const AgentsManager: React.FC = () => {
     const target = ownerFields(startOwner);
     open(blankDraft(kind, target.scope, target.team_id));
   };
+
+  const showKind = (next: "agent" | "subagent") =>
+    unlessUnsaved(() => {
+      setKind(next);
+      open(null);
+    });
 
   const tabs = showRoles ? (
     <div role="tablist" aria-label="What to list" className="flex gap-1">
@@ -144,14 +158,8 @@ export const AgentsManager: React.FC = () => {
           aria-selected={kind === k}
           tabIndex={kind === k ? 0 : -1}
           data-testid={`agents-tab-${k}`}
-          onClick={() => {
-            setKind(k);
-            open(null);
-          }}
-          onKeyDown={tabKeyHandler<"agent" | "subagent">(["agent", "subagent"], kind, (next) => {
-            setKind(next);
-            open(null);
-          }, (next) => `agents-tab-${next}`)}
+          onClick={() => showKind(k)}
+          onKeyDown={tabKeyHandler<"agent" | "subagent">(["agent", "subagent"], kind, showKind, (next) => `agents-tab-${next}`)}
           className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs ${kind === k ? "bg-surface-elevated font-semibold text-foreground" : "text-neutral-500"}`}
         >
           {k === "agent" ? <Bot className="h-3.5 w-3.5" aria-hidden="true" /> : <Users className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -180,7 +188,7 @@ export const AgentsManager: React.FC = () => {
         })}
         searchTextOf={(item) => item.role_title ?? ""}
         selectedId={draft?.id ?? null}
-        onSelect={(item) => open(item)}
+        onSelect={(item) => item.id !== draft?.id && unlessUnsaved(() => open(item))}
         testIdPrefix="agent"
         status={kind === "subagent" || agentsLoaded ? undefined : loadFailed ? "failed" : "loading"}
         onRetry={() => void loadAgents()}
@@ -188,7 +196,7 @@ export const AgentsManager: React.FC = () => {
         toolbar={tabs}
         create={{
           label: kind === "subagent" ? "New role" : "New agent",
-          onClick: create,
+          onClick: () => unlessUnsaved(create),
           disabled: kind === "subagent" ? !access.isAdmin : !startOwner,
         }}
         detail={
@@ -204,6 +212,7 @@ export const AgentsManager: React.FC = () => {
         }
       />
       {moveDialog}
+      {deletion.ui}
     </>
   );
 };

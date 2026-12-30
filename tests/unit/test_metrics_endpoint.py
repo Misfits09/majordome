@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from types import SimpleNamespace
 
 import pytest
 from api.services import metrics as metrics_module
@@ -19,6 +21,8 @@ from api.services.metrics import (
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from llm_gateway.gateway import LiteLLMGateway
+from llm_gateway.usage_totals import UsageTotals
 
 DOCUMENTED_SERIES = (
     "majordome_turns_total",
@@ -65,16 +69,15 @@ class _FakeSlackAssistant:
 
 class _FakeGateway:
     def __init__(self) -> None:
-        self.usage_ledger: list[dict[str, object]] = [
-            {
-                "model": "openrouter/deepseek/deepseek-v4.1-flash",
-                "prompt_tokens": 1000,
-                "completion_tokens": 200,
-                "cache_read_tokens": 650,
-                "cache_creation_tokens": 100,
-                "cost_usd": 0.0123,
-            }
-        ]
+        self.usage_totals = UsageTotals()
+        self.usage_totals.add(
+            "openrouter/deepseek/deepseek-v4.1-flash",
+            prompt=1000,
+            completion=200,
+            cache_read=650,
+            cache_creation=100,
+            cost_usd=0.0123,
+        )
 
 
 class _FakeBotManager:
@@ -135,6 +138,19 @@ def test_metrics_computes_prompt_cache_hit_ratio_from_ledger() -> None:
         'majordome_model_cost_usd_total{model="openrouter/deepseek/deepseek-v4.1-flash"} 0.0123'
         in body
     )
+
+
+async def test_a_long_running_gateway_keeps_sums_and_not_its_calls() -> None:
+    gateway = LiteLLMGateway()
+    for n in range(4000):
+        await gateway.record_usage("org", f"user-{n}", f"unpriced/m{n % 80}", 100, 10, 40)
+
+    held = [value for value in vars(gateway).values() if isinstance(value, (list, dict))]
+    assert all(len(value) <= 100 for value in held), "nothing grows with the calls or the people"
+    body = metrics_module.render_prometheus(SimpleNamespace(llm_gateway=gateway))
+    prompts = dict(re.findall(r'model_tokens_total\{model="([^"]+)",type="prompt"\} (\S+)', body))
+    assert len(prompts) == 51 and "other" in prompts
+    assert sum(map(float, prompts.values())) == 400_000, "no call is lost"
 
 
 def test_metrics_reports_concurrency_limit_and_queue_depth() -> None:

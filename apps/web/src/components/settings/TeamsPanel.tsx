@@ -13,6 +13,10 @@ import { refreshTeams, useTeams, type Team } from "../../lib/teams";
 import { filterTeams, teamIdOf } from "../../lib/ownership";
 import { useOwnerFilter } from "../../lib/useOwnerFilter";
 import { TeamDefaultsPanel } from "./TeamDefaultsPanel";
+import { askToLeave } from "../../lib/useUnsavedGuard";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
+import { detailOf } from "../../lib/responseDetail";
 
 interface TeamMember {
   user_id: string;
@@ -28,10 +32,8 @@ const OWNED_LABEL: Record<string, string> = {
   knowledge_bases: "knowledge bases",
 };
 
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
+const NOBODY: TeamMember[] = [];
+const NOTHING_OWNED: Record<string, number> = {};
 
 /**
  * The organization's teams. Administrators create and delete them; a team's administrators
@@ -39,7 +41,7 @@ async function detailOf(res: Response, fallback: string): Promise<string> {
  */
 export const TeamsPanel: React.FC = () => {
   const access = useAccess();
-  const { teams, loaded } = useTeams();
+  const { teams, loaded, failed } = useTeams();
   const [owner] = useOwnerFilter();
   const listed = filterTeams(access, teams);
   const [selected, setSelected] = useState<string | null>(null);
@@ -100,7 +102,12 @@ export const TeamsPanel: React.FC = () => {
           </form>
         )}
         <ul className="space-y-1.5" aria-label="Teams">
-          {loaded && listed.length === 0 && (
+          {failed && (
+            <li>
+              <LoadError what="the teams" error={failed} onRetry={() => void refreshTeams()} />
+            </li>
+          )}
+          {loaded && !failed && listed.length === 0 && (
             <li className="text-xs text-neutral-600 dark:text-neutral-400">
               {access.isAdmin ? "No team yet." : "You are not in a team."}
             </li>
@@ -111,7 +118,7 @@ export const TeamsPanel: React.FC = () => {
                 type="button"
                 data-testid={`team-item-${team.id}`}
                 aria-current={team.id === selected ? "true" : undefined}
-                onClick={() => setSelected(team.id)}
+                onClick={() => team.id !== current?.id && void askToLeave().then((agreed) => agreed && setSelected(team.id))}
                 className={`w-full rounded-lg border p-2.5 text-left text-xs transition-colors ${team.id === selected ? "border-brand bg-brand/5" : "border-border/70 hover:bg-surface-elevated"}`}
               >
                 <span className="flex items-center justify-between gap-1">
@@ -144,8 +151,6 @@ export const TeamsPanel: React.FC = () => {
 const TeamDetail: React.FC<{ team: Team; onGone: () => void }> = ({ team, onGone }) => {
   const access = useAccess();
   const { user } = useAuth();
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [owned, setOwned] = useState<Record<string, number>>({});
   const [name, setName] = useState(team.name);
   const [description, setDescription] = useState(team.description);
   const [query, setQuery] = useState("");
@@ -155,17 +160,10 @@ const TeamDetail: React.FC<{ team: Team; onGone: () => void }> = ({ team, onGone
   const [confirm, dialog] = useConfirm();
   const base = `/v1/teams/${encodeURIComponent(team.id)}`;
 
-  const load = useCallback(async () => {
-    const res = await fetch(`${base}/members`);
-    if (!res.ok) return;
-    const body = (await res.json()) as { members: TeamMember[]; owned?: Record<string, number> };
-    setMembers(body.members ?? []);
-    setOwned(body.owned ?? {});
-  }, [base]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const readMembers = useCallback(() => getJson<{ members?: TeamMember[]; owned?: Record<string, number> }>(`${base}/members`), [base]);
+  const { data: read, error: loadError, reload: load } = useLoad(readMembers);
+  const members = read?.members ?? NOBODY;
+  const owned = read?.owned ?? NOTHING_OWNED;
 
   const report = async (res: Response, done: string, fallback: string): Promise<boolean> => {
     if (res.ok) {
@@ -288,7 +286,12 @@ const TeamDetail: React.FC<{ team: Team; onGone: () => void }> = ({ team, onGone
           Members
         </h3>
         <ul className="divide-y divide-border/60 rounded-lg border border-border" data-testid="team-members">
-          {members.length === 0 && <li className="px-3 py-2 text-xs text-neutral-600 dark:text-neutral-400">Nobody yet.</li>}
+          {loadError && (
+            <li className="p-2">
+              <LoadError what="the members" error={loadError} onRetry={() => void load()} />
+            </li>
+          )}
+          {read !== null && members.length === 0 && <li className="px-3 py-2 text-xs text-neutral-600 dark:text-neutral-400">Nobody yet.</li>}
           {members.map((member) => {
             const self = member.user_id === user?.user_id;
             const who = member.name || member.email || member.user_id;

@@ -332,7 +332,13 @@ async def test_an_answered_turn_makes_no_model_call_beyond_its_title(
 ) -> None:
     monkeypatch.setattr(finalise, "apply_ai_title", AsyncMock())
     req = MagicMock(db_mgr=object(), store=AsyncMock(), orchestrator=MagicMock(gateway=AsyncMock()))
-    state = MagicMock(turn_error=None, is_continuation=False, router=None, effective_model="m")
+    state = MagicMock(
+        turn_error=None,
+        is_continuation=False,
+        router=None,
+        effective_model="m",
+        trace=MagicMock(turn_index=1),
+    )
 
     await finalise.housekeeping(req, state)
 
