@@ -50,7 +50,7 @@ People can belong to several organizations and switch between them from the orga
 | `use_bypass_mode` | nobody | Sessions where nothing waits for approval. A request for bypass without it runs in *ask* mode. |
 | `manage_spend_limits` | admin | Creating and changing spend limits. |
 
-With SSO, members are created at first sign-in in the organization the sign-in maps to (see [SSO](/administer/sso)). Someone who belongs to another organization joins this one too only when the provider or their mail domain names it; their role elsewhere never applies here.
+With SSO, members are created at first sign-in in the organization the sign-in maps to (see [SSO](/administer/sso)). Their role and teams can follow [the groups of your identity provider](/administer/groups-and-scim), which can also add and deactivate people itself; the list shows whom it manages. Someone who belongs to another organization joins this one too only when the provider or their mail domain names it; their role elsewhere never applies here.
 
 ### A forgotten password
 
@@ -60,7 +60,7 @@ With [password accounts](/administer/sso#password-sign-in-no-identity-provider),
 
 **Remove** on a member's row (administrators; for an owner, owners) ends their access at once:
 
-* their sign-ins, on every device (within 15 seconds when Majordome runs on several servers), their API tokens and their [runners](/use/external-harnesses) stop working, and so do the guest API tokens they had made, which the result names;
+* their sign-ins, on every device (within 15 seconds when Majordome runs on several servers), their API tokens and their [runners](/use/external-harnesses) stop working, and so do the guest API tokens they had made, which the result names, and their [provisioning tokens](/administer/groups-and-scim#provisioning-with-scim);
 * their provider keys, connected GitHub and MCP accounts, chat accounts, team memberships and the agent access given to them by name are deleted, as are pending invitations to their address and the ones they made;
 * their personal missions are paused, the turns and runs working for them stop, and their goals, waits and queued messages are cancelled. Nothing starts for them again.
 
@@ -68,7 +68,7 @@ Nobody removes themselves, and the last owner and the last administrator cannot 
 
 What they made is kept. **Former members**, below the list, shows it: administrators open their sessions, read their agents' instructions, and use **Transfer** to give all of it to a member. Transferred missions stay paused, with new webhook secrets, until the new owner switches them on, because they then run with that person's permissions. Keys and connected accounts are never transferred, and neither are their personal memories and the runs that used a caller's own credentials.
 
-A removed person comes back only by an [invitation](#members-teams), with the role it gives. Signing in through the company's provider is not enough, and neither is another account with the same address: a new colleague who gets that address needs an invitation too. They still enter the other organizations they belong to. Remove them there too, revoke the public links they shared, and change what they may know of the organization's own secrets: shared webhook addresses, organization provider keys, the credentials of shared MCP servers. Majordome deletes its copy of their GitHub or provider tokens, but does not revoke them at the provider.
+A removed person comes back only by an [invitation](#members-teams), with the role it gives. Signing in through the company's provider is not enough, and neither is another account with the same address: a new colleague who gets that address needs an invitation too. Someone [your identity provider deactivated](/administer/groups-and-scim) comes back when it activates them again. They still enter the other organizations they belong to. Remove them there too, revoke the public links they shared, and change what they may know of the organization's own secrets: shared webhook addresses, organization provider keys, the credentials of shared MCP servers. Majordome deletes its copy of their GitHub or provider tokens, but does not revoke them at the provider.
 
 ## Teams
 

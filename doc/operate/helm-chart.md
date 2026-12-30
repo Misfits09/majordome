@@ -282,6 +282,7 @@ auth:
     issuer: "https://auth.company.com"
     # audience: "majordome" # to accept the provider's bearer tokens on the API
     # assumeEmailVerified: true # for a provider that never sends email_verified (Entra ID)
+    # groupsClaim: "groups" # the claim that lists a person's groups, which may give a role or a team
     clientId: "my-oidc-client-id"
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"

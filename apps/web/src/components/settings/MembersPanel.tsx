@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ShieldCheck, AlertCircle, KeyRound, RefreshCw, UserMinus } from "lucide-react";
+import { IdCard, ShieldCheck, AlertCircle, KeyRound, RefreshCw, UserMinus } from "lucide-react";
 import { useAccess } from "../../lib/access";
 import { sendJson } from "../../lib/external-sources";
 import { useAuth } from "../AuthProvider";
+import { Badge } from "../ui/Badge";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { IconButton } from "../ui/IconButton";
 import { Modal } from "../ui/Modal";
@@ -12,6 +13,7 @@ import { CopyBlock } from "../missions/SecretDialog";
 import { FormerMembersPanel } from "./FormerMembersPanel";
 import { InvitesPanel } from "./InvitesPanel";
 import { CapabilitiesPanel } from "./CapabilitiesPanel";
+import { IDENTITY_PROVIDER, type IdentityProvider } from "./IdentityProviderPanel";
 
 interface OrgUser {
   id: string;
@@ -19,6 +21,10 @@ interface OrgUser {
   name: string;
   role: string;
   created_at: number;
+  /** Their role and teams come from their groups at the identity provider. */
+  follows_groups?: boolean;
+  /** The identity provider adds and deactivates them (SCIM). */
+  provisioned?: boolean;
 }
 
 const ROLES = ["owner", "admin", "member", "viewer"] as const;
@@ -32,13 +38,15 @@ const ROLE_LABEL: Record<string, string> = {
 
 interface RemovedMember {
   email: string;
+  revoked: Record<string, number>;
   guest_tokens: string[];
   still_working: string[];
 }
 
-function removalNotice({ email, guest_tokens, still_working }: RemovedMember): string {
+function removalNotice({ email, revoked, guest_tokens, still_working }: RemovedMember): string {
   const parts = [`${email} was removed.`];
   if (guest_tokens.length) parts.push(`The guest API tokens they had made stopped working: ${guest_tokens.join(", ")}.`);
+  if (revoked.scim_tokens) parts.push("The provisioning tokens they had made stopped working: create another under Identity provider.");
   if (still_working.length) parts.push(`Some of their work could not be stopped (${still_working.join(", ")}).`);
   return parts.join(" ");
 }
@@ -55,6 +63,7 @@ export function MembersPanel() {
   const [removals, setRemovals] = useState(0);
   const [newPassword, setNewPassword] = useState<{ email: string; password: string } | null>(null);
   const [passwordSignIn, setPasswordSignIn] = useState(false);
+  const [groupsMapped, setGroupsMapped] = useState(false);
   const closePassword = useCallback(() => setNewPassword(null), []);
   const [confirm, dialog] = useConfirm();
   const me = useAuth().user?.user_id;
@@ -80,9 +89,44 @@ export function MembersPanel() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => setPasswordSignIn(Boolean(data?.local)))
       .catch(() => undefined);
+    fetch(IDENTITY_PROVIDER)
+      .then((res) => (res.ok ? (res.json() as Promise<IdentityProvider>) : null))
+      .then((data) => setGroupsMapped(Boolean(data?.mappings.length)))
+      .catch(() => undefined);
   }, []);
 
+  const letGroupsDecide = async (user: OrgUser) => {
+    const agreed = await confirm({
+      title: `Let their groups decide for ${user.email}?`,
+      message:
+        "Their role becomes what their groups at the identity provider give, or Member when none gives one. " +
+        "Teams they were put in by hand stay. Setting a role by hand undoes it.",
+      confirmLabel: "Let groups decide",
+    });
+    if (!agreed) return;
+    setSavingId(user.id);
+    setError(null);
+    try {
+      const { user: now } = await sendJson<{ user: OrgUser }>(`/v1/admin/users/${encodeURIComponent(user.id)}`, "PATCH", { follows_groups: true });
+      setNotice(`${user.email} follows their groups now: ${ROLE_LABEL[now.role] ?? now.role}.`);
+      await fetchUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change the member");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const changeRole = async (userId: string, role: string) => {
+    const user = users.find((u) => u.id === userId);
+    if (user?.follows_groups) {
+      const agreed = await confirm({
+        title: `Set the role of ${user.email} by hand?`,
+        message: "Their groups at the identity provider will change neither their role nor their teams any more.",
+        confirmLabel: "Set by hand",
+      });
+      if (!agreed) return;
+    }
     setSavingId(userId);
     setError(null);
     setNotice(null);
@@ -94,7 +138,7 @@ export function MembersPanel() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `Failed to update role (${res.status})`);
-      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)));
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role, follows_groups: false } : u)));
       setNotice(data.note || "Role updated.");
       setTimeout(() => setNotice(null), 6000);
     } catch (err) {
@@ -217,7 +261,15 @@ export function MembersPanel() {
             ) : (
               users.map((user) => (
                 <tr key={user.id} className="border-t border-border/50">
-                  <td className="px-4 py-2 text-foreground">{user.name || "—"}</td>
+                  <td className="px-4 py-2 text-foreground">
+                    <span className="block">{user.name || "—"}</span>
+                    {(user.provisioned || user.follows_groups) && (
+                      <span className="mt-1 flex flex-wrap gap-1" data-testid={`managed-${user.id}`}>
+                        {user.provisioned && <Badge title="The identity provider adds and deactivates them">Identity provider</Badge>}
+                        {user.follows_groups && <Badge title="Their groups at the identity provider decide their role and teams">Role by groups</Badge>}
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-2 text-muted-foreground">{user.email}</td>
                   <td className="px-4 py-2">
                     <select
@@ -236,6 +288,11 @@ export function MembersPanel() {
                     </select>
                   </td>
                   <td className="whitespace-nowrap px-4 py-2 text-right">
+                    {isAdmin && groupsMapped && !user.follows_groups && (
+                      <IconButton label={`Let their groups decide for ${user.email}`} disabled={savingId === user.id} onClick={() => void letGroupsDecide(user)}>
+                        <IdCard className="h-4 w-4" aria-hidden="true" />
+                      </IconButton>
+                    )}
                     {isAdmin && passwordSignIn && user.id !== me && (
                       <IconButton
                         label={`Reset the password of ${user.email}`}

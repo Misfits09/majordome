@@ -30,6 +30,7 @@ from api.auth.oidc import (
     begin_login,
     complete_login,
     email_verification_assumed,
+    groups_in,
 )
 from api.auth.origin import public_origin, safe_return_path
 from api.auth.roles import (
@@ -66,7 +67,7 @@ from api.auth.sso_policy import (
     map_org,
 )
 from api.auth.user_ids import ID_PREFIX, free_user_id, id_from_address
-from api.db.models import OrganizationModel, UserModel
+from api.db.models import MembershipModel, OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.routers.github_app import is_install_state, map_installation
 from api.services.audit import AuditService
@@ -74,6 +75,8 @@ from api.services.client_address import client_address
 from api.services.credentials import store_user_credential
 from api.services.git_credentials import expiring_token_metadata
 from api.services.github_identity import primary_verified_email
+from api.services.identity_groups import GroupChange, announce, identity_of, note_sign_in
+from api.services.member_removal import lock_members
 from api.services.memberships import (
     AccessEnded,
     InviteInvalid,
@@ -83,8 +86,17 @@ from api.services.memberships import (
     member_count,
     membership_row,
     organization_to_enter,
+    set_by_hand,
     still_belongs,
     was_removed,
+)
+from api.services.provisioned_people import (
+    link_record,
+    record_of,
+    removed_by_hand,
+    restore_member,
+    uses_groups,
+    uses_provider,
 )
 from api.services.settings import load_org_config
 from specifications.interfaces.git_host import GITHUB_COM, github_api_url, github_web_url
@@ -266,14 +278,16 @@ async def _ensure_db_user_and_org(
 
     try:
         try:
-            return await _provision_member(
+            entered = await _provision_member(
                 db_mgr, user_id, org_id, email, name, role, idp, invited=invited
             )
         except IntegrityError:
             # A concurrent first sign-in inserted the row between our read and our insert.
-            return await _provision_member(
+            entered = await _provision_member(
                 db_mgr, user_id, org_id, email, name, role, idp, invited=invited
             )
+        await announce(db_mgr, org_id, entered.changes, entered.user_id)
+        return entered.user_id, roles_for(entered.role)
     except AccessEnded:
         raise
     except Exception as err:
@@ -300,6 +314,55 @@ async def _person(
     return user, created
 
 
+@dataclass(frozen=True)
+class _Entered:
+    user_id: str
+    role: str
+    # What following their groups changed.
+    changes: list[GroupChange]
+
+
+async def _membership_held(
+    session: Any, user: UserModel, org_id: str, address: str, *, created: bool, invited: bool
+) -> MembershipModel | None:
+    """Their membership, given back when an invitation or the identity provider lets them in
+    again; ``None`` for somebody new here. ``address`` is one the sign-in proved, if any."""
+    membership = await membership_row(session, user.id, org_id)
+    if membership is not None:
+        return membership
+    former = await was_removed(session, user.id, org_id)
+    if invited and former:
+        await let_back_in(session, user.id, org_id)
+        await set_by_hand(session, user.id, org_id)
+        return None
+    provisioned = None if invited else await record_of(session, org_id, user.id, address)
+    if provisioned is not None and not provisioned.active:
+        raise AccessEnded
+    if former:
+        if provisioned is None or await removed_by_hand(session, org_id, user.id):
+            raise AccessEnded
+        return await restore_member(session, org_id, user.id)
+    if not created and user.org_id == org_id and user.role:
+        # A member from before memberships: their home organization's stored role. (A person
+        # created now carries the default role, which must not stand in for the bootstrap.)
+        return await ensure_membership(session, user.id, org_id, user.role)
+    return None
+
+
+async def _meet_provider(
+    session: Any, user: UserModel, org_id: str, idp: IdpIdentity, email: str, *, new: bool
+) -> list[GroupChange]:
+    """Tie the sign-in to what the identity provider provisioned, and apply its groups. ``new``:
+    a member as of now, with the default role, whom nobody put there by hand."""
+    provisioned = await record_of(session, org_id, user.id, email)
+    if provisioned is not None and provisioned.user_id is None:
+        await link_record(session, provisioned, user.id)
+    if new and (provisioned is not None or (idp.company and await uses_groups(session, org_id))):
+        (await identity_of(session, org_id, user.id)).by_groups = True
+    await session.flush()
+    return await note_sign_in(session, org_id, user.id, idp, admin=is_admin_email(email))
+
+
 async def _provision_member(
     db_mgr: DatabaseSessionManager,
     user_id: str,
@@ -310,7 +373,7 @@ async def _provision_member(
     idp: IdpIdentity | None,
     *,
     invited: bool,
-) -> tuple[str, list[str]]:
+) -> _Entered:
     matches_admin_email = is_admin_email(email)
     async with db_mgr.session(tenant_org_id=org_id) as session:
         org = await session.get(OrganizationModel, org_id)
@@ -323,31 +386,33 @@ async def _provision_member(
             session.add(org)
             await session.flush()
 
+        managed = await uses_provider(session, org_id)
+        if managed:
+            # Held to the end: a deactivation sent meanwhile waits, then finds who came in.
+            await lock_members(session, org_id)
         user, created = await _person(session, user_id, org_id, email, name, idp)
-        membership = await membership_row(session, user.id, org_id)
-        if membership is None and await was_removed(session, user.id, org_id):
-            if not invited:
-                raise AccessEnded
-            await let_back_in(session, user.id, org_id)
-        elif membership is None and not created and user.org_id == org_id and user.role:
-            # A member from before memberships: their home organization's stored role. (A person
-            # created now carries the default role, which must not stand in for the bootstrap.)
-            membership = await ensure_membership(session, user.id, org_id, user.role)
+        membership = await _membership_held(
+            session, user, org_id, email if idp else "", created=created, invited=invited
+        )
+        new = membership is None
         if membership is not None:
             if matches_admin_email and membership.role not in (ADMIN, OWNER):
                 membership.role = ADMIN
                 await session.flush()
-            return user.id, roles_for(membership.role)
-
-        is_first_member = await member_count(session, org_id, exclude=("dev_user",)) == 0
-        if canonical_role(role or "") in (ADMIN, OWNER):
-            assigned_role = canonical_role(role or "")
-        elif matches_admin_email or is_first_member:
-            assigned_role = ADMIN
         else:
-            assigned_role = canonical_role(role or MEMBER)
-        await ensure_membership(session, user.id, org_id, assigned_role)
-        return user.id, roles_for(assigned_role)
+            is_first_member = await member_count(session, org_id, exclude=("dev_user",)) == 0
+            if canonical_role(role or "") in (ADMIN, OWNER):
+                assigned_role = canonical_role(role or "")
+            elif matches_admin_email or is_first_member:
+                assigned_role = ADMIN
+            else:
+                assigned_role = canonical_role(role or MEMBER)
+            membership = await ensure_membership(session, user.id, org_id, assigned_role)
+        changes: list[GroupChange] = []
+        if managed and idp is not None:
+            by_default = new and role is None and not invited and membership.role == MEMBER
+            changes = await _meet_provider(session, user, org_id, idp, email, new=by_default)
+        return _Entered(user.id, membership.role, changes)
 
 
 @router.get("/providers", response_model=AuthProvidersResponse)
@@ -1068,7 +1133,13 @@ async def _complete_oidc(flow: _CallbackFlow) -> Response:
         logger.warning("OIDC login refused: the provider does not say the address is verified")
         return flow.login_error("EmailNotVerified")
     user_id, email = identity.subject, identity.email
-    idp = IdpIdentity(oidc_config.issuer, user_id, named_after(user_id))
+    idp = IdpIdentity(
+        oidc_config.issuer,
+        user_id,
+        named_after(user_id),
+        company=True,
+        groups=groups_in(identity.claims),
+    )
     admission = await _admit_account(
         flow,
         user_id=user_id,

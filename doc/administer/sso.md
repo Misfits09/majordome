@@ -208,6 +208,8 @@ When users authenticate via OIDC, the backend inspects token claims:
 | `org_id` | string | Recommended | Organization / tenant ID. Defaults to `default_org` if omitted. |
 | `roles` | list | Optional | Not used, unless bearer tokens are trusted for what they claim (below). A person's role comes from their membership in the organization (changed under **Settings → Members & teams**), re-read within 15 seconds, so a change applies without signing in again. |
 
+The groups a token lists can give a role and teams, and the provider can add and deactivate people itself: see [Groups and provisioning](/administer/groups-and-scim).
+
 ### Bearer tokens
 
 A script may call the API with a token of your OIDC provider (`Authorization: Bearer ...`). Set `OIDC_AUDIENCE` to the audience those tokens are issued for: without it none is accepted, because the provider issues tokens to other applications too. The signing keys are found through the issuer's discovery document (`OIDC_JWKS_URL` or `OIDC_PUBLIC_KEY` for a provider without one).
@@ -222,7 +224,7 @@ A sign-in lasts 30 days. It ends earlier, on every device and within 15 seconds,
 
 * the person changes their password (the browser they change it in stays signed in);
 * an administrator resets it;
-* an administrator [removes the person](/administer/organization#removing-a-member) from the organization;
+* an administrator [removes the person](/administer/organization#removing-a-member) from the organization, or the identity provider [deactivates them](/administer/groups-and-scim);
 * the person chooses **Sign out everywhere** in *Settings → Profile*. API tokens and runners are not sign-ins: revoke those on their own pages.
 
 ### Admin Role Privileges

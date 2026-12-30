@@ -48,6 +48,7 @@ from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
+from api.routers.identity_provider import router as identity_provider_router
 from api.routers.invitations import router as invitations_router
 from api.routers.knowledge import router as knowledge_router
 from api.routers.live_missions import router as live_missions_router
@@ -68,6 +69,7 @@ from api.routers.remote_images import router as remote_images_router
 from api.routers.repository_setups import router as repository_setups_router
 from api.routers.rewind import router as rewind_router
 from api.routers.sandboxes import router as sandboxes_router
+from api.routers.scim import router as scim_router
 from api.routers.session_crud import router as session_crud_router
 from api.routers.session_git import router as session_git_router
 from api.routers.session_participants import router as session_participants_router
@@ -320,6 +322,8 @@ app.include_router(admin_audit_router)
 app.include_router(harness_router)
 app.include_router(admin_users_router)
 app.include_router(former_members_router)
+app.include_router(identity_provider_router)
+app.include_router(scim_router)
 app.include_router(invitations_router)
 app.include_router(organizations_router)
 app.include_router(teams_router)

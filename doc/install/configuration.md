@@ -124,6 +124,7 @@ Read by the `frontend` container, not by the API. There is no switch that turns 
 | `OIDC_ISSUER` | string | `None` | The provider's issuer URL. Enterprise login and bearer-token validation find every endpoint and the signing keys through `<issuer>/.well-known/openid-configuration` (Okta, Azure AD / Entra, Google, Keycloak, Authentik, ...), and tokens must carry this `iss`. |
 | `OIDC_SCOPES` | string | `openid email profile` | Scopes requested at login. |
 | `OIDC_DISCOVERY_URL` | string | `<issuer>/.well-known/openid-configuration` | Override when the provider publishes its discovery document elsewhere. The document must still name `OIDC_ISSUER` as its issuer. |
+| `OIDC_GROUPS_CLAIM` | string | `groups` | The ID token claim that lists a person's groups, which may give a role or a team (Helm: `auth.oidc.groupsClaim`). See [Groups](/administer/groups-and-scim). |
 | `OIDC_ASSUME_EMAIL_VERIFIED` | bool | `false` | For a provider that never sends `email_verified`, such as Microsoft Entra ID: takes its addresses as verified. Otherwise such a sign-in is refused. Only when people cannot choose their address at the provider. Helm: `auth.oidc.assumeEmailVerified`. |
 | `OIDC_JWKS_URL` | string | discovered | JWKS endpoint for bearer-token validation. Only needed for providers without OIDC discovery; otherwise the `jwks_uri` from discovery is used. |
 | `OIDC_CLIENT_ID` | string | `None` | OAuth client ID for enterprise OpenID Connect. |

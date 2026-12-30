@@ -61,6 +61,7 @@ auth:
     # true: for a provider that never sends email_verified (Microsoft Entra ID). Only when people
     # cannot choose their address there: it decides their organization and who is an administrator.
     assumeEmailVerified: false
+    groupsClaim: "" # the claim that lists a person's groups (default: "groups")
     clientId: ""
     clientSecret: ""
     existingSecret: ""

@@ -330,6 +330,26 @@ def _said(verified: object) -> bool | None:
     return None if verified is None else str(verified).strip().lower() == "true"
 
 
+def groups_claim() -> str:
+    """The claim that carries a person's groups."""
+    return os.getenv("OIDC_GROUPS_CLAIM", "").strip() or "groups"
+
+
+def groups_in(claims: dict[str, Any]) -> tuple[str, ...] | None:
+    """The groups an identity token names, or ``None`` when it does not say: Entra ID leaves out
+    those of a person in more than about 200 and names a link instead (``_claim_names``)."""
+    name = groups_claim()
+    elsewhere = claims.get("_claim_names")
+    if claims.get(name) is None:
+        return None if isinstance(elsewhere, dict) and name in elsewhere else ()
+    value = claims[name]
+    listed = [value] if isinstance(value, str) else value
+    if not isinstance(listed, list):
+        logger.warning("The groups claim %r of the identity token is not a list", name)
+        return None
+    return tuple(dict.fromkeys(g.strip() for g in listed if isinstance(g, str) and g.strip()))
+
+
 def email_verification_assumed() -> bool:
     """For a provider that never says whether an address is verified, because it assigns them."""
     return os.getenv("OIDC_ASSUME_EMAIL_VERIFIED", "").strip().lower() in ("true", "1", "yes")

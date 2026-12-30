@@ -245,6 +245,10 @@ services:
       # "true" for a provider that never sends email_verified (Entra ID): its addresses are
       # believed, and decide the organization and who is an administrator.
       OIDC_ASSUME_EMAIL_VERIFIED: ${OIDC_ASSUME_EMAIL_VERIFIED:-false}
+      # Groups that give a role or a team (Settings > Members & teams): the claim they are in, and
+      # the scopes asked for, which some providers need "groups" added to.
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
       # Bearer tokens of the provider sent to the API: refused without the audience they were
       # issued for. OIDC_BEARER_TRUST_CLAIMS=true takes the organization and role they claim.
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}

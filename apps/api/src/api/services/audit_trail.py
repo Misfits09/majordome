@@ -212,6 +212,11 @@ AUDITED: dict[tuple[str, str], Action] = {
         ("POST /v1/invites/accept", "invitation accepted"),
         ("PATCH /v1/admin/users/{user_id}", "member changed"),
         ("DELETE /v1/admin/users/{user_id}", "member removed"),
+        ("PUT /v1/admin/identity-provider/group-mappings", "identity provider group mapped"),
+        (
+            "DELETE /v1/admin/identity-provider/group-mappings/{mapping_id}",
+            "identity provider group mapping deleted",
+        ),
         ("PUT /v1/settings/{domain}", "personal settings changed"),
         ("DELETE /v1/settings/{domain}", "personal settings reset"),
         ("DELETE /v1/settings/{domain}/{key}", "personal setting reset"),
@@ -243,6 +248,8 @@ AUDITED: dict[tuple[str, str], Action] = {
         ("POST /api/auth/local/password", "password changed"),
         ("POST /api/auth/logout-everywhere", "signed out everywhere"),
         ("POST /v1/user/api-tokens", "API token created"),
+        ("POST /v1/admin/identity-provider/scim-tokens", "SCIM token created"),
+        ("DELETE /v1/admin/identity-provider/scim-tokens/{token_id}", "SCIM token revoked"),
         ("DELETE /v1/user/api-tokens/{token_id}", "API token revoked"),
         ("POST /v1/admin/api-tokens", "API token created"),
         ("DELETE /v1/admin/api-tokens/{token_id}", "API token revoked"),
@@ -290,6 +297,15 @@ _OUTSIDE = "a delivery from another system, not a person's change"
 _SIGN_IN = "sign-in events are recorded by sign-in itself"
 
 NOT_AUDITED: dict[tuple[str, str], str] = {
+    # No member calls these, so there is no caller to name here.
+    **{
+        (method, f"/v1/scim/v2/{path}"): "recorded by the service, as the identity provider"
+        for method, paths in {
+            "POST": ("Users", "Groups"),
+            **dict.fromkeys(("PUT", "PATCH", "DELETE"), ("Users/{user_id}", "Groups/{group_id}")),
+        }.items()
+        for path in paths
+    },
     **{
         ("POST", f"{_SESSION}/{path}"): _WORK
         for path in (

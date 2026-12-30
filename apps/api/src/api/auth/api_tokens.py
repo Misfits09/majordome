@@ -36,6 +36,8 @@ from api.db.session import DatabaseSessionManager
 from api.services.memberships import role_in
 
 TOKEN_PREFIX = "rcpat_"
+# An identity provider's (``services/scim_tokens``), told apart from anybody's sign-in.
+SCIM_TOKEN_PREFIX = "rcscim_"
 MAX_TOKENS_PER_MEMBER = 20
 MAX_LIFETIME_DAYS = 365
 DEFAULT_LIFETIME_DAYS = 90

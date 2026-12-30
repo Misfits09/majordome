@@ -47,6 +47,8 @@ EXEMPT_PREFIXES = (
     "/v1/git/",
     # Read by an MCP server's authorization server when our client ID is this document's URL.
     "/v1/mcp/oauth/client-metadata.json",
+    # An identity provider authenticates with its organization's SCIM token.
+    "/v1/scim/v2/",
     # A public session link is its own capability: a signed, expiring, revocable token.
     "/v1/shared/",
 )

@@ -27,6 +27,7 @@ from api.services.memberships import (
     role_in,
     was_removed,
 )
+from api.services.provisioned_people import record_of, removed_by_hand
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,10 @@ class IdpIdentity:
     issuer: str
     subject: str
     subject_id: str = ""
+    # The company's own provider, whose groups may say what its people get here. ``groups`` is
+    # ``None`` when this sign-in does not name them.
+    company: bool = False
+    groups: tuple[str, ...] | None = None
 
 
 def named_after(subject: str) -> str:
@@ -170,7 +175,9 @@ async def admit(
     mail domain names ``org_id``, which is otherwise only where people without another place go:
     someone invited to one organization does not become a member of that one too. Whoever was
     removed from ``org_id`` enters it only by an invitation, whatever vouches for them: another
-    organization they belong to opens instead, else ``AccessEnded``.
+    organization they belong to opens instead, else ``AccessEnded``. What the identity provider
+    provisioned there (SCIM) decides for the address: active, they enter; deactivated, they were
+    removed, even if they never came.
     """
     named = is_admin_email(email)
     vouched = company or named or open_sign_in() or domain_vouches(email, org_general)
@@ -186,10 +193,22 @@ async def admit(
         removed = await address_was_removed(session, email, org_id) or (
             known is not None and await was_removed(session, known.id, org_id)
         )
+        known_id = known.id if known is not None else None
+        provisioned = await record_of(session, org_id, known_id, email)
+        expected = False
+        if provisioned is not None:
+            by_hand = await removed_by_hand(session, org_id, known_id, email)
+            expected = provisioned.active and not by_hand
+            removed = not expected
     elsewhere = await memberships_of(db_mgr, known.id) if known is not None else []
     invite = await open_invite(db_mgr, org_id, email, _invite_token_in(return_to))
-    if invite is not None and (not elsewhere or (removed and invite.org_id == org_id)):
+    invited_here = invite is not None and invite.org_id == org_id
+    if invite is not None and (
+        invited_here if expected else not elsewhere or (removed and invited_here)
+    ):
         return Admission(invite.org_id, invite.role, claims, invited=True)
+    if expected:
+        return Admission(org_id, claims=claims)
     if removed and not elsewhere:
         raise AccessEnded
     if vouched and (named or assigned) and not removed:

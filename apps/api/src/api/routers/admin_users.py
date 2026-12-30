@@ -8,9 +8,10 @@ Admin/owner-only, scoped to the caller's organization. A role is the member's
 from __future__ import annotations
 
 import time
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.access import _require_admin as require_admin
@@ -19,13 +20,16 @@ from api.auth.roles import ADMIN, OWNER, ROLES, assignable_role, invalidate_role
 from api.auth.user_ids import random_user_id
 from api.db.models import UserModel
 from api.services.audit import AuditService
+from api.services.identity_groups import GroupsUnknown, announce, follow_groups, provider_marks
 from api.services.member_removal import (
     RemovalRefused,
     lock_members,
     remove_member,
     require_leadership_without,
+    revoke_scim_tokens,
 )
-from api.services.memberships import Member, may_act_on, members, membership_row
+from api.services.memberships import Member, may_act_on, members, membership_row, set_by_hand
+from api.services.provisioned_people import uses_groups
 
 router = APIRouter(prefix="/v1", tags=["Admin · Users"])
 
@@ -41,6 +45,13 @@ class UserSummary(BaseModel):
     name: str
     role: str
     created_at: int
+    follows_groups: bool = Field(
+        default=False,
+        description="Their role and teams come from their groups at the identity provider",
+    )
+    provisioned: bool = Field(
+        default=False, description="The identity provider provisions and deactivates them (SCIM)"
+    )
 
 
 class UserPage(BaseModel):
@@ -49,12 +60,41 @@ class UserPage(BaseModel):
 
 
 class UpdateUserRoleRequest(BaseModel):
-    role: str = Field(..., description="One of owner | admin | member | viewer")
+    role: str | None = Field(
+        default=None,
+        description="One of owner | admin | member | viewer; set by hand, groups change it no more",
+    )
+    follows_groups: Literal[True] | None = Field(
+        default=None, description="Let their groups at the identity provider decide from now on"
+    )
+
+    @model_validator(mode="after")
+    def _one_change(self) -> UpdateUserRoleRequest:
+        if (self.role is None) == (self.follows_groups is None):
+            raise ValueError("Send either `role` or `follows_groups`.")
+        return self
 
 
 class UpdateUserRoleResponse(BaseModel):
     user: UserSummary
     note: str = "The new role applies to the member's open sessions within 15 seconds."
+
+
+def _role_changed(user: UserSummary, scim_tokens: int) -> UpdateUserRoleResponse:
+    changed = UpdateUserRoleResponse(user=user)
+    if scim_tokens:
+        changed.note += (
+            " The provisioning tokens they had made as an owner stopped working: create another"
+            " under Identity provider."
+        )
+    return changed
+
+
+def _database(request: Request) -> Any:
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    if db_mgr is None:
+        raise HTTPException(status_code=503, detail="Database is not available")
+    return db_mgr
 
 
 def _require_admin(request: Request) -> tuple[str, str, list[str]]:
@@ -95,7 +135,60 @@ async def list_org_users(
 
     async with db_mgr.session(tenant_org_id=org_id) as session:
         found, total = await members(session, org_id, q=q, role=role, limit=limit)
-    return UserPage(users=[_to_summary(m) for m in found], total=total)
+        following, provisioned = await provider_marks(session, org_id)
+    users = [
+        _to_summary(m).model_copy(
+            update={
+                "follows_groups": m.user_id in following,
+                "provisioned": m.user_id in provisioned,
+            }
+        )
+        for m in found
+    ]
+    return UserPage(users=users, total=total)
+
+
+async def _follow_groups(
+    db_mgr: Any, org_id: str, user_id: str, admin_id: str, roles: list[str]
+) -> UpdateUserRoleResponse:
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        await lock_members(session, org_id)
+        membership = await membership_row(session, user_id, org_id)
+        person = await session.get(UserModel, user_id)
+        if membership is None or person is None:
+            raise HTTPException(status_code=404, detail="User not found in this organization")
+        await _require_may_act_on(session, org_id, roles, membership.role)
+        if not await uses_groups(session, org_id):
+            raise HTTPException(status_code=409, detail="Say first what a group gives.")
+        may_make_owner = await may_act_on(session, org_id, roles, OWNER)
+        try:
+            changes = await follow_groups(session, org_id, user_id)
+        except GroupsUnknown as err:
+            raise HTTPException(
+                status_code=409,
+                detail="Their groups are not known yet: they must first sign in again through "
+                "the identity provider.",
+            ) from err
+        if membership.role == OWNER and not may_make_owner:
+            # Undoes all of it: an administrator makes no owner, by a group either.
+            raise HTTPException(status_code=403, detail="Only an owner can make them an owner")
+        summary = UserSummary(
+            id=person.id,
+            email=person.email,
+            name=person.name,
+            role=membership.role,
+            created_at=membership.created_at,
+            follows_groups=True,
+        )
+    await AuditService(db_mgr).record(
+        "settings_change",
+        org_id=org_id,
+        actor_user_id=admin_id,
+        result_summary=f"{summary.email} follows their identity provider groups",
+        metadata={"target_user_id": user_id, "role": summary.role},
+    )
+    await announce(db_mgr, org_id, changes, admin_id)
+    return _role_changed(summary, sum(change.scim_tokens for change in changes))
 
 
 @router.patch("/admin/users/{user_id}", response_model=UpdateUserRoleResponse)
@@ -104,8 +197,14 @@ async def update_user_role(
     body: UpdateUserRoleRequest,
     request: Request,
 ) -> UpdateUserRoleResponse:
-    """Change a member's role (admin/owner only). Applies to their open sessions within 15 seconds."""
+    """Change a member's role, or let their identity provider groups decide it and their teams
+    (admin/owner only). Applies to their open sessions within 15 seconds.
+
+    A role set here is set by hand: groups change neither it nor their teams any more.
+    """
     org_id, admin_id, roles = _require_admin(request)
+    if body.role is None:
+        return await _follow_groups(_database(request), org_id, user_id, admin_id, roles)
     new_role = assignable_role(body.role) or ""
     if new_role not in ALLOWED_USER_ROLES:
         raise HTTPException(
@@ -135,6 +234,10 @@ async def update_user_role(
                 raise HTTPException(status_code=err.status_code, detail=str(err)) from err
 
         membership.role = new_role
+        ended = 0
+        if new_role != OWNER:
+            ended = await revoke_scim_tokens(session, org_id, user_id)
+        await set_by_hand(session, user_id, org_id)
         if person.org_id == org_id:
             person.role = new_role
         await session.flush()
@@ -152,9 +255,9 @@ async def update_user_role(
         org_id=org_id,
         actor_user_id=admin_id,
         result_summary=f"changed role of {summary.email} to '{new_role}'",
-        metadata={"target_user_id": user_id, "role": new_role},
+        metadata={"target_user_id": user_id, "role": new_role, "scim_tokens": ended},
     )
-    return UpdateUserRoleResponse(user=summary)
+    return _role_changed(summary, ended)
 
 
 class RemovedMember(BaseModel):

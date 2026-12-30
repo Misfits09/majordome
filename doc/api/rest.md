@@ -55,6 +55,70 @@ stay paused, their keys were deleted and their personal memories go to nobody.
 
 **Responses:** `200`
 
+### `GET /v1/admin/identity-provider`
+
+What the identity provider's groups give here, and how it provisions people (admin/owner
+only).
+
+**Responses:** `200`
+
+### `PUT /v1/admin/identity-provider/group-mappings`
+
+Say what a group gives: a role in the organization, or a place in one team (admin/owner
+only; an owner, for the owner role).
+
+It replaces what the group gave there, and applies at once to the people who follow their
+groups. People whose role was set by hand keep it.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| group | string | yes | The group, exactly as the provider names it |
+| role | `owner` / `admin` / `member` / `viewer` | no |  |
+| team_id | string | no |  |
+| team_role | `admin` / `member` | no |  |
+
+**Responses:** `200`
+
+### `DELETE /v1/admin/identity-provider/group-mappings/{mapping_id}`
+
+Take back what a group gives (admin/owner only; an owner, for the owner role).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| mapping_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/identity-provider/scim-tokens`
+
+Make a token for the identity provider to provision this organization's people with. Only
+an owner may, since it can remove anyone. It does not expire: revoke it to replace it.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| name | string | yes | Such as the provider's name |
+
+**Responses:** `201`
+
+### `DELETE /v1/admin/identity-provider/scim-tokens/{token_id}`
+
+Revoke a token: the provider is refused at once. The people it provisioned stay as they
+are (admin/owner only).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| token_id | path | yes | string |
+
+**Responses:** `200`
+
 ### `GET /v1/admin/users`
 
 List the organization's members (admin/owner only).
@@ -85,7 +149,10 @@ Create a password-login member with a one-time temporary password (admin/owner o
 
 ### `PATCH /v1/admin/users/{user_id}`
 
-Change a member's role (admin/owner only). Applies to their open sessions within 15 seconds.
+Change a member's role, or let their identity provider groups decide it and their teams
+(admin/owner only). Applies to their open sessions within 15 seconds.
+
+A role set here is set by hand: groups change neither it nor their teams any more.
 
 **Parameters**
 
@@ -97,7 +164,8 @@ Change a member's role (admin/owner only). Applies to their open sessions within
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| role | string | yes | One of owner \| admin \| member \| viewer |
+| role | string | no | One of owner \| admin \| member \| viewer; set by hand, groups change it no more |
+| follows_groups | boolean | no | Let their groups at the identity provider decide from now on |
 
 **Responses:** `200`
 
@@ -3020,6 +3088,173 @@ Delete Team Sandbox
 | sandbox_id | path | yes | string |
 
 **Responses:** `200`
+
+## SCIM
+
+### `GET /v1/scim/v2/Groups`
+
+The groups the provider pushed. Filters: `displayName`, `externalId`, `id`, `members`.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| filter | query | no | string |
+| startIndex | query | no | integer |
+| count | query | no | integer |
+| attributes | query | no | string |
+| excludedAttributes | query | no | string |
+
+**Responses:** `200`
+
+### `POST /v1/scim/v2/Groups`
+
+Push a group. It gives a role or teams only as an administrator said under
+`/v1/admin/identity-provider`. Refused (409) when the name is taken.
+
+**Responses:** `201`
+
+### `GET /v1/scim/v2/Groups/{group_id}`
+
+One group, with its members unless `excludedAttributes=members`.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| group_id | path | yes | string |
+| attributes | query | no | string |
+| excludedAttributes | query | no | string |
+
+**Responses:** `200`
+
+### `PUT /v1/scim/v2/Groups/{group_id}`
+
+Replace a group: its name and everybody in it.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| group_id | path | yes | string |
+
+**Responses:** `200`
+
+### `PATCH /v1/scim/v2/Groups/{group_id}`
+
+Rename a group, or add, remove or replace people in it; what the group gives them follows
+at once.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| group_id | path | yes | string |
+
+**Responses:** `200`
+
+### `DELETE /v1/scim/v2/Groups/{group_id}`
+
+Delete a group: what it gave its people is taken back.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| group_id | path | yes | string |
+
+**Responses:** `204`
+
+### `GET /v1/scim/v2/ResourceTypes`
+
+The two kinds of resource: users and groups.
+
+**Responses:** `200`
+
+### `GET /v1/scim/v2/ServiceProviderConfig`
+
+What this SCIM service supports.
+
+**Responses:** `200`
+
+### `GET /v1/scim/v2/Users`
+
+The people the provider provisioned. Filters: `userName`, `externalId`, `id`,
+`displayName`, `emails.value`, `active`.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| filter | query | no | string |
+| startIndex | query | no | integer |
+| count | query | no | integer |
+| attributes | query | no | string |
+| excludedAttributes | query | no | string |
+
+**Responses:** `200`
+
+### `POST /v1/scim/v2/Users`
+
+Provision a person. They enter the organization at their first sign-in with the address,
+or keep the membership they have. Refused (409) when the `userName` is taken, and for
+somebody an administrator removed, whom only an invitation lets back.
+
+**Responses:** `201`
+
+### `GET /v1/scim/v2/Users/{user_id}`
+
+One provisioned person.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+| attributes | query | no | string |
+| excludedAttributes | query | no | string |
+
+**Responses:** `200`
+
+### `PUT /v1/scim/v2/Users/{user_id}`
+
+Replace what is known of a person; `active` changes their access as `PATCH` does, and
+leaves it alone when it is not sent.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Responses:** `200`
+
+### `PATCH /v1/scim/v2/Users/{user_id}`
+
+Change a person. `active: false` ends their access as removing a member does: sign-ins,
+API tokens, keys and runners stop, personal missions are paused, within 15 seconds.
+`active: true` gives the access back, not what was revoked. Refused (409) for the last owner
+or administrator, and to activate somebody an administrator removed.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Responses:** `200`
+
+### `DELETE /v1/scim/v2/Users/{user_id}`
+
+End a person's access, as `active: false` does, and forget what was provisioned.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Responses:** `204`
 
 ## Sessions
 

@@ -1,27 +1,35 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { UserCog, Users } from "lucide-react";
+import { IdCard, UserCog, Users } from "lucide-react";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { IdentityProviderPanel } from "../../../components/settings/IdentityProviderPanel";
 import { MembersPanel } from "../../../components/settings/MembersPanel";
 import { TeamsPanel } from "../../../components/settings/TeamsPanel";
 import { useAccess } from "../../../lib/access";
 import { useOwnerFilter } from "../../../lib/useOwnerFilter";
 import { tabKeyHandler } from "../../../lib/tab-keys";
 
-type Tab = "members" | "teams";
+type Tab = "members" | "teams" | "provider";
+
+const TABS: Record<Tab, { label: string; icon: typeof Users; panel: React.ComponentType }> = {
+  members: { label: "Members", icon: UserCog, panel: MembersPanel },
+  teams: { label: "Teams", icon: Users, panel: TeamsPanel },
+  provider: { label: "Identity provider", icon: IdCard, panel: IdentityProviderPanel },
+};
 
 export default function MembersAndTeamsPage() {
   const access = useAccess();
   const [owner] = useOwnerFilter();
   // Members and roles are the organization's administrators' alone; teams concern their members too.
-  const tabs: Tab[] = access.isAdmin ? ["members", "teams"] : ["teams"];
+  const tabs: Tab[] = access.isAdmin ? ["members", "teams", "provider"] : ["teams"];
   // The person's own choice of tab; until they make one, a team named by the owner filter opens Teams.
   const [chosen, setTab] = useState<Tab | null>(null);
   useEffect(() => setTab(null), [owner]);
 
   const preferred: Tab = owner.startsWith("team:") ? "teams" : tabs[0];
   const current = chosen && tabs.includes(chosen) ? chosen : preferred;
+  const Panel = TABS[current].panel;
   return (
     <SettingsPage
       section="Governance"
@@ -45,15 +53,20 @@ export default function MembersAndTeamsPage() {
               onKeyDown={tabKeyHandler(tabs, current, setTab, (next) => `members-tab-${next}`)}
               className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs ${current === t ? "border-brand font-semibold text-foreground" : "border-transparent text-neutral-600 hover:text-foreground dark:text-neutral-400"}`}
             >
-              {t === "members" ? <UserCog className="h-3.5 w-3.5" aria-hidden="true" /> : <Users className="h-3.5 w-3.5" aria-hidden="true" />}
-              {t === "members" ? "Members" : "Teams"}
+              <TabIcon tab={t} />
+              {TABS[t].label}
             </button>
           ))}
         </div>
         <div role="tabpanel" id="members-tabpanel" aria-labelledby={`members-tab-${current}`}>
-          {current === "members" ? <MembersPanel /> : <TeamsPanel />}
+          <Panel />
         </div>
       </div>
     </SettingsPage>
   );
+}
+
+function TabIcon({ tab }: { tab: Tab }) {
+  const Icon = TABS[tab].icon;
+  return <Icon className="h-3.5 w-3.5" aria-hidden="true" />;
 }

@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compose installs: `install.sh backup` saves the database and `install.sh restore <file>` goes back to one. A restore is made and checked beside the current database, which is kept.
 - `scripts/finish_restore.py`, in the backend image, makes a database restored with `pg_restore` usable: it gives the API its rights, migrates it, and checks as the API that sessions are readable, organizations stay apart and stored secrets open.
 - **Metrics and alerts for what fails**: `majordome_turns_total` says how each turn ended (new label `outcome`; the total of completed turns is now `outcome="completed"`), and model calls, sandboxes that cannot start and HTTP answers have counters. Each has an alert and a panel. The alert rules moved to `deploy/helm/platform/files/alerts.yaml`, and the chart installs them with `monitoring.prometheusRule.enabled` (off by default).
+- `api`, `web`: the groups of an OpenID Connect provider (Okta, Entra ID) can give people their role and teams, by a table administrators edit in **Members & teams → Identity provider**. Members you already have, and those you invite, keep what they were given by hand until you let their groups decide. `OIDC_GROUPS_CLAIM` (Helm: `auth.oidc.groupsClaim`) names the claim.
+- `api`, `web`: an identity provider can add people, push groups and deactivate people itself (SCIM 2.0). Someone it deactivates loses all access within 15 seconds, as when an administrator removes them. An owner creates the token, shown once. **Members & teams** shows whom the provider manages.
 
 ### Changed
 - **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
@@ -150,6 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sandbox is not paused for inactivity when its session came back while its workspace was being saved, or when a command or a terminal of another server uses it.
 - Several installations can share a Docker host: each pauses, cleans up and removes only its own sandboxes, workspaces and egress proxies. Those made by an earlier version are taken up when their session is in this installation's database, and otherwise left alone.
 - Changing a sandbox type, limits, image or network rules no longer ends what runs in a session's sandbox: it is replaced, its workspace kept, once nothing runs in it. Stricter network rules still apply at once in a running sandbox, and the agent is told what is waiting. A coding CLI agent chosen while something runs in a sandbox without its tools is refused until that ends.
+- `deploy`: both Compose files pass `OIDC_SCOPES` to the API, which was documented but never reached it.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
