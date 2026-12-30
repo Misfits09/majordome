@@ -20,13 +20,21 @@ fi
 MAX_RETRIES="${MIGRATION_MAX_RETRIES:-30}"
 COUNT=0
 echo "[migrate] Applying database migrations via Alembic..."
-until DATABASE_URL="$MIGRATION_URL" alembic upgrade head; do
+while true; do
+    STATUS=0
+    DATABASE_URL="$MIGRATION_URL" alembic upgrade head || STATUS=$?
+    [ "$STATUS" -ne 0 ] || break
+    # Alembic's own refusals (a schema this release cannot use): waiting changes nothing.
+    if [ "$STATUS" -eq 255 ]; then
+        echo "[migrate] ERROR: this release cannot migrate the database (see above)." >&2
+        exit 1
+    fi
     COUNT=$((COUNT + 1))
     if [ "$COUNT" -ge "$MAX_RETRIES" ]; then
         echo "[migrate] ERROR: migrations did not apply after $MAX_RETRIES attempts." >&2
         exit 1
     fi
-    echo "[migrate] Waiting for the database ($COUNT/$MAX_RETRIES)..."
+    echo "[migrate] Not applied yet, trying again ($COUNT/$MAX_RETRIES)..."
     sleep 2
 done
-echo "[migrate] Database schema is at head."
+echo "[migrate] The database schema is ready."

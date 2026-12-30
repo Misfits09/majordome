@@ -39,7 +39,22 @@ It asks for the host name, your e-mail and a model key, generates every secret, 
   ```
 
   The stack refuses to start while a required secret is missing.
+
+  The file sends the containers' logs to Docker's `json-file` driver, at most 100 MB each. If your
+  Docker uses another one (`docker info --format '{{.LoggingDriver}}'`), delete the
+  `logging: *logging` lines; the install command does it for you.
 </Accordion>
+
+## Settings
+
+Write any variable of the [configuration reference](/install/configuration) in `majordome/.env` and run `docker compose up -d` there. Do not edit `docker-compose.yml`: an update replaces it. Put changes of your own in a `docker-compose.override.yml` beside it, which Compose reads as well and updates leave alone. For example, a container of yours that uses the database joins its network:
+
+```yaml
+services:
+  reports:
+    image: example/reports
+    networks: [database]
+```
 
 ## Behind your own reverse proxy
 
@@ -56,9 +71,18 @@ Your proxy then holds the certificate, and Majordome serves plain HTTP behind it
 
 ## Update
 
-Run the install command again in the same place: it fetches the current release and keeps your settings and data. Read the [changelog](https://github.com/Misfits09/majordome/blob/master/CHANGELOG.md) first, and [back up](/operate/index) the database. The schema is migrated on start.
+Run the install command again in the same place: it fetches the latest release and keeps your settings and data. It first saves the database in `majordome/backups` and stops there if it cannot (`MAJORDOME_SKIP_BACKUP=true` updates without). The schema is migrated on start. Read the [changelog](https://github.com/Misfits09/majordome/blob/master/CHANGELOG.md) before.
 
-To stay on one release, set `MAJORDOME_VERSION` in `.env`.
+To stay on one release, set `MAJORDOME_VERSION` in `.env`: the command then fetches that release's file.
+
+## Back up and restore
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- backup
+curl -fsSL https://raw.githubusercontent.com/Misfits09/majordome/master/deploy/install.sh | sh -s -- restore backups/<file>.dump
+```
+
+See [Disaster recovery](/operate/disaster-recovery) for what a backup must hold, and for going back a release.
 
 ## What runs
 
@@ -68,7 +92,7 @@ To stay on one release, set `MAJORDOME_VERSION` in `.env`.
 | `frontend` | The web app | The gateway |
 | `backend` | The API and the agents. It starts the sandboxes as containers beside it | The gateway |
 | `mcp-runner` | Command-line (stdio) [MCP servers](/use/extend#mcp-servers), away from the API's secrets | The API |
-| `postgres` | The database. The API connects as an unprivileged role, so row-level security applies to it | The API |
+| `postgres` | The database. The API connects as an unprivileged role, so row-level security applies to it | The API, on a network of their own |
 
 `sandbox-image` also appears in the list: it downloads the image sandboxes start from, then exits.
 

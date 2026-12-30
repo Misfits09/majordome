@@ -1,0 +1,122 @@
+# What each alert that once could not fire, or did not exist, does with real traffic:
+#   scripts/ci/check_alerts.sh
+rule_files:
+  - alerts.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: spending at the stated rate fires, half of it does not
+    interval: 1m
+    input_series:
+      - series: majordome_model_cost_usd_total{model="a",instance="1"}
+        values: 0+0.06x240 # $3.60 an hour per replica
+      - series: majordome_model_cost_usd_total{model="a",instance="2"}
+        values: 0+0.06x90 _x60 # then stopped
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: MajordomeModelCostSpike
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Model spend above $5/hour"}
+      - eval_time: 200m
+        alertname: MajordomeModelCostSpike
+        exp_alerts: []
+
+  - name: turns of twenty minutes are ordinary, of two hours are not
+    interval: 1m
+    input_series:
+      - series: majordome_turn_duration_seconds_bucket{kind="sandbox",le="600"}
+        values: 0x120
+      - series: majordome_turn_duration_seconds_bucket{kind="sandbox",le="1200"}
+        values: 0+1x60 60x60
+      - series: majordome_turn_duration_seconds_bucket{kind="sandbox",le="3600"}
+        values: 0+1x60 60x60
+      - series: majordome_turn_duration_seconds_bucket{kind="sandbox",le="7200"}
+        values: 0+1x120
+      - series: majordome_turn_duration_seconds_bucket{kind="sandbox",le="+Inf"}
+        values: 0+1x120
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: MajordomeTurnDurationP95High
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: MajordomeTurnDurationP95High
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: sandbox}
+            exp_annotations: {summary: "Turn duration p95 above one hour (sandbox)"}
+
+  - name: a provider key that expires fires within minutes
+    interval: 1m
+    input_series:
+      - series: majordome_turns_total{kind="sandbox",outcome="completed"}
+        values: 0+1x30 30x60
+      - series: majordome_turns_total{kind="sandbox",outcome="failed"}
+        values: 0x30 0+1x60
+      - series: majordome_model_failures_total{model="m",reason="credentials",key="platform"}
+        values: _x30 1+1x60
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: MajordomeTurnsFailing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: MajordomeModelKeyRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, model: m}
+            exp_annotations: {summary: "The provider refuses the deployment's key for m"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="MajordomeTurnsFailing",alertstate="firing"})
+        eval_time: 50m
+        exp_samples: [{value: 1}]
+
+  - name: a single refused call is told, and not for ever
+    interval: 1m
+    input_series:
+      - series: majordome_model_failures_total{model="m",reason="credentials",key="platform"}
+        values: _x10 1x60
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MajordomeModelKeyRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, model: m}
+            exp_annotations: {summary: "The provider refuses the deployment's key for m"}
+      - eval_time: 40m
+        alertname: MajordomeModelKeyRefused
+        exp_alerts: []
+
+  - name: one failed turn at night, and a member's own bad key, wake nobody
+    interval: 1m
+    input_series:
+      - series: majordome_turns_total{kind="sandbox",outcome="completed"}
+        values: 0x60
+      - series: majordome_turns_total{kind="sandbox",outcome="failed"}
+        values: 0x20 1x40
+      - series: majordome_model_failures_total{model="m",reason="credentials",key="own"}
+        values: 0+1x60
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MajordomeTurnsFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: MajordomeModelKeyRefused
+        exp_alerts: []
+
+  - name: sandboxes that do not start, and server errors
+    interval: 1m
+    input_series:
+      - series: majordome_sandbox_failures_total{operation="ensure_workspace",error="SandboxStartError"}
+        values: 0+1x30
+      - series: majordome_http_requests_total{code="2xx"}
+        values: 0+60x30
+      - series: majordome_http_requests_total{code="5xx"}
+        values: 0+20x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MajordomeSandboxesFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, error: SandboxStartError}
+            exp_annotations: {summary: "Sandboxes cannot be started (SandboxStartError)"}
+      - eval_time: 20m
+        alertname: MajordomeHttpErrorsHigh
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "25% of the API's answers are server errors"}

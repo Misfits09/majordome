@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +35,27 @@ def test_every_page_has_front_matter_the_site_can_parse() -> None:
 
 def test_the_defaults_the_site_states_match_the_code() -> None:
     assert _checks().check_defaults() == []
+    assert _checks().check_documented_defaults() == []
+
+
+def test_a_wrong_default_or_an_undocumented_web_variable_is_reported(tmp_path: Path) -> None:
+    checks = _checks()
+    shutil.copytree(ROOT / "doc", tmp_path / "doc")
+    checks.DOC = tmp_path / "doc"
+    page = checks.DOC / "install" / "configuration.md"
+    text = page.read_text()
+    row = "| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `1800`"
+    page.write_text(text.replace(row, row.replace("1800", "300")).replace("`BACKEND_URL`", ""))
+    chart = checks.DOC / "operate" / "helm-chart.md"
+    pool = "| `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` | `120`"
+    assert pool in chart.read_text()
+    chart.write_text(chart.read_text().replace(pool, pool.replace("120", "60")))
+
+    defaults = " ".join(checks.check_documented_defaults())
+    assert "SANDBOX_INACTIVITY_PAUSE_SECONDS" in defaults
+    assert "MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS" in defaults
+    (missing,) = checks.check_environment_variables()
+    assert "BACKEND_URL" in missing and "apps/web/src" in missing
 
 
 def test_the_developer_documentation_is_outside_the_site() -> None:

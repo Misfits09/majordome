@@ -66,34 +66,19 @@ it anyway.
 
 ---
 
-## 2. Running Alembic Migrations in Kubernetes
+## 2. Migrations
 
-To run database migrations safely before rolling out new backend pods, use a **Kubernetes Job** as a Helm `pre-install,pre-upgrade` hook:
+The chart and the Compose files migrate the database by themselves: an init container (Kubernetes) or
+the API's container (Compose) runs `deploy/docker/migrate.sh` as the role of `ADMIN_DATABASE_URL`
+before the new version serves. There is no job of your own to add.
 
-```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: majordome-db-migration
-  annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": "1"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-spec:
-  template:
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: alembic-migration
-          image: "ghcr.io/misfits09/majordome-backend:latest"
-          command: ["alembic", "upgrade", "head"]
-          env:
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: majordome-secrets
-                  key: ADMIN_DATABASE_URL
-```
+- **Several replicas** can start together: one migrates, the others wait for it.
+- **The old version keeps serving meanwhile.** A migration that has to wait for a table lets the
+  application go on after 5 seconds and tries again, for a few minutes
+  (`MAJORDOME_MIGRATION_LOCK_TIMEOUT_SECONDS`). If a long report or a `pg_dump` holds the table
+  longer, the new pods start again until it is free.
+- **Each migration is saved on its own**, so an upgrade that is interrupted goes on where it stopped.
+- **Back up first**, and see [Rolling back a release](/operate/disaster-recovery#7-rolling-back-a-release).
 
 ---
 
@@ -128,18 +113,9 @@ spec:
 ## 4. Disaster Recovery & Backup Strategy
 
 ### A. Database Backups (`pg_dump`)
-Automate daily logical backups:
-```bash
-pg_dump -h <db-host> -U postgres -d majordome -Fc -f /backups/majordome_$(date +%F).dump
-```
-
-If the schema owner is neither a superuser nor `BYPASSRLS`, use the command in
-[Backup commands](/operate/disaster-recovery#3-backup-commands).
-
-To restore:
-```bash
-pg_restore -h <db-host> -U postgres -d majordome --clean /backups/majordome_2026-10-03.dump
-```
+Automate daily logical backups, and restore into a new database, never over the live one:
+[Backup commands](/operate/disaster-recovery#3-backup-commands) and
+[Restore runbook](/operate/disaster-recovery#4-restore-runbook).
 
 ### B. Master Encryption Key Custody
 The `ENCRYPTION_MASTER_KEY` encrypts every secret stored in the database.
@@ -202,8 +178,11 @@ The backend exposes Prometheus text metrics at `GET /metrics` (no scrape sidecar
 
 | Metric | Type | Meaning |
 | :--- | :--- | :--- |
-| `majordome_turns_total{kind}` | counter | Completed turns (conversational / sandbox) |
-| `majordome_turn_duration_seconds{kind}` | histogram | End-to-end turn duration |
+| `majordome_turns_total{kind,outcome}` | counter | Ended turns (conversational / sandbox), by how they ended: `completed`, `step_limit`, `cost_limit`, `waiting`, `cancelled`, `failed`, `interrupted`, `superseded` |
+| `majordome_turn_duration_seconds{kind}` | histogram | End-to-end turn duration, up to 8 hours |
+| `majordome_model_failures_total{model,reason,key}` | counter | Model calls that failed, each try counted. `reason`: `credentials`, `not_found`, `rate_limit`, `timeout`, `context_window`, `refused`, `incomplete`, `unavailable`. `key`: `platform` (the deployment's) or `own` (a member's or an organization's) |
+| `majordome_sandbox_failures_total{operation,error}` | counter | Sandboxes that could not be prepared or started |
+| `majordome_http_requests_total{code}` | counter | HTTP answers by class (`2xx` … `5xx`), without probes and scrapes |
 | `majordome_turn_time_to_first_token_seconds{kind}` | histogram | TTFT (target: under 2 s conversational / under 6 s sandbox, p95) |
 | `majordome_tool_calls_total{tool}` | counter | Tool invocations |
 | `majordome_tool_duration_seconds{tool}` | histogram | Tool execution duration |
@@ -219,10 +198,13 @@ The backend exposes Prometheus text metrics at `GET /metrics` (no scrape sidecar
 | `majordome_turn_{queue_depth,active,concurrency_limit}` | gauge | Backpressure |
 | `majordome_docker_blocking_calls` | gauge | Docker SDK calls running or queued on the driver's own thread pool |
 
-Ready-to-use artifacts live alongside this page in `doc/operate/`:
+Ready to use, in the repository:
 
-- **Alert rules:** `observability-alerts.yaml` — a Prometheus Operator `PrometheusRule` covering availability, TTFT/Turn p95, cache hit ratio, cost spikes, queue backlog, code-index footprint and quota rejections.
-- **Grafana dashboard:** `grafana-dashboard.json` — importable dashboard (uid `majordome-ops`) for TTFT, turn throughput, cache ratio, tool/model activity, code-index footprint, backpressure and quota rejects.
+- **Alert rules:** `deploy/helm/platform/files/alerts.yaml` — failing turns, model providers, sandboxes and HTTP answers, availability, TTFT/Turn p95, cache hit ratio, cost, queue backlog, code-index footprint and quota rejections.
+  - On Kubernetes with the Prometheus Operator, `monitoring.prometheusRule.enabled: true` installs them; put the labels your Prometheus selects rules on in `monitoring.prometheusRule.labels`.
+  - Elsewhere, name the file under `rule_files` in `prometheus.yml` and call the scrape job `majordome-backend`.
+  - `MajordomeModelCostSpike` fires above $5 spent in one hour by the whole installation: set it to what you expect.
+- **Grafana dashboard:** `doc/operate/grafana-dashboard.json` — importable dashboard (uid `majordome-ops`) for TTFT, turn throughput and outcomes, model, sandbox and HTTP failures, cache ratio, tool/model activity, code-index footprint, backpressure and quota rejects.
 
 ### Prompt Cache Telemetry (`majordome_prompt_cache_hit_ratio`)
 
@@ -242,5 +224,4 @@ Backpressure is bounded process-wide by `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` (de
 
 ### Session Storage and Secret Redaction
 
-Starting with this release, tool execution outputs are redacted immediately at execution time in `ToolDispatcher` before being appended to `session_messages` or emitted as events. This guarantees that unredacted secrets (such as API keys or access tokens) never enter persisted conversation history, events, or subsequent prompts. In environments running pre-release deployments, existing unredacted session tables must be wiped or truncated before upgrade (`TRUNCATE sessions, session_messages, turn_traces CASCADE;`).
-
+Tool results are redacted before they are stored or shown, so a secret a command prints does not enter the conversation, its events or later prompts.

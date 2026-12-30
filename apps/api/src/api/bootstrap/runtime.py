@@ -12,6 +12,7 @@ from sandbox_driver.docker_driver import DockerSandboxDriver
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 
+from api.services.sandbox_failures import count_failures
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -37,12 +38,12 @@ def build_sandbox_driver() -> SandboxDriverProtocol:
     driver_type = (env_value("DEFAULT_SANDBOX_DRIVER", "SANDBOX_DRIVER") or "docker").lower()
     if driver_type == "k8s":
         logger.info("Initializing Kubernetes Sandbox Driver (Production)...")
-        return K8sSandboxDriver()
+        return count_failures(K8sSandboxDriver())
     if driver_type == "fake":
         logger.info("Initializing in-memory Fake Sandbox Driver (tests/CI)...")
-        return FakeSandboxDriver()
+        return count_failures(FakeSandboxDriver())
     logger.info("Initializing Docker Sandbox Driver (Local)...")
-    return DockerSandboxDriver()
+    return count_failures(DockerSandboxDriver())
 
 
 def build_llm_gateway() -> LiteLLMGateway | DeterministicStubGateway:

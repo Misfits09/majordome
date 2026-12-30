@@ -132,10 +132,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         self._specs: dict[str, WorkspaceSpec] = {}
         self._destroyed_sessions: set[str] = set()
         self.inactivity_pause_seconds: float = float(
-            os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS", "1800.0")
+            os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS") or 1800
         )
         self.inactivity_cleanup_seconds: float = float(
-            os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS", "0")
+            os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS") or 0
         )
         self._last_activity: dict[str, float] = {}
         self._held_until: dict[str, float] = {}

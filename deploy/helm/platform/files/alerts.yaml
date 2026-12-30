@@ -1,0 +1,212 @@
+# Prometheus alert rules for Majordome, over the series of the backend's /metrics and the standard
+# scrape series. The chart installs them with monitoring.prometheusRule.enabled=true; elsewhere, load
+# this file as it is (`rule_files`), with a scrape job named majordome-backend. MajordomeBackendNotReady
+# needs a blackbox probe of /v1/ready, in a job named majordome-readiness.
+#
+# scripts/ci/check_alerts.sh checks them against tests/observability/alerts_test.yaml.
+groups:
+- name: majordome.availability
+  rules:
+    - alert: MajordomeBackendDown
+      expr: up{job="majordome-backend"} == 0
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Majordome backend scrape target is down"
+        description: "The backend {{ $labels.instance }} has been unreachable for 2m."
+
+    - alert: MajordomeBackendNotReady
+      # Blackbox probe against /v1/ready: fires on database loss or while draining.
+      expr: probe_success{job="majordome-readiness"} == 0
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Majordome backend is not ready"
+        description: "{{ $labels.instance }} fails /v1/ready (Postgres unreachable or draining)."
+
+- name: majordome.failures
+  rules:
+    - alert: MajordomeTurnsFailing
+      # A few in a row, and a good part of what ran: not one unlucky turn at night.
+      expr: |
+        sum(increase(majordome_turns_total{outcome="failed"}[15m]))
+          / sum(increase(majordome_turns_total[15m])) > 0.25
+        and
+        sum(increase(majordome_turns_total{outcome="failed"}[15m])) >= 3
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Agent turns are failing"
+        description: "{{ $value | humanizePercentage }} of the turns of the last 15 minutes failed. The model provider and the sandboxes have alerts of their own."
+
+    - alert: MajordomeModelKeyRefused
+      # The deployment's own key: a member's is theirs to fix.
+      # increase() does not see a series' first value, hence the second half.
+      expr: |
+        sum by (model) (increase(majordome_model_failures_total{reason="credentials",key="platform"}[15m])) > 0
+        or
+        sum by (model) (
+          majordome_model_failures_total{reason="credentials",key="platform"}
+            unless majordome_model_failures_total{reason="credentials",key="platform"} offset 15m
+        ) > 0
+      for: 1m
+      labels:
+        severity: critical
+      annotations:
+        summary: "The provider refuses the deployment's key for {{ $labels.model }}"
+
+    - alert: MajordomeModelProviderFailing
+      expr: sum by (model, reason) (increase(majordome_model_failures_total{reason=~"rate_limit|timeout|incomplete|unavailable"}[15m])) > 20
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Calls to {{ $labels.model }} fail: {{ $labels.reason }}"
+
+    - alert: MajordomeSandboxesFailing
+      expr: sum by (error) (increase(majordome_sandbox_failures_total[15m])) >= 3
+      for: 1m
+      labels:
+        severity: critical
+      annotations:
+        summary: "Sandboxes cannot be started ({{ $labels.error }})"
+
+    - alert: MajordomeHttpErrorsHigh
+      expr: |
+        sum(rate(majordome_http_requests_total{code="5xx"}[10m]))
+          / sum(rate(majordome_http_requests_total[10m])) > 0.05
+        and
+        sum(increase(majordome_http_requests_total{code="5xx"}[10m])) > 10
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: "{{ $value | humanizePercentage }} of the API's answers are server errors"
+
+- name: majordome.latency
+  rules:
+    # p95 time-to-first-token, conversational turns (target: < 2 s).
+    - alert: MajordomeTTFTConversationalHigh
+      expr: |
+        histogram_quantile(
+          0.95,
+          sum by (le) (rate(majordome_turn_time_to_first_token_seconds_bucket{kind="conversational"}[10m]))
+        ) > 2
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Conversational TTFT p95 above 2 s"
+        description: "p95 TTFT is {{ $value | humanizeDuration }} (target < 2 s)."
+
+    # p95 time-to-first-token, sandbox turns (target: < 6 s).
+    - alert: MajordomeTTFTSandboxHigh
+      expr: |
+        histogram_quantile(
+          0.95,
+          sum by (le) (rate(majordome_turn_time_to_first_token_seconds_bucket{kind="sandbox"}[10m]))
+        ) > 6
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Sandbox TTFT p95 above 6 s"
+        description: "p95 TTFT is {{ $value | humanizeDuration }} (target < 6 s)."
+
+    - alert: MajordomeTurnDurationP95High
+      expr: |
+        histogram_quantile(
+          0.95,
+          sum by (le, kind) (rate(majordome_turn_duration_seconds_bucket[15m]))
+        ) > 3600
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        # Turns of 20 minutes and more are ordinary work.
+        summary: "Turn duration p95 above one hour ({{ $labels.kind }})"
+
+- name: majordome.cost
+  rules:
+    # Target: prompt-cache hit ratio >= 60% on long sessions.
+    - alert: MajordomePromptCacheHitRatioLow
+      expr: majordome_prompt_cache_hit_ratio < 0.6
+      for: 30m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Prompt-cache hit ratio below 60%"
+        description: "Cache hit ratio is {{ $value | humanizePercentage }} (target >= 60%)."
+
+    - alert: MajordomeModelCostSpike
+      # Dollars spent in the last hour, by all replicas: set it to what you expect.
+      expr: sum(increase(majordome_model_cost_usd_total[1h])) > 5
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Model spend above $5/hour"
+
+- name: majordome.backpressure
+  rules:
+    - alert: MajordomeTurnQueueBacklog
+      # Turns are waiting for a global concurrency slot: either raise the limit or
+      # scale out (with session affinity) before latency degrades for everyone.
+      expr: majordome_turn_queue_depth > 0
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Turns are queued behind the global concurrency ceiling"
+        description: "queue_depth={{ $value }} (raise MAJORDOME_GLOBAL_CONCURRENCY_LIMIT or scale out)."
+
+- name: majordome.memory
+  rules:
+    # The code-index cache ceiling is 192 MiB; alert before the pod approaches it.
+    - alert: MajordomeCodeIndexFootprintHigh
+      expr: majordome_code_index_bytes > 160 * 1024 * 1024
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Code-index cache is above 160 MiB (ceiling 192 MiB)"
+
+    - alert: MajordomeCodeIndexRefusing
+      # A non-zero refusal rate means single sessions exceed the whole byte budget.
+      expr: rate(majordome_code_index_refusals_total[15m]) > 0
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Code-index cache is refusing oversized indexes"
+
+- name: majordome.abuse
+  rules:
+    - alert: MajordomeQuotaRejectionsHigh
+      expr: sum(rate(majordome_quota_rejections_total[5m])) > 1
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Quota/rate-limit rejections are elevated"
+
+    - alert: MajordomeWebSocketConnectionsHigh
+      expr: majordome_websocket_connections > 1000
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Many cockpit WebSocket connections on one pod"
+
+    - alert: MajordomeAuthFailuresHigh
+      # Sustained rejections are credential stuffing, a broken token rotation or a
+      # misconfigured client; `reason` separates "no credential" from "bad credential".
+      expr: sum by (reason) (rate(majordome_auth_failures_total[5m])) > 2
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: "Authentication failures are elevated ({{ $labels.reason }})"

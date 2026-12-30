@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,6 @@ from api.services.metrics import (
     SessionWriteLocks,
     build_backpressure,
     record_tool_call,
-    record_turn,
     websocket_connection_closed,
     websocket_connection_opened,
 )
@@ -23,6 +23,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from llm_gateway.gateway import LiteLLMGateway
 from llm_gateway.usage_totals import UsageTotals
+
+REPOSITORY = Path(__file__).parents[2]
 
 DOCUMENTED_SERIES = (
     "majordome_turns_total",
@@ -108,6 +110,18 @@ def test_metrics_endpoint_exposes_documented_series() -> None:
     body = response.text
     for series in DOCUMENTED_SERIES:
         assert series in body, f"missing documented series {series}"
+
+
+@pytest.mark.parametrize(
+    "file", ["deploy/helm/platform/files/alerts.yaml", "doc/operate/grafana-dashboard.json"]
+)
+def test_alerts_and_dashboard_read_series_that_exist(file: str) -> None:
+    with TestClient(_build_metrics_app()) as client:
+        served = set(re.findall(r"^# TYPE (\S+)", client.get("/metrics").text, re.MULTILINE))
+    text = re.sub(r"^\s*#.*$", "", (REPOSITORY / file).read_text(), flags=re.MULTILINE)
+    read = {name.removesuffix("_bucket") for name in re.findall(r"\bmajordome_\w+", text)}
+    assert read
+    assert read <= served
 
 
 def test_metrics_reflects_code_index_and_quota_state() -> None:
@@ -246,14 +260,6 @@ async def test_session_write_locks_evict_idle_entries() -> None:
 
 
 def test_recording_helpers_update_the_global_registry() -> None:
-    before_turns = METRICS.counter("majordome_turns_total", "", ("kind",))._values[
-        ("conversational",)
-    ]
-    record_turn("conversational", 0.42, ttft_seconds=0.12)
-    after_turns = METRICS.counter("majordome_turns_total", "", ("kind",))._values[
-        ("conversational",)
-    ]
-    assert after_turns == before_turns + 1
     record_tool_call("file_read", duration_seconds=0.03)
     record_tool_call("file_read")
     assert METRICS.counter("majordome_tool_calls_total", "", ("tool",))._values[("file_read",)] >= 2

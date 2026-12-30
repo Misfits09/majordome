@@ -69,7 +69,7 @@ shells = TerminalShells()
 
 
 def _idle_limit_seconds() -> float:
-    return float(os.getenv("MAJORDOME_TERMINAL_IDLE_SECONDS", DEFAULT_IDLE_SECONDS))
+    return float(os.getenv("MAJORDOME_TERMINAL_IDLE_SECONDS") or DEFAULT_IDLE_SECONDS)
 
 
 async def _refuse(websocket: WebSocket, code: str, detail: str) -> None:

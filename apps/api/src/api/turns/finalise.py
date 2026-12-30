@@ -267,6 +267,7 @@ def record_metrics(state: TurnState) -> None:
     # a pure-answer turn is conversational.
     record_turn(
         "sandbox" if state.executed_tools else "conversational",
+        state.outcome or Outcome.FAILED,
         max(0.0, time.monotonic() - state.started_at),
         (state.first_token_at - state.started_at) if state.first_token_at is not None else None,
     )

@@ -21,6 +21,7 @@ revision: str = "107_login_failures"
 down_revision: str | None = "106_session_reads"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+expand_only: bool = True
 
 
 def upgrade() -> None:

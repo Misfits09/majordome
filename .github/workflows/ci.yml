@@ -194,6 +194,37 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  # What operators do with a release: go back to the one before it, on the schema this one made, and
+  # restore a backup.
+  backend-operations:
+    name: Rollback & recovery drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: majordome
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: postgres
+      TEST_DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
+      ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/majordome
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-backend
+      - run: scripts/ci/provision_postgres.sh
+      - run: scripts/ci/check_rollback.sh
+      - run: scripts/ci/check_alerts.sh
+      - run: uv run python scripts/dr_drill.py --admin-url postgresql://postgres:postgres@localhost:5432
+
   # The name branch protection requires; the jobs above do the work in parallel.
   # The harness adapters against the pinned Claude Code and Codex of the tools image, with a
   # local stub model: no login and no provider key.
@@ -229,7 +260,7 @@ jobs:
 
   backend:
     name: Backend Lint, Type-Check & Tests
-    needs: [backend-static, backend-core, backend-db, harness-contract]
+    needs: [backend-static, backend-core, backend-db, backend-operations, harness-contract]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

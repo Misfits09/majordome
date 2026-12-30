@@ -9,7 +9,11 @@ This document provides a comprehensive catalog of all environment variables, pol
 
 ## 1. Environment Variables Catalog
 
-All environment variables can be provided via shell environment, `.env` file, Docker Compose `environment` blocks, or Kubernetes `ConfigMap` / `Secret` manifests.
+How a variable reaches the API:
+
+* **Docker Compose:** write it in the `.env` file beside `docker-compose.yml`, then run `docker compose up -d`. The API receives every line of that file, except what the Compose file computes itself (database addresses, `ENVIRONMENT`, `NEXTAUTH_URL`, `DEFAULT_SANDBOX_DRIVER`, developer sign-in on a server, the runner's and the clone gateway's addresses). A variable exported in your shell counts only when the Compose file lists it. Up to 0.20, `.env` was limited to that list too.
+* **Helm:** see [Helm chart](/operate/helm-chart).
+* **From source:** the shell, or `.env` at the root of the repository.
 
 ### Core Control Plane & LLM Routing
 
@@ -76,6 +80,8 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `MAJORDOME_EVENT_BUS` | enum | `memory` | `memory` keeps events in-process (one replica). `postgres` shares events, per-session sequence numbers and approval/answer/cancel decisions between replicas over PostgreSQL `LISTEN`/`NOTIFY`, so a WebSocket on one replica follows a turn running on another: a conversation opened on any replica while a turn runs on another shows its steps, its thought in progress and its text so far at once, and the sidebar's status socket follows every replica's sessions. The Helm chart selects it automatically when more than one replica can run. |
 | `MAJORDOME_CLUSTER_COORDINATION` | enum | `on` | With PostgreSQL, processes coordinate through the database: one turn at a time per session (advisory locks, all on one connection per process), a lease per running turn, and one leader for the singleton jobs. So a rolling update, or a second replica, never runs a turn twice. Turns cut off by a crash are recovered once their lease expires (45 seconds). `off` restores the single-process behaviour (every running turn is taken for dead at start-up), for a database behind a transaction-mode pooler; only with exactly one process, never with `MAJORDOME_EVENT_BUS=postgres`, which keeps it on. |
 | `MAJORDOME_RUN_MIGRATIONS` | bool | `true` | The container entrypoint applies Alembic migrations before starting. The Helm chart sets `false` and migrates in an init container instead. |
+| `MAJORDOME_MIGRATION_LOCK_TIMEOUT_SECONDS` | float | `5` | How long a migration waits for a table that is in use before it lets the application go on and tries again, up to 30 times. `0`: waits as long as it takes, and every query on that table waits behind it. |
+| `MIGRATION_MAX_RETRIES` | int | `30` | How often the container tries the migrations again while the database does not answer. A schema this release cannot use is refused at once. |
 | `MAJORDOME_AUTO_CREATE_SCHEMA` | bool | `false` | Development/test only: create tables with `create_all` at startup instead of requiring Alembic. Ignored when `ENVIRONMENT=production`. |
 | `MAJORDOME_VERSION` | string | `dev` | The version the settings console shows. Release images set it to the release number (`0.5.0`) and dev images to `dev-DDMMYYYY-HHMM` (UTC); leave it unset for a build from source, which reports `dev`. |
 
@@ -91,6 +97,20 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `MAJORDOME_SITE_ADDRESS` | string | the domain | `:80` serves plain HTTP, for use behind your own TLS proxy. |
 | `HTTP_PORT`, `HTTPS_PORT` | int | `80`, `443` | Host ports of the gateway on a server. |
 | `MAJORDOME_VERSION` | string | the file's release | Which release of the images to run. |
+| `MAJORDOME_STOP_GRACE_PERIOD` | duration | `60s` | How long Docker waits for the API to stop before it ends it. Keep it above `MAJORDOME_DRAIN_WAIT_SECONDS`. |
+| `MAJORDOME_BACKEND_MEMORY_LIMIT`, `MCP_RUNNER_MEMORY_LIMIT` | size | `4g`, `2g` | Most memory the API and the MCP runner may take. `0`: no limit, as before 0.21. |
+| `MAJORDOME_LOG_MAX_SIZE` | size | `20m` | Size at which a container starts a new log file; the last five are kept. A very large one, such as `1000g`, keeps everything, as before 0.21. The install command leaves the logs of a machine whose Docker uses another log driver (`journald`, `fluentd`, `awslogs`…) to that driver. |
+| `MAJORDOME_ENV_FILE` | path | `.env` | Only with `docker compose --env-file <path>`: the same path, written in that file, so that the API receives its settings too. |
+
+### Web application
+
+Read by the `frontend` container, not by the API. There is no switch that turns the sign-in page off: the API refuses every call without a session.
+
+| Environment Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `BACKEND_URL` | url | `http://127.0.0.1:8000` | Where the web server passes `/v1`, `/api` and `/health`. The Compose files and the chart set it. |
+| `BACKEND_INTERNAL_URL` | url | *(empty)* | Used instead of `BACKEND_URL` when set. |
+| `NEXT_PUBLIC_WS_URL` | url | *(the page's own address)* | Where the browser opens live connections, when that is not the address of the page. Read when the image is **built**: it only counts in an image you build with it. |
 
 ### Authentication & Single Sign-On (OIDC / OAuth)
 
@@ -144,7 +164,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `K8S_DEFAULT_IMAGE` | string | `python:3.12-slim` | Default container image used for agent sandbox pods. |
 | `K8S_STORAGE_CLASS` | string | Auto-detected | Explicit StorageClass name for PVC dynamic provisioning (e.g. `gp3`, `managed-csi`, `pd-balanced`, `local-path`). |
 | `K8S_CLOUD_PROVIDER` | string | `None` | Cloud provider hint (`aws`, `azure`, `gcp`). Automatically configures default cloud storage class if `K8S_STORAGE_CLASS` is omitted. |
-| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` (5 min) | Time of inactivity before a sandbox pod is hibernated (scale-to-zero) to free CPU and RAM while preserving the bound PVC. |
+| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `1800` (30 min) | Set by `sandbox.inactivity.pauseSeconds` in the chart. Time of inactivity before a sandbox pod is hibernated (scale-to-zero) to free CPU and RAM while preserving the bound PVC. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the Pod and PVC of a hibernated sandbox whose session no longer exists are removed. Workspaces of live sessions are never purged. |
 | `K8S_FS_GROUP_CHANGE_POLICY` | string | `OnRootMismatch` | When Kubernetes gives the sandbox group its rights on a workspace volume (Helm `sandbox.fsGroupChangePolicy`). `OnRootMismatch`: once, on a new volume, so files keep the modes the agent gave them and large workspaces start faster. `Always`: at each new pod, as versions before did; use it when workspaces written by a root image must open under a non-root one. |
 | `K8S_SANDBOX_RUNTIME_CLASS` | string | `None` | RuntimeClass for sandbox pods (e.g. `gvisor`, `kata-qemu`). |
@@ -161,7 +181,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` | Inactivity duration before stopping the Docker container while preserving its named volume. |
+| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `1800` | Inactivity duration before stopping the Docker container while preserving its named volume. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the container and volume of a session that no longer exists are pruned. |
 | `DOCKER_SNAPSHOT_VOLUME` | string | `majordome_workspace_snapshots` | Docker volume where workspace snapshots are kept as archives. Back it up with your other volumes. |
 | `DOCKER_SNAPSHOT_HELPER_IMAGE` | string | `alpine:3.20` | Small image (with `sh`, `tar` and `flock`) that writes and reads the snapshot archives and copies a workspace for a fork or a subagent; mirror it for air-gapped installs. |

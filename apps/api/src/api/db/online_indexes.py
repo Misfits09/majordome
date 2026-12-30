@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 
 from alembic import op
 from sqlalchemy import text
 
-from api.db.maintenance import TURN_MAINTENANCE_ON
+from api.db.migration_run import waiting_for_locks
+
+
+def _patiently() -> AbstractContextManager[None]:
+    return nullcontext() if op.get_context().as_sql else waiting_for_locks(op.get_bind())
 
 
 def build_indexes_online(definitions: Mapping[str, str]) -> None:
@@ -18,7 +23,7 @@ def build_indexes_online(definitions: Mapping[str, str]) -> None:
     cut off, which leaves an index nobody can use, is started again on the next run.
     """
     context = op.get_context()
-    with context.autocommit_block():
+    with context.autocommit_block(), _patiently():
         for name, definition in definitions.items():
             if not context.as_sql and op.get_bind().scalar(
                 text(
@@ -27,12 +32,9 @@ def build_indexes_online(definitions: Mapping[str, str]) -> None:
             ):
                 op.execute(f"DROP INDEX CONCURRENTLY {name}")
             op.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {definition}")
-    # It lasted until the commit above, and the next migrations read every organization's rows.
-    op.execute(TURN_MAINTENANCE_ON)
 
 
 def drop_indexes_online(names: Mapping[str, str]) -> None:
-    with op.get_context().autocommit_block():
+    with op.get_context().autocommit_block(), _patiently():
         for name in names:
             op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
-    op.execute(TURN_MAINTENANCE_ON)

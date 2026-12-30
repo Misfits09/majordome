@@ -16,11 +16,12 @@ from api.db.schema import (
     SchemaNotMigratedError,
     assert_schema_current,
     current_revision,
-    head_revision,
 )
 from api.db.session import DatabaseSessionManager
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+
+from tests.support.migrations import head_revision
 
 ADMIN_URL = os.getenv("ADMIN_DATABASE_URL", "")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -120,7 +121,7 @@ async def test_the_startup_check_accepts_head_and_rejects_anything_else(
     await assert_schema_current(migrated_db)
 
     async with migrated_db.session() as session:
-        await session.execute(text("UPDATE alembic_version SET version_num = '001_old'"))
+        await session.execute(text("UPDATE alembic_version SET version_num = '103_skill_sources'"))
     with pytest.raises(SchemaNotMigratedError, match="alembic upgrade head"):
         await assert_schema_current(migrated_db)
 

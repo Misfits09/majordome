@@ -1,338 +1,234 @@
 #!/usr/bin/env python3
-"""Disaster-recovery drill helper for Majordome.
+"""Rehearse disaster recovery on a PostgreSQL server where you are a superuser.
 
-This script proves two operational claims rather than asserting them:
+    uv run python scripts/dr_drill.py --admin-url postgresql://postgres:<password>@<host>:5432
 
-1. **Backup/restore round trip.** It builds a scratch database at the Alembic
-   head, seeds a row, takes a ``pg_dump`` (custom format), restores it into a
-   second scratch database with ``pg_restore`` and proves the restore reached
-   the same schema revision with the same table set and the same seeded row.
-   Every step is timed and printed.
+1. **Backup and restore**, with the commands of the documentation: a scratch database at the
+   current schema with one organization, session and stored secret is dumped, restored into a second
+   one, and made ready for the API by ``scripts/finish_restore.py``, which checks it as the API's
+   role.
+2. **Reversible migrations**: a third one goes up to the current schema, back to an empty database
+   one migration at a time, and up again.
 
-2. **Reversible migration chain.** For *every* revision it applies
-   ``alembic upgrade +1`` and then ``alembic downgrade -1`` on a third scratch
-   database, then performs one full ``upgrade head`` → ``downgrade base`` →
-   ``upgrade head`` cycle. A revision that cannot be reversed fails the drill.
-
-The scratch databases are intentionally **not** dropped: the brief that
-commissioned this drill asks for them to remain inspectable. Point the script
-at any PostgreSQL 16 server with ``--admin-url`` (default: the local
-``postgres:postgres`` instance the playbook documents).
-
-Usage::
-
-    uv run python scripts/dr_drill.py
-    uv run python scripts/dr_drill.py --admin-url postgresql://postgres:postgres@db:5432
+Every database and role has a name of its own per run, is refused if it exists, and is dropped at
+the end (``--keep`` leaves them); nothing else on the server is touched. Needs ``psql``,
+``pg_dump`` and ``pg_restore``.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import secrets
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-SOURCE_DB = "majordome_backup"
-RESTORE_DB = "majordome_restore"
-MIGRATION_DB = "majordome_drill_mig"
-SEED_ORG_ID = "drill_org"
-SEED_ORG_SLUG = "drill-org"
+ORG = "drill_org"
 
 
-def _run(command: list[str], *, env: dict[str, str] | None = None) -> str:
-    """Run a command, returning stdout and surfacing stderr on failure."""
-    result = subprocess.run(
-        command,
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"command failed ({result.returncode}): {' '.join(command)}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+class Server:
+    """The server under test. Remembers what the drill created: only that is ever dropped."""
+
+    def __init__(self, admin_url: str) -> None:
+        parts = urlsplit(admin_url)
+        if not parts.hostname or not parts.username:
+            raise SystemExit(
+                "--admin-url needs a host and a user: postgresql://user:pass@host:5432"
+            )
+        self.address = f"{parts.hostname}:{parts.port or 5432}"
+        self.owner = parts.username
+        self._owner_login = parts.netloc.rsplit("@", 1)[0]
+        # In the environment, never on a command line another user of the machine can list.
+        self.env = os.environ | {
+            "PGHOST": parts.hostname,
+            "PGPORT": str(parts.port or 5432),
+            "PGUSER": unquote(parts.username),
+            "PGPASSWORD": unquote(parts.password or ""),
+        }
+        run = secrets.token_hex(4)
+        self.prefix = f"majordome_drill_{run}"
+        self.api_role = f"{self.prefix}_api"
+        self.api_password = secrets.token_hex(16)
+        self._databases: list[str] = []
+        self._has_role = False
+
+    def run(self, command: list[str], *, typed: str | None = None, **env: str) -> str:
+        done = subprocess.run(
+            command, cwd=REPO_ROOT, env=self.env | env, input=typed, capture_output=True, text=True
         )
-    return result.stdout
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"{command[0]} failed:\n{done.stdout[-2000:]}\n{done.stderr[-4000:]}"
+            )
+        return done.stdout.strip()
 
+    def sql(self, statement: str, database: str = "postgres") -> str:
+        command = ["psql", "-qtA", "-v", "ON_ERROR_STOP=1", "-d", database, "-f", "-"]
+        return self.run(command, typed=statement)
 
-def _timed(label: str, command: list[str], *, env: dict[str, str] | None = None) -> str:
-    started = time.perf_counter()
-    output = _run(command, env=env)
-    elapsed_ms = (time.perf_counter() - started) * 1000
-    print(f"  [{elapsed_ms:8.1f} ms] {label}")
-    return output
+    def create_database(self, purpose: str) -> str:
+        name = f"{self.prefix}_{purpose}"
+        self.sql(f'CREATE DATABASE "{name}"')
+        self._databases.append(name)
+        return name
 
+    def create_api_role(self) -> None:
+        self.sql(f"CREATE ROLE {self.api_role} LOGIN PASSWORD '{self.api_password}'")
+        self._has_role = True
 
-def _psql(admin_url: str, database: str, sql: str) -> str:
-    return _run(["psql", f"{admin_url}/{database}", "-tAc", sql]).strip()
+    def clean_up(self) -> None:
+        for name in self._databases:
+            self.sql(f'DROP DATABASE "{name}" WITH (FORCE)')
+        if self._has_role:
+            self.sql(f"DROP ROLE {self.api_role}")
 
+    def owner_url(self, database: str) -> str:
+        return f"postgresql+asyncpg://{self._owner_login}@{self.address}/{database}"
 
-def _alembic_env(database_url: str) -> dict[str, str]:
-    import os
+    def api_url(self, database: str) -> str:
+        login = f"{self.api_role}:{self.api_password}"
+        return f"postgresql+asyncpg://{login}@{self.address}/{database}"
 
-    env = dict(os.environ)
-    env["DATABASE_URL"] = database_url.replace("postgresql://", "postgresql+asyncpg://")
-    return env
-
-
-def _alembic_current(database_url: str) -> str:
-    output = _run(
-        ["uv", "run", "alembic", "current"],
-        env=_alembic_env(database_url),
-    )
-    lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
-    # At the base of the chain `alembic current` prints nothing.
-    return lines[-1] if lines else "(base)"
-
-
-def _recreate_database(admin_url: str, database: str) -> None:
-    _psql(admin_url, "postgres", f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE);')
-    _psql(admin_url, "postgres", f'CREATE DATABASE "{database}";')
-
-
-def _pg_client_major() -> int:
-    output = _run(["pg_dump", "--version"])
-    return int(output.split()[2].split(".")[0])
-
-
-def _pg_server_major(admin_url: str) -> int:
-    # `SHOW server_version_num` is a stable integer across versions (e.g. 160015).
-    return int(_psql(admin_url, "postgres", "SHOW server_version_num;")) // 10000
-
-
-def _backup_restore_commands(admin_url: str, dump_path: Path) -> tuple[list[str], list[str], str]:
-    """Pick a dump/restore mechanism that matches the server's client major.
-
-    A newer ``pg_dump`` (18) emits ``SET transaction_timeout = 0;``, a GUC that a
-    PostgreSQL 16 server rejects — the data is fine, the session preamble is not.
-    When the local client and server majors differ we therefore take the
-    plain-SQL path (``pg_dump -Fp`` → ``psql``) and drop that single unsupported
-    GUC, rather than shipping a dump whose restore is not clean. When they match,
-    the custom format is used, as an operator normally would.
-    """
-    if _pg_client_major() == _pg_server_major(admin_url):
-        dump = [
-            "pg_dump",
-            f"--dbname={admin_url}/{SOURCE_DB}",
-            "--format=custom",
-            f"--file={dump_path}",
-        ]
-        restore = [
-            "pg_restore",
-            "--no-owner",
-            "--no-privileges",
-            f"--dbname={admin_url}/{RESTORE_DB}",
-            str(dump_path),
-        ]
-        return dump, restore, "custom"
-
-    dump = [
-        "pg_dump",
-        f"--dbname={admin_url}/{SOURCE_DB}",
-        "--format=plain",
-        "--no-owner",
-        "--no-privileges",
-        f"--file={dump_path}",
-    ]
-    filtered = dump_path.with_suffix(dump_path.suffix + ".filtered.sql")
-    restore = [
-        "sh",
-        "-c",
-        # `sh -c` keeps the filtering and the restore in one timed step. The filter
-        # only removes the GUC line validated by the client/server check above.
-        "sed '/^SET transaction_timeout = 0;$/d' "
-        f"'{dump_path}' > '{filtered}' && "
-        f"psql '{admin_url}/{RESTORE_DB}' -v ON_ERROR_STOP=1 -q -f '{filtered}'",
-    ]
-    return dump, restore, "plain"
-
-
-def _revisions_in_order() -> list[str]:
-    """Read the linear migration chain from Alembic itself, base → head."""
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
-    script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
-    ordered: list[str] = []
-    for revision in script.walk_revisions("base", "heads"):
-        ordered.append(revision.revision)
-    ordered.reverse()
-    return ordered
-
-
-def _table_count(admin_url: str, database: str) -> int:
-    return int(
-        _psql(
-            admin_url,
-            database,
-            "SELECT count(*) FROM information_schema.tables "
-            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE';",
+    def alembic(self, database: str, *arguments: str) -> str:
+        return self.run(
+            [sys.executable, "-m", "alembic", *arguments], DATABASE_URL=self.owner_url(database)
         )
-    )
+
+    def major_version(self) -> int:
+        return int(self.sql("SHOW server_version_num")) // 10000
 
 
-def _seed(admin_url: str, database: str) -> None:
-    # RLS is FORCEd on organizations, but `postgres` is a superuser and bypasses it,
-    # exactly as the admin connection Alembic uses.
-    _psql(
-        admin_url,
+def _timed(label: str, started: float) -> None:
+    print(f"  [{(time.perf_counter() - started) * 1000:8.1f} ms] {label}")
+
+
+def _seed(server: Server, database: str, master_key: str) -> None:
+    sys.path[:0] = [str(REPO_ROOT)]
+    from config_engine.crypto import CredentialCipher
+
+    sealed = CredentialCipher(master_key).encrypt("an invented secret")
+    server.sql(
+        f"""
+        INSERT INTO organizations (id, name, slug, settings, created_at)
+             VALUES ('{ORG}', 'Drill', 'drill', '{{}}', 0);
+        INSERT INTO users (id, org_id, email, name, role, settings, created_at)
+             VALUES ('drill_user', '{ORG}', 'drill@example.com', 'Drill', 'member', '{{}}', 0);
+        INSERT INTO sessions (id, org_id, user_id, title, source, sandbox_status,
+                              conversation_history, metadata_json, is_pinned, is_archived,
+                              is_processing, created_at, updated_at)
+             VALUES ('drill_session', '{ORG}', 'drill_user', 'Drill', 'web', 'non_existent',
+                     '[]', '{{}}', false, false, false, 0, 0);
+        INSERT INTO webhook_secrets (org_id, encrypted_secret, fingerprint, created_at)
+             VALUES ('{ORG}', '{sealed}', 'drill', 0);
+        """,
         database,
-        "INSERT INTO organizations (id, name, slug, created_at, settings) "
-        f"VALUES ('{SEED_ORG_ID}', 'DR Drill Org', '{SEED_ORG_SLUG}', 0, '{{}}'::jsonb);",
     )
 
 
-def run_backup_restore(admin_url: str, dump_path: Path) -> dict[str, object]:
-    print("\n== 1. Backup / restore round trip ==")
-    _recreate_database(admin_url, SOURCE_DB)
-    _recreate_database(admin_url, RESTORE_DB)
+def _is_plain(server: Server) -> bool:
+    """Whether the client is newer than the server, and so writes what that one refuses."""
+    client = int(server.run(["pg_dump", "--version"]).split()[2].split(".")[0])
+    return client > server.major_version()
 
-    _timed(
-        f"alembic upgrade head on {SOURCE_DB}",
-        ["uv", "run", "alembic", "upgrade", "head"],
-        env=_alembic_env(f"{admin_url}/{SOURCE_DB}"),
+
+def dump(server: Server, source: str, folder: Path) -> Path:
+    """The documented command, or plain SQL that :func:`restore` can edit."""
+    file = folder / "majordome.dump"
+    started = time.perf_counter()
+    options = ["--no-owner", "--no-privileges"] if _is_plain(server) else ["--format=custom"]
+    server.run(["pg_dump", "-d", source, *options, f"--file={file}"])
+    _timed(f"backup, {file.stat().st_size} bytes", started)
+    return file
+
+
+def restore(server: Server, file: Path, restored: str) -> None:
+    """The documented commands, into a database that has the ``vector`` extension already.
+
+    The dump's own lines about it are left out: only a superuser may run them. So is, in plain SQL,
+    the ``SET transaction_timeout`` of ``pg_dump`` 17 and later, which an older server refuses.
+    """
+    started = time.perf_counter()
+    if _is_plain(server):
+        unwanted = ("SET transaction_timeout", "CREATE EXTENSION", "COMMENT ON EXTENSION")
+        lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = file.with_suffix(".sql")
+        kept.write_text("".join(x for x in lines if not x.startswith(unwanted)), encoding="utf-8")
+        server.run(["psql", "-q", "-v", "ON_ERROR_STOP=1", "-d", restored, "-f", str(kept)])
+    else:
+        contents = server.run(["pg_restore", "--list", str(file)]).splitlines(keepends=True)
+        kept = file.with_suffix(".list")
+        kept.write_text("".join(x for x in contents if " EXTENSION " not in x), encoding="utf-8")
+        options = ["--no-owner", "--no-privileges", "--exit-on-error", f"--use-list={kept}"]
+        server.run(["pg_restore", *options, "-d", restored, str(file)])
+    _timed("restore", started)
+
+
+def rehearse_restore(server: Server) -> None:
+    print("\n== 1. Backup and restore ==")
+    source, restored = server.create_database("source"), server.create_database("restored")
+    server.create_api_role()
+    master_key = secrets.token_hex(32)
+    started = time.perf_counter()
+    server.alembic(source, "upgrade", "head")
+    _timed("a database at the current schema", started)
+    _seed(server, source, master_key)
+    with tempfile.TemporaryDirectory() as folder:
+        saved = dump(server, source, Path(folder))
+        server.sql("CREATE EXTENSION vector", restored)
+        restore(server, saved, restored)
+    started = time.perf_counter()
+    report = server.run(
+        [sys.executable, "scripts/finish_restore.py", restored],
+        # Of the running installation, as in the runbook: only the database name differs.
+        DATABASE_URL=server.api_url(source),
+        ADMIN_DATABASE_URL=server.owner_url(source),
+        ENCRYPTION_MASTER_KEY=master_key,
+        ENCRYPTION_PREVIOUS_KEYS="",
+        CREDENTIALS_ENCRYPTION_KEY="",
     )
-    _seed(admin_url, SOURCE_DB)
-
-    dump_command, restore_command, fmt = _backup_restore_commands(admin_url, dump_path)
-    _timed(f"backup ({fmt}) {SOURCE_DB} -> {dump_path.name}", dump_command)
-    dump_bytes = dump_path.stat().st_size
-
-    _timed(f"restore ({fmt}) {dump_path.name} -> {RESTORE_DB}", restore_command)
-    # A restored dump already carries the alembic_version table; this must be a no-op.
-    _timed(
-        f"alembic upgrade head on {RESTORE_DB} (no-op proof)",
-        ["uv", "run", "alembic", "upgrade", "head"],
-        env=_alembic_env(f"{admin_url}/{RESTORE_DB}"),
-    )
-
-    source_rev = _alembic_current(f"{admin_url}/{SOURCE_DB}")
-    restore_rev = _alembic_current(f"{admin_url}/{RESTORE_DB}")
-    source_tables = _table_count(admin_url, SOURCE_DB)
-    restore_tables = _table_count(admin_url, RESTORE_DB)
-    restore_seed = _psql(
-        admin_url, RESTORE_DB, f"SELECT count(*) FROM organizations WHERE id='{SEED_ORG_ID}';"
-    )
-    restore_seed = _psql(
-        admin_url, RESTORE_DB, f"SELECT count(*) FROM organizations WHERE id='{SEED_ORG_ID}';"
-    )
-
-    assert source_rev == restore_rev, f"revision drift: {source_rev!r} != {restore_rev!r}"
-    assert source_tables == restore_tables, (
-        f"table-count drift: {source_tables} != {restore_tables}"
-    )
-    assert restore_seed == "1", f"seeded row missing after restore (count={restore_seed})"
-
-    print(f"  dump size: {dump_bytes} bytes")
-    print(f"  revision: source={source_rev} restore={restore_rev}")
-    print(f"  public base tables: source={source_tables} restore={restore_tables}")
-    print(f"  seeded organizations row restored: {restore_seed}")
-    return {
-        "dump_bytes": dump_bytes,
-        "revision": restore_rev,
-        "tables": restore_tables,
-    }
+    _timed("made ready for the API, and checked as its role", started)
+    print("    " + report.replace("\n", "\n    "))
+    if "1 of 1" not in report or "stored secrets: 1, of which unreadable: 0" not in report:
+        raise RuntimeError("the restored database does not hold what the source held")
 
 
-def run_migration_chain(admin_url: str) -> list[tuple[str, str]]:
-    print("\n== 2. Reversible migration chain (per revision) ==")
-    _recreate_database(admin_url, MIGRATION_DB)
-    database_url = f"{admin_url}/{MIGRATION_DB}"
-    results: list[tuple[str, str]] = []
-
-    revisions = _revisions_in_order()
-    print(f"  chain: {' -> '.join(revisions)}")
-
-    # Ascend one revision at a time with the numeric relative form.
-    for revision in revisions:
-        _timed(
-            f"upgrade +1 -> {revision}",
-            ["uv", "run", "alembic", "upgrade", "+1"],
-            env=_alembic_env(database_url),
-        )
-        current_after_up = _alembic_current(database_url)
-        assert revision in current_after_up, (
-            f"after upgrade +1 expected {revision}, got {current_after_up!r}"
-        )
-
-    # Descend one revision at a time, proving every revision's downgrade.
-    for index, revision in enumerate(reversed(revisions)):
-        _timed(
-            f"downgrade -1 from {revision}",
-            ["uv", "run", "alembic", "downgrade", "-1"],
-            env=_alembic_env(database_url),
-        )
-        current_after_down = _alembic_current(database_url)
-        if index == len(revisions) - 1:
-            assert current_after_down == "(base)", (
-                f"expected base after final downgrade, got {current_after_down!r}"
-            )
-        else:
-            expected_previous = revisions[len(revisions) - 2 - index]
-            assert expected_previous in current_after_down, (
-                f"after downgrading {revision} expected {expected_previous}, "
-                f"got {current_after_down!r}"
-            )
-        results.append((revision, "up+1/down-1 OK"))
-
-    print("\n== 3. Full chain cycle ==")
-    _timed(
-        "upgrade head",
-        ["uv", "run", "alembic", "upgrade", "head"],
-        env=_alembic_env(database_url),
-    )
-    head_rev = _alembic_current(database_url)
-    _timed(
-        "downgrade base",
-        ["uv", "run", "alembic", "downgrade", "base"],
-        env=_alembic_env(database_url),
-    )
-    base_tables = _table_count(admin_url, MIGRATION_DB)
-    _timed(
-        "upgrade head (again)",
-        ["uv", "run", "alembic", "upgrade", "head"],
-        env=_alembic_env(database_url),
-    )
-    final_rev = _alembic_current(database_url)
-    assert final_rev == head_rev, f"full-cycle head drift: {head_rev!r} != {final_rev!r}"
-    print(f"  after downgrade base, public base tables = {base_tables}")
-    print(f"  full cycle head: {head_rev} -> base -> {final_rev}")
-    return results
+def rehearse_migrations(server: Server) -> None:
+    print("\n== 2. Every migration, up, back and up again ==")
+    database = server.create_database("migrations")
+    for direction, target in (("upgrade", "head"), ("downgrade", "base"), ("upgrade", "head")):
+        started = time.perf_counter()
+        server.alembic(database, direction, target)
+        _timed(f"{direction} {target}", started)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--admin-url",
-        default="postgresql://postgres:postgres@localhost:5432",
-        help="Base admin connection URL without a database name.",
+        required=True,
+        help="of a superuser (it installs the vector extension), without a database name",
     )
-    parser.add_argument(
-        "--dump",
-        default="/tmp/majordome_drill.dump",
-        help="Where to write the scratch pg_dump artifact.",
-    )
+    parser.add_argument("--keep", action="store_true", help="leave the scratch databases")
     args = parser.parse_args(argv)
-
-    admin_url = args.admin_url.rstrip("/")
-    dump_path = Path(args.dump)
-
-    backup = run_backup_restore(admin_url, dump_path)
-    migrations = run_migration_chain(admin_url)
-
-    print("\n== Drill summary ==")
-    print(
-        f"  backup/restore: revision={backup['revision']} "
-        f"tables={backup['tables']} dump={backup['dump_bytes']} bytes"
-    )
-    print(f"  migration chain: {len(migrations)} revisions each reversed cleanly")
-    print("  scratch databases kept: " + ", ".join((SOURCE_DB, RESTORE_DB, MIGRATION_DB)))
+    server = Server(args.admin_url)
+    try:
+        rehearse_restore(server)
+        rehearse_migrations(server)
+    finally:
+        if args.keep:
+            print(f"\nKept: the databases and the role named {server.prefix}_*")
+        else:
+            server.clean_up()
+    print("\nThe drill passed.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

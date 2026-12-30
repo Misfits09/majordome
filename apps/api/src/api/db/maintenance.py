@@ -33,6 +33,7 @@ _MAINTENANCE_IS_ON = "current_setting('app.maintenance', true) = 'on'"
 # the setting is off finds nothing through the org_id index, and every organization when it is on.
 _EVERY_ORG_THROUGH_THE_INDEX = f"org_id >= CASE WHEN {_MAINTENANCE_IS_ON} THEN '' END"
 TURN_MAINTENANCE_ON = text("SELECT set_config('app.maintenance', 'on', true)")
+_FOR_THE_CONNECTION = "SELECT set_config('app.maintenance', '{}', false)"
 ALLOW_LIMITED_ENV = "MAJORDOME_ALLOW_LIMITED_MAINTENANCE"
 
 # Protected tables that later revisions dropped or renamed: an upgrade from before them reads them.
@@ -90,10 +91,12 @@ def full_access_for_migrations(connection: Connection, *, required: bool) -> Ite
 
     Policies are added as the migrations protect new tables, so that a later step (or a later
     statement of the same one) reads them too. They take their indexed form at the end, when
-    every column has its final definition.
+    every column has its final definition. Each migration is a transaction of its own, and so is
+    what is done here before and after them.
     """
-    connection.execute(TURN_MAINTENANCE_ON)
+    connection.execute(text(_FOR_THE_CONNECTION.format("on")))
     _open_hidden_tables(connection, required=required)
+    connection.commit()
 
     def after_statement(conn: Connection, _cursor: Any, statement: str, *_: Any) -> None:
         if "ROW LEVEL SECURITY" in statement.upper():
@@ -105,6 +108,8 @@ def full_access_for_migrations(connection: Connection, *, required: bool) -> Ite
     finally:
         event.remove(connection, "after_cursor_execute", after_statement)
     _index_policies(connection)
+    connection.execute(text(_FOR_THE_CONNECTION.format("off")))
+    connection.commit()
 
 
 def _index_policies(connection: Connection) -> None:

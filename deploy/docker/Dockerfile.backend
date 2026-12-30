@@ -37,7 +37,7 @@ COPY packages/ packages/
 COPY apps/api/ apps/api/
 COPY specifications/ specifications/
 COPY migrations/ migrations/
-COPY scripts/rotate_master_key.py scripts/
+COPY scripts/rotate_master_key.py scripts/finish_restore.py scripts/
 COPY alembic.ini ./
 COPY deploy/docker/entrypoint.backend.sh deploy/docker/migrate.sh deploy/docker/
 
@@ -75,7 +75,8 @@ WORKDIR /app
 COPY --from=builder /app /app
 
 ARG MAJORDOME_VERSION=""
-ENV MAJORDOME_VERSION=${MAJORDOME_VERSION}
+ENV MAJORDOME_VERSION=${MAJORDOME_VERSION} \
+    MAJORDOME_IMAGE_VERSION=${MAJORDOME_VERSION}
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app:/app/apps/api/src" \

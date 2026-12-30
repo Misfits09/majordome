@@ -811,3 +811,12 @@ postgresql:
   # External Secret reference for PostgreSQL password
   existingSecret: ""
   existingSecretPasswordKey: "POSTGRES_PASSWORD"
+
+# For the Prometheus Operator (its CRDs must be installed). Labels: what your Prometheus selects on,
+# for example {release: prometheus}.
+monitoring:
+  # The alerts of files/alerts.yaml: failing turns, model providers, sandboxes and HTTP answers,
+  # latency, cost, queue.
+  prometheusRule:
+    enabled: false
+    labels: {}

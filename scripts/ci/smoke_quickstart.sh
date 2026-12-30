@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Follows the quickstart as a newcomer: an empty folder, the installer, one task in a real sandbox,
-# a restart. The stack once came up looking fine with no database and a web app that could not
-# reach the API; rendering the Compose file does not show that, only using it does.
+# a restart, an update and a restore. The stack once came up looking fine with no database and a web
+# app that could not reach the API; rendering the Compose file does not show that, only using it does.
 #
 #   docker compose -f deploy/docker-compose.yml build   # to test this checkout, not the release
 #   scripts/ci/smoke_quickstart.sh
@@ -28,7 +28,7 @@ finish() {
 trap finish EXIT
 
 api() { # method, path, [body]
-    curl -fsS -b cookies -c cookies -X "$1" "$URL$2" -H 'Content-Type: application/json' ${3:+-d "$3"}
+    curl -fsS -b "$WORK/cookies" -c "$WORK/cookies" -X "$1" "$URL$2" -H 'Content-Type: application/json' ${3:+-d "$3"}
 }
 field() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
 
@@ -37,7 +37,7 @@ cd majordome
 
 [ "$(api GET /v1/ready | field "['database']['detail']")" = connected ] || { echo "The API runs without its database" >&2; exit 1; }
 api POST /api/auth/dev-login '{"username":"newcomer","org_id":"default_org","roles":["member","admin"]}' >/dev/null
-curl -fsS -b cookies "$URL/chat/draft" -o /dev/null
+curl -fsS -b "$WORK/cookies" "$URL/chat/draft" -o /dev/null
 
 SESSION="$(api POST /v1/sessions '{"title":"Quickstart"}' | field "['session_id']")"
 # Cloning goes sandbox -> host -> gateway -> API -> GitHub: every hop a quickstart needs.
@@ -54,4 +54,13 @@ docker compose restart backend >/dev/null 2>&1
 docker compose up -d --wait >/dev/null 2>&1
 api GET "/v1/sessions/$SESSION" >session.json
 grep -q 'Cloned octocat/Hello-World' session.json || { echo "The conversation was lost in a restart" >&2; exit 1; }
+
+# Running it again updates, and saves the database first; a saved database can be gone back to.
+cd "$WORK"
+MAJORDOME_SOURCE="file://$DEPLOY" sh <"$DEPLOY/install.sh"
+DUMP="$(ls majordome/backups/majordome-*.dump)"
+api DELETE "/v1/sessions/$SESSION" >/dev/null
+sh -s -- restore "$DUMP" <"$DEPLOY/install.sh"
+api GET "/v1/sessions/$SESSION" >session.json
+grep -q 'Cloned octocat/Hello-World' session.json || { echo "The restored database lacks the conversation" >&2; exit 1; }
 echo "The quickstart works."

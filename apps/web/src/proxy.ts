@@ -14,9 +14,14 @@ const OPEN_PATHS =
 /** Passed on to the API, which sets its own headers. */
 const API_PATHS = /^\/(api|health)(\/|$)/;
 
+/** The end-to-end suite signs nobody in. Only on this machine: elsewhere the API refuses every call
+ * without a session, and skipping the sign-in page would leave a broken one. */
+function isTestRun(request: NextRequest): boolean {
+  return process.env.PLAYWRIGHT_TEST === "true" && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicHost(request));
+}
+
 function needsSignIn(request: NextRequest): boolean {
-  // Allow bypass in explicit test mode or disabled auth mode
-  if (process.env.PLAYWRIGHT_TEST === "true" || process.env.DISABLE_AUTH === "true") return false;
+  if (isTestRun(request)) return false;
   if (OPEN_PATHS.test(request.nextUrl.pathname)) return false;
   // Check unified backend session cookie (the API verifies it)
   return !request.cookies.get("majordome_session")?.value;

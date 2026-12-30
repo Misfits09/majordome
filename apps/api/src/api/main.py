@@ -17,10 +17,12 @@ from slack_assistant.config import SlackAssistantSettings
 from api.bootstrap.background import BackgroundServices
 from api.bootstrap.chat import start_chat_bridges
 from api.bootstrap.core import CoreServices, assemble_core
+from api.bootstrap.environment_notices import log_environment_notices
 from api.bootstrap.slack import SlackBotManager, start_slack
 from api.db.session import current_tenant_org_id
 from api.logging_config import bind_log_context, setup_logging
 from api.middleware.auth import AuthMiddleware
+from api.middleware.request_metrics import RequestMetrics
 from api.routers.admin_audit import router as admin_audit_router
 from api.routers.admin_users import router as admin_users_router
 from api.routers.agents import router as agents_router
@@ -121,6 +123,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "Majordome Control Plane starting up with log level: %s", logging.getLevelName(log_level)
     )
+    log_environment_notices()
     core = await assemble_core(app)
     background = BackgroundServices(app, core)
     background.start()
@@ -270,7 +273,7 @@ async def establish_tenant_context(request: Request, call_next: Callable[[Reques
 async def assign_request_id(request: Request, call_next: Callable[[Request], Any]) -> Any:
     """Correlate a request's log lines (and the caller's report of it) by one id.
 
-    Registered last so it is the outermost layer: even requests rejected by the auth
+    Registered after the auth middleware, so outside it: even requests rejected by the auth
     middleware carry an id. A well-formed inbound id is kept so a gateway's id survives.
     """
     inbound = request.headers.get("x-request-id", "")
@@ -280,6 +283,8 @@ async def assign_request_id(request: Request, call_next: Callable[[Request], Any
     response.headers["X-Request-ID"] = request_id
     return response
 
+
+app.add_middleware(RequestMetrics)
 
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,64}")
 

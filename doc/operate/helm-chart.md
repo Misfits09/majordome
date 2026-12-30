@@ -498,6 +498,8 @@ The runner holds only the secret it shares with the backend: no database credent
 | `backend.logFormat` | `console` | `json` emits one correlated JSON object per line (`request_id`, `org_id`, `user_id`, `session_id`, `trace_id`) |
 | `observability.otlpEndpoint` | `""` | OTLP/HTTP collector URL; empty disables tracing |
 | `observability.serviceName` | `majordome-api` | `service.name` resource attribute |
+| `monitoring.prometheusRule.enabled` | `false` | Installs the alert rules (needs the Prometheus Operator) |
+| `monitoring.prometheusRule.labels` | `{}` | Labels your Prometheus selects rules on, such as `release: prometheus` |
 
 ## Agent web access values
 
