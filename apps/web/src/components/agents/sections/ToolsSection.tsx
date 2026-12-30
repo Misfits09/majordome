@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import { ChevronRight, Pin, Zap } from "lucide-react";
-import { Field, Input, Textarea } from "../../ui/Field";
+import { Field, Input } from "../../ui/Field";
+import { ListInput } from "../../ui/ListInput";
 import { Button } from "../../ui/Button";
 import { CHECKBOX_CLASS } from "../../ui/checkbox";
 import { ToolLoadBadge, ToolLoadSummary } from "../../settings/ToolLoadState";
@@ -260,15 +261,14 @@ export const ToolsSection: React.FC<SectionProps> = ({ draft, patch, canEdit, re
           hint="The platform's own tools go with every step; MCP tools are listed by name and loaded on demand. MCP tools named here (or patterns such as mcp__signoz*__*search*) go with every step too."
         >
           {(control) => (
-            <Textarea
+            <ListInput
+              multiline
               {...control}
               data-testid="agent-active-tools"
               disabled={!canEdit}
               rows={3}
-              value={draft.active_tools.join("\n")}
-              onChange={(e) =>
-                patch({ active_tools: e.target.value.split("\n").map((line) => line.trim()).filter(Boolean) })
-              }
+              value={draft.active_tools}
+              onChange={(active_tools) => patch({ active_tools })}
               className="font-mono text-xs"
             />
           )}

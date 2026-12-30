@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Hammer, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Card, SectionTitle } from "../ui/Card";
 import { Field, Input, Textarea } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface RepositorySetup {
   id: string;
@@ -17,6 +20,9 @@ interface RepositorySetup {
   blocks_on_failure: boolean;
 }
 
+const listSetups = () => getJson<RepositorySetup[]>("/v1/repository-setups");
+const NONE: RepositorySetup[] = [];
+
 const EMPTY: RepositorySetup = { id: "", repository: "", folder: "", command: "", timeout_seconds: 900, enabled: true, blocks_on_failure: false };
 
 /**
@@ -24,18 +30,12 @@ const EMPTY: RepositorySetup = { id: "", repository: "", folder: "", command: ""
  * workspace, before the agent's first command in a matching folder.
  */
 export const RepositorySetupsPanel: React.FC = () => {
-  const [setups, setSetups] = useState<RepositorySetup[]>([]);
+  const deletion = useDelete();
   const [draft, setDraft] = useState<RepositorySetup>(EMPTY);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/repository-setups");
-    if (res.ok) setSetups(await res.json());
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(listSetups);
+  const setups = data ?? NONE;
 
   const save = async () => {
     setError(null);
@@ -52,9 +52,13 @@ export const RepositorySetupsPanel: React.FC = () => {
     await load();
   };
 
-  const remove = async (id: string) => {
-    await fetch(`/v1/repository-setups/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await load();
+  const remove = async (setup: RepositorySetup) => {
+    const done = await deletion.remove({
+      title: `Delete the setup of ${setup.repository}?`,
+      message: "New sandboxes of that repository no longer run it.",
+      url: `/v1/repository-setups/${encodeURIComponent(setup.id)}`,
+    });
+    if (done) await load();
   };
 
   return (
@@ -64,6 +68,8 @@ export const RepositorySetupsPanel: React.FC = () => {
         title="Repository setups"
         description="Commands that prepare a folder of a repository (dependencies, code generation) before the agent builds or tests there. They run once per workspace, before the agent's first command in a matching folder, with the agent's own access; a failed setup stops that command and shows why."
       />
+      {deletion.ui}
+      <LoadError what="the repository setups" error={loadError} onRetry={() => void load()} />
       {setups.length > 0 && (
         <ul className="space-y-2">
           {setups.map((setup) => (
@@ -83,7 +89,7 @@ export const RepositorySetupsPanel: React.FC = () => {
                 <Button size="sm" onClick={() => setDraft(setup)}>
                   Edit
                 </Button>
-                <IconButton label={`Delete the setup of ${setup.repository}`} onClick={() => void remove(setup.id)}>
+                <IconButton label={`Delete the setup of ${setup.repository}`} onClick={() => void remove(setup)}>
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </IconButton>
               </Card>

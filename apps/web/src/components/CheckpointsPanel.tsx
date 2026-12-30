@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
+import { getJson, UNREACHABLE, useLoad } from "../lib/useLoad";
+import { LoadError } from "./ui/LoadError";
 
 interface Checkpoint {
   name: string;
@@ -11,29 +13,17 @@ interface Checkpoint {
 
 /** Snapshots of the files the agent (or you) took, each with a way back to it. */
 export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId }) => {
-  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [available, setAvailable] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`/v1/sessions/${sessionId}/checkpoints`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) return;
-      const body = await res.json();
-      setAvailable(Boolean(body.available));
-      setCheckpoints(Array.isArray(body.checkpoints) ? body.checkpoints : []);
-    } catch {
-      setAvailable(false);
-    }
-  }, [sessionId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const load = useCallback(
+    () => getJson<{ available?: boolean; checkpoints?: Checkpoint[] }>(`/v1/sessions/${sessionId}/checkpoints`),
+    [sessionId],
+  );
+  const { data, error, reload } = useLoad(load);
+  const available = data ? Boolean(data.available) : true;
+  const checkpoints = data?.checkpoints ?? [];
 
   const call = async (url: string, body: unknown, success: (answer: { saved_as?: string }) => string) => {
     setBusy(true);
@@ -49,8 +39,10 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
         setMessage(err.detail || `Failed (HTTP ${res.status}).`);
       } else {
         setMessage(success(await res.json().catch(() => ({}))));
-        await load();
+        await reload();
       }
+    } catch {
+      setMessage(UNREACHABLE);
     } finally {
       setBusy(false);
       setConfirming(null);
@@ -78,7 +70,8 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           Available once the sandbox is running a git workspace.
         </p>
       )}
-      {available && checkpoints.length === 0 && (
+      <LoadError what="the checkpoints" error={error} onRetry={() => void reload()} />
+      {data && available && checkpoints.length === 0 && (
         <p className="text-[12px] text-neutral-500">
           None yet. One is saved automatically before the agent first changes anything in a turn.
         </p>

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import { routeSessionSocket } from "./support/session-socket";
 import { API_URL } from "./support/env";
@@ -149,6 +150,46 @@ test("an answer can be rated down with a comment", async ({ page, request }) => 
   await expect(page.getByRole("status").filter({ hasText: "Thanks, noted." })).toBeVisible();
   const mine = await (await request.get(`${API_URL}/v1/sessions/${sessionId}/feedback`)).json();
   expect(mine).toEqual([expect.objectContaining({ turn_number: 2, rating: "down", comment: "Wrong file" })]);
+
+  // A rated answer still looks rated, and administrators can take the ratings away.
+  await page.reload();
+  await page.getByText("Second answer").hover();
+  await expect(page.getByTestId("answer-thumbs-down").last()).toHaveAttribute("aria-pressed", "true");
+  await page.goto("/settings/org/audit");
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Export answer ratings" }).click();
+  const file = await (await download).path();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(expect.arrayContaining([expect.objectContaining({ comment: "Wrong file" })]));
+});
+
+test("a rating does not pass to the answer that replaced the rated one", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Rated, then replaced" } });
+  const sessionId: string = (await created.json()).session_id;
+  const said = [["user", "First question"], ["assistant", "First answer"], ["user", "Second question"], ["assistant", "Second answer"]];
+  await request.post(`${API_URL}/v1/dev/sessions/${sessionId}/transcript`, { data: { messages: said.map(([role, content]) => ({ role, content })) } });
+  await page.goto(`/chat/${sessionId}`);
+  const down = page.getByTestId("answer-thumbs-down").last();
+  await page.getByText("Second answer").hover();
+  await down.click();
+  await page.getByTestId("answer-feedback-form").getByRole("button", { name: "Send" }).click();
+  await expect(down).toHaveAttribute("aria-pressed", "true");
+  // Read back from the server, so that the page holds it as a rating from before.
+  await page.reload();
+  await page.getByText("Second answer").hover();
+  await expect(down).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByText("Second question").hover();
+  await page.getByTestId("message-edit").last().click();
+  await page.getByTestId("message-editor").getByRole("textbox").fill("Another question");
+  await page.getByTestId("message-resend").click();
+
+  await expect(page.getByText(/Stub answer/).first()).toBeVisible({ timeout: 20000 });
+  await expect(down).toHaveAttribute("aria-pressed", "false");
+  const read = page.waitForResponse((res) => res.url().endsWith(`/v1/sessions/${sessionId}/feedback`));
+  await page.reload();
+  expect(await (await read).json()).toEqual([]);
+  await expect(page.getByText(/Stub answer/).first()).toBeVisible();
+  await expect(down).toHaveAttribute("aria-pressed", "false");
 });
 
 /** The composer runs its own commands from the keyboard. */

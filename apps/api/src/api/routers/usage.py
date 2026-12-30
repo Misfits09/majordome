@@ -21,7 +21,7 @@ from api.services.session_usage import (
     TurnWindow,
     summarize_session_usage,
 )
-from api.services.settings import load_org_config
+from api.services.settings import effective_settings
 from api.services.turn_service import context_ratios
 from api.services.usage import UsageLedger, month_start
 from specifications.interfaces.agent import GenerationParams
@@ -116,9 +116,8 @@ async def _resolve_session_active_context(
     # has no such attribute, so every session was read against the platform default's window.
     model_id = saved_model or measured_model or metadata.get("selected_model") or default_model()
     ctx_mgr = getattr(request.app.state, "context_manager", None) or ContextManager()
-    models_cfg: dict[str, Any] = {}
-    if db_mgr is not None:
-        models_cfg = (await load_org_config(db_mgr, org_id, "models"))[0]
+    # The values turns run with: an organization that stores none still has the defaults.
+    models_cfg = await effective_settings(db_mgr, org_id, "models")
     windows = models_cfg.get("context_windows")
     ratios = context_ratios(models_cfg)
     figures = ctx_mgr.figures(

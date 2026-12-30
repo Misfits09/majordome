@@ -1505,7 +1505,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
         _spec(
             "decay_half_life_days",
             "float",
-            90.0,
+            30.0,
             "org",
             "apps/api/src/api/services/memory.py",
             "Half-life of a memory's ranking weight since last use.",

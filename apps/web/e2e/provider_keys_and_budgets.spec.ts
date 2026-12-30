@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { routeSessionSocket } from "./support/session-socket";
 import { API_URL } from "./support/env";
+import { expectAccessible } from "./support/a11y";
 
 test.describe("Provider credentials and spend limits", () => {
   test.describe.configure({ mode: "serial" });
@@ -21,6 +22,7 @@ test.describe("Provider credentials and spend limits", () => {
     await expect(page.getByText("E2E-SECRET-VALUE")).toHaveCount(0);
 
     await row.getByRole("button", { name: `Delete ${label}` }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(row).toHaveCount(0);
   });
 
@@ -57,6 +59,7 @@ test.describe("Provider credentials and spend limits", () => {
     await expect(page.getByText("RESTRICTED-VALUE")).toHaveCount(0);
 
     await row.getByRole("button", { name: `Delete ${label}` }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(row).toHaveCount(0);
   });
 
@@ -75,6 +78,7 @@ test.describe("Provider credentials and spend limits", () => {
     await expect(row).toContainText("warn");
 
     await row.getByRole("button", { name: /Delete the limit/ }).click();
+    await page.getByTestId("confirm-accept").click();
     await expect(row).toHaveCount(0);
   });
 
@@ -101,4 +105,19 @@ test.describe("Provider credentials and spend limits", () => {
     await expect(chip).toContainText("$8.00 left", { timeout: 20_000 });
     await expect(chip).toHaveAttribute("title", /left this month/);
   });
+});
+
+test("a key is stored for a provider the list does not name", async ({ page }) => {
+  await page.goto("/settings/user/keys");
+  const panel = page.getByTestId("credentials-panel-user");
+  const label = `Azure ${Date.now().toString(36)}`;
+  await panel.getByTestId("credential-provider-user").selectOption({ label: "Other…" });
+  await panel.getByTestId("credential-provider-name-user").fill("Azure");
+  await panel.getByRole("textbox", { name: "Label" }).fill(label);
+  await panel.getByTestId("credential-key-user").fill("not-a-real-key-000000");
+  await expectAccessible(page, '[data-testid="credential-form-user"]');
+  await panel.getByTestId("credential-save-user").click();
+  await page.reload();
+  const row = page.getByTestId("credentials-panel-user").getByRole("listitem").filter({ hasText: label });
+  await expect(row).toContainText("azure");
 });

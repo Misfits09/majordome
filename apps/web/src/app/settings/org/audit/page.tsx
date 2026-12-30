@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollText, AlertCircle, RefreshCw } from "lucide-react";
+import { ScrollText, AlertCircle, RefreshCw, Download } from "lucide-react";
 import { Disclosure } from "../../../../components/ui/Disclosure";
 import { nameOf, usePeople } from "../../../../components/missions/pipeline/AccessFields";
 import { AuditFilterBar } from "../../../../components/settings/AuditFilterBar";
@@ -134,6 +134,16 @@ export default function AuditLogPage() {
       icon={<ScrollText className="h-5 w-5" aria-hidden="true" />}
       description={`Approvals, tool calls, credential and settings changes, newest first. ${retentionNote}`}
       actions={
+        <>
+        <a
+          href="/v1/admin/feedback"
+          download="answer-ratings.json"
+          data-testid="feedback-export"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface-elevated text-xs text-foreground"
+        >
+          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Export answer ratings</span>
+        </a>
         <button
           type="button"
           onClick={() => filters && void load(filters, null)}
@@ -142,6 +152,7 @@ export default function AuditLogPage() {
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>Refresh</span>
         </button>
+        </>
       }
     >
       {error && (
@@ -187,7 +198,7 @@ export default function AuditLogPage() {
                 </td>
               </tr>
             ))}
-            {events.length === 0 && !loading && (
+            {events.length === 0 && !loading && !error && (
               <tr>
                 <td colSpan={6} className="p-4 text-center text-muted-foreground">
                   {filters && auditFiltersToSearch(filters) ? "No events match these filters." : "No events recorded."}

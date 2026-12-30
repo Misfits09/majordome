@@ -415,7 +415,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
             ) : null}
             {groups.map((group) => (
               <section key={group.name} aria-label={group.name} className="mb-3">
-                <h3 className={`px-2 pb-1 text-[12px] font-semibold ${group.name === "Needs you" ? "text-amber-600 dark:text-amber-400" : "text-neutral-500 dark:text-neutral-400"}`}>
+                <h3 className={`px-2 pb-1 text-[12px] font-semibold ${group.name === "Needs you" ? "text-amber-800 dark:text-amber-400" : "text-neutral-500 dark:text-neutral-400"}`}>
                   {group.name}
                   <span className="ml-1 font-normal">({group.sessions.length})</span>
                 </h3>

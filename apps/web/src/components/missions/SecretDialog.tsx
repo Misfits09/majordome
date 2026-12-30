@@ -11,6 +11,8 @@ export interface ShownSecrets {
   caller: CallSecrets;
   /** The webhook delivery's signing secret. */
   webhook?: string;
+  /** Why some of the secrets asked for were not made; those shown here already replaced theirs. */
+  problem?: string;
 }
 
 export const CopyBlock: React.FC<{ label: string; text: string; testId: string }> = ({ label, text, testId }) => {
@@ -63,6 +65,11 @@ export const SecretDialog: React.FC<{ secrets: ShownSecrets; onClose: () => void
           <KeyRound className="h-4 w-4 text-brand" aria-hidden="true" /> Secrets of &quot;{secrets.mission.name}&quot;
         </h2>
         <p className="text-xs text-neutral-700 dark:text-neutral-300">Copy them now: they are shown this once. Rotating one makes a new one.</p>
+        {secrets.problem && (
+          <p role="alert" data-testid="mission-secret-problem" className="text-xs text-rose-600 dark:text-rose-400">
+            {secrets.problem}
+          </p>
+        )}
         {secrets.caller.inbound && <CopyBlock label="Signing secret" text={secrets.caller.inbound} testId="mission-inbound-secret" />}
         {secrets.caller.inbound_url && <CopyBlock label="Address secret" text={secrets.caller.inbound_url} testId="mission-inbound-url-secret" />}
         {called.map(([source, label]) => (

@@ -62,6 +62,10 @@ class TurnTraceResponse(BaseModel):
         default_factory=dict, description="Provider-reported token usage when available"
     )
     error: str | None = Field(default=None, description="Failure reason for an errored turn")
+    prompt: str | None = Field(
+        default=None,
+        description="The message that opened the turn; only for a turn that can be retried",
+    )
     resume_attempt: int = Field(
         default=0,
         description="Greater than 0 when the platform continued this task after a restart",
@@ -78,7 +82,10 @@ class TurnTracePage(BaseModel):
     turns: list[TurnTraceResponse] = Field(default_factory=list, description="Traces in the page")
 
 
-def _to_response(trace: TurnTraceRecord, last_turn_index: int) -> TurnTraceResponse:
+def _to_response(
+    trace: TurnTraceRecord, last_turn_index: int, sent: list[str]
+) -> TurnTraceResponse:
+    retryable = trace.status in ("error", "interrupted") and 0 < trace.turn_index <= len(sent)
     return TurnTraceResponse(
         id=trace.id,
         session_id=trace.session_id,
@@ -94,6 +101,7 @@ def _to_response(trace: TurnTraceRecord, last_turn_index: int) -> TurnTraceRespo
         attachments=trace.attachments,
         tokens=trace.tokens,
         error=trace.error,
+        prompt=sent[trace.turn_index - 1] if retryable else None,
         resume_attempt=trace.resume_attempt,
     )
 
@@ -131,10 +139,11 @@ async def list_session_turns(
         beyond = await trace_store.next_turn_index(session_id, org_id, starts[-1])
         following.append(beyond or user_turns_in(record.conversation_history) + 1)
     last_of = {start: max(start, after - 1) for start, after in zip(starts, following, strict=True)}
+    sent = [str(m.content) for m in record.conversation_history if m.role == "user"]
     return TurnTracePage(
         session_id=session_id,
         total=total,
         limit=limit,
         offset=offset,
-        turns=[_to_response(trace, last_of[trace.turn_index]) for trace in traces],
+        turns=[_to_response(trace, last_of[trace.turn_index], sent) for trace in traces],
     )

@@ -1,5 +1,6 @@
 "use client";
 
+import { askToLeave } from "../lib/useUnsavedGuard";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useShallow } from "zustand/react/shallow";
@@ -96,7 +97,7 @@ function usePaletteItems(query: string, open: boolean, close: () => void): Palet
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const go = (href: string) => () => {
       close();
-      router.push(href);
+      void askToLeave().then((agreed) => agreed && router.push(href));
     };
     const known = new Map<string, SessionData>();
     for (const s of [...sessions, ...serverSessions]) {

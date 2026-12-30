@@ -6,6 +6,7 @@ import { Field, Select } from "../ui/Field";
 import { SchemaSettingsForm } from "./SchemaSettingsForm";
 import { defaultAgentControl } from "./DefaultAgentPicker";
 import { humanize } from "../../lib/settings-labels";
+import { askToLeave } from "../../lib/useUnsavedGuard";
 import type { Team } from "../../lib/teams";
 
 interface SchemaField {
@@ -68,7 +69,11 @@ export const TeamDefaultsPanel: React.FC<{ team: Team }> = ({ team }) => {
         </div>
         <Field label="Settings area">
           {(control) => (
-            <Select {...control} data-testid="team-defaults-domain" value={domain} onChange={(e) => setDomain(e.target.value)} className="w-48">
+            <Select {...control} data-testid="team-defaults-domain" value={domain} onChange={(e) => {
+              // The other area replaces this form, and what it holds unsaved.
+              const next = e.target.value;
+              void askToLeave().then((agreed) => agreed && setDomain(next));
+            }} className="w-48">
               {domains.map((name) => (
                 <option key={name} value={name}>
                   {humanize(name)}

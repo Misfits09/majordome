@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import { asMember } from "./support/access";
+import { expectAccessible } from "./support/a11y";
 import { routeSessionSocket } from "./support/session-socket";
 import { API_URL } from "./support/env";
 
@@ -57,4 +59,18 @@ test("an internal failure offers retry but no settings", async ({ page, request 
   const card = page.getByTestId("turn-error-card");
   await expect(card).toBeVisible();
   await expect(card.getByTestId("turn-error-settings")).toHaveCount(0);
+});
+
+test("a member is told who can fix it instead of being sent to a page they cannot open", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Member failure" } });
+  const sessionId: string = (await created.json()).session_id;
+  await asMember(page);
+  const socket = await routeSessionSocket(page, sessionId);
+  await page.goto(`/chat/${sessionId}`);
+  await socket.ready;
+  socket.emit("error", { error: "AuthenticationError: invalid api key", error_kind: "provider" });
+  const card = page.getByTestId("turn-error-card");
+  await expect(card.getByTestId("turn-error-ask")).toContainText("Ask an administrator");
+  await expect(card.getByTestId("turn-error-settings")).toHaveCount(0);
+  await expectAccessible(page, '[data-testid="turn-error-card"]');
 });

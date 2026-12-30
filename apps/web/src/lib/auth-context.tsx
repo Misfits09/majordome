@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
-import { forgetOutboxes } from "./outbox";
+import { claimBrowserData, forgetPersonalData } from "./browser-data";
 import { changePasswordUrl, safeReturnPath, signInUrl } from "./return-path";
 
 export interface AuthUser {
@@ -47,6 +47,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.ok) {
         const data: AuthUser = await res.json();
+        if (claimBrowserData(data.org_id, data.user_id)) {
+          window.location.reload();
+          return data;
+        }
         setUser(data);
         // The API refuses everything else until then.
         const here = new URL(window.location.href);
@@ -79,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn("[Auth] Logout request error:", err);
     } finally {
-      forgetOutboxes();
+      forgetPersonalData();
       setUser(null);
       window.location.href = redirectUrl;
     }
@@ -143,7 +147,7 @@ export function signOut(options?: { callbackUrl?: string }) {
   fetch("/api/auth/logout", { method: "POST" })
     .catch(() => {})
     .finally(() => {
-      forgetOutboxes();
+      forgetPersonalData();
       window.location.href = options?.callbackUrl || "/login";
     });
 }

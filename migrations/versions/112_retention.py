@@ -10,7 +10,7 @@
   before it there is no index, and searches read every vector as they did.
 
 Revision ID: 112_retention
-Revises: 107_login_failures
+Revises: 110_stored_defaults
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from api.db.online_indexes import build_indexes_online, drop_indexes_online
 from sqlalchemy.dialects import postgresql
 
 revision: str = "112_retention"
-down_revision: str | None = "107_login_failures"
+down_revision: str | None = "110_stored_defaults"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

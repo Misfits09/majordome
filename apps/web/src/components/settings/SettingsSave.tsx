@@ -1,5 +1,6 @@
 "use client";
 
+import { useUnsavedGuard } from "../../lib/useUnsavedGuard";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Save } from "lucide-react";
 
@@ -55,14 +56,7 @@ export const SettingsSaveProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (hasChanges) setOutcome(null);
   }, [hasChanges]);
 
-  useEffect(() => {
-    if (changes === 0) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [changes]);
+  const guard = useUnsavedGuard(hasChanges);
 
   const saveAll = async () => {
     setSaving(true);
@@ -87,6 +81,7 @@ export const SettingsSaveProvider: React.FC<{ children: React.ReactNode }> = ({ 
   return (
     <SettingsSaveContext.Provider value={api}>
       {children}
+      {guard.dialog}
       <div
         data-testid="settings-save-bar"
         className="sticky bottom-0 z-20 border-t border-surface-border bg-surface-base/95 backdrop-blur px-4 py-3 sm:px-8"

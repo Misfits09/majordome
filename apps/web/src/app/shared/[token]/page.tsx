@@ -1,6 +1,8 @@
 "use client";
 
 import React, { use, useEffect, useState } from "react";
+import { LoadError } from "../../../components/ui/LoadError";
+import { UNREACHABLE } from "../../../lib/useLoad";
 import { MajordomeLogo } from "../../../components/MajordomeLogo";
 import { CanLoadRemoteImages } from "../../../components/MarkdownImage";
 import { MarkdownRenderer } from "../../../components/MarkdownRenderer";
@@ -50,20 +52,25 @@ function SharedConversationView({ params }: { params: Promise<{ token: string }>
   const { token } = use(params);
   const [conversation, setConversation] = useState<SharedConversation | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setFailure(null);
     fetch(`/v1/shared/${encodeURIComponent(token)}`, { credentials: "omit", cache: "no-store" })
       .then(async (res) => {
         if (cancelled) return;
-        if (!res.ok) return setUnavailable(true);
+        // Only these say the link itself is finished; anything else may work a moment later.
+        if (res.status === 404 || res.status === 410) return setUnavailable(true);
+        if (!res.ok) return setFailure(`The server answered ${res.status}.`);
         setConversation(await res.json());
       })
-      .catch(() => !cancelled && setUnavailable(true));
+      .catch(() => !cancelled && setFailure(UNREACHABLE));
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, attempt]);
 
   return (
     <main className="mx-auto min-h-dvh w-full max-w-3xl px-4 py-6 sm:px-6">
@@ -82,6 +89,8 @@ function SharedConversationView({ params }: { params: Promise<{ token: string }>
           This link is invalid, has expired or was revoked.
         </p>
       )}
+
+      <LoadError what="this conversation" error={failure} onRetry={() => setAttempt((n) => n + 1)} />
 
       <ol className="space-y-4">
         {conversation?.messages.map((message, index) => (

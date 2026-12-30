@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { useConfirm } from "../../../components/ui/ConfirmDialog";
+import { useDelete } from "../../../lib/useDelete";
 import {
   CheckCircle2,
   AlertCircle,
@@ -29,6 +29,8 @@ import { BotConnection } from "./BotConnection";
 import { SlackBot, SlackStatus } from "./types";
 import { useAccess } from "../../../lib/access";
 import { SettingsPage } from "../../../components/settings/SettingsPage";
+import { LoadError } from "../../../components/ui/LoadError";
+import { getJson, useLoad } from "../../../lib/useLoad";
 
 interface WorkspaceBinding {
   connected_team_id: string | null;
@@ -93,8 +95,10 @@ function WorkspaceBindingPanel() {
   );
 }
 
+const NO_BOTS: SlackBot[] = [];
+
 export default function SlackSettingsPage() {
-  const [confirm, confirmDialog] = useConfirm();
+  const deletion = useDelete();
   // Bots are the organization's Slack apps: only administrators see or manage them.
   const { isAdmin } = useAccess();
   const [testingSocket, setTestingSocket] = useState(false);
@@ -104,8 +108,6 @@ export default function SlackSettingsPage() {
   const [agentPersonas, setAgentPersonas] = useState<{ value: string; label: string }[]>([]);
 
   // Multi-bot state
-  const [bots, setBots] = useState<SlackBot[]>([]);
-  const [loadingBots, setLoadingBots] = useState(false);
   const [editingBot, setEditingBot] = useState<SlackBot | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
 
@@ -118,20 +120,10 @@ export default function SlackSettingsPage() {
     }
   }, []);
 
-  const fetchBots = useCallback(async () => {
-    if (!isAdmin) return;
-    setLoadingBots(true);
-    try {
-      const res = await fetch("/v1/admin/slack/bots");
-      if (res.ok) {
-        setBots(await res.json());
-      }
-    } catch (err) {
-      console.warn("Failed to load Slack bots:", err);
-    } finally {
-      setLoadingBots(false);
-    }
-  }, [isAdmin]);
+  // Null until the person is known to be an administrator: an empty list would say there is no bot.
+  const readBots = useCallback(async () => (isAdmin ? getJson<SlackBot[]>("/v1/admin/slack/bots") : null), [isAdmin]);
+  const { data: readSoFar, error: botsError, reload: fetchBots, setData: setBots } = useLoad(readBots);
+  const bots = readSoFar ?? NO_BOTS;
 
   // A bot that connects, or stops being connected, shows without reloading the page.
   useEffect(() => {
@@ -141,14 +133,13 @@ export default function SlackSettingsPage() {
 
   useEffect(() => {
     fetchStatus();
-    fetchBots();
     fetch("/v1/agents")
       .then((res) => (res.ok ? res.json() : []))
       .then((agents: { id: string; name: string }[]) =>
         setAgentPersonas(agents.map((a) => ({ value: a.id, label: a.name }))),
       )
       .catch(() => {});
-  }, [fetchStatus, fetchBots]);
+  }, [fetchStatus]);
 
   const handleTestSocketMode = async () => {
     setTestingSocket(true);
@@ -179,7 +170,7 @@ export default function SlackSettingsPage() {
       });
       if (res.ok) {
         const updated = await res.json();
-        setBots(bots.map((b) => (b.id === botId ? updated : b)));
+        setBots((known) => (known ?? []).map((b) => (b.id === botId ? updated : b)));
       }
     } catch (err) {
       console.warn("Failed to toggle bot enabled:", err);
@@ -187,15 +178,12 @@ export default function SlackSettingsPage() {
   };
 
   const handleDeleteBot = async (botId: string, botName: string) => {
-    if (!(await confirm({ title: `Delete the Slack bot “${botName}”?`, message: "It stops answering in Slack at once.", confirmLabel: "Delete", tone: "danger" }))) return;
-    try {
-      const res = await fetch(`/v1/admin/slack/bots/${botId}`, { method: "DELETE" });
-      if (res.ok) {
-        setBots(bots.filter((b) => b.id !== botId));
-      }
-    } catch (err) {
-      console.warn("Failed to delete bot:", err);
-    }
+    const done = await deletion.remove({
+      title: `Delete the Slack bot “${botName}”?`,
+      message: "It stops answering in Slack at once.",
+      url: `/v1/admin/slack/bots/${botId}`,
+    });
+    if (done) setBots((known) => (known ?? []).filter((b) => b.id !== botId));
   };
 
   const handleNewBot = () => {
@@ -213,9 +201,9 @@ export default function SlackSettingsPage() {
     setEditingBot(null);
     const existing = bots.find((b) => b.id === saved.id);
     if (existing) {
-      setBots(bots.map((b) => (b.id === saved.id ? saved : b)));
+      setBots((known) => (known ?? []).map((b) => (b.id === saved.id ? saved : b)));
     } else {
-      setBots([...bots, saved]);
+      setBots((known) => [...(known ?? []), saved]);
     }
     fetchStatus();
   };
@@ -227,7 +215,7 @@ export default function SlackSettingsPage() {
       icon={<MessageSquare className="h-5 w-5" aria-hidden="true" />}
       description="Configure multiple Slack bots, response modes, message routing, and workspace policies."
     >
-      {confirmDialog}
+      {deletion.ui}
 
       {errorBanner && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-rose-950/60 border border-rose-800/60 text-rose-400 text-xs">
@@ -280,7 +268,8 @@ export default function SlackSettingsPage() {
             </div>
 
             {/* Bots Cards List */}
-            {loadingBots ? (
+            <LoadError what="the Slack bots" error={botsError} onRetry={() => void fetchBots()} />
+            {readSoFar === null && botsError ? null : readSoFar === null ? (
               <div className="p-8 text-center text-xs text-muted-foreground">Loading bots...</div>
             ) : bots.length === 0 ? (
               <div className="p-8 text-center border border-dashed border-border rounded-xl space-y-2 bg-surface-card/40">

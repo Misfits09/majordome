@@ -1,5 +1,6 @@
 "use client";
 
+import { useKept } from "../lib/useKept";
 import React, { useCallback, useEffect, useState } from "react";
 import { MessageSquarePlus, Send, Undo2, X } from "lucide-react";
 import { requestSend } from "../lib/cockpit-events";
@@ -18,6 +19,8 @@ interface ReviewComment {
   text: string;
 }
 
+const NO_COMMENTS: ReviewComment[] = [];
+
 interface ChangesReviewProps {
   sessionId: string;
   repository: string;
@@ -32,7 +35,7 @@ interface ChangesReviewProps {
 export const ChangesReview: React.FC<ChangesReviewProps> = ({ sessionId, repository, path, scope, onChanged }) => {
   const [hunks, setHunks] = useState<Hunk[]>([]);
   const [error, setError] = useState("");
-  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const [comments, setComments] = useKept<ReviewComment[]>(`review:${sessionId}`, NO_COMMENTS);
   const [line, setLine] = useState("");
   const [text, setText] = useState("");
 

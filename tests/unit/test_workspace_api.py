@@ -290,3 +290,33 @@ def test_no_link_leads_a_person_out_of_the_workspace(
         assert saved.status_code == 404, (path, saved.text)
     assert (home / "private.txt").read_text() == "private\n"
     assert not (home / "new.txt").exists()
+
+
+def test_a_save_never_replaces_what_changed_since_the_file_was_read(
+    client: TestClient, session_id: str, driver: FakeSandboxDriver
+) -> None:
+    url = f"/v1/sessions/{session_id}/workspace/file"
+
+    def read() -> dict[str, str]:
+        return dict(client.get(url, params={"path": "src/app.py"}, headers=OWNER).json())
+
+    def save(content: str, version: str | None) -> Response:
+        body = {"path": "src/app.py", "content": content, "base_version": version}
+        return client.put(url, json=body, headers=OWNER)
+
+    opened = read()
+    # The agent writes the file while the person has it open.
+    asyncio.run(driver.write_file(session_id, "/workspace/src/app.py", "agent's work\n"))
+    assert save("mine\n", opened["version"]).status_code == 409
+    assert read()["content"] == "agent's work\n"
+
+    saved = save("merged\n", read()["version"])
+    assert saved.status_code == 200
+    # The version a save answers with is good for the next one.
+    assert save("again\n", saved.json()["version"]).status_code == 200
+
+    version = read()["version"]
+    del driver._files[session_id]["src/app.py"]
+    assert save("back again\n", version).status_code == 409
+    # Without a version the save replaces whatever is there, as before.
+    assert save("forced\n", None).status_code == 200

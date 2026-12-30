@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { expectAccessible } from "./support/a11y";
 import { API_URL } from "./support/env";
 
 /**
@@ -64,6 +65,7 @@ test.describe("Cockpit Turn Inspector", () => {
               approvals: [],
               tokens: {},
               error: "process died mid-turn",
+              prompt: "inspect the workspace",
             },
             {
               id: "trace-3",
@@ -176,3 +178,42 @@ test.describe("Cockpit Turn Inspector", () => {
   });
 });
 
+
+test("retrying an old turn sends its own message, with older turns a page away", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Long history" } });
+  const sessionId: string = (await created.json()).session_id;
+  await request.post(`${API_URL}/v1/dev/sessions/${sessionId}/transcript`, {
+    data: { messages: [{ role: "user", content: "the latest message" }] },
+  });
+  const turns = Array.from({ length: 130 }, (_, n) => ({
+    id: `t${n + 1}`, session_id: sessionId, turn_index: n + 1, last_turn_index: n + 1,
+    started_at: 1_700_000_000 + n, ended_at: 1_700_000_001 + n,
+    status: n === 4 ? "error" : "completed", prompt: n === 4 ? "the message of turn five" : null,
+    tool_calls: [], diff_paths: [], approvals: [], error: null,
+    // A large cost is dollars like any other.
+    tokens: n === 4 ? { prompt_tokens: 10, completion_tokens: 1, cost_usd: 120 } : {},
+  }));
+  await page.route(/\/v1\/sessions\/[^/]+\/turns\?/, (route) => {
+    const asked = new URL(route.request().url()).searchParams;
+    const [offset, limit] = [Number(asked.get("offset")), Number(asked.get("limit"))];
+    return route.fulfill({ json: { session_id: sessionId, total: turns.length, limit, offset, turns: turns.slice(offset, offset + limit) } });
+  });
+  await page.goto(`/chat/${sessionId}`);
+  await page.getByTestId("view-menu-trigger").click();
+  await page.getByTestId("turn-inspector-toggle").click();
+
+  const items = page.getByTestId("turn-inspector-item");
+  await expect(items).toHaveCount(50);
+  await page.getByTestId("turns-older").click();
+  await expect(items).toHaveCount(100);
+  await page.getByTestId("turns-older").click();
+  await expect(items).toHaveCount(130);
+  await expect(page.getByTestId("turns-older")).toHaveCount(0);
+
+  const failed = page.locator('[data-testid="turn-inspector-item"][data-turn-status="error"]');
+  await expect(failed).toContainText("$120");
+  await expectAccessible(page, '[data-testid="turn-inspector"]');
+  await failed.getByTestId("turn-retry").click();
+  await page.getByLabel("Close turn inspector").click();
+  await expect(page.getByText("the message of turn five").first()).toBeVisible();
+});

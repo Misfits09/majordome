@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { BookMarked, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { Button } from "./ui/Button";
@@ -12,6 +12,9 @@ import { OwnerBadge, OwnerSelect, useMoveConfirmation } from "./settings/Owner";
 import { useAccess } from "../lib/access";
 import { useTeams } from "../lib/teams";
 import { canManageOwner, creatableOwners, ownerFields, ownerKey, type OwnerKey } from "../lib/ownership";
+import { useDelete } from "../lib/useDelete";
+import { LoadError } from "./ui/LoadError";
+import { getJson, useLoad } from "../lib/useLoad";
 
 interface Template {
   id: string;
@@ -26,11 +29,12 @@ interface Template {
   permission_mode: string | null;
 }
 
+const listTemplates = () => getJson<Template[]>("/v1/templates");
+const NONE: Template[] = [];
+
 /** Reusable ways to start a session (playbooks): a prompt, optionally a repository and a mode. */
 export const TemplatesSection: React.FC = () => {
   const router = useRouter();
-  const [templates, setTemplates] = useState<Template[]>([]);
-  const [loaded, setLoaded] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -45,6 +49,7 @@ export const TemplatesSection: React.FC = () => {
   const [owner, setOwner] = useState<OwnerKey>("me");
   // The template the form edits (its fields and owner); null when it makes a new one.
   const [editing, setEditing] = useState<Template | null>(null);
+  const deletion = useDelete();
   const [confirmMove, moveDialog] = useMoveConfirmation();
 
   const openNew = () => {
@@ -61,15 +66,9 @@ export const TemplatesSection: React.FC = () => {
     setShowForm(true);
   };
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/templates");
-    if (res.ok) setTemplates(await res.json());
-    setLoaded(true);
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(listTemplates);
+  const templates = data ?? NONE;
+  const loaded = data !== null;
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -106,15 +105,20 @@ export const TemplatesSection: React.FC = () => {
     router.push(`/chat/${session.session_id}`);
   };
 
-  const remove = async (id: string) => {
-    const res = await fetch(`/v1/templates/${id}`, { method: "DELETE" });
-    if (!res.ok) setError("You cannot delete that template.");
-    await load();
+  const remove = async (template: Template) => {
+    const done = await deletion.remove({
+      title: `Delete the template “${template.name}”?`,
+      message: "Sessions already started from it are kept.",
+      url: `/v1/templates/${encodeURIComponent(template.id)}`,
+    });
+    if (done) await load();
   };
 
   return (
     <section data-testid="templates-section" className="mt-12 space-y-4">
       {moveDialog}
+      {deletion.ui}
+      <LoadError what="the templates" error={loadError} onRetry={() => void load()} />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <SectionTitle
           icon={<BookMarked className="h-4 w-4" aria-hidden="true" />}
@@ -251,7 +255,7 @@ export const TemplatesSection: React.FC = () => {
                   variant="ghost"
                   aria-label={`Delete template ${t.name}`}
                   title="Delete template"
-                  onClick={() => void remove(t.id)}
+                  onClick={() => void remove(t)}
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>

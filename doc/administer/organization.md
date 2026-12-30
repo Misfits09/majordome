@@ -21,6 +21,8 @@ Every setting has a **policy**, and each field shows where its value comes from:
 
 Agents, Slack bots and channel profiles are *presets*: they offer values for a session, which apply only where the organization's policy allows (an agent cannot get around a locked permission mode). A **ceiling** (the steps per turn) lets an agent lower the organization's value, never raise it.
 
+Saving a settings page stores only the settings you changed, and **Back to default** removes your organization's value: what it does not set follows the platform's default, also when a later release changes it. An upgrade removes stored values that were a copy of the default (locked ones, and the few settings for which setting the value means something, are kept).
+
 ## Setup health
 
 The top of *General* lists what the organization is missing, each with where to fix it: a provider key behind the default model, a provider that offers embeddings (OpenAI or Gemini; without one, memory and knowledge recall match keywords only), a web search provider other than DuckDuckGo scraping (SearXNG, Brave or Tavily, set by the operator), where model prices and sizes come from (the table shipped with the release, unless the operator has it downloaded), whether anyone with a Google or GitHub account can become a member, the GitHub App, and whether the sandbox images are already on the host (Docker; Kubernetes pulls them on each node).
@@ -49,6 +51,10 @@ People can belong to several organizations and switch between them from the orga
 | `manage_spend_limits` | admin | Creating and changing spend limits. |
 
 With SSO, members are created at first sign-in in the organization the sign-in maps to (see [SSO](/administer/sso)). Someone who belongs to another organization joins this one too only when the provider or their mail domain names it; their role elsewhere never applies here.
+
+### A forgotten password
+
+With [password accounts](/administer/sso#password-sign-in-no-identity-provider), the key button on a member's row issues a temporary password, shown once, which they replace at their next sign-in.
 
 ### Removing a member
 
@@ -155,4 +161,4 @@ Every organization starts with six instruction skills members run with `/name` i
 
 ## Answer feedback
 
-Members rate answers with a thumbs up or down and an optional comment. `GET /v1/admin/feedback?since=<epoch>` exports the organization's ratings with the prompt and answer excerpts, newest first, to build evaluation sets.
+Members rate answers with a thumbs up or down and an optional comment, and see their ratings again when they reopen a conversation. **Export answer ratings** on the *Audit log* page (or `GET /v1/admin/feedback?since=<epoch>`) downloads the organization's ratings with the prompt and answer excerpts, newest first, to build evaluation sets.

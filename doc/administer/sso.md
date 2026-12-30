@@ -273,8 +273,8 @@ A self-hosted install without Okta, Entra ID, Google or GitHub can use built-in 
    start the platform creates that account once; an existing account is never modified, so leaving the variable
    in place cannot reset a password that was later changed.
 2. **Members.** Administrators create members (`POST /v1/admin/users`) and receive a random one-time password to
-   hand over; the member must choose their own at first sign-in, and can do nothing else until they have. `POST /v1/admin/users/{id}/reset-password`
-   issues a new one and unlocks the account. Only an owner may do this for an owner. It is refused for a person
+   hand over; the member must choose their own at first sign-in, and can do nothing else until they have. The key button on a member's row in **Settings → Members & teams**
+   (`POST /v1/admin/users/{id}/reset-password`) issues a new one and unlocks the account. Only an owner may do this for an owner. It is refused for a person
    who also belongs to another organization, because their one password opens both; set
    `LOCAL_AUTH_RESET_ACROSS_ORGS=true` if the same people administer all your organizations.
 3. **Storage and policy.** Only an argon2id hash is stored. Passwords are 12-128 characters and must not contain

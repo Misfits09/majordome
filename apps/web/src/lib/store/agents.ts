@@ -1,3 +1,4 @@
+import { SANDBOX_KEY } from "../browser-data";
 import type { StateCreator } from "zustand";
 import type {
   AgentPersonaConfig,
@@ -102,7 +103,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   selectedModel: "",
   permissionMode: "",
   selectedSandboxId: (() => {
-    try { return localStorage.getItem("majordome_selected_sandbox_id") || ""; } catch { return ""; }
+    try { return localStorage.getItem(SANDBOX_KEY) || ""; } catch { return ""; }
   })(),
   modelsLoaded: false,
   defaultAgentId: "",
@@ -141,7 +142,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   },
   setSelectedSandboxId: (id: string) => {
     set({ selectedSandboxId: id });
-    try { localStorage.setItem("majordome_selected_sandbox_id", id); } catch {}
+    try { localStorage.setItem(SANDBOX_KEY, id); } catch {}
   },
   // Without a choice of its own, the session follows the organization's default.
   setPermissionMode: (mode: PermissionMode | "") =>

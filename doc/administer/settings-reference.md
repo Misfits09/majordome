@@ -193,7 +193,7 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `top_k` | Organization | min 1, max 50 | `5` | Memories recalled per turn. |
 | `min_similarity` | Organization | min 0, max 1 | unset | Cosine similarity a memory needs to be recalled without being asked for; empty uses the embedding model's own floor, 0 recalls the nearest whatever they are about. |
 | `dedupe_similarity` | Organization | min 0, max 1 | `0.95` | Cosine similarity above which a new memory updates an existing one. |
-| `decay_half_life_days` | Organization | min 1 | `90.0` | Half-life of a memory's ranking weight since last use. |
+| `decay_half_life_days` | Organization | min 1 | `30.0` | Half-life of a memory's ranking weight since last use. |
 | `embedding_model` | Organization | str | empty | Embedding model for semantic recall (1536 dimensions, called like any model: with the organization's keys, data rules and spend limits). Empty picks one by provider: OpenAI's text-embedding-3-small, else Gemini's gemini-embedding-001. With neither key, recall falls back to keyword matching and Setup health says so. |
 
 ## Access (capabilities by role) (`access`)

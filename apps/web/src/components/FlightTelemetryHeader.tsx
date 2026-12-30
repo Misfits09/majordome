@@ -190,7 +190,7 @@ export const FlightTelemetryHeader: React.FC = () => {
 
         <div className="mx-0.5 hidden h-4 w-px bg-surface-border sm:block" />
 
-        {session?.session_id && (
+        {session?.session_id && !session.is_draft && (
           <button
             type="button"
             data-testid="share-trigger"

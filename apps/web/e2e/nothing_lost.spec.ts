@@ -575,3 +575,40 @@ test("earlier messages that load slowly erase nothing that arrived meanwhile", a
   await expect(page.getByText("the earlier page")).toBeVisible();
   await expect(page.getByText("said meanwhile")).toHaveCount(1);
 });
+
+test("the earlier pages that were read stay after the connection drops", async ({ page }) => {
+  let drops = 0;
+  const wire = await wireUp(page, {
+    toPage: (frame) =>
+      frame.type === "sync"
+        ? {
+            ...frame,
+            session: {
+              ...(frame.session as Frame),
+              has_older_history: true,
+              total_messages: 3 + drops,
+              user_turns_before: 1,
+              conversation_history: [
+                { role: "assistant", content: "the latest answer" },
+                ...(drops ? [{ role: "user", content: "added while away" }] : []),
+              ],
+            },
+          }
+        : frame,
+  });
+  await page.route(/\/messages\?before_index/, (route) =>
+    route.fulfill({ json: { messages: [{ role: "user", content: "the first question" }, { role: "assistant", content: "the first answer" }], has_more: false, start_index: 0, user_turns_before: 0 } }),
+  );
+  const open = await openLive(page, wire, await newSession(page, "Scrolled back"));
+  const first = page.getByText("the first question");
+  if (!(await first.isVisible())) await page.getByTestId("load-older-history").click();
+  await expect(first).toBeVisible();
+
+  drops = 1;
+  await wire.sockets[open - 1].close({ code: 1012 });
+  await expect(page.getByText("added while away")).toBeVisible();
+  await expect(first).toHaveCount(1);
+  await expect(page.getByText("the first answer")).toHaveCount(1);
+  await expect(page.getByText("the latest answer")).toHaveCount(1);
+  await expect(page.getByTestId("load-older-history")).toHaveCount(0);
+});

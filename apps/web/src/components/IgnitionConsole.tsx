@@ -19,6 +19,7 @@ import { builtinCommand, runBuiltin } from "../lib/composer-commands";
 import { useRouter } from "next/navigation";
 import { MentionMenu } from "./composer/MentionMenu";
 import { ComposerHints } from "./composer/ComposerHints";
+import { ModelKeyNotice } from "./composer/ModelKeyNotice";
 import { IconButton } from "./ui/IconButton";
 import { mentionAt, useMentions, type MentionItem } from "./composer/useMentions";
 
@@ -421,6 +422,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
 
   return (
     <div data-composer className="relative shrink-0 border-t border-border bg-surface/90 backdrop-blur-md p-3.5 select-none transition-colors">
+      <ModelKeyNotice />
       <div
         data-testid="composer"
         className={`bg-surface-card border rounded-2xl shadow-xl transition-all p-3 ${

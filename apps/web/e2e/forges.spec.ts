@@ -13,7 +13,10 @@ async function addToken(page: Page, kind: "gitlab" | "bitbucket", token: string,
   const panel = page.getByTestId(`${kind}-token-panel`);
   await expect(panel).toBeVisible();
   const remove = panel.getByTestId(`${kind}-token-remove`);
-  if (await remove.isVisible()) await remove.click();
+  if (await remove.isVisible()) {
+    await remove.click();
+    await page.getByTestId("confirm-accept").click();
+  }
   if (email) await panel.getByTestId(`${kind}-token-email`).fill(email);
   await panel.getByTestId(`${kind}-token-input`).fill(token);
   await panel.getByTestId(`${kind}-token-save`).click();

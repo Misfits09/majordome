@@ -1,3 +1,4 @@
+import { LAST_SESSION_KEY, SESSIONS_CACHE_KEY } from "../browser-data";
 import type { StateCreator } from "zustand";
 import { postAttachment } from "../attachmentUpload";
 import { newMessageId } from "../message-id";
@@ -8,7 +9,7 @@ import type {
   SessionData,
 } from "../../types/mission";
 import { NO_GATES } from "./gates";
-import { convertHistoryToFlightLogs, ownPromptEntry, unrecordedPrompts, usableDefaultAgent } from "./helpers";
+import { convertHistoryToFlightLogs, earlierEntries, ownPromptEntry, unrecordedPrompts, usableDefaultAgent } from "./helpers";
 import { hearUpdate, readSessions, withUpdate } from "./listing";
 import type { MissionStore, SessionsScope, SessionsSlice, SessionsView } from "./types";
 
@@ -97,8 +98,7 @@ const NO_CONTEXT_USAGE = {
   contextTier3Tokens: null,
 };
 
-const SESSIONS_CACHE_KEY = "majordome_sessions_cache_v1";
-export const LAST_SESSION_KEY = "majordome_last_session_id";
+export { LAST_SESSION_KEY };
 
 function readCachedSessions(): SessionData[] {
   if (typeof window === "undefined") return [];
@@ -187,6 +187,8 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     const sessionChanged = get().session?.session_id !== session.session_id;
     const ownPrompts = sessionChanged ? [] : unrecordedPrompts(get().pendingSelfPrompts, history);
 
+    const earlier = sessionChanged ? [] : earlierEntries(get().flightLog, session.session_id, startIndex);
+
     set({
       session,
       hydratedSessionId: session.session_id,
@@ -194,13 +196,17 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       inferenceMode: mode,
       activeAgent: targetAgent || get().activeAgent,
       selectedModel: mode === "agent" && targetAgent?.model ? targetAgent.model : targetModel,
-      flightLog: [...initialLogs, ...ownPrompts.map(ownPromptEntry)],
+      flightLog: [...earlier, ...initialLogs, ...ownPrompts.map(ownPromptEntry)],
       reasoningStream: "",
       isReasoningActive: false,
       isExecuting: false,
-      hasOlderHistory: Boolean(session.has_older_history),
-      historyStartIndex: startIndex,
-      historyUserTurnsBefore: session.user_turns_before ?? 0,
+      ...(earlier.length > 0
+        ? {}
+        : {
+            hasOlderHistory: Boolean(session.has_older_history),
+            historyStartIndex: startIndex,
+            historyUserTurnsBefore: session.user_turns_before ?? 0,
+          }),
       turnBinding: sessionChanged ? null : get().turnBinding,
       ...(sessionChanged ? { ...NO_GATES, readOnlyReason: null } : {}),
       // A reconnect re-hydrates the same session, so a discontinuity recorded for it

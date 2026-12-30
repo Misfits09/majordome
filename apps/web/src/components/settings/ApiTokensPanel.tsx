@@ -8,6 +8,7 @@ import { Card, SectionTitle } from "../ui/Card";
 import { EmptyState } from "../ui/EmptyState";
 import { Field, Input, Select } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
+import { useDelete } from "../../lib/useDelete";
 
 export type TokenScope = "personal" | "guest";
 
@@ -66,6 +67,7 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
   const [name, setName] = useState("");
   const [days, setDays] = useState(90);
   const [created, setCreated] = useState<CreatedToken | null>(null);
+  const deletion = useDelete();
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -110,15 +112,15 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
   };
 
   const revoke = async (token: ApiToken) => {
-    setError(null);
-    try {
-      const res = await fetch(`${ENDPOINT[scope]}/${token.id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error(await errorOf(res, "Could not revoke the token"));
-      if (created?.id === token.id) setCreated(null);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not revoke the token");
-    }
+    const done = await deletion.remove({
+      title: `Revoke the token “${token.name}”?`,
+      message: "Whatever uses it stops working at once.",
+      confirmLabel: "Revoke",
+      url: `${ENDPOINT[scope]}/${token.id}`,
+    });
+    if (!done) return;
+    if (created?.id === token.id) setCreated(null);
+    await load();
   };
 
   const copy = async () => {
@@ -197,6 +199,7 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
         The name says what the token is for, so you can recognise it later.
       </p>
 
+      {deletion.ui}
       {tokens !== null && tokens.length === 0 ? (
         <EmptyState title={`No ${wording.noun} tokens`} description={wording.empty} />
       ) : (

@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Knowledge bases no longer have a `vector_index` field in the API: it was a name that selected nothing.
 
 ### Fixed
+- `web`: lists in the mission, access, Slack and agent forms can be typed with commas and new lines as they are written, and no longer join words together.
+- `web`: a mission secret that was renewed is shown even when renewing the next one fails, and editing a mission far down the list brings its form into view.
+- `web`: a settings page that cannot read a list says so, with a retry, instead of showing it as empty.
+- `web`, `settings`: saving a settings page stores only what was changed, so the other settings keep following the platform's defaults, and **Back to default** removes a value instead of copying the default. An upgrade removes the copies of the default that organizations had stored.
+- `web`: retrying a failed turn from the turn history sends that turn's own message, a cost above 100 dollars is no longer shown as a fraction of a cent, and turns past the fiftieth can be listed.
+- `web`: a provider key can be stored for any provider a model can be routed to, not only six.
+- `web`: a file edited in the workspace, commit and pull request text and unsent review comments survive moving to another tab or reloading; settings, agents, skills, missions and MCP servers ask before unsaved changes are dropped.
+- `web`, `api`: saving a workspace file no longer overwrites what changed since it was opened (`PUT /v1/sessions/{id}/workspace/file` takes `base_version` and answers 409).
+- `web`, `settings`: the memory half-life shows the 30 days memories are ranked with (it showed 90), so choosing 90 now takes effect, and the context gauge shows the working size turns use when the organization stores none.
+- `web`, `api`: choosing the open workspace file reads it again, text typed while it is saved stays, and settings search and the team switches ask before dropping changes. A rating no longer shows on an answer that replaced the rated one, and the missing-key notice stays away when the chosen model needs no key.
+- `web`: a shared link that cannot be read says so and offers to retry instead of calling itself expired, and shared pages ask search engines not to index them. Earlier messages that were loaded stay when the connection drops, a checkpoint call that fails says so, Share is offered only once a conversation exists, and a member is told whom to ask instead of being sent to an administrator's page.
+- `web`: a notice above the message field says when no model provider key is set up (`GET /v1/me/model-access`).
+- `web`: administrators can reset a member's password and export answer ratings from the cockpit, and people see their own ratings again after a reload.
 - `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
 - `api`: the first requests after a database restart or failover no longer fail.
 - `api`: with several replicas, streamed text no longer slows down as more turns stream at once: a replica announces the events of all its turns together instead of with a database commit each.
@@ -69,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Knowledge base searches use a vector index, on PostgreSQL with pgvector 0.8 or later, instead of comparing the question with every stored chunk, and importing or searching documents holds no database connection while the embedding model answers.
 
 ### Security
+- `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
+- `web`: signing out, or signing in as someone else or in another organization, removes the previous person's conversation titles, unsent text and last conversation from the browser.
 - `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).
 - `api`: two owners removing or demoting each other at the same moment can no longer leave an organization without an owner.
 - `api`: changing a password, having it reset by an administrator and the new **Sign out everywhere** end every other sign-in of the person, on every device, within 15 seconds; the other tabs of the browser that changed it stay live. Sign-ins made before the upgrade keep working until then.

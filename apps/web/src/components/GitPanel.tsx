@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { useKept } from "../lib/useKept";
 import { CheckCircle2, CircleDashed, ExternalLink, GitBranch, GitCommit, MessageSquare, RefreshCw, XCircle } from "lucide-react";
 import { useMissionStore } from "../lib/store";
 import { Field, Input, Textarea } from "./ui/Field";
@@ -64,9 +65,9 @@ export const GitPanel: React.FC = () => {
   const [state, setState] = useState<GitState | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [message, setMessage] = useKept(`commit:${sessionId}`, "");
+  const [title, setTitle] = useKept(`pr-title:${sessionId}`, "");
+  const [body, setBody] = useKept(`pr-body:${sessionId}`, "");
   const [result, setResult] = useState("");
   const [running, setRunning] = useState<Action | null>(null);
 

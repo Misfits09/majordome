@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { CheckCircle2, AlertCircle, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Field, Input } from "../ui/Field";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface ForgeStatus {
   linked: boolean;
@@ -37,23 +40,13 @@ export const ForgeTokenPanel: React.FC<{ kind: ForgeKind }> = ({ kind }) => {
   const { label, placeholder, scopes, needsEmail } = FORGES[kind];
   const endpoint = `/v1/user/credentials/${kind}`;
   const [email, setEmail] = useState("");
-  const [status, setStatus] = useState<ForgeStatus | null>(null);
+  const deletion = useDelete();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(endpoint);
-      if (res.ok) setStatus(await res.json());
-    } catch {
-      // The rest of the page still works without this section.
-    }
-  }, [endpoint]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const readStatus = useCallback(() => getJson<ForgeStatus>(endpoint), [endpoint]);
+  const { data: status, error: loadError, reload: load, setData: setStatus } = useLoad(readStatus);
 
   const save = async () => {
     setBusy(true);
@@ -69,7 +62,8 @@ export const ForgeTokenPanel: React.FC<{ kind: ForgeKind }> = ({ kind }) => {
         setError(typeof body.detail === "string" ? body.detail : `${label} did not accept this token.`);
         return;
       }
-      setStatus(await res.json());
+      const saved = (await res.json()) as ForgeStatus;
+      setStatus(() => saved);
       setToken("");
     } finally {
       setBusy(false);
@@ -77,13 +71,13 @@ export const ForgeTokenPanel: React.FC<{ kind: ForgeKind }> = ({ kind }) => {
   };
 
   const remove = async () => {
-    setBusy(true);
-    try {
-      await fetch(endpoint, { method: "DELETE" });
-      await load();
-    } finally {
-      setBusy(false);
-    }
+    const done = await deletion.remove({
+      title: `Remove your ${label} token?`,
+      message: "The agent can no longer clone or publish there with it.",
+      confirmLabel: "Remove",
+      url: endpoint,
+    });
+    if (done) await load();
   };
 
   return (
@@ -106,6 +100,8 @@ export const ForgeTokenPanel: React.FC<{ kind: ForgeKind }> = ({ kind }) => {
         ))}
         ). The sandbox never receives it.
       </p>
+      {deletion.ui}
+      <LoadError what={`your ${label} token`} error={loadError} onRetry={() => void load()} />
       {status?.linked ? (
         <div className="flex items-center justify-between gap-3">
           <span className="flex items-center gap-2 text-xs text-foreground">
@@ -116,7 +112,7 @@ export const ForgeTokenPanel: React.FC<{ kind: ForgeKind }> = ({ kind }) => {
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" /> Remove
           </Button>
         </div>
-      ) : (
+      ) : !status ? null : (
         <div className="flex items-end gap-2">
           {needsEmail && (
             <Field label="Atlassian e-mail" className="flex-1">

@@ -15,7 +15,7 @@ from tests.integration.test_ordinary_schema_owner import (
 __all__ = ["make_database"]
 pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="ADMIN_DATABASE_URL not configured")
 
-BEFORE = "107_login_failures"
+BEFORE = "110_stored_defaults"
 _ROWS = "SELECT id, cost_usd FROM usage_events"
 
 

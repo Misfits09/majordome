@@ -11,7 +11,7 @@ import { useAuth } from "./AuthProvider";
 import { DecisionCard } from "./DecisionCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { TranscriptSearchResults } from "./TranscriptSearchResults";
-import { AnswerActions, UserMessageActions } from "./MessageActions";
+import { AnswerActions, UserMessageActions, useMyRatings } from "./MessageActions";
 import { useCockpitRequest } from "../lib/cockpit-events";
 import { numberTurns } from "../lib/turns";
 import { ActionGroup } from "./ActionGroup";
@@ -304,6 +304,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   // An answer belongs to the turn of the message before it: "Fork from here" on it branches
   // *through* that turn.
   const turns = numberTurns(flightLog, historyUserTurnsBefore);
+  const ratings = useMyRatings(session && !session.is_draft ? session.session_id : null, isExecuting);
 
   const handleForkFrom = async (entryId: string) => {
     if (!session || session.is_draft || session.session_id === "draft") return;
@@ -513,6 +514,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
                 prompt={asked?.content ?? null}
                 attachments={asked?.attachments}
                 busy={isExecuting}
+                saved={ratings.get(turns.ofEntry.get(item.entry.id) ?? 0)}
                 onFork={() => void handleForkFrom(item.entry.id)}
               />
               <button

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Info, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -12,6 +12,8 @@ import { useAccess } from "../../lib/access";
 import { useTeams } from "../../lib/teams";
 import { creatableOwners, ownerFields, type OwnerKey } from "../../lib/ownership";
 import { CHECKBOX_CLASS } from "../ui/checkbox";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface Sandbox {
   id: string;
@@ -258,6 +260,8 @@ const SandboxForm: React.FC<SandboxFormProps> = ({ initial, browserHelp, profile
   );
 };
 
+const readCatalogue = () => getJson<Catalogue>("/v1/sandboxes");
+
 /**
  * The sandboxes an organization offers (no ``team``), or a team's own (``team``: its members'
  * sessions and its agents may pick them). Each is an image plus what it can do; ticking a
@@ -270,7 +274,6 @@ export const SandboxCataloguePanel: React.FC<{ team?: { id: string; name: string
   const [, moveDialog, chooseOwner] = useMoveConfirmation();
   // A sandbox type belongs to a team or the organization.
   const moveOptions = creatableOwners(access, teams, false);
-  const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -297,14 +300,7 @@ export const SandboxCataloguePanel: React.FC<{ team?: { id: string; name: string
       .catch(() => setCeiling(undefined));
   }, [team]);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/sandboxes");
-    if (res.ok) setCatalogue(await res.json());
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data: catalogue, error: loadError, reload: load } = useLoad(readCatalogue);
 
   const send = async (url: string, method: string, body?: unknown) => {
     setError(null);
@@ -339,7 +335,12 @@ export const SandboxCataloguePanel: React.FC<{ team?: { id: string; name: string
     await load();
   };
 
-  if (!catalogue) return <p className="text-xs text-neutral-500">Loading sandboxes…</p>;
+  if (!catalogue)
+    return loadError ? (
+      <LoadError what="the sandboxes" error={loadError} onRetry={() => void load()} />
+    ) : (
+      <p className="text-xs text-neutral-500">Loading sandboxes…</p>
+    );
   const browserHelp = catalogue.capabilities.browser ?? "";
   const entries = catalogue.sandboxes.filter((box) => (team ? box.team_id === team.id : !box.team_id));
   const formProps = { browserHelp, profiles, canChooseProfile: isAdmin, sizingCeiling: ceiling };
@@ -382,6 +383,7 @@ export const SandboxCataloguePanel: React.FC<{ team?: { id: string; name: string
       )}
 
       <div className="space-y-2">
+        <LoadError what="the sandboxes" error={loadError} onRetry={() => void load()} />
         {entries.length === 0 && <p className="text-xs text-neutral-600 dark:text-neutral-400">No sandbox yet.</p>}
         {entries.map((box) => (
           <Card key={box.id} className="p-4" data-testid={team ? "team-sandbox-row" : "sandbox-row"}>

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { askToLeave } from "../../lib/useUnsavedGuard";
+import React, { useEffect, useRef, useState } from "react";
 import { Plus, Workflow } from "lucide-react";
 import { TemplatesSection } from "../../components/TemplatesSection";
 import { Button } from "../../components/ui/Button";
@@ -15,12 +16,18 @@ import { SecretDialog, type ShownSecrets } from "../../components/missions/Secre
 import { OwnerScopeNotice } from "../../components/settings/resources/OwnerScopeNotice";
 import { OwnerFilterControl } from "../../components/settings/OwnerFilterControl";
 import { useAccess } from "../../lib/access";
+import { detailOf } from "../../lib/responseDetail";
 import { useTeams } from "../../lib/teams";
 import { useOwnerFilter, useOwnerFilterSync } from "../../lib/useOwnerFilter";
 import { creatableOwners, defaultOwner, listGroups, matchesOwner, ownerFields, ownerKey } from "../../lib/ownership";
 import { blankMission, callerSecrets, completeMission, type Mission, type MissionBody, type MissionPreset, type SavedMission, type SlackBinding } from "../../lib/missions";
+import { LoadError } from "../../components/ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
-type Editing = { kind: "new"; initial: MissionBody; copyOf?: string } | { kind: "edit"; mission: Mission } | null;
+const listMissions = () => getJson<Mission[]>("/v1/missions");
+
+/** `opened` tells one form from the next, which starts from its own values. */
+type Editing = { kind: "new"; opened: number; initial: MissionBody; copyOf?: string } | { kind: "edit"; opened: number; mission: Mission } | null;
 
 /**
  * Missions: agent runs the platform starts on its own (a schedule, a forge or tracker event,
@@ -32,28 +39,29 @@ export default function MissionsPage() {
   const { teams } = useTeams();
   const [owner] = useOwnerFilter();
   const [confirm, confirmDialog] = useConfirm();
-  const [missions, setMissions] = useState<Mission[]>([]);
+  const { data, error: loadError, reload: load, setData: setMissions } = useLoad(listMissions);
+  const missions = data ?? [];
   const [presets, setPresets] = useState<MissionPreset[]>([]);
-  const [loaded, setLoaded] = useState(false);
   const [editing, setEditing] = useState<Editing>(null);
   const [secrets, setSecrets] = useState<ShownSecrets | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [runsVersion, setRunsVersion] = useState(0);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/missions");
-    if (res.ok) setMissions((await res.json()) as Mission[]);
-    setLoaded(true);
-  }, []);
+  // `main` is what scrolls, so the form is brought to the person and its first field focused.
+  const form = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!editing) return;
+    form.current?.scrollIntoView({ block: "start" });
+    form.current?.querySelector<HTMLInputElement>('[data-testid="mission-name"]')?.focus({ preventScroll: true });
+  }, [editing]);
 
   useEffect(() => {
-    void load();
     fetch("/v1/missions/presets")
       .then((res) => (res.ok ? res.json() : []))
       .then((list: MissionPreset[]) => setPresets(Array.isArray(list) ? list : []))
       .catch(() => setPresets([]));
-  }, [load]);
+  }, []);
 
   const creatable = creatableOwners(access, teams, true);
   const startOwner = defaultOwner(owner, creatable);
@@ -66,7 +74,7 @@ export default function MissionsPage() {
 
   const openNew = () => {
     if (!startOwner) return;
-    setEditing({ kind: "new", initial: { ...blankMission(), ...ownerFields(startOwner) } });
+    setEditing({ kind: "new", opened: Date.now(), initial: { ...blankMission(), ...ownerFields(startOwner) } });
   };
 
   /** A copy to change and save: its owner may differ, and its secrets are its own. */
@@ -74,8 +82,7 @@ export default function MissionsPage() {
     const own = creatable.some((o) => o === ownerKey(mission));
     if (!own && !startOwner) return;
     const owned = own || !startOwner ? {} : ownerFields(startOwner);
-    setEditing({ kind: "new", copyOf: mission.id, initial: { ...completeMission(mission), ...owned, name: `${mission.name} (copy)`.slice(0, 120) } });
-    window.scrollTo({ top: 0 });
+    setEditing({ kind: "new", opened: Date.now(), copyOf: mission.id, initial: { ...completeMission(mission), ...owned, name: `${mission.name} (copy)`.slice(0, 120) } });
   };
 
   const showSecrets = (saved: SavedMission) => {
@@ -93,16 +100,16 @@ export default function MissionsPage() {
     await load();
   };
 
-  const request = async (url: string, method: string, body?: unknown): Promise<Response | null> => {
+  /** The response when the API did it; else null, and `why` has been shown. */
+  const request = async (url: string, method: string, body?: unknown, why: (reason: string) => void = setError): Promise<Response | null> => {
     setError(null);
     const res = await fetch(url, {
       method,
       headers: { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const detail = (await res.json().catch(() => ({}))).detail;
-      setError(typeof detail === "string" ? detail : "That did not work.");
+    }).catch(() => null);
+    if (!res?.ok) {
+      why(res ? await detailOf(res, "That did not work.") : "The server could not be reached.");
       return null;
     }
     return res;
@@ -157,14 +164,20 @@ export default function MissionsPage() {
     });
     if (!ok) return;
     const shown: ShownSecrets = { mission, caller: {} };
+    let made = 0;
     for (const which of [...callerSecrets(mission), ...(mission.has_webhook_secret ? (["webhook"] as const) : [])]) {
-      const res = await request(`/v1/missions/${mission.id}/secrets/${which}`, "POST");
-      if (!res) return;
-      const { secret } = (await res.json()) as { secret: string };
+      // A secret already made has replaced the old one: it is shown whatever happens to the next.
+      const res = await request(`/v1/missions/${mission.id}/secrets/${which}`, "POST", undefined, (reason) => {
+        setError(reason);
+        shown.problem = `Not every secret was renewed: ${reason}`;
+      });
+      const secret = res && ((await res.json().catch(() => null)) as { secret?: string } | null)?.secret;
+      if (!secret) break;
+      made += 1;
       if (which === "webhook") shown.webhook = secret;
       else shown.caller[which] = secret;
     }
-    setSecrets(shown);
+    if (made) setSecrets(shown);
   };
 
   return (
@@ -176,7 +189,7 @@ export default function MissionsPage() {
         icon={<Workflow className="h-5 w-5" aria-hidden="true" />}
         description="Agent runs that start on their own: on a schedule, on a GitHub, GitLab, Bitbucket, Jira or Linear event, through a webhook of their own, or when you press Run now. Each run is a session; the platform also posts its result where you say."
         actions={
-          <Button data-testid="mission-new" variant="primary" disabled={!startOwner} onClick={openNew}>
+          <Button data-testid="mission-new" variant="primary" disabled={!startOwner} onClick={() => void askToLeave().then((agreed) => agreed && openNew())}>
             <Plus className="h-4 w-4" aria-hidden="true" />
             New mission
           </Button>
@@ -191,9 +204,10 @@ export default function MissionsPage() {
       </div>
 
       {editing && (
+        <div ref={form}>
         <Card className="mb-6 p-5">
           <MissionForm
-            key={editing.kind === "edit" ? editing.mission.id : `new-${editing.copyOf ?? ""}`}
+            key={editing.opened}
             initial={editing.kind === "edit" ? completeMission(editing.mission) : editing.initial}
             editingId={editing.kind === "edit" ? editing.mission.id : undefined}
             presets={presets}
@@ -202,6 +216,7 @@ export default function MissionsPage() {
             onCancel={() => setEditing(null)}
           />
         </Card>
+        </div>
       )}
 
       {error && (
@@ -209,19 +224,28 @@ export default function MissionsPage() {
           {error}
         </p>
       )}
+      <div className="mb-4">
+        <LoadError what="the missions" error={loadError} onRetry={() => void load()} />
+      </div>
+      {data === null && !loadError && (
+        <p role="status" className="text-xs text-neutral-600 dark:text-neutral-400">
+          Loading missions…
+        </p>
+      )}
+
       {notice && (
         <p role="status" data-testid="mission-notice" className="mb-4 text-sm text-neutral-700 dark:text-neutral-300">
           {notice}
         </p>
       )}
 
-      {loaded && groups.length === 0 && !editing && (
+      {data !== null && groups.length === 0 && !editing && (
         <EmptyState
           title="No mission yet"
           description="Start from a preset (a pull request review, a CI fixer, a weekly audit) or a blank mission."
           action={
             startOwner ? (
-              <Button variant="primary" onClick={openNew}>
+              <Button variant="primary" onClick={() => void askToLeave().then((agreed) => agreed && openNew())}>
                 New mission
               </Button>
             ) : undefined
@@ -243,8 +267,8 @@ export default function MissionsPage() {
                     runsVersion={runsVersion}
                     onToggle={(m) => void toggle(m)}
                     onRun={run}
-                    onDuplicate={duplicate}
-                    onEdit={(m) => setEditing({ kind: "edit", mission: m })}
+                    onDuplicate={(m) => void askToLeave().then((agreed) => agreed && duplicate(m))}
+                    onEdit={(m) => void askToLeave().then((agreed) => agreed && setEditing({ kind: "edit", opened: Date.now(), mission: m }))}
                     onDelete={(m) => void remove(m)}
                     onUnbind={(m, b) => void unbind(m, b)}
                     onRotate={(m) => void rotate(m)}
@@ -263,8 +287,8 @@ export default function MissionsPage() {
                         runsVersion={runsVersion}
                         onToggle={(m) => void toggle(m)}
                         onRun={run}
-                    onDuplicate={duplicate}
-                        onEdit={(m) => setEditing({ kind: "edit", mission: m })}
+                    onDuplicate={(m) => void askToLeave().then((agreed) => agreed && duplicate(m))}
+                        onEdit={(m) => void askToLeave().then((agreed) => agreed && setEditing({ kind: "edit", opened: Date.now(), mission: m }))}
                         onDelete={(m) => void remove(m)}
                     onUnbind={(m, b) => void unbind(m, b)}
                         onRotate={(m) => void rotate(m)}

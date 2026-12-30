@@ -501,6 +501,8 @@ export interface TurnTrace {
   attachments?: SentFile[];
   tokens: Record<string, unknown>;
   error: string | null;
+  /** The message that opened the turn; only for a turn that can be retried. */
+  prompt?: string | null;
   resume_attempt?: number;
 }
 

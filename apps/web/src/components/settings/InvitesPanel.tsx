@@ -1,8 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Copy, MailPlus, Trash2 } from "lucide-react";
 import { Field, Input, Select } from "../ui/Field";
+import { useDelete } from "../../lib/useDelete";
+import { LoadError } from "../ui/LoadError";
+import { getJson, useLoad } from "../../lib/useLoad";
 
 interface Invite {
   id: string;
@@ -15,27 +18,24 @@ interface Invite {
 
 const INVITE_ROLES = ["member", "viewer", "admin", "owner"] as const;
 
+const listInvites = async () => (await getJson<{ invites?: Invite[] }>("/v1/admin/invites")).invites ?? [];
+const NONE: Invite[] = [];
+
 function inviteLink(token: string): string {
   return `${window.location.origin}/invite?token=${encodeURIComponent(token)}`;
 }
 
 /** Invite people by e-mail; each link works once and expires. */
 export const InvitesPanel: React.FC = () => {
-  const [invites, setInvites] = useState<Invite[]>([]);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<string>("member");
   const [days, setDays] = useState(7);
+  const deletion = useDelete();
   const [link, setLink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/v1/admin/invites");
-    if (res.ok) setInvites(((await res.json()) as { invites: Invite[] }).invites ?? []);
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { data, error: loadError, reload: load } = useLoad(listInvites);
+  const invites = data ?? NONE;
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -56,9 +56,14 @@ export const InvitesPanel: React.FC = () => {
     await load();
   };
 
-  const revoke = async (id: string) => {
-    await fetch(`/v1/admin/invites/${id}`, { method: "DELETE" });
-    await load();
+  const revoke = async (invite: Invite) => {
+    const done = await deletion.remove({
+      title: `Withdraw the invitation for ${invite.email}?`,
+      message: "Its link stops working.",
+      confirmLabel: "Withdraw",
+      url: `/v1/admin/invites/${invite.id}`,
+    });
+    if (done) await load();
   };
 
   return (
@@ -126,6 +131,8 @@ export const InvitesPanel: React.FC = () => {
           <span className="text-neutral-500">Shown once: send it to the person.</span>
         </div>
       )}
+      {deletion.ui}
+      <LoadError what="the invitations" error={loadError} onRetry={() => void load()} />
       {invites.length > 0 && (
         <ul className="divide-y divide-surface-border rounded-xl border border-surface-border bg-surface-card text-xs">
           {invites.map((invite) => (
@@ -142,7 +149,7 @@ export const InvitesPanel: React.FC = () => {
               {!invite.accepted_at && (
                 <button
                   type="button"
-                  onClick={() => void revoke(invite.id)}
+                  onClick={() => void revoke(invite)}
                   aria-label={`Withdraw the invitation for ${invite.email}`}
                   className="p-1 text-neutral-500 hover:text-rose-500"
                 >

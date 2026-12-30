@@ -47,3 +47,23 @@ test("lists checkpoints and rewinds after a confirmation", async ({ page, reques
   await expect(page.getByText("Files restored.")).toBeVisible();
   expect(rewinds).toEqual([{ reference: "majordome-checkpoint-1", mode: "files" }]);
 });
+
+test("a lost network is said, for the list and for a save", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Offline checkpoints" } });
+  const sessionId: string = (await created.json()).session_id;
+  let listed = false;
+  await page.route(/\/v1\/sessions\/[^/]+\/checkpoints$/, (route) => {
+    if (route.request().method() !== "GET" || !listed) return route.abort();
+    return route.fulfill({ json: { available: true, checkpoints: [] } });
+  });
+  await page.goto(`/chat/${sessionId}`);
+  await page.getByTestId("view-menu-trigger").click();
+  await page.getByTestId("turn-inspector-toggle").click();
+  const panel = page.getByTestId("checkpoints-panel");
+  await expect(panel.getByTestId("load-error")).toContainText("could not be reached");
+  listed = true;
+  await panel.getByRole("button", { name: "Retry" }).click();
+  await expect(panel.getByTestId("load-error")).toHaveCount(0);
+  await panel.getByTestId("checkpoint-create").click();
+  await expect(panel.getByRole("status")).toHaveText("The server could not be reached.");
+});

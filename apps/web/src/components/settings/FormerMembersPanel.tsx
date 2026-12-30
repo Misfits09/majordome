@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadError } from "../ui/LoadError";
 import React, { useCallback, useEffect, useState } from "react";
 import { sendJson } from "../../lib/external-sources";
 import { Button } from "../ui/Button";
@@ -71,12 +72,8 @@ export function FormerMembersPanel({ recipients, version }: { recipients: Recipi
   return (
     <section className="space-y-3" data-testid="former-members">
       <h2 className="font-display text-base font-semibold text-foreground">Former members</h2>
-      {error && (
-        <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-          {error}
-        </p>
-      )}
-      <ul className="divide-y divide-surface-border rounded-xl border border-surface-border bg-surface-card text-xs">
+      <LoadError what="the former members" error={error} onRetry={() => void load()} />
+      <ul hidden={people.length === 0} className="divide-y divide-surface-border rounded-xl border border-surface-border bg-surface-card text-xs">
         {people.map((person) => (
           <li key={person.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
             <div className="min-w-0">

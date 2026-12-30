@@ -1,5 +1,6 @@
 "use client";
 
+import { useAccess } from "../lib/access";
 import React, { useState } from "react";
 import Link from "next/link";
 import { RotateCcw, Settings } from "lucide-react";
@@ -9,8 +10,17 @@ import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "../lib/store";
 import { Field, Select } from "./ui/Field";
 
+/** The link to the setting that fixes a failure, or who to ask when only an administrator reaches it. */
+export function useSettingsFix(kind: string | null | undefined): { href: string; label: string } | { ask: string } | null {
+  const { isAdmin, loaded } = useAccess();
+  const fix = kind ? SETTINGS_FOR[kind] : undefined;
+  if (!fix) return null;
+  if (!fix.href.startsWith("/settings/org/") || isAdmin) return fix;
+  return loaded ? { ask: "Ask an administrator of your organization to fix this." } : null;
+}
+
 /** Where the fix for each kind of failure lives, when a setting can fix it. */
-export const SETTINGS_FOR: Record<string, { href: string; label: string }> = {
+const SETTINGS_FOR: Record<string, { href: string; label: string }> = {
   provider: { href: "/settings/org/models", label: "Open model settings" },
   model: { href: "/settings/org/models", label: "Open model settings" },
   budget: { href: "/settings/org/spend", label: "Open spend limits" },
@@ -39,7 +49,7 @@ export const TurnErrorCard: React.FC<{
 }> = ({ error, onRetry }) => {
   const models = useMissionStore((state) => state.availableModels);
   const [model, setModel] = useState("");
-  const settings = SETTINGS_FOR[error.kind];
+  const settings = useSettingsFix(error.kind);
   const canRetry = Boolean(onRetry && error.prompt);
   const { agents, selectAgent } = useMissionStore(
     useShallow((state) => ({ agents: state.availableAgents, selectAgent: state.selectAgent })),
@@ -144,7 +154,12 @@ export const TurnErrorCard: React.FC<{
             </button>
           </>
         )}
-        {settings && (
+        {settings && "ask" in settings && (
+          <span data-testid="turn-error-ask" className="self-center text-xs text-neutral-700 dark:text-neutral-300">
+            {settings.ask}
+          </span>
+        )}
+        {settings && "href" in settings && (
           <Link
             href={settings.href}
             data-testid="turn-error-settings"

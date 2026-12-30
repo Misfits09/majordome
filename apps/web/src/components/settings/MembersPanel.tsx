@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { ShieldCheck, AlertCircle, RefreshCw, UserMinus } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { ShieldCheck, AlertCircle, KeyRound, RefreshCw, UserMinus } from "lucide-react";
 import { useAccess } from "../../lib/access";
 import { sendJson } from "../../lib/external-sources";
 import { useAuth } from "../AuthProvider";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { IconButton } from "../ui/IconButton";
+import { Modal } from "../ui/Modal";
+import { CopyBlock } from "../missions/SecretDialog";
 import { FormerMembersPanel } from "./FormerMembersPanel";
 import { InvitesPanel } from "./InvitesPanel";
 import { CapabilitiesPanel } from "./CapabilitiesPanel";
@@ -51,6 +53,9 @@ export function MembersPanel() {
   const [notice, setNotice] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [removals, setRemovals] = useState(0);
+  const [newPassword, setNewPassword] = useState<{ email: string; password: string } | null>(null);
+  const [passwordSignIn, setPasswordSignIn] = useState(false);
+  const closePassword = useCallback(() => setNewPassword(null), []);
   const [confirm, dialog] = useConfirm();
   const me = useAuth().user?.user_id;
 
@@ -71,6 +76,10 @@ export function MembersPanel() {
 
   useEffect(() => {
     void fetchUsers();
+    fetch("/api/auth/configured-providers")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setPasswordSignIn(Boolean(data?.local)))
+      .catch(() => undefined);
   }, []);
 
   const changeRole = async (userId: string, role: string) => {
@@ -121,9 +130,37 @@ export function MembersPanel() {
     }
   };
 
+  const resetPassword = async (user: OrgUser) => {
+    const agreed = await confirm({
+      title: `Reset the password of ${user.email}?`,
+      message: "Their password stops working. You are shown a temporary one to hand them, which they change at their next sign-in.",
+      confirmLabel: "Reset password",
+      tone: "danger",
+    });
+    if (!agreed) return;
+    setSavingId(user.id);
+    setError(null);
+    try {
+      const made = await sendJson<{ temporary_password: string }>(`/v1/admin/users/${encodeURIComponent(user.id)}/reset-password`, "POST");
+      setNewPassword({ email: user.email, password: made.temporary_password });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reset the password");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   return (
     <div className="space-y-10">
       {dialog}
+      {newPassword && (
+        <Modal title={`Temporary password of ${newPassword.email}`} onClose={closePassword} className="sm:max-w-md" testId="temporary-password">
+          <div className="space-y-2 p-5">
+            <p className="text-xs text-foreground">It is shown only now. Give it to them in a private way.</p>
+            <CopyBlock label="Temporary password" text={newPassword.password} testId="temporary-password-value" />
+          </div>
+        </Modal>
+      )}
       <div className="flex justify-end">
         <button
           type="button"
@@ -160,7 +197,7 @@ export function MembersPanel() {
               <th className="text-left px-4 py-2">Email</th>
               <th className="text-left px-4 py-2 w-48">Role</th>
               <th className="px-4 py-2">
-                <span className="sr-only">Remove</span>
+                <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
@@ -171,7 +208,7 @@ export function MembersPanel() {
                   Loading members…
                 </td>
               </tr>
-            ) : users.length === 0 ? (
+            ) : users.length === 0 && !error ? (
               <tr>
                 <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
                   No members found.
@@ -198,7 +235,16 @@ export function MembersPanel() {
                       ))}
                     </select>
                   </td>
-                  <td className="px-4 py-2 text-right">
+                  <td className="whitespace-nowrap px-4 py-2 text-right">
+                    {isAdmin && passwordSignIn && user.id !== me && (
+                      <IconButton
+                        label={`Reset the password of ${user.email}`}
+                        disabled={savingId === user.id}
+                        onClick={() => void resetPassword(user)}
+                      >
+                        <KeyRound className="h-4 w-4" aria-hidden="true" />
+                      </IconButton>
+                    )}
                     {isAdmin && user.id !== me && (
                       <IconButton
                         label={`Remove ${user.email}`}

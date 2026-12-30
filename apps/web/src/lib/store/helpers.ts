@@ -204,3 +204,15 @@ export function convertHistoryToFlightLogs(
   });
   return logs;
 }
+
+/**
+ * The entries of the pages scrolled back to that come before the latest page just read, so a
+ * reconnect drops none. Empty when messages would be missing between the two.
+ */
+export function earlierEntries(shown: FlightLogEntry[], sessionId: string, startIndex: number): FlightLogEntry[] {
+  const prefix = `msg-${sessionId}-`;
+  const indexOf = (entry: FlightLogEntry) => (entry.id.startsWith(prefix) ? parseInt(entry.id.slice(prefix.length), 10) : null);
+  const reached = Math.max(-1, ...shown.map((entry) => indexOf(entry) ?? -1));
+  if (reached + 1 < startIndex) return [];
+  return shown.filter((entry) => (indexOf(entry) ?? startIndex) < startIndex);
+}

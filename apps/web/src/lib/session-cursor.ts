@@ -1,4 +1,5 @@
 import { TelemetryFrame } from "../types/mission";
+import { CURSOR_PREFIX } from "./browser-data";
 
 /**
  * Per-session WebSocket resume cursor.
@@ -12,12 +13,10 @@ import { TelemetryFrame } from "../types/mission";
  * keyed by session id: a tab can hold several sessions over its lifetime and each
  * carries its own sequence.
  */
-const STORAGE_PREFIX = "majordome_ws_cursor:";
-
 const memoryCursors = new Map<string, number>();
 
 function storageKey(sessionId: string): string {
-  return `${STORAGE_PREFIX}${sessionId}`;
+  return `${CURSOR_PREFIX}${sessionId}`;
 }
 
 function writeCursor(sessionId: string, seq: number): void {

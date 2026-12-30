@@ -1,5 +1,6 @@
 "use client";
 
+import { useUnsavedGuard } from "../../lib/useUnsavedGuard";
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, Code2, FileArchive, Loader2, RotateCw, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
@@ -101,6 +102,8 @@ export const SkillEditor: React.FC<Props> = ({
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const [touched, setTouched] = useState(false);
+  const guard = useUnsavedGuard(touched);
 
   useEffect(() => {
     if (!skill || filesState.kind !== "loading") return;
@@ -127,6 +130,7 @@ export const SkillEditor: React.FC<Props> = ({
   const editable = canManage;
 
   const applyDraft = (draft: SkillDraft) => {
+    setTouched(true);
     setTitle(draft.name);
     setDescription(draft.description);
     setBody(draft.body);
@@ -160,6 +164,7 @@ export const SkillEditor: React.FC<Props> = ({
     });
     if (!res.ok) throw new Error(await detailOf(res, "The pull request was not opened."));
     const change: { url: string; number: number } = await res.json();
+    setTouched(false);
     onProposed(
       <span data-testid="skill-change-opened">
         Pull request opened on {source.repository}:{" "}
@@ -191,6 +196,7 @@ export const SkillEditor: React.FC<Props> = ({
     });
     if (!res.ok) throw new Error(await detailOf(res, "The skill was not saved."));
     const saved: CustomSkillConfig = await res.json();
+    setTouched(false);
     onSaved(saved, `${skill ? "Updated" : "Created"} skill '${saved.title || saved.name}'`);
   };
 
@@ -235,6 +241,7 @@ export const SkillEditor: React.FC<Props> = ({
       });
       if (!res.ok) throw new Error(await detailOf(res, "The skill was not saved."));
       const saved: CustomSkillConfig = await res.json();
+      setTouched(false);
       onSaved(saved, `Updated skill '${saved.title || saved.name}'`);
     } catch (err: unknown) {
       onError(err instanceof Error ? err.message : "The skill was not saved.");
@@ -254,6 +261,7 @@ export const SkillEditor: React.FC<Props> = ({
       setFilesState({ kind: "loading" });
       setReload((n) => n + 1);
     }
+    setTouched(false);
     onSaved(saved, `Restored an earlier version of '${saved.title || saved.name}'`);
   };
 
@@ -274,7 +282,8 @@ export const SkillEditor: React.FC<Props> = ({
   const heading = source ? "Propose a change" : isNew ? "New skill" : editable ? "Edit skill" : "Skill";
 
   return (
-    <div className="space-y-4" data-testid="skill-form">
+    <div className="space-y-4" data-testid="skill-form" onChange={() => editable && setTouched(true)}>
+      {guard.dialog}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Code2 className="h-4 w-4 text-brand" aria-hidden="true" />
@@ -412,7 +421,14 @@ export const SkillEditor: React.FC<Props> = ({
             </p>
           )}
           {filesState.kind === "loaded" && (
-            <SkillFilesPanel files={files} onChange={setFiles} readOnly={!!source || !editable} />
+            <SkillFilesPanel
+              files={files}
+              onChange={(next) => {
+                setTouched(true);
+                setFiles(next);
+              }}
+              readOnly={!!source || !editable}
+            />
           )}
 
           {!source && activation}

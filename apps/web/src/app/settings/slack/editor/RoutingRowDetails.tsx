@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Field, Input, Select, Textarea } from "../../../../components/ui/Field";
+import { Field, Select, Textarea } from "../../../../components/ui/Field";
+import { ListInput } from "../../../../components/ui/ListInput";
 import { CHECKBOX_CLASS } from "../../../../components/ui/checkbox";
 import type { ResponseMode, RoutingRow } from "./routing";
 
@@ -51,7 +52,6 @@ const ResponseModeField: React.FC<{ value: ResponseMode; onChange: (mode: Respon
 );
 
 const ChannelDetails: React.FC<RoutingRowDetailsProps> = ({ row, index, catalogue, onChange }) => {
-  const [tools, setTools] = useState(row.allowed_tools.join(", "));
   const imageKnown = !row.sandbox_image || catalogue.images.some((i) => i.value === row.sandbox_image);
   return (
     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -71,14 +71,11 @@ const ChannelDetails: React.FC<RoutingRowDetailsProps> = ({ row, index, catalogu
       </Field>
       <Field label="Allowed tools" hint="Comma-separated tool names. Empty inherits the organization's scope." className="md:col-span-2">
         {(props) => (
-          <Input
+          <ListInput
             {...props}
             list={`routing-tools-${index}`}
-            value={tools}
-            onChange={(e) => {
-              setTools(e.target.value);
-              onChange({ allowed_tools: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) });
-            }}
+            value={row.allowed_tools}
+            onChange={(allowed_tools) => onChange({ allowed_tools })}
             placeholder="file_read, grep_search, web_search"
           />
         )}

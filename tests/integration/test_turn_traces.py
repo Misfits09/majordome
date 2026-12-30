@@ -37,7 +37,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from sqlalchemy import text
 
 from specifications.interfaces.events import EventType
-from specifications.interfaces.llm import LLMGatewayProtocol, StreamChunk
+from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol, StreamChunk
 from specifications.interfaces.session import SessionRecord
 
 ADMIN_DB_URL = os.getenv("ADMIN_DATABASE_URL", "")
@@ -357,6 +357,31 @@ async def test_turns_endpoint_paginates_and_scopes_by_tenant(db_manager: Any) ->
             f"/v1/sessions/{session_id}/turns?limit=2&offset=2", headers=HEADERS
         )
         assert [turn["turn_index"] for turn in second_page.json()["turns"]] == [3]
+
+        # A turn that can be retried carries the message that opened it, not the latest one.
+        await store.mutate_session(
+            session_id,
+            "default_org",
+            lambda record: record.conversation_history.extend(
+                ChatMessage(role="user", content=f"message {n}") for n in (1, 2, 3)
+            ),
+        )
+        await traces.complete(
+            TurnTraceRecord(
+                id=f"trace_{uuid.uuid4().hex[:16]}",
+                session_id=session_id,
+                org_id="default_org",
+                turn_index=2,
+                started_at=1_700_000_050,
+                ended_at=None,
+                status="interrupted",
+            )
+        )
+        listed = (await client.get(f"/v1/sessions/{session_id}/turns", headers=HEADERS)).json()
+        assert {(t["status"], t["prompt"]) for t in listed["turns"]} == {
+            ("completed", None),
+            ("interrupted", "message 2"),
+        }
 
         invalid = await client.get(f"/v1/sessions/{session_id}/turns?limit=0", headers=HEADERS)
         assert invalid.status_code == 422

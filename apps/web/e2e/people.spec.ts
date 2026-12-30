@@ -110,3 +110,25 @@ for (const scheme of ["light", "dark"] as const) {
     });
   });
 }
+
+test("an administrator resets a forgotten password, which the member changes at sign-in", async ({ page, browser }) => {
+  const email = `forgetful-${Date.now()}@partner.test`;
+  const created = await page.request.post("/v1/admin/users", { data: { email, name: "Fay", role: "member" } });
+  expect(created.status()).toBe(200);
+  await page.goto("/settings/members");
+  await page.getByRole("button", { name: `Reset the password of ${email}` }).click();
+  await page.getByTestId("confirm-accept").click();
+  const shown = page.getByTestId("temporary-password");
+  const temporary = (await shown.getByTestId("temporary-password-value").textContent()) ?? "";
+  expect(temporary.length).toBeGreaterThan(8);
+  await expectAccessible(page);
+  await page.reload();
+  await expect(page.getByTestId("temporary-password")).toHaveCount(0);
+
+  const theirs = await anotherBrowser(browser, "light");
+  await theirs.goto("/login");
+  await theirs.getByLabel("E-mail").fill(email);
+  await theirs.getByLabel("Password").fill(temporary);
+  await theirs.getByTestId("local-login").getByRole("button", { name: "Sign in" }).click();
+  await expect(theirs).toHaveURL(/change_password=1/);
+});

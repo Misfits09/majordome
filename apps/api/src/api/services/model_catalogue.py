@@ -25,8 +25,13 @@ from agent_core.context import (
     family_context_limit,
 )
 from config_engine.cascading import model_is_allowed
+from config_engine.model_defaults import (
+    deployment_default_model,
+    providers_from_environment,
+)
 from llm_gateway.model_facts import facts_for, table_names
 from llm_gateway.model_policy import SELF_HOSTED_PROVIDERS, provider_of
+from llm_gateway.stub import stub_enabled
 
 from api.services.model_credentials import ModelCredentialStore
 from api.services.provider_catalogue import ProviderModel, provider_catalogue
@@ -177,6 +182,30 @@ async def usable_providers(
         elif credential.owner_user_id == user_id:
             providers.add(credential.provider)
     return providers
+
+
+async def may_call_a_model(
+    db_mgr: Any, store: ModelCredentialStore, org_id: str, user_id: str
+) -> bool:
+    """False only when it is certain that no turn of the caller can reach a model: no provider
+    key anywhere it could come from, and no model that answers without one."""
+    if stub_enabled() or providers_from_environment():
+        return True
+    models = await effective_settings(db_mgr, org_id, "models")
+    preferences = await effective_settings(db_mgr, org_id, "user_preferences", user_id)
+    chosen = (
+        deployment_default_model(),
+        models.get("default_model"),
+        preferences.get("preferred_model"),
+    )
+    # A provider without a key variable is self-hosted, or reached with a cloud identity.
+    if any(provider_of(str(m)) not in PLATFORM_KEY_ENV for m in chosen if m):
+        return True
+    if models.get("custom_models"):
+        return True
+    return any(
+        c.owner_kind != "member" or c.owner_user_id == user_id for c in await store.list(org_id)
+    )
 
 
 def litellm_models(providers: Iterable[str]) -> list[dict[str, Any]]:

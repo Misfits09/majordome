@@ -1267,7 +1267,7 @@ the prompt and answer excerpts (administrators).
 
 ### `GET /v1/sessions/{session_id}/feedback`
 
-The caller's own ratings on the session.
+The caller's own ratings of the answers the conversation still holds.
 
 **Parameters**
 
@@ -2612,6 +2612,13 @@ to show; the API enforces each of them again).
 
 **Responses:** `200`
 
+### `GET /v1/me/model-access`
+
+Whether a message of the caller can reach a model at all (the cockpit says so before
+the first one is sent).
+
+**Responses:** `200`
+
 ### `GET /v1/me/organizations`
 
 Every organization the caller belongs to, the active one marked.
@@ -3117,7 +3124,11 @@ The organization's values, locks and where each value comes from (admin only).
 
 ### `PUT /v1/admin/settings/{domain}`
 
-Replace the organization's defaults and locked keys for a domain (admin only).
+Save the organization's defaults and locked keys for a domain (admin only).
+
+Without ``base_config`` the body replaces what is stored. With it (the values the caller was
+shown for the keys it changes), only those keys change: a key in ``base_config`` and not in
+``config`` is removed and follows the default again.
 
 **Parameters**
 
@@ -4703,6 +4714,7 @@ Write Workspace File
 | :--- | :--- | :--- | :--- |
 | path | string | yes |  |
 | content | string | yes |  |
+| base_version | string | no | The version that was read: the save is refused if the file changed since |
 
 **Responses:** `200`
 

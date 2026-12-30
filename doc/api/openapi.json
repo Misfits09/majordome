@@ -3716,12 +3716,18 @@
           "size_bytes": {
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "version": {
+            "description": "Identifies these bytes; send it back with a save",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
           "path",
           "content",
-          "size_bytes"
+          "size_bytes",
+          "version"
         ],
         "title": "FileContent",
         "type": "object"
@@ -6922,6 +6928,20 @@
           "updated_at"
         ],
         "title": "MissionView",
+        "type": "object"
+      },
+      "ModelAccess": {
+        "properties": {
+          "available": {
+            "description": "False when no provider key exists that a turn of the caller could use",
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "ModelAccess",
         "type": "object"
       },
       "ModelUsage": {
@@ -13766,6 +13786,18 @@
             "title": "Last Turn Index",
             "type": "integer"
           },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message that opened the turn; only for a turn that can be retried",
+            "title": "Prompt"
+          },
           "reasoning_summary": {
             "anyOf": [
               {
@@ -14964,6 +14996,18 @@
       },
       "WriteFileRequest": {
         "properties": {
+          "base_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version that was read: the save is refused if the file changed since",
+            "title": "Base Version"
+          },
           "content": {
             "title": "Content",
             "type": "string"
@@ -16863,7 +16907,7 @@
         ]
       },
       "put": {
-        "description": "Replace the organization's defaults and locked keys for a domain (admin only).",
+        "description": "Save the organization's defaults and locked keys for a domain (admin only).\n\nWithout ``base_config`` the body replaces what is stored. With it (the values the caller was\nshown for the keys it changes), only those keys change: a key in ``base_config`` and not in\n``config`` is removed and follows the default again.",
         "operationId": "update_org_admin_settings_v1_admin_settings__domain__put",
         "parameters": [
           {
@@ -20830,6 +20874,28 @@
         ]
       }
     },
+    "/v1/me/model-access": {
+      "get": {
+        "description": "Whether a message of the caller can reach a model at all (the cockpit says so before\nthe first one is sent).",
+        "operationId": "my_model_access_v1_me_model_access_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAccess"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "My Model Access",
+        "tags": [
+          "Organizations"
+        ]
+      }
+    },
     "/v1/me/organizations": {
       "get": {
         "description": "Every organization the caller belongs to, the active one marked.",
@@ -24017,7 +24083,7 @@
     },
     "/v1/sessions/{session_id}/feedback": {
       "get": {
-        "description": "The caller's own ratings on the session.",
+        "description": "The caller's own ratings of the answers the conversation still holds.",
         "operationId": "my_feedback_v1_sessions__session_id__feedback_get",
         "parameters": [
           {
