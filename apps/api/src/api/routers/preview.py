@@ -1,7 +1,8 @@
 """Live preview of an app running inside a session's sandbox.
 
-``POST /v1/sessions/{id}/preview`` (authenticated) mints a link for one port. The link is
-served by ``/v1/preview/<token>/...``, which needs no cookie: the token is the capability. The
+``POST /v1/sessions/{id}/preview`` mints a link for one port, for who may work in the session.
+The link is served by ``/v1/preview/<token>/...``, which needs no cookie: the token is the
+capability, and each request checks that its person may still work in the session. The
 content is the agent's own output and therefore untrusted, so every response is sent with a
 ``sandbox`` content-security-policy (an opaque origin, no access to the cockpit's cookies or
 storage) and the cockpit embeds it in a sandboxed iframe without ``allow-same-origin``.
@@ -20,11 +21,17 @@ from sandbox_driver.loopback_http import (
     LoopbackError,
     request_loopback,
 )
+from starlette.datastructures import State
 
 from api.auth import preview_token
-from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.access import _check_session_access, _get_request_identity, session_for_caller
+from api.auth.api_tokens import MEMBER_TOKEN_SOURCE
+from api.auth.context import RequestContext
+from api.auth.identity import resolve_identity
+from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.preview_rewrite import rewrite_css, rewrite_html, rewrite_location
+from api.services.teams import bind_caller_teams
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import SessionStoreProtocol
 
@@ -56,14 +63,48 @@ class PreviewLink(BaseModel):
 async def create_preview_link(
     session_id: str, body: PreviewRequest, request: Request
 ) -> PreviewLink:
-    org_id, user_id, roles = _get_request_identity(request)
-    store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id, include_history=False)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(record, user_id, roles, require_write=False)
-    token, expires_at = preview_token.mint(session_id, org_id, user_id, body.port)
+    """A link to what the session's sandbox serves on a port. It takes write access to the
+    session: the link sends requests of any method into the sandbox."""
+    record, user_id = await session_for_caller(request, session_id, write=True)
+    _, _, roles = _get_request_identity(request)
+    identity = resolve_identity(request)
+    token, expires_at = preview_token.mint(
+        session_id,
+        record.tenant_org_id,
+        user_id,
+        body.port,
+        roles=tuple(roles),
+        source=identity.source if identity else "session",
+    )
     return PreviewLink(url=f"/v1/preview/{token}/", port=body.port, expires_at=expires_at)
+
+
+async def _require_access(state: State, grant: preview_token.PreviewGrant) -> None:
+    """403 once the link's person may no longer work in the session (unshared, removed from
+    it or their team, made a viewer), 404 once it is gone."""
+    db_mgr = getattr(state, "db_manager", None)
+    # A link made with a personal API token follows its member's present role, like a sign-in.
+    source = "session" if grant.source == MEMBER_TOKEN_SOURCE else grant.source
+    person = RequestContext(
+        user_id=grant.user_id,
+        org_id=grant.org_id,
+        email="",
+        roles=list(grant.roles),
+        source=source,
+    )
+    # The route is outside the authentication middleware, which binds the tenant otherwise.
+    tenant = current_tenant_org_id.set(grant.org_id)
+    try:
+        store: SessionStoreProtocol = state.session_store
+        record = await store.get_session(grant.session_id, include_history=False)
+        if record is None or record.tenant_org_id != grant.org_id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        live = await with_live_roles(person, db_mgr)
+        await bind_caller_teams(db_mgr, grant.org_id, grant.user_id)
+        roles = live.roles if live is not None else []
+        _check_session_access(record, grant.user_id, roles, require_write=True)
+    finally:
+        current_tenant_org_id.reset(tenant)
 
 
 @router.api_route(
@@ -77,19 +118,13 @@ async def serve_preview(token: str, path: str, request: Request) -> Response:
     except ValueError as err:
         raise HTTPException(status_code=401, detail=str(err)) from err
 
+    await _require_access(request.app.state, grant)
+
     driver: SandboxDriverProtocol | None = getattr(request.app.state, "sandbox_driver", None)
     if driver is None or await driver.get_status(grant.session_id) != SandboxStatus.RUNNING:
         raise HTTPException(
             status_code=409, detail="The sandbox is not running; send a message to start it."
         )
-    store: SessionStoreProtocol = request.app.state.session_store
-    tenant = current_tenant_org_id.set(grant.org_id)
-    try:
-        if await store.get_session(grant.session_id, include_history=False) is None:
-            raise HTTPException(status_code=404, detail="Session not found")
-    finally:
-        current_tenant_org_id.reset(tenant)
-
     body = await request.body()
     if len(body) > MAX_REQUEST_BODY:
         raise HTTPException(status_code=413, detail="Request body too large")

@@ -1629,6 +1629,11 @@ List the caller organisation's audit trail, newest first (admin only).
 | :--- | :--- | :--- | :--- |
 | limit | query | no | integer |
 | cursor | query | no | string |
+| event_type | query | no | string |
+| actor | query | no | string |
+| session_id | query | no | string |
+| since | query | no | integer |
+| until | query | no | integer |
 
 **Responses:** `200`
 
@@ -1833,7 +1838,8 @@ List the caller's visible long-term memories for the cockpit inspector.
 ### `DELETE /v1/memories/{memory_id}`
 
 Delete one memory the caller can see (the inspector's "forget" action), or reject a
-pending one (an administrator, or its author).
+pending one. A pending or an organization memory is its author's or an administrator's to
+remove.
 
 **Parameters**
 
@@ -2740,7 +2746,8 @@ administrator, and the mode must pass the organization's lock and, for ``bypass`
 
 ### `POST /v1/sessions/{session_id}/preview`
 
-Create Preview Link
+A link to what the session's sandbox serves on a port. It takes write access to the
+session: the link sends requests of any method into the sandbox.
 
 **Parameters**
 
@@ -3605,7 +3612,7 @@ exists in the UI if and only if it is declared in the registry.
 ### `GET /v1/settings/org/usage`
 
 This month's token and dollar spend for the organization, from the persisted ledger,
-in total and grouped by agent, credential and member.
+in total and grouped by agent; administrators also get it grouped by credential and member.
 
 **Responses:** `200`
 
@@ -3776,24 +3783,6 @@ skills names their paths, never their text.
 | Name | In | Required | Type |
 | :--- | :--- | :--- | :--- |
 | skill_id | path | yes | string |
-
-**Responses:** `200`
-
-### `POST /v1/skills/{skill_id}/test`
-
-Validate skill prompt and readiness.
-
-**Parameters**
-
-| Name | In | Required | Type |
-| :--- | :--- | :--- | :--- |
-| skill_id | path | yes | string |
-
-**Request body**
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| test_arguments | object | no | Arguments to invoke skill with |
 
 **Responses:** `200`
 

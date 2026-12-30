@@ -976,16 +976,3 @@ class SkillChangeResponse(BaseModel):
     repository: str
     number: int
     url: str
-
-
-class CustomSkillTestRequest(BaseModel):
-    test_arguments: dict[str, Any] = Field(
-        default_factory=dict, description="Arguments to invoke skill with"
-    )
-
-
-class CustomSkillTestResponse(BaseModel):
-    success: bool
-    output: str
-    duration_ms: float
-    exit_code: int = 0

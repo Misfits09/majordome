@@ -112,7 +112,7 @@ A limit for one member replaces the *each member* limit; when that default is a 
 
 When a limit stops a turn, the conversation shows which limit, how much was spent (and how much calls still running hold), when it resets, and that an administrator can raise it. The session header shows the tightest limit left ("$3.10 left today").
 
-Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*), and **turn and task limits** bound one turn's cost and automatic continuations.
+Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*; the grouping by member and by credential is shown to owners and administrators only), and **turn and task limits** bound one turn's cost and automatic continuations.
 
 ## Agents
 
@@ -145,7 +145,9 @@ See [Sandboxes](/administer/sandboxes).
 
 ## Audit
 
-Approvals, tool calls, credential changes (organization and member keys: created, rotated, deleted, bound to an agent, unbound), settings changes (each changed key with its old and new value, secrets never), invitations, access changes and logins are recorded with the actor, the session and a redacted summary. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
+Approvals, tool calls, credential changes (model keys, forge tokens, API tokens, connected accounts), settings changes (each changed key with its old and new value), invitations, access changes and logins are recorded with the actor, the session and a short summary. So is every other change a person makes to what the organization holds: sessions deleted or shared, agents, roles, skills, knowledge bases, templates, repository setups, tool servers, missions and runs started or cancelled by hand, Slack bots and workspaces, teams, webhooks, sandbox types and spend limits. Such a record names who, what (its ids) and which fields were sent; it never holds a value, a token, a secret or a message. Read them in **Settings → Audit log**, or at `GET /v1/admin/audit`; retention is a governance setting.
+
+The log can be narrowed by kind of event, by who did it, by session and by date, and each filter searches the whole log, not only the rows on screen (`event_type`, `actor`, `session_id`, `since` and `until` on the API). *Details* on a row shows the session and what the event is about. There is no export.
 
 ## Starter content
 

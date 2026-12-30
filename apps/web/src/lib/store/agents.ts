@@ -143,8 +143,9 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
     set({ selectedSandboxId: id });
     try { localStorage.setItem("majordome_selected_sandbox_id", id); } catch {}
   },
-  setPermissionMode: (mode: PermissionMode) =>
-    void choose("supervision mode", { permissionMode: mode }, { metadata: { permission_mode: mode } }),
+  // Without a choice of its own, the session follows the organization's default.
+  setPermissionMode: (mode: PermissionMode | "") =>
+    void choose("supervision mode", { permissionMode: mode }, { metadata: { permission_mode: mode || null } }),
   adoptPermissionMode: (mode) =>
     set((state) => ({
       permissionMode: mode,

@@ -21,7 +21,7 @@ from api.auth.access import (
     require_shareable,
     session_for_caller,
 )
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.models import (
     CreateSessionRequest,
     ResetSessionsResponse,
@@ -30,6 +30,7 @@ from api.models import (
     UpdateSessionRequest,
 )
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
+from api.services.audit import AuditService
 from api.services.default_agent import resolve_default_agent
 from api.services.ownership import request_viewer
 from api.services.sandbox_catalogue import SandboxCatalogue
@@ -49,6 +50,7 @@ from api.services.settings import (
 )
 from api.services.title import TITLE_SOURCE_AUTO, TITLE_SOURCE_USER
 from api.turns.context import TurnSelection
+from api.turns.shared import admit_turn
 from api.turns.tasks import start_turn
 from specifications.interfaces.agent import (
     PERMISSION_MODES,
@@ -112,11 +114,8 @@ def _session_id_for(org_id: str, user_id: str, message_id: str | None) -> str:
     return f"session_{hashlib.sha256(named).hexdigest()[:16]}"
 
 
-async def _create_once(store: SessionStoreProtocol, record: SessionRecord) -> SessionRecord:
-    """Store the session; the stored one when the same request already made it."""
-    known = await store.get_session(record.session_id, record.tenant_org_id)
-    if known is not None:
-        return known
+async def _create(store: SessionStoreProtocol, record: SessionRecord) -> SessionRecord:
+    """Store the session; the stored one when the same request makes it at this moment."""
     try:
         await store.create_session(record)
     except IntegrityError:
@@ -208,7 +207,15 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
                 message_id=message_id,
             )
         )
-    record = await _create_once(store, record)
+    known = await store.get_session(record.session_id, record.tenant_org_id)
+    if known is None:
+        if req.initial_prompt:
+            # Before anything is stored: a refused creation leaves no session without its turn.
+            admit_turn(effective_org, effective_user)
+        known = await _create(store, record)
+        if known is record and (req.is_shared or req.collaborators):
+            await _record_shared_from_the_start(request, record)
+    record = known
 
     if req.initial_prompt:
         await start_turn(
@@ -222,6 +229,17 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
         )
 
     return _to_response(record)
+
+
+async def _record_shared_from_the_start(request: Request, record: SessionRecord) -> None:
+    """A session its creator shares at once is audited like one shared afterwards."""
+    await AuditService(getattr(request.app.state, "db_manager", None)).record(
+        "session.shared",
+        org_id=record.tenant_org_id,
+        actor_user_id=record.tenant_user_id,
+        session_id=record.session_id,
+        result_summary="session created shared",
+    )
 
 
 class SessionMessagesPage(BaseModel):
@@ -359,10 +377,11 @@ def _check_patch_rights(req: UpdateSessionRequest, is_owner_or_admin: bool) -> N
             detail="Forbidden: Only session owner or admin can configure sharing",
         )
     _check_reasoning_effort(req.metadata)
-    requested_mode = (req.metadata or {}).get("permission_mode")
-    if requested_mode is None:
+    if "permission_mode" not in (req.metadata or {}):
         return
-    if requested_mode not in PERMISSION_MODES:
+    # Clearing the choice (null) loosens supervision as much as choosing another mode.
+    requested_mode = (req.metadata or {})["permission_mode"]
+    if requested_mode not in (None, *PERMISSION_MODES):
         raise HTTPException(
             status_code=422,
             detail=f"permission_mode must be one of: {', '.join(PERMISSION_MODES)}",
@@ -430,6 +449,8 @@ def _apply_patch(record: SessionRecord, req: UpdateSessionRequest) -> None:
     # The transcript is server-owned (it is the agent's memory); clients cannot rewrite it.
     if req.metadata is not None:
         meta.update({k: v for k, v in req.metadata.items() if k in _CLIENT_PATCHABLE_METADATA})
+    if meta.get("permission_mode") is None:
+        meta.pop("permission_mode", None)
     record.metadata = meta
 
 
@@ -507,7 +528,8 @@ async def reset_all_sessions(request: Request) -> ResetSessionsResponse:
     and other members' sessions are kept.
     """
     store: SessionStoreProtocol = request.app.state.session_store
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "reset their sessions")
 
     deleted_count = 0
     attempted: set[str] = set()

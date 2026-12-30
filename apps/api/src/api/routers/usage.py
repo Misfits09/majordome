@@ -12,6 +12,7 @@ from fastapi import (
 )
 
 from api.auth.access import _check_session_access, _get_request_identity
+from api.auth.roles import is_admin
 from api.bootstrap.runtime import default_model
 from api.db.store import TurnTraceStore, TurnUsage
 from api.services.session_usage import (
@@ -42,19 +43,22 @@ def _usage_ledger(request: Request) -> UsageLedger:
 @router.get("/settings/org/usage")
 async def get_org_usage_telemetry(request: Request) -> dict[str, Any]:
     """This month's token and dollar spend for the organization, from the persisted ledger,
-    in total and grouped by agent, credential and member."""
-    org_id, _, _ = _get_request_identity(request)
+    in total and grouped by agent; administrators also get it grouped by credential and member."""
+    org_id, _, roles = _get_request_identity(request)
     since = month_start()
     ledger = _usage_ledger(request)
     summary = await ledger.summary(org_id, since=since)
-    return {
+    answer: dict[str, Any] = {
         "tenant_org_id": org_id,
         "period_start": since,
         **summary,
         "by_agent": await ledger.grouped(org_id, since=since, by="agent"),
-        "by_credential": await ledger.grouped(org_id, since=since, by="credential"),
-        "by_member": await ledger.grouped(org_id, since=since, by="member"),
     }
+    # Who spent what, and on whose key, is the administrators' to see.
+    if is_admin(roles):
+        answer["by_credential"] = await ledger.grouped(org_id, since=since, by="credential")
+        answer["by_member"] = await ledger.grouped(org_id, since=since, by="member")
+    return answer
 
 
 @router.get("/settings/user/usage")

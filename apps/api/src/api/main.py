@@ -97,6 +97,7 @@ from api.routers.workspace import router as workspace_router
 from api.routers.workspace_snapshots import router as workspace_snapshots_router
 from api.sandbox_mcp.server import sandbox_mcp_http_app
 from api.security_guards import enforce_production_config
+from api.services.audit_trail import AuditTrail
 from api.services.embeddings import bind_embeddings
 from api.services.metrics import (
     drain_endpoint,
@@ -207,6 +208,8 @@ cors_origins = [
     for origin in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip()
 ]
+# Innermost, so it sees the route that was matched and the caller the layers above resolved.
+app.add_middleware(AuditTrail)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,

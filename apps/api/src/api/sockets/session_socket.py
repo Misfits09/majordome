@@ -72,6 +72,7 @@ from api.turns.gates import (
     answer_question,
 )
 from api.turns.running import running_turn_snapshot
+from api.turns.shared import admit_turn
 from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
 from specifications.interfaces.agent import AnswerNotTakenError
@@ -530,13 +531,26 @@ class SessionSocket:
             return
         message_id = _message_id_of(data)
         if message_id is None:
-            await self._take_turn(prompt, data, None)
+            if await self._within_turn_rate(data):
+                await self._take_turn(prompt, data, None)
             return
         known = await AcceptedTurnStore(self._db).knows(self._org_id, self._session_id, message_id)
+        # A frame sent again for a message already taken asks for no new turn.
         if not known:
+            if not await self._within_turn_rate(data):
+                return
             await self._take_turn(prompt, data, message_id)
         # Sent again or not, the client may now forget it.
         await self._answer({"type": "ack", "message_id": message_id, "known": known})
+
+    async def _within_turn_rate(self, data: dict[str, Any]) -> bool:
+        """The REST route's rate limit; a refused frame is told so and never acknowledged."""
+        try:
+            admit_turn(self._org_id, self._user_id)
+        except HTTPException as err:
+            await self._error(str(err.detail), **{**_refused(data), "code": "rate_limited"})
+            return False
+        return True
 
     async def _take_turn(self, prompt: str, data: dict[str, Any], message_id: str | None) -> None:
         # While a turn of this session runs (here or on another replica), the message is kept

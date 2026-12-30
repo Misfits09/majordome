@@ -41,7 +41,7 @@ async def test_turns_write_while_replicas_migrate_and_nothing_is_lost_on_the_way
     make_database: MakeDatabase,
 ) -> None:
     db = await make_database(True)
-    await db.alembic("upgrade", "103_skill_sources")
+    await db.alembic("upgrade", "105_people_access")
     await _seed(db)
     async with db.admin.session() as session:  # Left by a build that was cut off.
         await session.execute(text("CREATE INDEX ix_sessions_org_updated ON sessions (org_id)"))
@@ -92,7 +92,7 @@ async def test_turns_write_while_replicas_migrate_and_nothing_is_lost_on_the_way
                 "INSERT INTO turn_tool_calls (trace_id, org_id, call) VALUES ('t1', 'o1', $1)",
                 json.dumps({"id": call}),
             )
-        await db.alembic("downgrade", "103_skill_sources")
+        await db.alembic("downgrade", "105_people_access")
         calls = json.loads(
             await other.fetchval("SELECT tool_calls FROM turn_traces WHERE id = 't1'")
         )

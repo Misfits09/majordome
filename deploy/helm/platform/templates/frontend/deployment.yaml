@@ -36,6 +36,8 @@ spec:
                 {{- $scheme = "https" }}
               {{- end }}
               value: {{ .Values.auth.nextauthUrl | default (printf "%s://%s" $scheme .Values.global.domain) | quote }}
+            - name: MAJORDOME_WEB_TRUST_FORWARDED_FOR
+              value: {{ .Values.frontend.trustForwardedFor | quote }}
             - name: MAJORDOME_CONTENT_SECURITY_POLICY
               {{- /* YAML reads an unquoted `off` as false, which `default` takes for unset. */}}
               {{- $policy := .Values.frontend.contentSecurityPolicy }}

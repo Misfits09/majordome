@@ -279,8 +279,10 @@ A self-hosted install without Okta, Entra ID, Google or GitHub can use built-in 
    `LOCAL_AUTH_RESET_ACROSS_ORGS=true` if the same people administer all your organizations.
 3. **Storage and policy.** Only an argon2id hash is stored. Passwords are 12-128 characters and must not contain
    the e-mail address.
-4. **Guessing is bounded.** Five failed attempts lock the account for 15 minutes (the counter is in the database,
-   so every replica agrees; a reset unlocks), and one source address is limited to 20 attempts a minute. A wrong
+4. **Guessing is bounded.** Five failed attempts from one address lock that account for that address for 15
+   minutes; 50 failures from any addresses lock it for everybody (the counts are in the database, so every replica
+   agrees; a reset unlocks), and one source address is limited to 20 attempts a minute. The address is the caller's
+   behind the proxies listed in [`MAJORDOME_TRUSTED_PROXIES`](/install/configuration). A wrong
    password and an unknown e-mail give the same response and take the same time, so accounts cannot be
    enumerated. Failures and successes are written to the audit log (`login` events).
 5. **Coexists with SSO.** SSO members have no password hash and cannot use the password door.

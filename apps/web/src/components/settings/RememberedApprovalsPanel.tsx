@@ -39,7 +39,7 @@ export const RememberedApprovalsPanel: React.FC = () => {
       <h2 className="font-display text-base font-semibold text-foreground">Remembered approvals</h2>
       <p className="text-xs text-neutral-600 dark:text-neutral-400">
         {allowed.includes("repository")
-          ? "Commands you allowed for good in a repository. Approvals remembered for one session end with it."
+          ? "Commands you allowed for good in a repository. Approvals remembered for one session are listed and revoked beside its permission mode."
           : "Your organization does not let approvals be remembered for a repository."}
       </p>
       {rules && rules.length > 0 && (

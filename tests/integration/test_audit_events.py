@@ -255,7 +255,9 @@ async def test_audit_events_are_isolated_between_organizations(db_manager: Any) 
 
 
 @pytest.mark.asyncio
-async def test_admin_audit_endpoint_paginates_with_cursor(db_manager: Any) -> None:
+async def test_admin_audit_endpoint_paginates_with_cursor(
+    db_manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _ensure_audit_rls()
 
     service = AuditService(db_manager)
@@ -268,7 +270,7 @@ async def test_admin_audit_endpoint_paginates_with_cursor(db_manager: Any) -> No
             now=1_700_000_000 + index,
         )
 
-    app.state.db_manager = db_manager
+    monkeypatch.setattr(app.state, "db_manager", db_manager, raising=False)
     if not any(getattr(route, "path", "") == "/v1/admin/audit" for route in app.routes):
         app.include_router(admin_audit_router)
 
@@ -294,3 +296,90 @@ async def test_admin_audit_endpoint_paginates_with_cursor(db_manager: Any) -> No
             },
         )
         assert non_admin.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_an_old_event_is_found_by_its_type_person_session_or_date(
+    db_manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _ensure_audit_rls()
+    monkeypatch.setattr(app.state, "session_store", PostgresSessionStore(db_manager), raising=False)
+    monkeypatch.setattr(app.state, "event_bus", AsyncIOEventBus(), raising=False)
+    service = AuditService(db_manager)
+    run = uuid.uuid4().hex[:8]
+    actor, session_id = f"wanted_{run}", f"session_{run}"
+    await service.record(
+        "credential_change",
+        org_id="default_org",
+        actor_user_id=actor,
+        session_id=session_id,
+        metadata={
+            "provider": "github",
+            "api_base": "https://user:ghp_inventedinventedinventedinvented0000@forge.invalid",
+            "changes": {"rules": "x" * 50_000},
+        },
+        now=1_500_000_000,
+    )
+    # Newer events fill the first pages.
+    for index in range(5):
+        await service.record(
+            "tool_call", org_id="default_org", actor_user_id="dev_user", now=1_700_000_000 + index
+        )
+
+    monkeypatch.setattr(app.state, "db_manager", db_manager, raising=False)
+    if not any(getattr(route, "path", "") == "/v1/admin/audit" for route in app.routes):
+        app.include_router(admin_audit_router)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+        async def ask(query: str) -> dict[str, Any]:
+            answer = await client.get(f"/v1/admin/audit?limit=2&{query}", headers=HEADERS)
+            assert answer.status_code == 200, answer.text
+            return dict(answer.json())
+
+        newest = await ask("")
+        assert actor not in [e["actor_user_id"] for e in newest["events"]]
+        assert "credential_change" in newest["event_types"]
+
+        for query in (
+            f"actor={actor}",
+            f"session_id={session_id}",
+            f"event_type=credential_change&actor={actor}",
+            f"actor={actor}&since=1500000000&until=1500000001",
+        ):
+            [found] = (await ask(query))["events"]
+            assert (found["actor_user_id"], found["created_at"]) == (actor, 1_500_000_000), query
+
+        for query in (
+            f"actor={actor}&since=1500000001",
+            f"actor={actor}&until=1500000000",
+            f"actor={actor}&event_type=tool_call",
+        ):
+            assert (await ask(query))["events"] == [], query
+
+        # What the routes record lands in the same trail: a team, and everything about a session.
+        made = await client.post("/v1/teams", json={"name": f"Audited {run}"}, headers=HEADERS)
+        assert made.status_code == 201, made.text
+        teams = await client.get(
+            "/v1/admin/audit?event_type=team.created&actor=dev_user", headers=HEADERS
+        )
+        assert made.json()["id"] in [e["metadata"].get("team_id") for e in teams.json()["events"]]
+
+        opened = await client.post("/v1/sessions", json={"title": run}, headers=HEADERS)
+        one = f"/v1/sessions/{opened.json()['session_id']}"
+        await client.put(f"{one}/sharing", json={"org_wide": True}, headers=HEADERS)
+        await client.delete(one, headers=HEADERS)
+        about = await client.get(
+            f"/v1/admin/audit?session_id={opened.json()['session_id']}", headers=HEADERS
+        )
+        assert sorted(e["event_type"] for e in about.json()["events"]) == [
+            "session.deleted",
+            "settings_change",
+        ]
+
+        # What the event is about is shown, without credentials and at a bounded size.
+        [found] = (await ask(f"actor={actor}"))["events"]
+        assert found["metadata"]["provider"] == "github"
+        assert "ghp_invented" not in json.dumps(found["metadata"])
+        assert len(json.dumps(found["metadata"])) < 3_000
+        assert "cut" in found["metadata"]["changes"]

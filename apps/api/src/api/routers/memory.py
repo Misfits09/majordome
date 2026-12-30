@@ -17,7 +17,14 @@ from api.auth.access import _get_request_identity, _require_admin
 from api.auth.roles import can_write, is_admin
 from api.db.session import DatabaseSessionManager
 from api.services.audit import AuditService
-from api.services.memory import MEMORY_SCOPES, MemoryRecord, MemoryService
+from api.services.memory import (
+    MEMORY_SCOPES,
+    PENDING,
+    MemoryRecord,
+    MemoryService,
+    OrganizationMemoryKept,
+    may_forget,
+)
 
 router = APIRouter(prefix="/v1", tags=["Memory"])
 
@@ -41,6 +48,11 @@ class MemoryResponse(BaseModel):
         default=None,
         description="The text this memory replaced, or would replace once approved",
     )
+    can_forget: bool = Field(
+        default=True,
+        description="Whether the caller may remove it: an organization memory is removed by "
+        "its author or an administrator",
+    )
 
 
 class MemoryListResponse(BaseModel):
@@ -63,8 +75,9 @@ class ForgetResponse(BaseModel):
     memory_id: str = Field(..., description="Memory identifier that was forgotten")
 
 
-def _to_response(record: MemoryRecord) -> MemoryResponse:
+def _to_response(record: MemoryRecord, user_id: str, roles: list[str]) -> MemoryResponse:
     return MemoryResponse(
+        can_forget=can_write(roles) and may_forget(record, user_id, approver=is_admin(roles)),
         memory_id=record.id,
         scope=record.scope,
         kind=record.kind,
@@ -110,9 +123,9 @@ async def list_memories(
         else []
     )
     return MemoryListResponse(
-        memories=[_to_response(record) for record in records],
+        memories=[_to_response(record, user_id, roles) for record in records],
         total=len(records),
-        pending=[_to_response(record) for record in pending],
+        pending=[_to_response(record, user_id, roles) for record in pending],
         can_approve=admin,
     )
 
@@ -121,7 +134,7 @@ async def list_memories(
 async def approve_memory(memory_id: str, request: Request) -> MemoryResponse:
     """Approve a proposed organization memory (administrators): everyone's agents may then
     recall it. It takes the place of the memory it replaces, whose text it keeps."""
-    org_id, user_id, _roles = _require_admin(request)
+    org_id, user_id, roles = _require_admin(request)
     record = await _require_service(request).approve(org_id=org_id, memory_id=memory_id)
     if record is None:
         raise HTTPException(status_code=404, detail="No memory awaits approval under this id")
@@ -131,16 +144,24 @@ async def approve_memory(memory_id: str, request: Request) -> MemoryResponse:
         actor_user_id=user_id,
         session_id=record.source_session_id,
         approved_by=user_id,
-        result_summary="organization memory approved",
-        metadata={"memory_id": record.id},
+        result_summary=(
+            "organization memory replaced" if record.replaces_id else "organization memory approved"
+        ),
+        # Who wrote it and which memory it took the place of; never the text.
+        metadata={
+            "memory_id": record.id,
+            "author": record.user_id,
+            **({"replaced_memory_id": record.replaces_id} if record.replaces_id else {}),
+        },
     )
-    return _to_response(record)
+    return _to_response(record, user_id, roles)
 
 
 @router.delete("/memories/{memory_id}", response_model=ForgetResponse)
 async def forget_memory(memory_id: str, request: Request) -> ForgetResponse:
     """Delete one memory the caller can see (the inspector's "forget" action), or reject a
-    pending one (an administrator, or its author)."""
+    pending one. A pending or an organization memory is its author's or an administrator's to
+    remove."""
     org_id, user_id, roles = _get_request_identity(request)
     if not can_write(roles):
         raise HTTPException(
@@ -148,9 +169,29 @@ async def forget_memory(memory_id: str, request: Request) -> ForgetResponse:
             detail="Forbidden: viewers cannot forget memories",
         )
     service = _require_service(request)
-    forgotten = await service.forget(
-        org_id=org_id, user_id=user_id, memory_id=memory_id, approver=is_admin(roles)
-    )
-    if not forgotten:
+    record = await service.visible(org_id=org_id, user_id=user_id, memory_id=memory_id)
+    try:
+        forgotten = record is not None and await service.forget(
+            org_id=org_id, user_id=user_id, memory_id=memory_id, approver=is_admin(roles)
+        )
+    except OrganizationMemoryKept as err:
+        raise HTTPException(
+            status_code=403,
+            detail="Only its author or an administrator removes an organization memory",
+        ) from err
+    if record is None or not forgotten:
         raise HTTPException(status_code=404, detail="Memory not found")
+    if record.scope == "org":
+        await AuditService(getattr(request.app.state, "db_manager", None)).record(
+            "memory.deleted",
+            org_id=org_id,
+            actor_user_id=user_id,
+            session_id=record.source_session_id,
+            result_summary=(
+                "organization memory rejected"
+                if record.status == PENDING
+                else "organization memory removed"
+            ),
+            metadata={"memory_id": memory_id, "author": record.user_id},
+        )
     return ForgetResponse(forgotten=True, memory_id=memory_id)

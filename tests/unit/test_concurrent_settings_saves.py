@@ -13,8 +13,11 @@ from fastapi.testclient import TestClient
 def test_two_saves_from_the_same_page_keep_both_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     audited: list[dict[str, Any]] = []
 
-    async def record(self: Any, action: str, **entry: Any) -> None:
+    write = AuditService.record
+
+    async def record(self: Any, action: str, **entry: Any) -> Any:
         audited.append(entry.get("metadata") or {})
+        return await write(self, action, **entry)
 
     monkeypatch.setattr(AuditService, "record", record)
     with TestClient(app) as client:

@@ -106,6 +106,10 @@ class UserModel(Base):
     session_version: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # The same count for each address that failed (``auth.login_failures``).
+    login_failures: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default=text("'{}'")
+    )
 
     organization: Mapped["OrganizationModel"] = relationship(back_populates="users")
     sessions: Mapped[list["SessionModel"]] = relationship(back_populates="user")

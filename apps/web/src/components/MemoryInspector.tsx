@@ -14,6 +14,8 @@ interface Memory {
   created_at: number;
   last_used_at: number | null;
   replaced_content?: string | null;
+  /** False for an organization memory somebody else wrote. */
+  can_forget?: boolean;
 }
 
 interface MemoryListResponse {
@@ -24,9 +26,9 @@ interface MemoryListResponse {
 }
 
 const SCOPE_STYLES: Record<string, string> = {
-  org: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300",
+  org: "border-cyan/40 bg-cyan/10 text-cyan",
   user: "border-brand/40 bg-brand/10 text-brand",
-  session: "border-violet-500/40 bg-violet-500/10 text-violet-300",
+  session: "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300",
 };
 
 function formatEpoch(epoch: number | null): string {
@@ -248,19 +250,21 @@ export const MemoryInspector: React.FC = () => {
                           {memory.kind}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        data-testid="memory-forget"
-                        disabled={forgetting === memory.memory_id}
-                        onClick={() => void forget(memory.memory_id)}
-                        title="Forget this memory"
-                        aria-label="Forget this memory"
-                        className="p-1 rounded-md text-neutral-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {memory.can_forget !== false && (
+                        <button
+                          type="button"
+                          data-testid="memory-forget"
+                          disabled={forgetting === memory.memory_id}
+                          onClick={() => void forget(memory.memory_id)}
+                          title="Forget this memory"
+                          aria-label="Forget this memory"
+                          className="p-1 rounded-md text-neutral-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
-                    <p className="text-[12px] text-neutral-200 font-sans leading-relaxed break-words">
+                    <p className="text-[12px] text-foreground font-sans leading-relaxed break-words">
                       {memory.content}
                     </p>
                     <div className="flex items-center gap-3 text-[11px] font-mono text-neutral-500">

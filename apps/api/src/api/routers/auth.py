@@ -499,7 +499,7 @@ async def local_login(
 
     audit = AuditService(db_mgr)
     try:
-        who = await accounts.authenticate(req.email, req.password)
+        who = await accounts.authenticate(req.email, req.password, address)
     except AccountLocked as locked:
         await audit.record(
             "login",
@@ -584,7 +584,7 @@ async def change_local_password(
     db_mgr: DatabaseSessionManager | None = getattr(request.app.state, "db_manager", None)
     try:
         version = await LocalAccounts(db_mgr).change_password(
-            ctx.user_id, req.current_password, req.new_password
+            ctx.user_id, req.current_password, req.new_password, client_address(request)
         )
     except AccountLocked as locked:
         raise account_locked(locked) from locked

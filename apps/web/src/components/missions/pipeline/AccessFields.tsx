@@ -21,7 +21,7 @@ interface Person {
 }
 
 /** The organization's members, when the signed-in one may list them. */
-function usePeople(enabled: boolean): Person[] {
+export function usePeople(enabled: boolean): Person[] {
   const [people, setPeople] = useState<Person[]>([]);
   useEffect(() => {
     if (!enabled) return;
@@ -37,7 +37,7 @@ function usePeople(enabled: boolean): Person[] {
   return people;
 }
 
-const nameOf = (people: Person[], id: string) => {
+export const nameOf = (people: Person[], id: string) => {
   const person = people.find((p) => p.id === id);
   return person?.name || person?.email || id;
 };

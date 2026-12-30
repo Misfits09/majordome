@@ -103,7 +103,7 @@ export const PermissionModePicker: React.FC<{ disabled?: boolean; bare?: boolean
           aria-label="Permission mode"
           value={permissionMode}
           disabled={disabled}
-          onChange={(e) => e.target.value && setPermissionMode(e.target.value as PermissionMode)}
+          onChange={(e) => setPermissionMode(e.target.value as PermissionMode | "")}
           className="bg-transparent text-xs text-foreground focus:outline-none cursor-pointer"
         >
           <option value="" title="Supervision follows organization default">

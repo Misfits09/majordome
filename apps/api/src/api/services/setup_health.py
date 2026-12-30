@@ -18,6 +18,7 @@ from config_engine.model_defaults import provider_of
 from llm_gateway.model_policy import model_refusal
 from llm_gateway.model_table import table_version, uses_shipped_table
 
+from api.auth.local import local_auth_enabled
 from api.auth.sso_policy import (
     domain_permitted,
     github_sign_in_enabled,
@@ -205,11 +206,22 @@ async def _guarded(check_id: str, check: Awaitable[HealthCheck]) -> HealthCheck:
         return HealthCheck(check_id, title, "unknown", "Could not check.")
 
 
+_UNLISTED_PROXY = HealthCheck(
+    "proxy",
+    "Reverse proxy",
+    "warning",
+    "Requests arrive through a proxy that is not listed in MAJORDOME_TRUSTED_PROXIES: everyone "
+    "shares one sign-in limit, and the audit log records the proxy's address.",
+    "List the proxy",
+    f"{DOCS}/install/configuration",
+)
+
+
 async def setup_health(
-    db_mgr: Any, org_id: str, driver: Any, deployment_default: str
+    db_mgr: Any, org_id: str, driver: Any, deployment_default: str, *, unlisted_proxy: bool = False
 ) -> list[HealthCheck]:
     """Every check; one that cannot run is reported as unknown, never fails the card."""
-    return [
+    checks = [
         await _guarded("models", _model_check(db_mgr, org_id, deployment_default)),
         await _guarded("embeddings", _embedding_check(db_mgr, org_id)),
         _search_check(),
@@ -218,3 +230,6 @@ async def setup_health(
         await _guarded("github", _github_check(db_mgr, org_id)),
         await _guarded("sandbox_images", _images_check(db_mgr, org_id, driver)),
     ]
+    if unlisted_proxy and local_auth_enabled():
+        checks.append(_UNLISTED_PROXY)
+    return checks

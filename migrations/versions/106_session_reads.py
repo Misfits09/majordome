@@ -7,7 +7,7 @@
   holds the calls of a turn that ended; traces written before read as they did.
 
 Revision ID: 106_session_reads
-Revises: 103_skill_sources
+Revises: 105_people_access
 """
 
 from __future__ import annotations

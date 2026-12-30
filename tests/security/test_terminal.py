@@ -165,6 +165,30 @@ def test_only_writers_of_the_session_in_its_org_may_open_a_terminal(
     assert driver.ptys == [], "no shell was started for a refused caller"
 
 
+def test_a_member_of_a_team_the_session_is_shared_with_opens_a_terminal(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    client, driver, session_id = stack
+    admin = {**OWNER, "X-Tenant-User-Id": "usage_admin", "X-User-Role": "admin"}
+    team = client.post("/v1/teams", json={"name": f"Shell {session_id}"}, headers=admin).json()
+    added = client.put(
+        f"/v1/teams/{team['id']}/members/user_1", json={"role": "member"}, headers=admin
+    )
+    assert added.status_code == 200, added.text
+    shared = client.put(
+        f"/v1/sessions/{session_id}/sharing",
+        json={"team_ids": [team["id"]]},
+        headers={**OWNER, "X-Tenant-User-Id": "member_user"},
+    )
+    assert shared.status_code == 200, shared.text
+
+    with client.websocket_connect(
+        f"/v1/sessions/{session_id}/terminal", headers=STRANGER
+    ) as terminal:
+        assert terminal.receive_bytes() == b"$ "
+    assert len(driver.ptys) == 1
+
+
 @pytest.mark.setting("sandboxes.allow_terminal")
 def test_the_org_can_disable_terminals(stack: tuple[TestClient, FakeSandboxDriver, str]) -> None:
     client, driver, session_id = stack

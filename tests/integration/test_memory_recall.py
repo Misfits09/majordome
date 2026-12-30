@@ -21,6 +21,7 @@ from api.db.session import DatabaseSessionManager
 from api.db.store import PostgresSessionStore
 from api.main import app
 from api.routers.memory import router as memory_router
+from api.services.audit import AuditService
 from api.services.knowledge import generate_deterministic_embedding
 from api.services.memory import (
     MemoryService,
@@ -330,6 +331,21 @@ async def test_only_an_administrator_approves_an_organization_memory(
 
         after = (await client.get("/v1/memories", headers=headers("c", "developer"))).json()
         assert [m["content"] for m in after["memories"]] == [content]
+
+        # Everybody recalls it, so only its author or an administrator takes it away.
+        url = f"/v1/memories/{outcome.record.id}"
+        assert after["memories"][0]["can_forget"] is False
+        assert (await client.delete(url, headers=headers("c", "developer"))).status_code == 403
+        assert (await client.delete(url, headers=headers("boss", "admin"))).status_code == 200
+
+    trail = await AuditService(app_manager).list_page(org_id, limit=10)
+    removal, approval = trail[0], trail[1]
+    if removal.event_type != "memory.deleted":
+        removal, approval = approval, removal
+    assert (removal.event_type, removal.actor_user_id) == ("memory.deleted", "boss")
+    assert removal.metadata == {"memory_id": outcome.record.id, "author": user_id}
+    assert (approval.event_type, approval.metadata["author"]) == ("approval_decision", user_id)
+    assert content not in f"{trail}", "the audit log never holds what was remembered"
 
 
 @pytest.mark.asyncio

@@ -943,7 +943,7 @@
             "type": "integer"
           },
           "event_type": {
-            "description": "tool_call | approval_request | approval_decision | model_call | credential_change | settings_change | git_publish",
+            "description": "Kind of event, one of the page's event_types",
             "title": "Event Type",
             "type": "string"
           },
@@ -951,6 +951,12 @@
             "description": "Audit event identifier",
             "title": "Id",
             "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "What the event is about (ids, field names, settings changes), bounded",
+            "title": "Metadata",
+            "type": "object"
           },
           "redacted": {
             "description": "Whether redaction was applied to this event",
@@ -1024,6 +1030,14 @@
       "AuditPage": {
         "description": "One page of the audit log plus the retention policy governing it.",
         "properties": {
+          "event_types": {
+            "description": "Every kind of event that can be asked for",
+            "items": {
+              "type": "string"
+            },
+            "title": "Event Types",
+            "type": "array"
+          },
           "events": {
             "description": "Audit rows",
             "items": {
@@ -1050,7 +1064,8 @@
           }
         },
         "required": [
-          "retention"
+          "retention",
+          "event_types"
         ],
         "title": "AuditPage",
         "type": "object"
@@ -3076,46 +3091,6 @@
           "updated_at"
         ],
         "title": "CustomSkillResponse",
-        "type": "object"
-      },
-      "CustomSkillTestRequest": {
-        "properties": {
-          "test_arguments": {
-            "additionalProperties": true,
-            "description": "Arguments to invoke skill with",
-            "title": "Test Arguments",
-            "type": "object"
-          }
-        },
-        "title": "CustomSkillTestRequest",
-        "type": "object"
-      },
-      "CustomSkillTestResponse": {
-        "properties": {
-          "duration_ms": {
-            "title": "Duration Ms",
-            "type": "number"
-          },
-          "exit_code": {
-            "default": 0,
-            "title": "Exit Code",
-            "type": "integer"
-          },
-          "output": {
-            "title": "Output",
-            "type": "string"
-          },
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success",
-          "output",
-          "duration_ms"
-        ],
-        "title": "CustomSkillTestResponse",
         "type": "object"
       },
       "DefaultAgentLevel": {
@@ -6240,6 +6215,12 @@
       "MemoryResponse": {
         "description": "One durable memory the agent wrote, as shown in the cockpit inspector.",
         "properties": {
+          "can_forget": {
+            "default": true,
+            "description": "Whether the caller may remove it: an organization memory is removed by its author or an administrator",
+            "title": "Can Forget",
+            "type": "boolean"
+          },
           "confidence": {
             "description": "Writer-assigned confidence, 0..1",
             "title": "Confidence",
@@ -15923,6 +15904,101 @@
               "description": "Opaque cursor from a previous page",
               "title": "Cursor"
             }
+          },
+          {
+            "description": "Kind of event",
+            "in": "query",
+            "name": "event_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Kind of event",
+              "title": "Event Type"
+            }
+          },
+          {
+            "description": "Id of who did it",
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Id of who did it",
+              "title": "Actor"
+            }
+          },
+          {
+            "description": "Session concerned",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Session concerned",
+              "title": "Session Id"
+            }
+          },
+          {
+            "description": "Epoch seconds, inclusive",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Epoch seconds, inclusive",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Epoch seconds, exclusive",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Epoch seconds, exclusive",
+              "title": "Until"
+            }
           }
         ],
         "responses": {
@@ -20813,7 +20889,7 @@
     },
     "/v1/memories/{memory_id}": {
       "delete": {
-        "description": "Delete one memory the caller can see (the inspector's \"forget\" action), or reject a\npending one (an administrator, or its author).",
+        "description": "Delete one memory the caller can see (the inspector's \"forget\" action), or reject a\npending one. A pending or an organization memory is its author's or an administrator's to\nremove.",
         "operationId": "forget_memory_v1_memories__memory_id__delete",
         "parameters": [
           {
@@ -24549,6 +24625,7 @@
     },
     "/v1/sessions/{session_id}/preview": {
       "post": {
+        "description": "A link to what the session's sandbox serves on a port. It takes write access to the\nsession: the link sends requests of any method into the sandbox.",
         "operationId": "create_preview_link_v1_sessions__session_id__preview_post",
         "parameters": [
           {
@@ -26182,7 +26259,7 @@
     },
     "/v1/settings/org/usage": {
       "get": {
-        "description": "This month's token and dollar spend for the organization, from the persisted ledger,\nin total and grouped by agent, credential and member.",
+        "description": "This month's token and dollar spend for the organization, from the persisted ledger,\nin total and grouped by agent; administrators also get it grouped by credential and member.",
         "operationId": "get_org_usage_telemetry_v1_settings_org_usage_get",
         "responses": {
           "200": {
@@ -26784,59 +26861,6 @@
           }
         },
         "summary": "List Skill Files",
-        "tags": [
-          "Sessions & Telemetry"
-        ]
-      }
-    },
-    "/v1/skills/{skill_id}/test": {
-      "post": {
-        "description": "Validate skill prompt and readiness.",
-        "operationId": "test_custom_skill_v1_skills__skill_id__test_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "skill_id",
-            "required": true,
-            "schema": {
-              "title": "Skill Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CustomSkillTestRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CustomSkillTestResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Test Custom Skill",
         "tags": [
           "Sessions & Telemetry"
         ]

@@ -286,10 +286,10 @@ sent.
 * The allowed and forbidden model patterns name chat models; embeddings obey the other rules.
 
 ### F. Rate limits beyond Slack
-The authenticated turn path is bounded per user and per org with token buckets
+Every turn a person asks for is bounded per user and per org with token buckets, whether it comes from the API, the cockpit's live connection, a session opened with a first message or a template
 (`MAJORDOME_API_RATE_LIMIT_PER_USER`, `MAJORDOME_API_RATE_LIMIT_PER_ORG`), matching the Slack
 path's per-`(team,user)`/`(team,channel)` limits. A rejection returns `429` with a
-`Retry-After` header and increments `majordome_quota_rejections_total{scope="api_user"|"api_org"}`.
+`Retry-After` header (on the live connection, a `rate_limited` refusal of the message, which the cockpit puts back in the box) and increments `majordome_quota_rejections_total{scope="api_user"|"api_org"}`.
 
 **Member-registered endpoints.** Remote MCP servers, their OAuth endpoints and a member's or team
 administrator's model `api_base` are resolved, checked and connected to in one step: the address a

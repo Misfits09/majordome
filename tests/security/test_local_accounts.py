@@ -323,7 +323,77 @@ async def test_the_initial_admin_is_created_when_a_lookalike_holds_the_id(
             session.add(UserModel(**held, org_id="default_org", name="Lookalike"))
         monkeypatch.setenv("INITIAL_ADMIN_EMAIL", f"x.{tag}@acme.test")
         assert await local.bootstrap_initial_admin(db)
-        who = await local.LocalAccounts(db).authenticate(f"x.{tag}@acme.test", STRONG)
+        who = await local.LocalAccounts(db).authenticate(
+            f"x.{tag}@acme.test", STRONG, "203.0.113.9"
+        )
         assert who.role == "admin" and who.user_id != held["id"]
     finally:
         await db.close()
+
+
+def _from(client: TestClient, address: str, email: str, password: str) -> object:
+    return client.post(
+        "/api/auth/local/login",
+        json={"email": email, "password": password},
+        headers={"X-Forwarded-For": address},
+    )
+
+
+def test_one_addresss_wrong_passwords_lock_nobody_else_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two people behind the shipped proxy, told apart by the address it forwards."""
+    monkeypatch.setattr(local, "MAX_ACCOUNT_FAILED_ATTEMPTS", 12)
+    # Requests come from the proxy, in the ranges the Compose files and the chart trust.
+    monkeypatch.setenv("MAJORDOME_TRUSTED_PROXIES", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+    monkeypatch.setattr(client._transport, "client", ("172.20.0.3", 40000))
+    email = f"shared-{uuid.uuid4().hex[:6]}@acme.test"
+    body = {"email": email, "name": "Shared", "role": "developer"}
+    made = client.post("/v1/admin/users", json=body, headers=ADMIN_HEADERS).json()
+    password = made["temporary_password"]
+
+    for _ in range(local.MAX_FAILED_ATTEMPTS):
+        assert _from(client, "203.0.113.7", email, "wrong-password-123").status_code == 401  # type: ignore[attr-defined]
+
+    assert _from(client, "203.0.113.7", email, password).status_code == 429  # type: ignore[attr-defined]
+    assert _from(client, "198.51.100.4", email, password).status_code == 200  # type: ignore[attr-defined]
+    assert _from(client, "203.0.113.7", email, password).status_code == 429  # type: ignore[attr-defined]
+
+    # Guesses spread over many addresses still lock the account for all of them.
+    for attempt in range(12):
+        _from(client, f"192.0.2.{attempt // 4}", email, "wrong-password-123")
+    assert _from(client, "198.51.100.4", email, password).status_code == 429  # type: ignore[attr-defined]
+
+
+def test_an_authenticating_proxy_outside_the_listed_ranges_still_names_the_caller(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proxy whose pods are outside the shipped ranges (carrier-grade NAT here)."""
+    monkeypatch.setenv("MAJORDOME_TRUST_PROXY_HEADERS", "true")
+    monkeypatch.setenv("MAJORDOME_TRUSTED_PROXIES", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+    monkeypatch.setattr(client._transport, "client", ("100.64.3.9", 40000))
+
+    seen = client.get(
+        "/v1/missions/caller-address",
+        headers={**ADMIN_HEADERS, "X-Forwarded-For": "198.51.100.9, 203.0.113.7"},
+    ).json()
+
+    # The hop the proxy added, never the one the caller wrote before it.
+    assert seen == {"address": "203.0.113.7"}
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_setup_health_says_when_the_proxy_is_not_listed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    # Not behind an authenticating proxy, whose last hop is read without being listed.
+    monkeypatch.delenv("MAJORDOME_TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.setenv("DEV_AUTH_BYPASS", "true")
+    monkeypatch.setenv("MAJORDOME_TRUSTED_PROXIES", "172.16.0.0/12" if listed else "")
+    monkeypatch.setattr(client._transport, "client", ("172.20.0.3", 40000))
+
+    checks = client.get(
+        "/v1/admin/setup-health", headers={**ADMIN_HEADERS, "X-Forwarded-For": "203.0.113.7"}
+    ).json()
+
+    assert ("proxy" in {check["id"] for check in checks}) is not listed

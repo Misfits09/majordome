@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`: when the server does not answer, the sign-in page says so and offers to try again, instead of showing a form that cannot work.
 - `web`: the home link has a name for screen readers on a phone, and the text of buttons that delete is easier to read in the light theme.
 - `docs`: the callback addresses to register at Google and GitHub were wrong in the single sign-on guide.
+- Testing or linking a GitHub token when GitHub cannot be reached now says so; the token is no longer reported valid or saved unchecked.
+- The skill test endpoint, which reported success for any id without checking anything, is removed.
+- A session can go back to the organization's supervision mode: choosing *Org default* now takes effect.
+- What was allowed for a session is listed beside its permission mode, where each approval can be revoked.
+- The audit log can be filtered by kind of event, person, session and date across its whole history, not only the rows already loaded, and each row shows what it is about.
 
 ### Security
 - `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).
@@ -62,6 +67,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `api`: **on upgrade**, bearer tokens of your OpenID Connect provider need `OIDC_AUDIENCE`, must belong to a person who signed in here, and give the role that person holds now, not the one the token claims. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores the earlier behaviour.
 - `api`: **on upgrade**, a sign-in through a provider that does not say the e-mail address is verified is refused. For a provider that never says it and assigns the addresses itself, such as Microsoft Entra ID, set `OIDC_ASSUME_EMAIL_VERIFIED=true` (Helm: `auth.oidc.assumeEmailVerified`).
 - `api`: someone invited to one organization no longer also becomes a member of the default one by signing in through single sign-on.
+- A read-only member can no longer save or remove their stored tokens and keys (GitLab, Bitbucket, signing key, Slack connection, model keys, MCP values and sign-ins), unlink a chat account, or reset their sessions.
+- Only a session's owner or an administrator can clear its permission mode; before, anyone working in it could remove the mode the owner had chosen.
+- The organization's spend by member and by credential is shown to owners and administrators only; everyone else sees totals, agents and models.
+- Opening a preview takes write access to the session, and a preview link stops working as soon as its person loses that access; before, readers could send requests into the sandbox for an hour.
+- The turn rate limit now covers every way to ask for a turn (the cockpit's live connection, a session opened with a first message and templates, besides the API route); a refused message goes back in the box.
+- Wrong passwords lock an account for the address that sent them, and for everybody only after 50 failures, so knowing an e-mail no longer keeps its owner out. The Compose files and the Helm chart now trust their gateway or ingress (private ranges) to say who is calling, so sign-in limits and the audit log see each person's address; set MAJORDOME_TRUSTED_PROXIES to nothing to ignore that header as before. In Helm the setting now reaches the API. Setup health warns about an unlisted proxy.
+- The web app no longer passes a caller's `X-Forwarded-For` on to the API, which would have believed it: reached directly, a caller could choose the address that sign-in limits, mission IP ranges and the audit log see. If a proxy of yours sends the API's paths through the web app, set `MAJORDOME_WEB_TRUST_FORWARDED_FOR=true` (Helm: `frontend.trustForwardedFor`).
+- Only its author or an administrator can remove an organization memory, and the audit log records who approved, replaced or removed one. The memory inspector is also readable in the light theme.
+- The audit log now records every change a person makes to what the organization holds, including deleting or sharing a session, agents, skills, missions and runs started by hand, tool servers, Slack bots, forge tokens and connected accounts: who, what and which fields, never a value. That covers a session shared as it is created, and a request of any size. Team and webhook changes, which were silently not recorded, are recorded again.
 
 ## [0.20.0] - 2026-12-29
 

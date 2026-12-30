@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -154,6 +155,7 @@ async def test_an_update_is_read_once_for_all_open_sidebars_and_checked_for_each
         page: Any = SimpleNamespace(app=SimpleNamespace(state=state), send_json=send_json)
         socket = SidebarSocket(page)
         socket._org_id, socket._user_id, socket._roles = "org_a", member, ["developer"]
+        socket._roles_read_at = time.monotonic()
         queue, _close = bus.open_queue(channel)
         relays.append(asyncio.create_task(socket._relay(queue)))
 

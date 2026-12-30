@@ -66,7 +66,8 @@ export const UsageBreakdown: React.FC<{ scope: "org" | "user" }> = ({ scope }) =
           completion_tokens: m.completion_tokens,
         }))
       : (usage?.[view] ?? []);
-  const views = scope === "org" ? VIEWS : VIEWS.filter((v) => v.key === "models");
+  // The API leaves out the groupings the person may not see (by member, by credential).
+  const views = VIEWS.filter((v) => v.key === "models" || (scope === "org" && usage?.[v.key] !== undefined));
 
   return (
     <section className="space-y-3" data-testid={`usage-breakdown-${scope}`}>

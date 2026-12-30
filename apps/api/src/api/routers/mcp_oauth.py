@@ -20,10 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.auth.access import _get_request_identity
 from api.auth.identity import is_production
 from api.auth.origin import mcp_oauth_callback_url, public_origin
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.db.models import (
     McpServerEntityModel,
 )
+from api.services.audit import AuditService
 from api.services.mcp_accounts import account_lock, tokens_of, with_tokens
 from api.services.mcp_discovery import DiscoveryError as McpDiscoveryError
 from api.services.mcp_engine import (
@@ -90,6 +91,7 @@ def _may_authorize_mcp(
 async def _build_mcp_authorization_url(server_id: str, request: Request) -> OAuthAuthorization:
     """Build the RFC 9728 / PKCE authorization redirect URL for an MCP server."""
     org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "connect an account")
     redirect_uri = mcp_oauth_callback_url(request)
 
     db_mgr = getattr(request.app.state, "db_manager", None)
@@ -457,6 +459,14 @@ async def mcp_oauth_callback(
 
         finish = _finish_member_oauth if state_data.get("member_mode") else _finish_server_oauth
         account = await finish(request, server_id, org_id, user_id, roles, code, state_data)
+        # A GET, so the audit trail of the changing routes does not see it.
+        await AuditService(getattr(request.app.state, "db_manager", None)).record(
+            "credential_change",
+            org_id=org_id,
+            actor_user_id=user_id,
+            result_summary="MCP server account connected",
+            metadata={"server_id": server_id, "shared": not state_data.get("member_mode")},
+        )
         problem = await _list_tools_after_sign_in(request, org_id, server_id, account)
 
         outcome = {"status": "connected", "server_id": server_id}

@@ -95,6 +95,16 @@ def _with_own_password(
     return person, _change(client, first, person["password"], OURS)
 
 
+def _refused_socket(client: TestClient, path: str, headers: dict[str, str]) -> None:
+    """The first thing a refused page hears is the close, with its reason."""
+    with (
+        pytest.raises(WebSocketDisconnect) as closed,
+        client.websocket_connect(path, headers=headers) as socket,
+    ):
+        socket.receive_text()
+    assert closed.value.code == 1008, path
+
+
 def test_a_temporary_password_opens_nothing_but_its_change(client: TestClient) -> None:
     person = _member(client)
     browser = _sign_in(client, person["email"], person["password"])
@@ -102,11 +112,7 @@ def test_a_temporary_password_opens_nothing_but_its_change(client: TestClient) -
     refused = client.get("/v1/sessions", headers=browser)
     assert (refused.status_code, refused.json()["code"]) == (403, "password_change_required")
     assert client.get("/api/auth/me", headers=browser).json()["must_change_password"] is True
-    with (
-        pytest.raises(WebSocketDisconnect),
-        client.websocket_connect("/v1/sidebar/ws", headers=browser),
-    ):
-        pass
+    _refused_socket(client, "/v1/sidebar/ws", browser)
 
     changed = _change(client, browser, person["password"], OURS)
     assert _status(client, changed) == 200
@@ -184,9 +190,7 @@ def test_somebody_who_is_no_member_reads_nothing_shared_there(client: TestClient
     for url in (path, "/v1/sessions", "/v1/agents", "/v1/usage/summary", "/v1/me/access"):
         assert _status(client, browser, url) == 401, url
     for socket in (f"{path}/ws", f"{path}/terminal", "/v1/sidebar/ws"):
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(socket, headers=browser):
-                pass
+        _refused_socket(client, socket, browser)
 
 
 def test_guesses_of_the_current_password_lock_the_account(client: TestClient) -> None:

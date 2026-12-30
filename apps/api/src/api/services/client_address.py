@@ -80,14 +80,30 @@ def client_ip(conn: HTTPConnection) -> Address | None:
     return address
 
 
+def behind_unlisted_proxy(conn: HTTPConnection) -> bool:
+    """Whether the request came through a private-network proxy that is not listed, so that
+    everyone behind it is seen at its one address."""
+    peer = _hop(conn.client.host) if conn.client else None
+    return (
+        peer is not None
+        and peer.is_private
+        and not trust_proxy_headers()
+        and not in_ranges(peer, _networks(os.getenv(TRUSTED_PROXIES_ENV, "")))
+        and "x-forwarded-for" in conn.headers
+    )
+
+
 def client_address(conn: HTTPConnection) -> str:
     """``client_ip`` as text, for throttling and the audit trail.
 
-    An installation behind an authenticating proxy (``MAJORDOME_TRUST_PROXY_HEADERS``) that
-    lists no trusted ranges still has one proxy by definition: the hop that proxy added, the
-    last one, is the caller. The first one is whatever the caller wrote.
+    An installation behind an authenticating proxy (``MAJORDOME_TRUST_PROXY_HEADERS``) has
+    that proxy by definition, in the listed ranges or not: when it is not (the shipped ranges
+    need not hold it), the hop it added, the last one, is the caller. The first one is whatever
+    the caller wrote.
     """
-    if trust_proxy_headers() and not os.getenv(TRUSTED_PROXIES_ENV, "").strip():
+    peer = _hop(conn.client.host) if conn.client else None
+    listed = peer is not None and in_ranges(peer, _networks(os.getenv(TRUSTED_PROXIES_ENV, "")))
+    if trust_proxy_headers() and not listed:
         last = ",".join(conn.headers.getlist("x-forwarded-for")).rpartition(",")[2]
         if (hop := _hop(last)) is not None:
             return str(hop)

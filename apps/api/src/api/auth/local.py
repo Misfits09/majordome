@@ -1,9 +1,10 @@
 """Local (email + password) accounts for self-hosted installs without an identity provider.
 
 Disabled unless ``LOCAL_AUTH_ENABLED`` is set. Passwords are stored as argon2id hashes only.
-Online guessing is bounded two ways: an account locks for a while after repeated failures
-(the counter lives in the database, so every replica agrees), and a per-address throttle
-slows a single source spraying many accounts. Failures never reveal whether the account
+Online guessing is bounded two ways: an account locks for a while for the address that failed
+repeatedly on it, and for every address after many failures from many of them (the counts live
+in the database, so every replica agrees); a per-address throttle slows a single source spraying
+many accounts. Failures never reveal whether the account
 exists: an unknown e-mail still pays for a hash verification.
 """
 
@@ -39,7 +40,10 @@ logger = logging.getLogger(__name__)
 
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
+# What one address may fail on one account, and what all of them may together: the second is high
+# enough that knowing somebody's e-mail does not let one person keep them locked out.
 MAX_FAILED_ATTEMPTS = 5
+MAX_ACCOUNT_FAILED_ATTEMPTS = 50
 LOCKOUT_SECONDS = 15 * 60
 IP_ATTEMPTS_PER_MINUTE = 20
 
@@ -146,22 +150,19 @@ class AddressThrottle:
         return True
 
 
-def _refusal(user: UserModel | None, password: str) -> Exception | None:
-    """Why ``password`` does not open the account, counted towards its lock-out; ``None``: it does."""
+def _refusal(user: UserModel | None, password: str, address: str) -> Exception | None:
+    """Why ``password`` does not open the account from ``address``, counted towards its lock-out;
+    ``None``: it does."""
     now = int(time.time())
-    if user is not None and user.locked_until and user.locked_until > now:
+    if user is not None and (until := _locked_until(user, address)) > now:
         # Still pay for a verification so a lock is not a timing oracle.
         verify_password(user.password_hash, password)
-        return AccountLocked(user.locked_until - now)
+        return AccountLocked(until - now)
     if not verify_password(user.password_hash if user else None, password) or user is None:
         if user is not None:
-            user.failed_login_count += 1
-            if user.failed_login_count >= MAX_FAILED_ATTEMPTS:
-                user.locked_until = now + LOCKOUT_SECONDS
-                user.failed_login_count = 0
+            _count_failure(user, address, now)
         return LoginFailed()
-    user.failed_login_count = 0
-    user.locked_until = None
+    _forget_failures(user, address)
     if _hasher.check_needs_rehash(user.password_hash or ""):
         user.password_hash = hash_password(password)
     return None
@@ -174,6 +175,7 @@ def _set_password(user: UserModel, password: str, *, must_change: bool) -> None:
     user.must_change_password = must_change
     user.failed_login_count = 0
     user.locked_until = None
+    user.login_failures = {}
     user.session_version += 1
 
 
@@ -214,6 +216,43 @@ def _identity(user: UserModel) -> LocalIdentity:
     )
 
 
+def _locked_until(user: UserModel, address: str) -> int:
+    """Until when this address may not try this account (0 or past: it may)."""
+    mine = (user.login_failures or {}).get(address) or {}
+    return max(user.locked_until or 0, int(mine.get("until") or 0))
+
+
+def _count_failure(user: UserModel, address: str, now: int) -> None:
+    # Old entries go with each write, so the column holds only the last quarter of an hour.
+    kept = {
+        known: entry
+        for known, entry in (user.login_failures or {}).items()
+        if max(int(entry.get("at") or 0), int(entry.get("until") or 0)) + LOCKOUT_SECONDS > now
+    }
+    failures = int((kept.get(address) or {}).get("failures") or 0) + 1
+    locked = failures >= MAX_FAILED_ATTEMPTS
+    kept[address] = {
+        "failures": 0 if locked else failures,
+        "at": now,
+        "until": now + LOCKOUT_SECONDS if locked else 0,
+    }
+    user.failed_login_count += 1
+    if user.failed_login_count >= MAX_ACCOUNT_FAILED_ATTEMPTS:
+        user.locked_until = now + LOCKOUT_SECONDS
+        user.failed_login_count = 0
+        kept = {}
+    user.login_failures = kept
+
+
+def _forget_failures(user: UserModel, address: str) -> None:
+    """A success: this address starts again, and so does the account's count."""
+    user.failed_login_count = 0
+    user.locked_until = None
+    user.login_failures = {
+        known: entry for known, entry in (user.login_failures or {}).items() if known != address
+    }
+
+
 class LocalAccounts:
     """Password login, change and administrator-issued resets."""
 
@@ -224,7 +263,7 @@ class LocalAccounts:
     def available(self) -> bool:
         return self._db is not None and local_auth_enabled()
 
-    async def authenticate(self, email: str, password: str) -> LocalIdentity:
+    async def authenticate(self, email: str, password: str, address: str) -> LocalIdentity:
         """Verify credentials, applying lock-out; raises ``LoginFailed`` / ``AccountLocked``."""
         if self._db is None:
             raise LoginFailed
@@ -236,14 +275,14 @@ class LocalAccounts:
             # Locked: guesses sent together would each read, and store, the same count.
             candidates = (await session.execute(found.with_for_update())).scalars().all()
             user = candidates[0] if len(candidates) == 1 else None
-            refusal = _refusal(user, password)
+            refusal = _refusal(user, password, address)
             identity = _identity(user) if user is not None else None
         # Raised once the count is committed: inside, it would be rolled back with the lock-out.
         if refusal is not None or identity is None:
             raise refusal or LoginFailed
         return identity
 
-    async def change_password(self, user_id: str, current: str, new: str) -> int:
+    async def change_password(self, user_id: str, current: str, new: str, address: str) -> int:
         """Replace the member's password after proving the current one, under sign-in's lock-out.
 
         Ends every sign-in made before; returns the version for the one that changed it."""
@@ -252,7 +291,7 @@ class LocalAccounts:
         version = 0
         async with self._db.session() as session:
             user = await session.get(UserModel, user_id, with_for_update=True)
-            refusal = _refusal(user, current)
+            refusal = _refusal(user, current, address)
             if user is not None and refusal is None:
                 check_password_policy(new, user.email)
                 if verify_password(user.password_hash, new):

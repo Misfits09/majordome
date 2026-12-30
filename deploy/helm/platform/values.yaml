@@ -177,8 +177,10 @@ backend:
     MAJORDOME_API_RATE_LIMIT_PER_USER: "60"
     MAJORDOME_API_RATE_LIMIT_PER_ORG: "300"
     # CIDR ranges of the ingress and load balancers in front of the API (comma separated): only
-    # their X-Forwarded-For is believed. Needed by a mission webhook restricted to IP ranges.
-    MAJORDOME_TRUSTED_PROXIES: ""
+    # their X-Forwarded-For is believed, for the sign-in limits, the audit log and mission
+    # webhooks restricted to IP ranges. The default trusts the private ranges pods live in;
+    # narrow it to your ingress controller's, or set "" to ignore the header.
+    MAJORDOME_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     # At start, seal again with the master key what releases up to 0.18 sealed with another one.
     # "false" leaves those values as they are, so that you can go back to 0.18.
     MAJORDOME_RESEAL_AT_START: "true"
@@ -464,6 +466,10 @@ frontend:
   # The browser refuses scripts and requests the cockpit does not make, and other sites cannot
   # frame it: enforce, report-only (only reported in the browser's console) or off.
   contentSecurityPolicy: "enforce"
+  # The web app drops a request's X-Forwarded-For before passing it to the API, because a caller
+  # reaching it directly could write any address. true only when a proxy of yours sends the API's
+  # paths through the web app and writes that header (the chart's ingress calls the API itself).
+  trustForwardedFor: false
   # Next.js uses `/` for both liveness and readiness; the startup probe absorbs the
   # first-render latency without the liveness probe killing a slow start.
   probes:

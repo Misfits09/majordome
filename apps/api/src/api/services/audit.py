@@ -27,13 +27,15 @@ import math
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
 from config_engine.registry import system_defaults
 from llm_gateway.model_policy import model_refusal
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, delete, select
 
 from api.db.models import (
     AttachmentModel,
@@ -61,6 +63,7 @@ __all__ = [
     "ApprovalPolicy",
     "AuditEvent",
     "AuditEventStore",
+    "AuditFilter",
     "AuditService",
     "EgressPolicy",
     "GovernancePolicy",
@@ -102,6 +105,32 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "team.deleted",
     "team.member_changed",
     "ownership.moved",
+    "memory.deleted",
+    "session.deleted",
+    "session.shared",
+    "approval_rule.revoked",
+    "agent.saved",
+    "agent.deleted",
+    "subagent_role.saved",
+    "subagent_role.deleted",
+    "skill.created",
+    "skill.deleted",
+    "knowledge.changed",
+    "template.changed",
+    "repository_setup.changed",
+    "mcp_server.added",
+    "mcp_server.removed",
+    "mission.created",
+    "mission.updated",
+    "mission.deleted",
+    "mission.secret_rotated",
+    "mission.run_started",
+    "mission.run_cancelled",
+    "slack_bot.created",
+    "slack_bot.updated",
+    "slack_bot.deleted",
+    "slack_workspace.bound",
+    "slack_workspace.unbound",
     "agent_session.read",
     "proposal.created",
     "proposal.approved",
@@ -118,6 +147,21 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
     "harness.change",
     "harness.turn",
 )
+# The event types recorded while a request is served, for ``services/audit_trail.py``.
+_RECORDED: ContextVar[set[str] | None] = ContextVar("audit_recorded", default=None)
+
+
+@contextmanager
+def recording_events() -> Iterator[set[str]]:
+    """The event types any :class:`AuditService` records until the block ends."""
+    recorded: set[str] = set()
+    token = _RECORDED.set(recorded)
+    try:
+        yield recorded
+    finally:
+        _RECORDED.reset(token)
+
+
 APPROVAL_DECISIONS: tuple[str, ...] = ("approved", "denied")
 APPROVAL_RISK_LEVELS: tuple[str, ...] = ("low", "medium", "high", "critical")
 
@@ -341,6 +385,40 @@ class GovernancePolicy:
         )
 
 
+@dataclass(frozen=True)
+class AuditFilter:
+    """Which rows of the trail a reader asks for; an unset field matches every row."""
+
+    event_type: str | None = None
+    actor_user_id: str | None = None
+    session_id: str | None = None
+    since: int | None = None  # epoch seconds, inclusive
+    until: int | None = None  # epoch seconds, exclusive
+
+    def _equalities(self) -> list[tuple[str, str]]:
+        wanted = (
+            ("event_type", self.event_type),
+            ("actor_user_id", self.actor_user_id),
+            ("session_id", self.session_id),
+        )
+        return [(name, value) for name, value in wanted if value]
+
+    def matches(self, event: AuditEvent) -> bool:
+        return (
+            all(getattr(event, name) == value for name, value in self._equalities())
+            and (self.since is None or event.created_at >= self.since)
+            and (self.until is None or event.created_at < self.until)
+        )
+
+    def clauses(self) -> list[ColumnElement[bool]]:
+        clauses = [getattr(AuditEventModel, name) == value for name, value in self._equalities()]
+        if self.since is not None:
+            clauses.append(AuditEventModel.created_at >= self.since)
+        if self.until is not None:
+            clauses.append(AuditEventModel.created_at < self.until)
+        return clauses
+
+
 class AuditEventStore:
     """PostgreSQL repository for durable audit events, scoped by tenant RLS."""
 
@@ -393,10 +471,13 @@ class AuditEventStore:
         *,
         limit: int,
         cursor: tuple[int, str] | None = None,
+        where: AuditFilter | None = None,
     ) -> list[AuditEvent]:
         """Return audit rows newest-first, strictly after ``cursor`` when given."""
         async with self.manager.session(tenant_org_id=org_id) as session:
-            stmt = select(AuditEventModel).where(AuditEventModel.org_id == org_id)
+            stmt = select(AuditEventModel).where(
+                AuditEventModel.org_id == org_id, *(where or AuditFilter()).clauses()
+            )
             if cursor is not None:
                 created_at, event_id = cursor
                 # Keyset pagination over the (created_at, id) sort key: no OFFSET, so a
@@ -452,6 +533,8 @@ class AuditService:
             redaction_count=redaction_count,
             metadata=dict(metadata or {}),
         )
+        if (recorded := _RECORDED.get()) is not None:
+            recorded.add(event_type)
         if self._store is None:
             self._memory.append(event)
         else:
@@ -475,11 +558,13 @@ class AuditService:
         *,
         limit: int,
         cursor: tuple[int, str] | None = None,
+        where: AuditFilter | None = None,
     ) -> list[AuditEvent]:
         if self._store is not None:
-            return await self._store.list_page(org_id, limit=limit, cursor=cursor)
+            return await self._store.list_page(org_id, limit=limit, cursor=cursor, where=where)
+        wanted = where or AuditFilter()
         ordered = sorted(
-            (event for event in self._memory if event.org_id == org_id),
+            (e for e in self._memory if e.org_id == org_id and wanted.matches(e)),
             key=lambda event: (event.created_at, event.id),
             reverse=True,
         )

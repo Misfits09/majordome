@@ -173,6 +173,7 @@ async def _audit(request: Request, org_id: str, user_id: str, session_id: str, w
         org_id=org_id,
         actor_user_id=user_id,
         result_summary=f"session sharing: {what}",
+        session_id=session_id,
         metadata={"domain": "session_sharing", "session_id": session_id, "action": what},
     )
 

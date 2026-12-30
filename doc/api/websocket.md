@@ -325,6 +325,7 @@ silence:
 | :--- | :--- | :--- |
 | `not_handled` | The sender may not do it (read-only access), or the server failed to handle the frame; the socket stays open | `frame`, `message_id` of a turn |
 | `empty_message` | A `turn` frame had neither text nor files | `frame`, `message_id` |
+| `rate_limited` | The turn is past the sender's rate limit or their organization's: it was not taken and is not acknowledged; send it again shortly | `frame`, `message_id` |
 | `approval_unanswered` | No turn took the decision | `action_id`, `retry`: whether the request may still be open |
 | `question_unanswered` | No turn took the answer; `detail` says why | `question_id` |
 

@@ -129,7 +129,7 @@ export interface AgentsSlice {
   setInferenceMode: (mode: "agent" | "direct") => void;
   selectAgent: (agent: AgentPersonaConfig) => void;
   selectDirectModel: (modelId: string) => void;
-  setPermissionMode: (mode: PermissionMode) => void;
+  setPermissionMode: (mode: PermissionMode | "") => void;
   /** Shows the mode the server says the session runs in now (a plan approved in it). */
   adoptPermissionMode: (mode: PermissionMode) => void;
   /** The conversation's reasoning effort (`session.metadata.reasoning_effort`); undefined is automatic. */

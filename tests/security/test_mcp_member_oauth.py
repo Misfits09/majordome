@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from api.main import app
 from api.routers import mcp_oauth, mcp_servers
 from api.services import mcp_engine, mcp_turn
+from api.services.audit import AuditService
 from api.services.mcp_member_tokens import McpMemberTokenStore
 from api.services.mcp_runtime import auth_headers, build_targets
 from config_engine.crypto import CredentialCipher
@@ -99,13 +101,19 @@ def _status_for(client: TestClient, headers: dict[str, str]) -> str:
 
 
 def test_any_member_connects_their_own_account_and_sees_only_their_own_status(
-    client: TestClient,
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    recorded = AsyncMock()
+    monkeypatch.setattr(AuditService, "record", recorded)
     assert _status_for(client, ALICE) == "pending" and _status_for(client, BOB) == "pending"
     assert _connect(client, ALICE, "alice-code") == 200
     assert _status_for(client, ALICE) == "connected"
     assert _status_for(client, BOB) == "pending", "Alice's account does not connect Bob's"
     assert _status_for(client, ADMIN) == "pending"
+    connected = recorded.await_args_list[-1]
+    assert connected.args == ("credential_change",)
+    assert connected.kwargs["metadata"] == {"server_id": "srv-linear", "shared": False}
+    assert "alice-code" not in f"{recorded.await_args_list}"
 
 
 def test_tokens_are_kept_per_member_encrypted_and_never_on_the_shared_server(

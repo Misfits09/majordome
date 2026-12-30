@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from api.auth.access import _get_request_identity
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.models import GitSigningImportRequest, GitSigningStatus
 from api.services.audit import AuditService
 from api.services.git_signing import (
@@ -82,7 +82,8 @@ async def import_git_signing(req: GitSigningImportRequest, request: Request) -> 
 @router.delete("/user/git-signing", response_model=GitSigningStatus)
 async def remove_git_signing(request: Request) -> GitSigningStatus:
     """Remove the member's imported signing key."""
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "delete credentials")
     db_mgr = getattr(request.app.state, "db_manager", None)
     await delete_signing_key(db_mgr, org_id, user_id)
     await AuditService(db_mgr).record(

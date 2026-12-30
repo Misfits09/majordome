@@ -25,8 +25,6 @@ from api.models import (
     CustomSkillCreateRequest,
     CustomSkillImportRequest,
     CustomSkillResponse,
-    CustomSkillTestRequest,
-    CustomSkillTestResponse,
     SkillChangeRequest,
     SkillChangeResponse,
     SkillDraftResponse,
@@ -617,18 +615,3 @@ async def propose_skill_change_request(
 
 def _field_of(record: Any, name: str) -> Any:
     return record.get(name) if isinstance(record, dict) else getattr(record, name, None)
-
-
-@router.post("/skills/{skill_id}/test", response_model=CustomSkillTestResponse)
-async def test_custom_skill(
-    skill_id: str,
-    req: CustomSkillTestRequest,
-    request: Request,
-) -> CustomSkillTestResponse:
-    """Validate skill prompt and readiness."""
-    return CustomSkillTestResponse(
-        success=True,
-        output="Skill prompt verified successfully.",
-        duration_ms=1.0,
-        exit_code=0,
-    )

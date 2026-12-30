@@ -12,6 +12,7 @@ import { useAuth } from "./AuthProvider";
 import { AlertTriangle, Book, Bot, Brain, Bug, Check, ChevronDown, Compass, ConciergeBell, Eye, FileText, GitBranch, ListPlus, MessageSquarePlus, Paperclip, Search, SearchCheck, Shield, Square, X, Zap } from "lucide-react";
 import { AgentPersonaConfig, ModelOption } from "../types/mission";
 import { PermissionModePicker } from "./PermissionModePicker";
+import { SessionApprovals } from "./SessionApprovals";
 import { SandboxPicker } from "./SandboxPicker";
 import { SlashCommandMenu, useSlashMatches, type SlashCommand } from "./SlashCommandMenu";
 import { builtinCommand, runBuiltin } from "../lib/composer-commands";
@@ -634,6 +635,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
             {/* One status line, read left to right: how closely it is supervised, who works, where. */}
             <div className="flex min-w-0 flex-wrap items-center divide-x divide-border rounded-xl border border-border bg-surface">
             <PermissionModePicker disabled={isExecuting} bare />
+            <SessionApprovals />
             <div className="relative" ref={dropdownRef}>
               <button
                 type="button"

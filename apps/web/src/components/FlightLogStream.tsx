@@ -488,7 +488,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
             </span>
             <div className="flex items-center gap-2">
               {item.entry.timestamp && (
-                <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-500/70">
+                <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
                   {item.entry.timestamp}
                 </span>
               )}

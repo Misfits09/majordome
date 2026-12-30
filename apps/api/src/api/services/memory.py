@@ -329,6 +329,15 @@ def _decay_factor(record: MemoryRecord, now: int, half_life_days: float) -> floa
     return float(0.5 ** (age_days / half_life_days))
 
 
+class OrganizationMemoryKept(PermissionError):
+    """An organization memory is everyone's: its author or an administrator removes it."""
+
+
+def may_forget(record: MemoryRecord, user_id: str | None, *, approver: bool) -> bool:
+    """Whether ``user_id`` may remove a memory they can see."""
+    return approver or record.scope != "org" or record.user_id == user_id
+
+
 class MemoryService:
     """Reads and writes tenant-scoped long-term memories."""
 
@@ -675,8 +684,9 @@ class MemoryService:
         own_only: bool = False,
     ) -> bool:
         """Delete one visible memory; returns whether a row was removed. A pending one is
-        rejected this way, by its author or an ``approver`` only. ``own_only``: only a personal
-        memory of ``user_id``, never the organization's."""
+        rejected this way, by its author or an ``approver`` only; an organization one too
+        (:class:`OrganizationMemoryKept`). ``own_only``: only a personal memory of ``user_id``,
+        never the organization's."""
         if own_only and await self._replaceable(org_id, user_id, memory_id, "user") is None:
             return False
         if self._db is None:
@@ -685,6 +695,8 @@ class MemoryService:
                 return False
             if record.status == PENDING and not (approver or record.user_id == user_id):
                 return False
+            if not may_forget(record, user_id, approver=approver):
+                raise OrganizationMemoryKept(memory_id)
             self._memory.pop(memory_id, None)
             self._vectors.pop(memory_id, None)
             return True
@@ -694,8 +706,22 @@ class MemoryService:
                 return False
             if model.status == PENDING and not (approver or model.user_id == user_id):
                 return False
+            if not may_forget(self._to_record(model), user_id, approver=approver):
+                raise OrganizationMemoryKept(memory_id)
             await session.execute(delete(MemoryModel).where(MemoryModel.id == memory_id))
             return True
+
+    async def visible(self, *, org_id: str, user_id: str, memory_id: str) -> MemoryRecord | None:
+        """One memory ``user_id`` can see, active or awaiting approval."""
+        if self._db is None:
+            record = self._memory.get(memory_id)
+        else:
+            async with self._db.session(tenant_org_id=org_id) as session:
+                model = await session.get(MemoryModel, memory_id)
+                record = self._to_record(model) if model is not None else None
+        if record is None or record.org_id != org_id or not self._visible(record, user_id):
+            return None
+        return record
 
     # -- search ----------------------------------------------------------------
 

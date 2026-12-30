@@ -37,6 +37,7 @@ import { newMessageId } from "./message-id";
 import { Outbox, type HeldTurn } from "./outbox";
 import { detailOf } from "./responseDetail";
 import { loadDraft, saveDraft } from "./draft";
+import { requestCockpit } from "./cockpit-events";
 
 /** The control frame that says the server did not act on a frame of this client. */
 interface RefusalFrame {
@@ -1327,6 +1328,11 @@ export class MissionWebSocket {
             });
           }
         }
+        break;
+      }
+
+      case "approval_rules_changed": {
+        requestCockpit("approval-rules-changed");
         break;
       }
 

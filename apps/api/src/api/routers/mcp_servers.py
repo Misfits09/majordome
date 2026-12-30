@@ -17,7 +17,7 @@ from sqlalchemy import delete, select
 from api.auth.access import _get_request_identity
 from api.auth.capabilities import Capability, has_capability
 from api.auth.origin import mcp_oauth_callback_url, public_origin
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.db.models import (
     McpServerEntityModel,
 )
@@ -325,7 +325,8 @@ async def get_member_env(server_id: str, request: Request) -> MemberEnvView:
 @router.put("/mcp/servers/{server_id}/env", response_model=MemberEnvView)
 async def put_member_env(server_id: str, body: MemberEnvUpdate, request: Request) -> MemberEnvView:
     """Set (or, with an empty value, clear) the caller's own values; they are stored encrypted."""
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "change credentials")
     auth = await _org_server_auth(request, org_id, server_id)
     allowed = set(overridable_names(auth))
     unknown = sorted(set(body.values) - allowed)

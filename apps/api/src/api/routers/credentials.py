@@ -298,7 +298,8 @@ async def rotate_my_credential(
 
 @router.delete("/user/credentials/{credential_id}")
 async def delete_my_credential(credential_id: str, request: Request) -> dict[str, bool]:
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "change credentials")
     await _own(request, org_id, user_id, credential_id)
     removed = await credential_store(request).delete(org_id, credential_id)
     if removed is not None:

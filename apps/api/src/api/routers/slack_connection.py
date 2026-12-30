@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from api.auth.access import _get_request_identity
 from api.auth.identity import is_production
 from api.auth.origin import public_origin, safe_return_path
-from api.auth.roles import can_write
+from api.auth.roles import can_write, require_writer
 from api.services.slack_bots import SlackBotStore
 from api.services.slack_connection import (
     SLACK_CONNECT_COOKIE,
@@ -158,7 +158,8 @@ async def finish_slack_connection(
 @router.delete("/connection")
 async def delete_slack_connection(request: Request) -> dict[str, bool]:
     """Revoke the member's Slack token and unlink their Slack user."""
-    org_id, user_id, _ = _get_request_identity(request)
+    org_id, user_id, roles = _get_request_identity(request)
+    require_writer(roles, "delete credentials")
     removed = await disconnect(getattr(request.app.state, "db_manager", None), org_id, user_id)
     return {"disconnected": removed}
 

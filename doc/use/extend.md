@@ -168,7 +168,7 @@ The agent can remember durable facts about you and your projects ("we use pnpm",
 * A memory is a sentence or two (2,000 characters at most); keep a document in a knowledge base or a session file.
 * Only memories related to your message are added to a turn by themselves. Administrators tune how close that has to be with `memory.min_similarity` (`0` adds the closest ones whatever they are about).
 * A `session` memory applies to the session it was written in.
-* Say "forget that" or "we moved to pnpm": the agent deletes or replaces your own memory. Organization memories are removed in the inspector.
+* Say "forget that" or "we moved to pnpm": the agent deletes or replaces your own memory. Organization memories are removed in the inspector, by whoever wrote them or by an administrator, and the removal is recorded in the audit log.
 * Your personal memories are used only while the turn is yours: in a session you shared, once somebody else sends a message of the turn (or writes into a running one), only organization memories are read or proposed. The same holds for your personal and team knowledge bases.
 * When the embedding provider fails, a memory is kept and found by its words.
 

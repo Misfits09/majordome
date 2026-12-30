@@ -224,6 +224,9 @@ data:
   {{- if .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES }}
   MAJORDOME_ATTACHMENT_INLINE_BYTES: {{ .Values.backend.env.MAJORDOME_ATTACHMENT_INLINE_BYTES | quote }}
   {{- end }}
+  {{- if .Values.backend.env.MAJORDOME_TRUSTED_PROXIES }}
+  MAJORDOME_TRUSTED_PROXIES: {{ .Values.backend.env.MAJORDOME_TRUSTED_PROXIES | quote }}
+  {{- end }}
   {{- if .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER }}
   MAJORDOME_API_RATE_LIMIT_PER_USER: {{ .Values.backend.env.MAJORDOME_API_RATE_LIMIT_PER_USER | quote }}
   {{- end }}
