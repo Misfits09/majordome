@@ -1,6 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
+import { removeOwnMissions } from "./support/missions";
+
+test.afterEach(removeOwnMissions);
 
 /** A list that cannot be read says so and can be read again; it never passes for an empty one. */
 const LISTS: { name: string; page: string; api: string; empty: string; failure?: string; healed?: unknown; what?: string; region?: string }[] = [

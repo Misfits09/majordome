@@ -2,6 +2,9 @@ import { createHmac } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { removeOwnMissions } from "./support/missions";
+
+test.afterEach(removeOwnMissions);
 
 async function newTeam(request: APIRequestContext, prefix: string): Promise<{ id: string; name: string }> {
   const res = await request.post(`${API_URL}/v1/teams`, { data: { name: `${prefix} ${Date.now().toString(36)}` } });

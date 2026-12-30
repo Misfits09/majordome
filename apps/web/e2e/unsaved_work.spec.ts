@@ -1,6 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
+import { removeOwnMissions } from "./support/missions";
+
+test.afterEach(removeOwnMissions);
 
 const dialog = (page: Page) => page.getByTestId("confirm-dialog");
 
@@ -168,7 +171,7 @@ test("going to another page from the settings search asks first", async ({ page 
 test("discarding a mission's edits by choosing Edit again shows what is stored", async ({ page, request }) => {
   const name = `Edited twice ${Date.now()}`;
   const made = await request.post(`${API_URL}/v1/missions`, { data: { name, instructions: "Triage", triggers: [{ source: "webhook" }] } });
-  expect(made.ok()).toBeTruthy();
+  expect(made.ok(), await made.text()).toBeTruthy();
   await page.goto("/missions");
   const card = page.getByTestId("mission-item").filter({ hasText: name });
   await card.getByTestId("mission-edit").click();
