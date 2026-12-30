@@ -213,6 +213,12 @@ class BackgroundServices:
         async def _live_sessions(session_ids: Sequence[str]) -> set[str]:
             return await live_sessions(admin_manager, self._app.state.session_store, session_ids)
 
+        async def _is_active(session_id: str) -> bool:
+            return session_id in await active_turn_sessions(admin_manager)
+
+        if admin_manager is not None and hasattr(driver, "is_session_active"):
+            driver.is_session_active = _is_active
+
         async def _reap() -> None:
             active_sessions = (
                 await active_turn_sessions(admin_manager) if admin_manager is not None else None

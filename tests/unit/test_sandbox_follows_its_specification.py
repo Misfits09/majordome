@@ -10,11 +10,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from api.services.audit import EgressPolicy
 from api.services.settings import save_org_config
 from api.store import InMemorySessionStore
 from api.turns.provisioning import provision_session_sandbox
 from config_engine.sandbox_images import HARNESS_TOOLS_IMAGE
+from sandbox_driver.exceptions import SandboxError
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.session import SessionRecord
@@ -109,3 +111,55 @@ async def test_the_next_turn_applies_limits_changed_while_the_sandbox_ran() -> N
     await save_org_config(None, org, "sandboxes", {"cpu_limit": 3.0}, [])
     await run_turn(org, script=list(script), store=store, driver=driver)
     assert driver._specs[f"session_{org}"].resources.cpu_cores == 3.0
+
+
+async def test_a_sandbox_in_use_is_replaced_only_once_nothing_runs_in_it() -> None:
+    store, driver, bus = InMemorySessionStore(), FakeSandboxDriver(), AsyncMock()
+    org = "spec_in_use"
+    await store.create_session(
+        SessionRecord(session_id="s4", tenant_org_id=org, tenant_user_id="u1", title="t")
+    )
+
+    async def provision(allowed: list[str], check: bool = True, harness: str = "") -> int:
+        await provision_session_sandbox(
+            store=store,
+            driver=driver,
+            event_bus=bus,
+            db_mgr=None,
+            git_engine=None,
+            session_id="s4",
+            binding=_binding(harness),
+            egress=EgressPolicy(allowed_cidrs=allowed),
+            check_specification=check,
+        )
+        return len(driver.started["s4"])
+
+    assert await provision(["pypi.org"]) == 1
+    driver.uses["s4"] = "process"
+    await save_org_config(None, org, "sandboxes", {"cpu_limit": 3.0}, [])
+    assert await provision(["pypi.org"]) == 1
+    # Told once, with the next result; the later calls of the turn cost nothing more.
+    assert "stop your background processes" in str(driver.take_restart_notice("s4"))
+    published = bus.publish.await_count
+    assert await provision(["pypi.org"], check=False) == 1
+    assert bus.publish.await_count == published
+
+    # New network rules are tried again before every use, silently.
+    assert await provision(["example.com"]) == 1
+    assert "network rules" in str(driver.take_restart_notice("s4"))
+    published = bus.publish.await_count
+    assert await provision(["example.com"], check=False) == 1
+    assert bus.publish.await_count == published and driver.take_restart_notice("s4") is None
+
+    driver.uses["s4"] = ""
+    assert await provision(["example.com"], check=False) == 2
+    assert driver.started["s4"][-1].resources.cpu_cores == 3.0
+    assert await provision(["example.com"]) == 2, "as asked now"
+
+    # A coding CLI cannot begin without its tools: its turn is refused, nothing is ended.
+    driver.uses["s4"] = "process"
+    with pytest.raises(SandboxError, match="stop what runs there"):
+        await provision(["example.com"], harness="claude_code")
+    assert len(driver.started["s4"]) == 2
+    driver.uses["s4"] = ""
+    assert await provision(["example.com"], harness="claude_code") == 3

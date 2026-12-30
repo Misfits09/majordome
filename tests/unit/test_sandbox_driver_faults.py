@@ -530,7 +530,7 @@ async def test_the_output_of_a_background_process_is_read_until_docker_ends_the_
 async def test_deleting_during_a_start_leaves_nothing_behind(
     monkeypatch: pytest.MonkeyPatch, after: float
 ) -> None:
-    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec: None)
+    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec, *_a: None)
     engine = _Engine()
     driver = DockerSandboxDriver(client=engine)  # type: ignore[arg-type]
     await driver.ensure_workspace(_spec())
@@ -552,7 +552,7 @@ async def test_deleting_during_a_start_leaves_nothing_behind(
 async def test_stopping_a_start_does_not_wait_for_the_image_to_arrive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec: None)
+    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec, *_a: None)
     engine = _Engine()
     pulling, arrived = threading.Event(), threading.Event()
 
@@ -639,6 +639,8 @@ async def test_the_sweep_removes_only_the_helpers_no_process_waits_for() -> None
     """An exited one still keeps the volumes it copied from being deleted."""
     engine = _Engine()
     engine.networks = MagicMock()  # type: ignore[attr-defined]
+    engine.api = MagicMock(api_version="1.44")  # type: ignore[attr-defined]
+    engine.api.get.return_value.json.return_value = {}  # type: ignore[attr-defined]
     driver = DockerSandboxDriver(client=engine)  # type: ignore[arg-type]
     orphan, just_done = (
         MagicMock(attrs={"Created": time.strftime("%Y-%m-%dT%H:%M:%S.0Z", time.gmtime(created))})

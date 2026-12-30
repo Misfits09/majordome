@@ -12,7 +12,8 @@ from typing import Any
 
 from config_engine.crypto import CredentialCipher
 
-from api.services.sandbox_catalogue import SandboxEntry, entry_environment
+from api.db.session import DatabaseSessionManager
+from api.services.sandbox_catalogue import SandboxCatalogue, SandboxEntry, entry_environment
 from specifications.interfaces.sandbox import (
     SESSION_ENV_AGENT,
     SESSION_ENV_SANDBOX_TYPE,
@@ -23,6 +24,8 @@ from specifications.interfaces.session import SessionRecord, SessionStoreProtoco
 logger = logging.getLogger(__name__)
 
 AGENT_ENV_KEY = "agent_env"
+# The sandbox type the session's sandbox was last given the variables of.
+APPLIED_TYPE_KEY = "sandbox_type_applied"
 
 
 def agent_env_of(metadata: Mapping[str, Any]) -> dict[str, str]:
@@ -65,6 +68,22 @@ def apply_session_env(
         return
     driver.set_session_env_layer(session_id, SESSION_ENV_SANDBOX_TYPE, sandbox_type_env(entry))
     driver.set_session_env_layer(session_id, SESSION_ENV_AGENT, agent_env_of(metadata))
+
+
+async def restore_session_env(
+    driver: SandboxDriverProtocol, db_mgr: DatabaseSessionManager | None, record: SessionRecord
+) -> None:
+    """The variables of a running sandbox, for a shell opened outside any turn: this process may
+    never have been given them, or hold those of an earlier turn."""
+    if record.is_processing and driver.has_session_env(record.session_id):
+        return  # a turn at work here sets them itself
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    catalogue, org = SandboxCatalogue(db_mgr), record.tenant_org_id
+    chosen = metadata.get(APPLIED_TYPE_KEY) or metadata.get("sandbox_id")
+    # Every team's type: the sandbox already runs with it.
+    entry = await catalogue.resolve(org, sandbox_id=chosen, teams=None) if chosen else None
+    entry = entry or await catalogue.resolve(org, image=record.container_image or None)
+    apply_session_env(driver, record.session_id, entry, metadata)
 
 
 async def remember_agent_env(

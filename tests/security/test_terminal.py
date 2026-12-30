@@ -603,3 +603,60 @@ def test_a_reload_that_leaves_at_once_does_not_end_the_shell(
             with client.websocket_connect(url, headers=OWNER) as ws:
                 ws.receive_bytes()
     assert not driver.ptys[0].closed
+
+
+def test_an_open_terminal_keeps_its_sandbox_from_the_idle_pause(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    client, driver, session_id = stack
+    path = f"/v1/sessions/{session_id}/terminal"
+
+    def sweep() -> list[str]:
+        # Long after the last command: only someone at work can hold it.
+        driver._last_activity[session_id] = time.time() - 7200
+        return client.portal.call(driver.pause_inactive_sandboxes, 1800.0)
+
+    with client.websocket_connect(f"{path}?terminal_id=one", headers=OWNER) as first:
+        first.receive_bytes()
+        with client.websocket_connect(f"{path}?terminal_id=two", headers=OWNER) as second:
+            second.receive_bytes()
+        assert sweep() == []
+    assert sweep() == [], "a page that reloads finds its shell"
+    driver._holds.clear()
+    driver._held_until.clear()
+    assert sweep() == [session_id]
+
+
+def test_a_terminal_opened_by_a_process_that_ran_no_turn_has_the_sessions_variables(
+    stack: tuple[TestClient, FakeSandboxDriver, str],
+) -> None:
+    from api.services.sandbox_catalogue import SandboxCatalogue
+
+    client, driver, session_id = stack
+    store = app.state.session_store
+    name = f"Vars {uuid.uuid4().hex[:6]}"
+
+    async def prepare() -> None:
+        catalogue = SandboxCatalogue(app.state.db_manager)
+        entry = await catalogue.create(
+            "test_org",
+            name=name,
+            image="img",
+            env=[{"name": "BUILD_FLAVOUR", "value": "invented", "secret": False}],
+        )
+
+        def used(record: SessionRecord) -> None:
+            record.metadata = {
+                "sandbox_type_applied": entry.id,
+                "agent_env": {"CHOSEN_BY_AGENT": "yes"},
+            }
+
+        await store.mutate_session(session_id, "test_org", used)
+
+    client.portal.call(prepare)
+    assert not driver.has_session_env(session_id)
+    with client.websocket_connect(f"/v1/sessions/{session_id}/terminal", headers=OWNER) as ws:
+        ws.receive_bytes()
+        variables = driver.merged_env(session_id, None)
+    assert variables["BUILD_FLAVOUR"] == "invented"
+    assert variables["CHOSEN_BY_AGENT"] == "yes"

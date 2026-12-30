@@ -22,7 +22,6 @@ own prose gets :meth:`Redactor.scrub`, which leaves the generic shapes out altog
 from __future__ import annotations
 
 import json
-import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -31,7 +30,7 @@ from typing import Any
 from agent_core.argument_redaction import redact_value
 from config_engine.crypto import CredentialCipher
 
-logger = logging.getLogger(__name__)
+from api.services.redaction_patterns import Pattern, compile_pattern
 
 __all__ = [
     "MAX_FINGERPRINTS_PER_REDACTION",
@@ -249,7 +248,7 @@ def _is_url_password(match: re.Match[str]) -> bool:
 @dataclass(frozen=True)
 class _Rule:
     label: str
-    pattern: re.Pattern[str]
+    pattern: Pattern
     # The group holding the secret (the whole match by default), and the test it must pass.
     part: str | int = 0
     accepts: Callable[[re.Match[str]], bool] | None = None
@@ -402,7 +401,7 @@ class RedactionPolicy:
         raw_extra = source.get("redaction_patterns")
         extra: tuple[str, ...] = ()
         if isinstance(raw_extra, str):
-            extra = tuple(part.strip() for part in raw_extra.split(",") if part.strip())
+            extra = tuple(part.strip() for part in raw_extra.splitlines() if part.strip())
         elif isinstance(raw_extra, Sequence):
             extra = tuple(str(item).strip() for item in raw_extra if str(item).strip())
         return cls(
@@ -441,15 +440,10 @@ def _exact_forms(values: Iterable[str]) -> tuple[str, ...]:
 
 
 def _compile_extra(patterns: Sequence[str]) -> tuple[_Rule, ...]:
-    compiled: list[_Rule] = []
-    for pattern in patterns:
-        try:
-            compiled.append(_Rule("org", re.compile(pattern)))
-        except re.error as err:
-            # An org-supplied regex must never break the redaction path: drop it, keep
-            # the built-in families working, and make the failure visible in logs.
-            logger.warning("Ignoring invalid org redaction pattern %r: %s", pattern, err)
-    return tuple(compiled)
+    # An invalid one is dropped (and logged): it must never break the redaction path.
+    return tuple(
+        _Rule("org", compiled) for pattern in patterns if (compiled := compile_pattern(pattern))
+    )
 
 
 class Redactor:

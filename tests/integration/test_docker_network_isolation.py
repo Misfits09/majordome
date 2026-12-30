@@ -6,6 +6,8 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
+from typing import Any
 from urllib.parse import urlsplit
 
 import docker
@@ -176,3 +178,46 @@ async def test_an_alpine_proxy_image_still_gives_every_sandbox_its_firewall(
     assert await lab.fetches(session, "https://pypi.org/simple/pip/")
     assert await lab.connects(session, "host.docker.internal", lab.gateway_port), "the gateway"
     assert not await lab.connects(session, "host.docker.internal", lab.other_port), "the host"
+
+
+async def test_a_sandbox_in_use_takes_stricter_rules_at_once_and_new_ones_when_it_is_free(
+    lab: _Lab,
+) -> None:
+    session = await lab.sandbox("busy")
+    spec = lab.driver._specs[session]
+    started = lab.driver._sync_get_container(session).id
+    index = "https://pypi.org/simple/pip/"
+    left = "setsid sh -c 'echo $$ >/tmp/left; exec sleep 600' >/dev/null 2>&1 & echo kept >/workspace/f"
+    await lab.driver.exec_command(session, left)
+    # A connection opened under the old rules must not outlive them.
+    talk = (
+        "import socket,time;s=socket.create_connection(('pypi.org',80),10);time.sleep(12);"
+        "s.settimeout(5);s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n');print('answer', len(s.recv(9)))"
+    )
+    talking = asyncio.create_task(lab.driver.exec_command(session, f'python3 -c "{talk}"'))
+    await asyncio.sleep(4)
+
+    async def ask(**rules: Any) -> str:
+        await lab.driver.ensure_workspace(replace(spec, **rules))
+        await lab.driver.start_sandbox(session)
+        return str(lab.driver._sync_get_container(session).id)
+
+    assert await ask(egress_allowlist=["pypi.org"]) == started
+    assert lab.driver.pending_changes(session) == {"network"}
+    assert "answer" not in (await talking).stdout
+    assert not await lab.fetches(session, index), "closed: it was not started with a proxy"
+    assert await lab.connects(session, "host.docker.internal", lab.gateway_port), "the gateway"
+
+    # Another process of the platform finds the rules replaced, and opens them again in place.
+    other = type(lab.driver)(default_image=lab.driver.default_image)
+    await other.ensure_workspace(spec)
+    await other.start_sandbox(session)
+    assert other._sync_get_container(session).id == started
+    assert other.pending_changes(session) == frozenset()
+    assert await lab.fetches(session, index)
+
+    assert await ask(egress_allowlist=["pypi.org"], container_image=spec.container_image) == started
+    await lab.driver.exec_command(session, "kill $(cat /tmp/left)")
+    assert await ask(egress_allowlist=["pypi.org"]) != started
+    assert await lab.fetches(session, index), "through its proxy"
+    assert (await lab.driver.exec_command(session, "cat /workspace/f")).stdout.strip() == "kept"

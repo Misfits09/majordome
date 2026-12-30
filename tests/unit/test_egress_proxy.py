@@ -239,3 +239,36 @@ def test_the_platform_gateway_is_reachable_whatever_the_policy() -> None:
         "only the gateway's port, not the host"
     )
     assert not policy.decide("host.docker.internal", gateway)[0]
+
+
+async def test_a_sandbox_that_takes_every_connection_it_can_leaves_the_others_theirs(
+    upstream: _Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(egress_proxy, "MAX_CLIENT_CONNECTIONS", 3)
+    server, port = await _proxy(Policy.build("", opened="127.0.0.0/8"))
+    second = await asyncio.start_server(server.proxy.handle, "::1", 0)  # type: ignore[attr-defined]
+    ask = f"GET http://127.0.0.1:{upstream.port}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+    async def request(host: str, at: int) -> bytes:
+        reader, writer = await asyncio.open_connection(host, at)
+        writer.write(ask)
+        try:
+            return await asyncio.wait_for(reader.read(), 1.5)
+        finally:
+            writer.close()
+
+    # Connections that never ask for anything, more than one sandbox may hold.
+    greedy = [await asyncio.open_connection("127.0.0.1", port) for _ in range(5)]
+    try:
+        with pytest.raises(TimeoutError):
+            await request("127.0.0.1", port)
+        other = second.sockets[0].getsockname()[1]
+        assert b"200" in await request("::1", other)
+        for _, writer in greedy:
+            writer.close()
+        assert b"200" in await request("127.0.0.1", port), "its own come back too"
+    finally:
+        for _, writer in greedy:
+            writer.close()
+        server.close()
+        second.close()

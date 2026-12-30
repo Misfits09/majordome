@@ -50,6 +50,8 @@ class SettingSpec:
     label: str = ""
     # What the number counts ("minutes", "USD"), shown beside the input.
     unit: str = ""
+    # A list whose items may hold commas (a regular expression): only line breaks separate them.
+    one_per_line: bool = False
     # Rarely changed: forms fold these under "Advanced".
     advanced: bool = False
     # Superseded: still honoured, hidden from forms unless set, and flagged in the reference.
@@ -1346,7 +1348,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "is all a sandbox may reach (empty means unrestricted). No entry opens a private "
             "address. Docker sandboxes reach these through an allow-listing proxy (checked after "
             "DNS resolution); Kubernetes resolves host names when the sandbox starts and enforces "
-            "the addresses with a NetworkPolicy.",
+            "the addresses with a NetworkPolicy, so it takes no *.suffix patterns.",
         ),
         _spec(
             "block_internal_subnets",
@@ -1379,7 +1381,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             [],
             "org",
             "apps/api/src/api/services/redaction.py",
-            "Additional regular expressions to redact.",
+            "Additional regular expressions to redact, one per line (RE2 syntax: no look-around "
+            "or back-references, so that no text can make one run for minutes).",
+            one_per_line=True,
         ),
         *(
             _spec(
@@ -1935,7 +1939,13 @@ def _coerce_enum(spec: SettingSpec, value: Any) -> Any:
 
 def _coerce_list(spec: SettingSpec, value: Any) -> list[str]:
     if isinstance(value, str):
-        items = [item.strip() for item in value.split(",") if item.strip()]
+        parts = value.splitlines() if spec.one_per_line else value.split(",")
+        if spec.one_per_line and len(parts) == 1 and "," in value:
+            # Commas separated the values once: one that keeps them must say that it is one.
+            raise ValueError(
+                "send a list: a single text with a comma could be one value or several"
+            )
+        items = [item.strip() for item in parts if item.strip()]
     elif isinstance(value, list) and all(isinstance(item, str) for item in value):
         items = [item.strip() for item in value if item.strip()]
     else:

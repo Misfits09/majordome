@@ -22,18 +22,24 @@ from sandbox_driver import file_io, root_files
 from sandbox_driver.blocking import run_blocking, run_to_completion
 from sandbox_driver.channel_processes import ChannelProcesses
 from sandbox_driver.command_kill import finish_kill, kill_command_script
+from sandbox_driver.docker_disk import DiskWatch, disk_limit, disk_use, stopped_notice
 from sandbox_driver.docker_egress import (
     EGRESS_STARTS,
     HOST_GATEWAY,
+    INSTALLATION_LABEL,
     NETWORK_LABEL,
     POLICY_LABEL,
+    NetworkPlan,
     container_age,
     ensure_gate,
     gate_is_current,
+    installation_label,
     plan_network,
+    policy_id,
     proxy_name,
     remove_container,
     remove_unused_proxies,
+    restrict_in_place,
 )
 from sandbox_driver.exceptions import (
     SandboxError,
@@ -51,11 +57,20 @@ from sandbox_driver.exec_stream import (
     memory_kills,
     new_marker_nonce,
 )
+from sandbox_driver.idle_pause import IdlePauseMixin, latest_use
 from sandbox_driver.image_policy import pull_policy_for
 from sandbox_driver.liveness import without_live
 from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import DockerProcess, shell_command
 from sandbox_driver.pty import SHELL_LAUNCHER, DockerPty
+from sandbox_driver.replacement import (
+    NETWORK,
+    SPECIFICATION,
+    TOOLS,
+    PendingReplacements,
+    is_in_use,
+    refuse_without_tools,
+)
 from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixin
 from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
@@ -119,7 +134,9 @@ _STREAM_ERRORS = (
 )
 
 
-class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
+class DockerSandboxDriver(
+    SessionEnvMixin, IdlePauseMixin, SandboxDriverProtocol, WorkspaceSnapshotter
+):
     """Manages ephemeral Docker containers attached to persistent named volumes."""
 
     def __init__(
@@ -129,6 +146,8 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     ) -> None:
         self._client: docker.DockerClient = client or docker.from_env()
         self.default_image: str = default_image
+        # Which of the installations sharing this Docker host this is; set by the platform.
+        self.installation_id: str = ""
         self._specs: dict[str, WorkspaceSpec] = {}
         self._destroyed_sessions: set[str] = set()
         self.inactivity_pause_seconds: float = float(
@@ -148,6 +167,10 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         self._deletions: dict[str, int] = {}
         # Memory kills already reported, per session.
         self._memory_kills: dict[str, int] = {}
+        self._replacements = PendingReplacements()
+        self._disk = DiskWatch()
+        # Sandboxes stopped for the disk they took, whose agent has not been told yet.
+        self._disk_stops: dict[str, str] = {}
 
     def _lifecycle_lock(self, session_id: str) -> asyncio.Lock:
         """Return the per-session lifecycle lock, creating it on first use."""
@@ -220,6 +243,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 "majordome.tenant.org": spec.tenant_org_id,
                 "majordome.tenant.user": spec.tenant_user_id,
                 "majordome.managed": "true",
+                **installation_label(self.installation_id),
             }
             self._client.volumes.create(name=name, labels=labels)
 
@@ -228,33 +252,14 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         container_name = self._get_container_name(session_id)
         gate_name = self._get_gate_name(session_id)
         volume_name = self._get_volume_name(session_id)
-        plan = plan_network(self._client, spec)
+        plan = plan_network(self._client, spec, self.installation_id)
 
-        try:
-            existing = self._client.containers.get(container_name)
-            labels = existing.labels if isinstance(existing.labels, dict) else {}
-            mounted = labels.get(HARNESS_TOOLS_LABEL, "")
-            # A sandbox started before its agent ran a harness lacks the tools, and one
-            # started under another network policy (or before there was one) keeps it:
-            # recreate it (the workspace volume, and so everything in it, stays).
-            # One made without the identity label is taken as made to the specification.
-            identity = specification_identity(spec)
-            as_specified = labels.get(SPECIFICATION_LABEL, identity) == identity
-            if existing.status == "running" and mounted == spec.harness_tools and as_specified:
-                if labels.get(NETWORK_LABEL) == (plan.policy_id if plan else None) and (
-                    plan is None
-                    or gate_is_current(
-                        self._client,
-                        gate_name,
-                        plan,
-                        existing.attrs.get("State", {}).get("StartedAt", ""),
-                    )
-                ):
-                    return False
-            # Force remove non-running or crashed container to reset state
+        existing = self._sync_get_container(session_id)
+        if existing is not None:
+            if existing.status == "running" and not self._sync_changes(existing, spec, plan):
+                return False
+            # The workspace volume, and so everything in it, stays.
             existing.remove(force=True)
-        except docker.errors.NotFound:
-            pass
 
         self._sync_pull_missing(spec.container_image)
 
@@ -265,6 +270,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             "majordome.tenant.org": spec.tenant_org_id,
             "majordome.tenant.user": spec.tenant_user_id,
             "majordome.managed": "true",
+            **installation_label(self.installation_id),
             SPECIFICATION_LABEL: specification_identity(spec),
         }
         environment = {**DEFAULT_SANDBOX_CACHE_ENV, **dict(spec.env_vars)}
@@ -280,7 +286,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 environment.update(plan.proxy.environment)
                 labels[POLICY_LABEL] = plan.proxy.policy_id
             labels[NETWORK_LABEL] = plan.policy_id
-            ensure_gate(self._client, gate_name, session_id, plan)
+            ensure_gate(self._client, gate_name, session_id, plan, self.installation_id)
             # The gate's network, so its firewall (and its host entries) are this one's.
             networking = {"network_mode": f"container:{gate_name}"}
 
@@ -296,6 +302,8 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 labels=labels,
                 nano_cpus=nano_cpus,
                 mem_limit=mem_bytes,
+                # No swap: Docker otherwise adds as much again on a host that has some.
+                memswap_limit=mem_bytes,
                 pids_limit=256,
                 # A real PID 1 that reaps orphans: processes agents (and MCP servers) start
                 # and stop would otherwise linger as zombies for the life of the container.
@@ -317,6 +325,77 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                 session_id,
             )
         return True
+
+    def _sync_changes(
+        self,
+        sandbox: docker.models.containers.Container,
+        spec: WorkspaceSpec,
+        plan: NetworkPlan | None,
+    ) -> frozenset[str]:
+        """What a running sandbox was made with that is not what ``spec`` asks for now."""
+        labels = sandbox.labels if isinstance(sandbox.labels, dict) else {}
+        tools = labels.get(HARNESS_TOOLS_LABEL, "")
+        # One made without the identity label is taken as made to the specification.
+        identity = specification_identity(spec)
+        if plan is None:
+            # Its network was closed while something ran in it, and is wanted open again.
+            as_ruled = sandbox.attrs.get("NetworkSettings", {}).get("Networks") != {}
+        else:
+            started = sandbox.attrs.get("State", {}).get("StartedAt", "")
+            gate = self._get_gate_name(spec.session_id)
+            as_ruled = gate_is_current(self._client, gate, plan, started)
+        changes = {
+            # A sandbox started before its agent ran a harness lacks the tools.
+            TOOLS: bool(spec.harness_tools) and not tools,
+            NETWORK: labels.get(NETWORK_LABEL) != (plan.policy_id if plan else None)
+            or not as_ruled,
+            SPECIFICATION: tools != spec.harness_tools
+            or labels.get(SPECIFICATION_LABEL, identity) != identity,
+        }
+        return frozenset(change for change, differs in changes.items() if differs)
+
+    async def _is_kept(self, session_id: str, spec: WorkspaceSpec) -> bool:
+        """Whether a running sandbox made otherwise stays for now, because something runs in it.
+        Stricter network rules are put in force in it all the same."""
+
+        def _sync_compare() -> tuple[Any, NetworkPlan | None, frozenset[str]]:
+            sandbox = self._sync_get_container(session_id)
+            if sandbox is None or sandbox.status != "running":
+                return None, None, frozenset()
+            with EGRESS_STARTS.starting():
+                plan = plan_network(self._client, spec, self.installation_id)
+            return sandbox, plan, self._sync_changes(sandbox, spec, plan)
+
+        wanted = f"{specification_identity(spec)}-{policy_id(spec)}"
+        run = self._file_runner(session_id, is_activity=False)
+        if self._replacements.is_waiting_for(session_id, wanted):
+            # Its rules were seen to when it was first kept: only what runs in it can change.
+            if await self.get_status(session_id) == SandboxStatus.RUNNING and await is_in_use(run):
+                return True
+        sandbox, plan, changed = await run_blocking(_sync_compare)
+        if sandbox is None:
+            return False
+        if not changed:
+            self._replacements.settle(session_id)
+            return True
+        if not await is_in_use(run):
+            return False
+        if NETWORK in changed and await run_to_completion(
+            lambda: restrict_in_place(
+                self._client, self._get_gate_name(session_id), sandbox, spec, plan
+            )
+        ):
+            changed -= {NETWORK}
+        refuse_without_tools(changed)
+        self._replacements.postpone(session_id, wanted, changed)
+        return True
+
+    def take_restart_notice(self, session_id: str) -> str | None:
+        stopped = self._disk_stops.pop(session_id, None)
+        return stopped or self._replacements.take_notice(session_id)
+
+    def pending_changes(self, session_id: str) -> frozenset[str]:
+        return self._replacements.changes(session_id)
 
     def _sync_pull_missing(self, image: str) -> None:
         try:
@@ -358,12 +437,16 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                     self._sync_start(session_id, spec)
             if created:
                 self._memory_kills.pop(session_id, None)
+                self._replacements.settle(session_id)
 
         # Serialise the whole check-then-create sequence: the 409 branch above is the
         # safety net, this lock keeps us from needing it in the first place.
         async with self._lifecycle_lock(session_id):
             self._refuse_deleted(session_id, deletions)
             try:
+                if await self._is_kept(session_id, spec):
+                    self.record_activity(session_id)
+                    return
                 # Outside run_to_completion: a pull creates nothing a delete could miss, so
                 # stopping the turn does not wait for gigabytes to arrive.
                 await run_blocking(self._sync_pull_for_start, session_id, spec)
@@ -372,7 +455,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             except (docker.errors.DockerException, requests.exceptions.RequestException) as err:
                 raise _start_error(spec.container_image, err) from err
             self._refuse_deleted(session_id, deletions)
-        self.record_activity(session_id)
+            self.record_activity(session_id)
 
     def _proxy_is_gone(self, session_id: str) -> bool:
         """Whether a restricted sandbox's proxy is missing, in which case both are removed."""
@@ -588,6 +671,8 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
     async def destroy_workspace(self, session_id: str) -> None:
         # Counted before the lock: a start waiting for it must see that it was overtaken.
         self._deletions[session_id] = self._deletions.get(session_id, 0) + 1
+        self._replacements.settle(session_id)
+        self._disk_stops.pop(session_id, None)
 
         def _sync_destroy() -> None:
             container_name = self._get_container_name(session_id)
@@ -1005,27 +1090,49 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
             processes,
         )
 
-    async def adopt_existing_sandboxes(self) -> None:
+    async def adopt_existing_sandboxes(self, is_live: SessionLivenessCheck | None = None) -> None:
         """Start idle tracking for managed containers and workspaces created before this process.
 
         Activity is held in memory, so after an API restart a running container would
         otherwise never be paused and a hibernated workspace (a volume with no container) of a
         session deleted in the meantime would never be reaped. Adopted sandboxes count as
         active *now*: nothing is paused or purged before one full threshold has passed.
+
+        Another installation may share the host. What carries another name, or none (made by an
+        earlier release), is taken up only when ``is_live`` finds its session here; the rest is
+        left alone.
         """
 
-        def _list() -> list[str]:
+        def _list() -> list[dict[str, str]]:
             managed: dict[str, str | list[str] | bool] = {"label": "majordome.managed=true"}
             containers = self._client.containers.list(all=True, filters=managed)
             volumes = self._client.volumes.list(filters=managed)
             return [
-                *(c.labels.get("majordome.session.id", "") for c in containers),
-                *((v.attrs.get("Labels") or {}).get("majordome.session.id", "") for v in volumes),
+                *(c.labels for c in containers),
+                *((v.attrs.get("Labels") or {}) for v in volumes),
             ]
 
-        for session_id in await run_blocking(_list):
-            if session_id and session_id not in self._last_activity:
-                self.record_activity(session_id)
+        own: set[str] = set()
+        unproven: set[str] = set()
+        for labels in await run_blocking(_list):
+            session_id = labels.get("majordome.session.id", "")
+            if not session_id or session_id in self._last_activity:
+                continue
+            made_by = labels.get(INSTALLATION_LABEL, "")
+            (own if made_by == self.installation_id else unproven).add(session_id)
+        for session_id in own | await self._live_here(unproven - own, is_live):
+            self.record_activity(session_id)
+
+    async def _live_here(
+        self, session_ids: set[str], is_live: SessionLivenessCheck | None
+    ) -> set[str]:
+        if is_live is None or not session_ids:
+            return set()
+        try:
+            return await is_live(sorted(session_ids))
+        except Exception:
+            logger.exception("Could not check whose sandboxes these are: they are left alone")
+            return set()
 
     async def pause_inactive_sandboxes(
         self,
@@ -1040,11 +1147,7 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         now = time.time()
         paused: list[str] = []
 
-        activity = dict(self._last_activity)
-        if session_idleness:
-            for s_id, t_stamp in session_idleness.items():
-                if s_id not in activity or t_stamp > activity[s_id]:
-                    activity[s_id] = t_stamp
+        activity = latest_use(self._last_activity, session_idleness)
 
         for session_id, last_time in list(activity.items()):
             if active_sessions and session_id in active_sessions:
@@ -1060,9 +1163,8 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
                         now - last_time,
                         threshold,
                     )
-                    await self._before_idle_pause(session_id)
-                    await self.hibernate_sandbox(session_id)
-                    paused.append(session_id)
+                    if await self._pause_if_idle(session_id, last_time):
+                        paused.append(session_id)
         return paused
 
     async def cleanup_inactive_sandboxes(
@@ -1110,14 +1212,40 @@ class DockerSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnaps
         session_idleness: Mapping[str, float] | None = None,
     ) -> tuple[list[str], list[str]]:
         """One sweep: adopt sandboxes that outlived a restart, pause idle compute, purge orphans."""
-        await self.adopt_existing_sandboxes()
+        await self.adopt_existing_sandboxes(is_live)
         paused = await self.pause_inactive_sandboxes(
             active_sessions=active_sessions, session_idleness=session_idleness
         )
         cleaned = await self.cleanup_inactive_sandboxes(is_live=is_live)
-        await run_blocking(remove_unused_proxies, self._client)
+        await self._stop_what_fills_the_disk()
+        await run_blocking(remove_unused_proxies, self._client, self.installation_id)
         await run_blocking(self._sync_remove_finished_helpers)
         return paused, cleaned
+
+    async def _stop_what_fills_the_disk(self) -> None:
+        """Stop the sandboxes of this installation that take more of the host's disk than they
+        may. Their workspaces stay, whatever their size."""
+        limit = disk_limit()
+        if not limit or not self._disk.is_due():
+            return
+        begun = time.monotonic()
+        try:
+            uses = await run_blocking(disk_use, self._client)
+        except _STREAM_ERRORS as err:
+            logger.warning("Could not measure the disk the sandboxes use: %s", err)
+            uses = {}
+        self._disk.measured_in(time.monotonic() - begun)
+        ours = {session: use for session, use in uses.items() if session in self._last_activity}
+        for session_id, use in self._disk.over(ours, limit).items():
+            try:
+                async with self._lifecycle_lock(session_id):
+                    await self.hibernate_sandbox(session_id)
+            except _STREAM_ERRORS:
+                logger.exception("Could not stop the sandbox of session %s", session_id)
+                continue
+            self._disk.stopped(session_id, use, limit)
+            self._disk_stops[session_id] = notice = stopped_notice(use, limit)
+            logger.warning("Session %s: %s", session_id, notice)
 
     def _sync_remove_finished_helpers(self) -> None:
         """A process that ended before its helper left it behind, and an exited container still

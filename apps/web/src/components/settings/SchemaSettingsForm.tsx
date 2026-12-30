@@ -30,6 +30,8 @@ interface FieldSchema {
   maximum: number | null;
   label?: string;
   unit?: string;
+  /** A list whose items may hold commas (regular expressions). */
+  one_per_line?: boolean;
   /** Under `org_default`: false when only presets (a Slack bot), not members, may override. */
   member_override?: boolean;
   advanced?: boolean;
@@ -91,7 +93,7 @@ function fromEditable(field: FieldSchema, value: unknown): { value: unknown; err
     case "list":
       return {
         value: String(value ?? "")
-          .split(/[\n,]/)
+          .split(field.one_per_line ? /\n/ : /[\n,]/)
           .map((item) => item.trim())
           .filter(Boolean),
       };

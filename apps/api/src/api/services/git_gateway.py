@@ -14,7 +14,6 @@ credential for it.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import logging
 import re
@@ -30,9 +29,10 @@ from git_engine.engine import GitEngine
 from api.auth.git_gateway_token import GitGatewayGrant
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
 from api.services.audit import AuditService
-from api.services.git_credentials import resolve_session_git_credentials
+from api.services.git_credentials import credentials_version, resolve_session_git_credentials
 from api.services.git_gateway_env import ROUTE_PREFIX, gateway_url
 from api.services.git_gateway_redirects import moved_path
+from api.services.git_gateway_slots import GatewaySlots, UpstreamBody
 from api.services.git_submodules import is_submodule
 from api.services.opened_repositories import opened_repositories, remember_opened
 from api.services.settings import effective_settings
@@ -49,7 +49,8 @@ IDLE_TIMEOUT_SECONDS = 300.0
 # The negotiation a fetch sends (wants and haves) is small; a pack never travels this way.
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 # A credential is resolved (and checked against GitHub) once per member and repository, then
-# reused until shortly before an App installation token would expire.
+# reused until shortly before an App installation token would expire, what it came from changes
+# (``credentials_version``), or the forge refuses it. That there is none is never remembered.
 CREDENTIAL_CACHE_SECONDS = 50 * 60
 SESSION_CONCURRENCY = 4
 SUBMODULES_CACHE_SECONDS = 5 * 60
@@ -104,7 +105,9 @@ def parse_repository_path(path: str, *, nested: bool = False) -> str:
 
 @dataclass
 class _CachedCredential:
-    token: str | None
+    token: str
+    # What it was resolved from (``credentials_version``).
+    version: str
     expires_at: float
 
 
@@ -122,10 +125,9 @@ class GitGateway:
         )
     )
     _credentials: dict[tuple[str, str, str], _CachedCredential] = field(default_factory=dict)
-    _process_limit: asyncio.Semaphore = field(
-        default_factory=lambda: asyncio.Semaphore(PROCESS_CONCURRENCY)
+    slots: GatewaySlots = field(
+        default_factory=lambda: GatewaySlots(SESSION_CONCURRENCY, PROCESS_CONCURRENCY)
     )
-    _session_limits: dict[str, asyncio.Semaphore] = field(default_factory=dict)
     _gitmodules: dict[tuple[str, str, str, str], tuple[str, float]] = field(default_factory=dict)
     _audited: set[tuple[str, str]] = field(default_factory=set)
 
@@ -155,12 +157,15 @@ class GitGateway:
     ) -> str | None:
         """The App's read token for ``repository``, else the member's token, else none (public).
         On another forge: the turn's credential for it (``GitCredentialBundle.forge_tokens``)."""
-        key = (grant.org_id, grant.user_id, f"{forge}:{repository.lower()}")
-        cached = self._credentials.get(key)
-        if cached is not None and cached.expires_at > time.monotonic():
-            return cached.token
+        key = _credential_key(grant, repository, forge)
         tenant = current_tenant_org_id.set(grant.org_id)
         try:
+            # Read each time: another replica may have served the change.
+            version = await credentials_version(self.db_mgr, grant.user_id, grant.org_id)
+            cached = self._credentials.get(key)
+            if cached and cached.version == version and cached.expires_at > time.monotonic():
+                return cached.token
+            self._credentials.pop(key, None)
             preferences = await effective_settings(
                 self.db_mgr, grant.org_id, "user_preferences", grant.user_id
             )
@@ -178,9 +183,12 @@ class GitGateway:
             token = bundle.forge_tokens.get(forge)
         else:
             token = bundle.token or bundle.user_token
-        self._credentials[key] = _CachedCredential(
-            token, time.monotonic() + CREDENTIAL_CACHE_SECONDS
-        )
+        if token:
+            if len(self._credentials) >= MAX_REMEMBERED:
+                self._credentials.clear()
+            self._credentials[key] = _CachedCredential(
+                token, version, time.monotonic() + CREDENTIAL_CACHE_SECONDS
+            )
         return token
 
     def _web_urls(self) -> dict[str, str]:
@@ -305,13 +313,6 @@ class GitGateway:
         address = f"{gateway_url()}{ROUTE_PREFIX}/{kind}{renamed}.git/{suffix}"
         return f"{address}?{query}" if query else address
 
-    def _limit(self, session_id: str) -> asyncio.Semaphore:
-        limit = self._session_limits.get(session_id)
-        if limit is None:
-            limit = asyncio.Semaphore(SESSION_CONCURRENCY)
-            self._session_limits[session_id] = limit
-        return limit
-
     async def forward(
         self,
         grant: GitGatewayGrant,
@@ -323,8 +324,8 @@ class GitGateway:
         headers: dict[str, str],
         body: AsyncIterator[bytes] | None,
         forge: str = "github",
-    ) -> tuple[httpx.Response, AsyncIterator[bytes]]:
-        """Send the request upstream; the response and a body stream that releases its slot."""
+    ) -> tuple[httpx.Response, UpstreamBody]:
+        """Send the request upstream; the response, and its body, which the caller releases."""
         allowed = await self._may_use_credential(grant, session, repository, forge)
         token = await self.credential(grant, repository, forge) if allowed else None
         upstream_headers = {
@@ -337,48 +338,34 @@ class GitGateway:
             basic = base64.b64encode(f"{user}:{password}".encode()).decode()
             upstream_headers["authorization"] = f"Basic {basic}"
         url = self.upstream_url(repository, suffix, forge) + (f"?{query}" if query else "")
-        session_limit = self._limit(grant.session_id)
-        await session_limit.acquire()
-        await self._process_limit.acquire()
+        slot = await self.slots.acquire(grant.session_id)
+        upstream = UpstreamBody(slot=slot)
         try:
             request = self.client.build_request(
                 method, url, headers=upstream_headers, content=_capped(body) if body else None
             )
             response = await self.client.send(request, stream=True)
+            upstream = UpstreamBody(response, slot)
+            if token and response.status_code in (401, 403, 404):
+                # Revoked, or no longer allowed here: the next request resolves it again.
+                self._credentials.pop(_credential_key(grant, repository, forge), None)
+            if response.has_redirect_location:
+                await upstream.release()
+                location = response.headers["location"]
+                moved = await self._moved(grant, repository, forge, url, location, suffix, allowed)
+                return httpx.Response(301, headers={"location": moved}), UpstreamBody()
+            if not allowed and response.status_code in (401, 403, 404):
+                raise GatewayRefusal(403, NOT_OPENED_MESSAGE.format(repository=repository))
+            if response.status_code == 200 and suffix == "info/refs":
+                await self._audit(grant, repository, forge, credential=bool(token))
         except BaseException:
-            self._process_limit.release()
-            session_limit.release()
+            await upstream.release()
             raise
-
-        async def release() -> None:
-            await response.aclose()
-            self._process_limit.release()
-            session_limit.release()
-
-        if response.has_redirect_location:
-            await release()
-            location = response.headers["location"]
-            moved = await self._moved(grant, repository, forge, url, location, suffix, allowed)
-            return httpx.Response(301, headers={"location": moved}), _nothing()
-
-        async def stream() -> AsyncIterator[bytes]:
-            try:
-                async for chunk in response.aiter_raw():
-                    yield chunk
-            finally:
-                await release()
-
-        if not allowed and response.status_code in (401, 403, 404):
-            await release()
-            raise GatewayRefusal(403, NOT_OPENED_MESSAGE.format(repository=repository))
-        if response.status_code == 200 and suffix == "info/refs":
-            await self._audit(grant, repository, forge, credential=bool(token))
-        return response, stream()
+        return response, upstream
 
 
-async def _nothing() -> AsyncIterator[bytes]:
-    return
-    yield b""
+def _credential_key(grant: GitGatewayGrant, repository: str, forge: str) -> tuple[str, str, str]:
+    return grant.org_id, grant.user_id, f"{forge}:{repository.lower()}"
 
 
 async def _capped(body: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

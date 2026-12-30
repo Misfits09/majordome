@@ -26,11 +26,14 @@ import socket
 import sys
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 CONNECT_TIMEOUT_SECONDS = 10.0
 IDLE_TIMEOUT_SECONDS = 300.0
 MAX_HEAD_BYTES = 64 * 1024
-MAX_CONNECTIONS = 256
+# Of all the sandboxes of the policy, and of each of them: one cannot leave none to the others.
+MAX_CONNECTIONS = 2048
+MAX_CLIENT_CONNECTIONS = 256
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -160,10 +163,13 @@ class EgressProxy:
     def __init__(self, policy: Policy) -> None:
         self.policy = policy
         self._slots = asyncio.Semaphore(MAX_CONNECTIONS)
-        self.decisions: list[tuple[str, bool]] = []
+        self._clients: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        async with self._slots:
+        # Each sandbox connects from an address of its own.
+        client = str((writer.get_extra_info("peername") or ("",))[0])
+        own = self._clients.setdefault(client, asyncio.Semaphore(MAX_CLIENT_CONNECTIONS))
+        async with own, self._slots:
             try:
                 await self._serve(reader, writer)
             except (ConnectionError, OSError, TimeoutError, asyncio.IncompleteReadError):
@@ -223,7 +229,6 @@ class EgressProxy:
         addresses = await resolve(host, port)
         vetted, reason = self.policy.decide(host, addresses, port)
         allowed = bool(vetted)
-        self.decisions.append((f"{host}:{port}", allowed))
         print(
             f"egress {'ALLOW' if allowed else 'DENY '} {host}:{port} {reason}".strip(), flush=True
         )

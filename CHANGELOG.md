@@ -137,6 +137,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`: a deployment that sets `PLAYWRIGHT_TEST` no longer skips the sign-in page.
 - `docs`: the operations pages no longer describe removed settings, a migration job the chart makes unnecessary, or Slack token variables; sandboxes are said to pause after 30 minutes, as they do. The documentation check now compares stated defaults with the code and the chart.
 - **The cost alert** never fired at the $5 an hour it names: it compared dollars per second. It now adds up the last hour. Turn durations are measured up to 8 hours instead of one minute, and the duration alert waits for one hour, since turns of 20 minutes are ordinary.
+- Linking an account right after a clone failed for lack of one takes effect with the next clone; the git gateway used to remember the missing, removed or refused credential for 50 minutes.
+- A member of several organizations can link the same kind of account in each of them (migration `115_credentials_per_org`).
+- A clone that was interrupted no longer keeps one of the git gateway's slots, which in the end left every clone waiting.
+- An open terminal keeps its sandbox from being paused for inactivity, and one opened after the API restarted has the sandbox type's and the agent's variables.
+- The app preview serves paths with brackets (Next.js dynamic routes), spaces and accents, and says that live reload is not available.
+- Redaction patterns may contain commas (`EMP\d{1,3}`): one pattern per line. A pattern an earlier version cut at its comma has to be entered again.
+- An egress allowlist entry that would allow nothing (a URL, a `*.suffix` pattern on Kubernetes) is refused with the reason when it is saved.
+- A linked PDF over 2 MB is imported into a knowledge base (up to 30 MB), and the page says when only part of a source was imported.
+- Helm: sleeping workspaces no longer fill the sandbox quota after 16 sessions. Volumes have their own limit (`sandbox.quota.volumes`, 4 per pod), the storage quota is 6000Gi, and a full quota is explained instead of shown as a raw cluster error.
+- A Kubernetes API that stops answering no longer holds a session: every call ends after 30 seconds.
+- A sandbox is not paused for inactivity when its session came back while its workspace was being saved, or when a command or a terminal of another server uses it.
+- Several installations can share a Docker host: each pauses, cleans up and removes only its own sandboxes, workspaces and egress proxies. Those made by an earlier version are taken up when their session is in this installation's database, and otherwise left alone.
+- Changing a sandbox type, limits, image or network rules no longer ends what runs in a session's sandbox: it is replaced, its workspace kept, once nothing runs in it. Stricter network rules still apply at once in a running sandbox, and the agent is told what is waiting. A coding CLI agent chosen while something runs in a sandbox without its tools is refused until that ends.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
@@ -165,6 +178,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: identity-provider client secrets and `NEXTAUTH_SECRET` are kept in the chart Secret instead of in clear in the backend Deployment.
 - The API image runs as an unprivileged user (10001); on Compose it first takes over the files earlier releases wrote as root (`MAJORDOME_RUN_AS_ROOT=true` keeps it root). Every pod of the Helm chart meets the Kubernetes `restricted` standard: no root, no capabilities, seccomp, read-only root filesystem, and no service account token where none is used.
 - Compose installs: PostgreSQL is on a network that only the API joins, so programs started by the MCP runner cannot reach it any more. A container of your own that uses the database joins the network `database`.
+- A linked account that was removed (GitHub, a forge, Slack, a signing key) stops being used at once on every replica: nothing falls back to a copy in a server's memory. A link or removal that could not be stored now says so.
+- An organization's redaction pattern can no longer freeze the API: patterns run in a time proportional to the text, and one that cannot (look-around, back-references) is refused when it is saved. The API takes several patterns as a list or one per line: a single text with a comma is refused.
+- A PDF imported into a knowledge base is read in a process of its own, with a time and memory limit: one made to be slow no longer freezes the API.
+- Kubernetes: a sandbox may write at most 10Gi outside its workspace, so that one build cannot fill the disk of its node (`sandbox.ephemeralStorage`; `0` sets no limit, as before).
+- On Docker, a sandbox that fills its host's disk (more than `SANDBOX_DOCKER_DISK_LIMIT`, 50Gi by default, `0` for no limit) is stopped, alone. Its workspace is kept and the agent is told why. Sandboxes already over the limit when you upgrade are stopped only if they go on growing.
+- One sandbox can no longer take every connection of the egress proxy it shares with the sandboxes that have the same allowlist (Docker): each has 256 of its own.
 
 ## [0.20.0] - 2026-12-29
 

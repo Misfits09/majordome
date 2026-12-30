@@ -34,10 +34,12 @@ from sandbox_driver.exceptions import (
 from sandbox_driver.file_io import BlobTooLargeError
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 from sandbox_driver.loopback_http import request_loopback
+from sandbox_driver.sandbox_use import SandboxUse, sandbox_use
 
 from specifications.interfaces.sandbox import (
     ResourceLimits,
     SandboxDriverProtocol,
+    SandboxStatus,
     WorkspaceSnapshot,
     WorkspaceSpec,
 )
@@ -787,3 +789,77 @@ async def test_a_long_session_restores_into_a_claim_the_backup_can_label(
             assert await live.sh(long_id, "echo up") == "up\n"
     finally:
         await api.api_client.close()
+
+
+@pytest.mark.parametrize("live", ONLY_DOCKER, indirect=True)
+async def test_filling_the_hosts_disk_ends_that_sandbox_only(
+    live: Live, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_DOCKER_DISK_LIMIT", "200M")
+    session, neighbour = await live.started(), await live.started()
+    await live.sh(session, "echo kept >/workspace/f && head -c 300000000 /dev/zero >/tmp/full")
+    await live.sh(neighbour, "head -c 100000000 /dev/zero >/workspace/full")
+
+    await live.driver._stop_what_fills_the_disk()
+
+    assert await live.driver.get_status(session) == SandboxStatus.HIBERNATED
+    assert await live.driver.get_status(neighbour) == SandboxStatus.RUNNING
+    await live.driver.start_sandbox(session)
+    assert (
+        await live.sh(session, "cat /workspace/f; ls /tmp/full 2>/dev/null || echo gone")
+        == "kept\ngone\n"
+    )
+    assert "disk" in live.driver.take_restart_notice(session)
+
+
+async def _use(live: Live, session: str) -> SandboxUse:
+    use = await sandbox_use(live.driver._file_runner(session, is_activity=False))
+    assert use is not None
+    return use
+
+
+async def test_what_runs_in_a_sandbox_is_seen_by_a_process_that_started_none_of_it(
+    live: Live,
+) -> None:
+    session = await live.started()
+    assert await _use(live, session) == SandboxUse()
+
+    command = asyncio.create_task(live.sh(session, "sleep 6"))
+    assert await _eventually(lambda: _attended(live, session))
+    await command
+    assert not (await _use(live, session)).commands
+
+    await live.sh(session, "setsid sh -c 'echo $$ >/tmp/left; exec sleep 300' >/dev/null 2>&1 &")
+    left = await _use(live, session)
+    assert left.would_lose_work and not left.is_attended
+    await live.sh(session, "kill $(cat /tmp/left)")
+
+    terminal = await live.driver.open_pty(session)
+    await terminal.write(b"echo ready\n")
+    await terminal.read()
+    assert (await _use(live, session)).is_attended, "someone types"
+    await terminal.write(b"sleep 300\n")
+    assert await _eventually(lambda: _works(live, session))
+    await terminal.write(b"\x03")
+    assert await _eventually(lambda: _at_rest(live, session))
+    await terminal.write(b"while :; do :; done\n")
+    assert await _eventually(lambda: _works(live, session))
+    await terminal.close()
+    assert await _eventually(lambda: _empty(live, session))
+
+
+async def _attended(live: Live, session: str) -> bool:
+    return (await _use(live, session)).is_attended
+
+
+async def _works(live: Live, session: str) -> bool:
+    return (await _use(live, session)).commands
+
+
+async def _at_rest(live: Live, session: str) -> bool:
+    use = await _use(live, session)
+    return not use.commands and use.terminal_idle is not None
+
+
+async def _empty(live: Live, session: str) -> bool:
+    return await _use(live, session) == SandboxUse()

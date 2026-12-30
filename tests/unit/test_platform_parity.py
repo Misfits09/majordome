@@ -4,8 +4,6 @@ model-call tracing."""
 
 from __future__ import annotations
 
-import base64
-import io
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -302,19 +300,6 @@ async def test_the_code_index_uses_the_organizations_model(monkeypatch: pytest.M
 # -- knowledge imports ----------------------------------------------------------------------------
 
 
-def test_a_pdf_becomes_text() -> None:
-    from pypdf import PdfWriter
-
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    with pytest.raises(knowledge_import.KnowledgeImportError, match="no text"):
-        knowledge_import.pdf_from_base64(base64.b64encode(buffer.getvalue()).decode(), "a.pdf")
-    with pytest.raises(knowledge_import.KnowledgeImportError, match="base64"):
-        knowledge_import.pdf_from_base64("not base64!", "a.pdf")
-
-
 async def test_a_site_import_stays_under_its_address(monkeypatch: pytest.MonkeyPatch) -> None:
     pages = {
         "https://docs.example.com/guide/": b"<title>Guide</title><a href='a'>A</a><a href='/other'>O</a><script>x</script><p>Intro</p>",
@@ -322,7 +307,7 @@ async def test_a_site_import_stays_under_its_address(monkeypatch: pytest.MonkeyP
     }
     fetched: list[str] = []
 
-    async def fetch(url: str) -> tuple[str, bytes]:
+    async def fetch(url: str, max_bytes: int = 0) -> tuple[str, bytes]:
         fetched.append(url)
         return "text/html", pages[url]
 

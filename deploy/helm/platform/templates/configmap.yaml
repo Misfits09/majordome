@@ -143,6 +143,10 @@ data:
   SANDBOX_INACTIVITY_PAUSE_SECONDS: {{ .Values.sandbox.inactivity.pauseSeconds | default 1800 | quote }}
   SANDBOX_INACTIVITY_CLEANUP_SECONDS: {{ .Values.sandbox.inactivity.cleanupSeconds | default 0 | quote }}
   {{- end }}
+  {{- with .Values.sandbox.ephemeralStorage }}
+  SANDBOX_EPHEMERAL_STORAGE_LIMIT: {{ .limit | default "0" | quote }}
+  SANDBOX_EPHEMERAL_STORAGE_REQUEST: {{ .request | default "0" | quote }}
+  {{- end }}
   {{- if .Values.sandbox.imagePullSecrets }}
   K8S_IMAGE_PULL_SECRETS: {{ join "," .Values.sandbox.imagePullSecrets | quote }}
   {{- end }}

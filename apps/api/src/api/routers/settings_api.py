@@ -35,6 +35,7 @@ from api.services.settings import (
     save_user_config,
     update_org_config,
 )
+from api.services.settings_checks import item_errors
 from api.turns.shared import _settings_resolver
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ async def get_settings_schema(request: Request) -> dict[str, Any]:
                     "maximum": spec.maximum,
                     "label": spec.label,
                     "unit": spec.unit,
+                    "one_per_line": spec.one_per_line,
                     "advanced": spec.advanced,
                     "deprecated": spec.deprecated,
                 }
@@ -233,7 +235,15 @@ async def update_org_admin_settings(
         values=checked.values,
         stored=stored,
     )
-    errors = [*checked.errors, *validate_locked_keys(domain, body.locked_keys), *references]
+    items = item_errors(
+        domain, checked.values, stored, getattr(request.app.state, "sandbox_driver", None)
+    )
+    errors = [
+        *checked.errors,
+        *validate_locked_keys(domain, body.locked_keys),
+        *references,
+        *items,
+    ]
     if errors:
         raise _settings_validation_error(errors)
 

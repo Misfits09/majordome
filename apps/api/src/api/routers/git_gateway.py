@@ -6,8 +6,10 @@ session's gateway capability rather than a user session.
 
 from __future__ import annotations
 
+import anyio
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import PlainTextResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from api.auth import git_gateway_token
 from api.services.git_gateway import (
@@ -19,6 +21,7 @@ from api.services.git_gateway import (
     response_headers,
 )
 from api.services.git_gateway_env import CAPABILITY_HEADER, ROUTE_PREFIX
+from api.services.git_gateway_slots import UpstreamBody
 from specifications.interfaces.git_host import FORGE_KINDS
 
 router = APIRouter(prefix=ROUTE_PREFIX, include_in_schema=False)
@@ -36,6 +39,21 @@ _ERROR_HEADER_EXPIRED = {"X-Majordome-Git-Error": "capability_expired"}
 def _gateway(request: Request) -> GitGateway:
     gateway: GitGateway = request.app.state.git_gateway
     return gateway
+
+
+class _PackResponse(StreamingResponse):
+    """Gives the gateway's slot back even when the client left before the first byte."""
+
+    def __init__(self, body: UpstreamBody, status_code: int, headers: dict[str, str]) -> None:
+        super().__init__(body, status_code=status_code, headers=headers)
+        self._body = body
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._body.release()
 
 
 async def _proxy(
@@ -68,7 +86,7 @@ async def _proxy(
     except GatewayRefusal as refusal:
         refusal_headers = _ERROR_HEADER_EXPIRED if str(refusal) == EXPIRED_MESSAGE else None
         return PlainTextResponse(str(refusal), status_code=refusal.status, headers=refusal_headers)
-    return StreamingResponse(
+    return _PackResponse(
         stream, status_code=upstream.status_code, headers=response_headers(upstream)
     )
 

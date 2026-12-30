@@ -5,13 +5,14 @@ import io
 import tarfile
 from dataclasses import replace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import docker.errors
 import pytest
 from sandbox_driver.docker_driver import DockerSandboxDriver
 from sandbox_driver.exceptions import SandboxStartError
 from sandbox_driver.patcher import apply_unified_diff
+from sandbox_driver.sandbox_use import SandboxUse
 from sandbox_driver.utils import (
     normalize_workspace_path,
     parse_memory_to_bytes,
@@ -25,9 +26,17 @@ from specifications.interfaces.sandbox import (
 
 
 @pytest.fixture
+def nothing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every sandbox answers that nothing runs in it."""
+    monkeypatch.setattr(
+        "sandbox_driver.replacement.sandbox_use", AsyncMock(return_value=SandboxUse())
+    )
+
+
+@pytest.fixture
 def no_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """The container lifecycle alone; the gate in front of it is ``test_docker_egress``'s."""
-    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec: None)
+    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec, *_a: None)
 
 
 def test_normalize_workspace_path() -> None:
@@ -324,6 +333,7 @@ def test_a_pinned_tools_image_is_not_pulled_again_and_offline_uses_the_local_cop
     )
 
 
+@pytest.mark.usefixtures("nothing_runs")
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_gate")
 async def test_a_running_sandbox_made_to_another_specification_is_replaced() -> None:

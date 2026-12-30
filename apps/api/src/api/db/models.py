@@ -625,6 +625,9 @@ class UserCredentialModel(Base):
     """Encrypted user credentials (OAuth tokens, personal keys)."""
 
     __tablename__ = "user_credentials"
+    __table_args__ = (
+        Index("uq_user_credentials_provider", "org_id", "user_id", "provider", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -2249,12 +2252,6 @@ Index(
 )
 Index("uq_org_settings_domain", OrgSettingModel.org_id, OrgSettingModel.domain, unique=True)
 Index("uq_user_settings_domain", UserSettingModel.user_id, UserSettingModel.domain, unique=True)
-Index(
-    "uq_user_credentials_provider",
-    UserCredentialModel.user_id,
-    UserCredentialModel.provider,
-    unique=True,
-)
 Index(
     "ix_custom_skills_org_user",
     CustomSkillModel.org_id,

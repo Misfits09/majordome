@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+import subprocess
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import jwt
@@ -15,6 +19,7 @@ from api.auth.signed_token import get_session_secret
 from api.main import app
 from api.services.preview_rewrite import rewrite_css, rewrite_html, rewrite_location
 from fastapi.testclient import TestClient
+from sandbox_driver import loopback_http
 from sandbox_driver.fake_driver import FakeSandboxDriver
 from sandbox_driver.file_io import READ_CHUNK_BYTES
 from sandbox_driver.loopback_http import LoopbackError, request_loopback
@@ -215,6 +220,7 @@ async def test_a_response_larger_than_one_chunk_arrives_intact() -> None:
         (70000, "GET", "/"),
         (3000, "TRACE", "/"),
         (3000, "GET", "/a/../etc"),
+        (3000, "GET", "/a/%2e%2E/etc"),
         (3000, "GET", "x"),
         (3000, "GET", "/a b"),
     ],
@@ -364,3 +370,64 @@ def test_a_link_takes_write_access_and_stops_working_once_it_is_lost(
     assert client.post(url).status_code == 403
     assert client.get(url).status_code == 403
     assert len(driver.seen) == reached, "nothing reached the sandbox"
+
+
+class _LocalDriver(FakeSandboxDriver):
+    """Runs the platform's commands here, so that a real curl meets a real server."""
+
+    async def exec_command(self, session_id: str, command: str, *a: Any, **k: Any) -> ExecResult:
+        done = await asyncio.to_thread(
+            subprocess.run,
+            ["sh", "-c", command.replace("base64 -w0 ", "base64 < ")],
+            capture_output=True,
+            text=True,
+        )
+        return ExecResult(done.returncode, done.stdout.replace("\n", ""), done.stderr, 1)
+
+
+@pytest.mark.parametrize(
+    "asked, received",
+    [
+        ("_next/static/pages/posts/[id].js", "/_next/static/pages/posts/[id].js"),
+        ("a{1,2}[1-3].js", "/a%7B1,2%7D[1-3].js"),
+        ("my%20notes/caf%C3%A9.html?q=a%20b&w=%5B1%5D", None),
+        ("files/a%2Fb", None),
+    ],
+)
+def test_paths_reach_the_app_as_the_browser_sent_them(
+    served: tuple[TestClient, str, _AppDriver],
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
+    received: str | None,
+) -> None:
+    client, session_id, _ = served
+    seen: list[str] = []
+
+    async def local_file(_driver: object, _session: str, path: str, **_: object) -> bytes:
+        return await asyncio.to_thread(Path(path).read_bytes)
+
+    # ``stat`` and ``base64`` differ on a developer's Mac; reading files has its own tests.
+    monkeypatch.setattr(loopback_http, "read_bytes", local_file)
+
+    class App(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"found")
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), App) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            driver = client.portal.call(_running, _LocalDriver(), session_id)  # type: ignore[union-attr]
+            app.state.sandbox_driver = driver
+            answer = client.get(_link(client, session_id, server.server_port) + asked)
+        finally:
+            server.shutdown()
+    assert (answer.status_code, answer.text) == (200, "found")
+    assert [path.replace("%5B", "[").replace("%5D", "]") for path in seen] == [
+        (received or f"/{asked}").replace("%5B", "[").replace("%5D", "]")
+    ]

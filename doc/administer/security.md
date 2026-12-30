@@ -256,7 +256,11 @@ terminal log, and to any value written through the memory service:
 * what the agent writes itself (text, reasoning, checklist, working plan, file diffs) loses
   secret values and known token formats only, so its code is not rewritten;
 * PII patterns and org-supplied regexes (`redaction_patterns`) are **off by default** and
-  org-tunable, because a false positive silently destroys legitimate content;
+  org-tunable, because a false positive silently destroys legitimate content. Write one expression
+  per line, in [RE2 syntax](https://github.com/google/re2/wiki/Syntax): it takes a time
+  proportional to the text whatever the expression, so none can stall the platform. Look-around and
+  back-references are refused at the save; one saved by an earlier version still runs, and a text it
+  takes too long over is withheld;
 * the replacement marker and a count are always recorded (`redacted`/`redaction_count` on
   the audit row, `redacted` on the stored tool call), and `CredentialCipher.fingerprint`
   provides a correlation token that never reveals the removed value.

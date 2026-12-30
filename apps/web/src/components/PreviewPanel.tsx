@@ -58,7 +58,7 @@ export const PreviewPanel: React.FC<{ request?: { port: number; nonce: number } 
 
   return (
     <div data-testid="preview-panel" className="h-full flex flex-col min-h-0">
-      <form onSubmit={open} className="flex items-center gap-2 px-2 py-1 border-b border-border text-xs font-mono">
+      <form onSubmit={open} className="flex flex-wrap items-center gap-2 px-2 py-1 border-b border-border text-xs font-mono">
         <label className="flex items-center gap-1 text-neutral-400">
           localhost:
           <input
@@ -80,6 +80,9 @@ export const PreviewPanel: React.FC<{ request?: { port: number; nonce: number } 
             <a href={url} target="_blank" rel="noopener noreferrer" aria-label="Open preview in a new tab" className="p-1 rounded hover:bg-surface-elevated">
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
+            <span data-testid="preview-no-live-reload" className="text-muted-foreground">
+              No live reload: reload after a change.
+            </span>
           </>
         )}
         {error && <span role="alert" data-testid="preview-error" className="text-amber-300">{error}</span>}

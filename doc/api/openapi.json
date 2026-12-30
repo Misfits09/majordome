@@ -5331,6 +5331,14 @@
             },
             "title": "Documents",
             "type": "array"
+          },
+          "notices": {
+            "description": "What of the source was left out, for the person.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notices",
+            "type": "array"
           }
         },
         "required": [

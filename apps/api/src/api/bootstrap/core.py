@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from git_engine.engine import GitEngine
 from llm_gateway.gateway import LiteLLMGateway
 from llm_gateway.stub import DeterministicStubGateway
+from sandbox_driver.docker_driver import DockerSandboxDriver
 
 from api.auth.capabilities import Capability, member_has
 from api.bootstrap.code_search import register_code_search
@@ -32,6 +33,7 @@ from api.services.compaction import InMemoryCompactionStore, PostgresCompactionS
 from api.services.embeddings import bind_embeddings
 from api.services.git_gateway import GitGateway
 from api.services.harness.runner_hub import RUNNER_HUB
+from api.services.installation import installation_id
 from api.services.live.wake import wake_of
 from api.services.memory import bind_context_memory_callbacks
 from api.services.metrics import (
@@ -114,6 +116,8 @@ async def assemble_core(app: FastAPI) -> CoreServices:
 
     persistence = await open_persistence(database_url)
     db_manager = persistence.db_manager
+    if isinstance(sandbox_driver, DockerSandboxDriver):
+        sandbox_driver.installation_id = await installation_id(db_manager, database_url)
     app.state.code_index_cache = register_code_search(tool_registry, sandbox_driver, db_manager)
     usage_ledger = _bind_spend_tracking(app, llm_gateway, db_manager)
     _bind_harness(orchestrator, tool_registry, usage_ledger, llm_gateway.budget_guard)

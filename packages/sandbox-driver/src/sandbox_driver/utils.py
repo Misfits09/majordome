@@ -182,3 +182,22 @@ class BoundedOutput:
         if not self._dropped:
             return self._head + self._tail
         return f"{self._head}\n[... {self._dropped} characters of output dropped ...]\n{self._tail}"
+
+
+_STORAGE_UNITS = {
+    "Ki": 1024,
+    "Mi": 1024**2,
+    "Gi": 1024**3,
+    "Ti": 1024**4,
+    "K": 1000,
+    "M": 1000**2,
+    "G": 1000**3,
+}
+
+
+def parse_storage_bytes(quantity: str) -> int | None:
+    """``"20Gi"`` -> bytes; None for an empty or unknown quantity."""
+    match = re.match(r"^(\d+)([KMGT]i?)?$", quantity.strip())
+    if not match:
+        return None
+    return int(match.group(1)) * _STORAGE_UNITS.get(match.group(2) or "", 1)

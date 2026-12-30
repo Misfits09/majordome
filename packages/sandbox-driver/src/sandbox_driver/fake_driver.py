@@ -26,10 +26,22 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 
+from sandbox_driver.egress import network_id
 from sandbox_driver.exceptions import SandboxError, SandboxFilesystemError, SandboxNotFoundError
+from sandbox_driver.file_io import Runner
+from sandbox_driver.idle_pause import IdlePauseMixin, latest_use
 from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import LocalProcess
+from sandbox_driver.replacement import (
+    NETWORK,
+    SPECIFICATION,
+    TOOLS,
+    PendingReplacements,
+    is_in_use,
+    refuse_without_tools,
+)
 from sandbox_driver.session_env import SessionEnvMixin
+from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
 from sandbox_driver.utils import slice_lines
 from specifications.interfaces.sandbox import (
@@ -84,7 +96,20 @@ def _mirror(root: str, path: str, content: str) -> None:
 _HOST_BASICS = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "VIRTUAL_ENV"})
 
 
-class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
+def _changes(made_to: WorkspaceSpec, spec: WorkspaceSpec) -> frozenset[str]:
+    """What differs, as the Docker driver tells it: rules are not changed in place here."""
+    changes = {
+        TOOLS: bool(spec.harness_tools) and not made_to.harness_tools,
+        NETWORK: network_id(made_to) != network_id(spec),
+        SPECIFICATION: made_to.harness_tools != spec.harness_tools
+        or specification_identity(made_to) != specification_identity(spec),
+    }
+    return frozenset(change for change, differs in changes.items() if differs)
+
+
+class FakeSandboxDriver(
+    SessionEnvMixin, IdlePauseMixin, SandboxDriverProtocol, WorkspaceSnapshotter
+):
     """Deterministic, dependency-free sandbox with an in-memory filesystem."""
 
     def __init__(
@@ -109,6 +134,12 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         self._held_until: dict[str, float] = {}
         self._last_activity: dict[str, float] = {}
         self.inactivity_pause_seconds: float = 1800.0
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
+        # The specification each running sandbox was made to, the newest last.
+        self.started: dict[str, list[WorkspaceSpec]] = {}
+        self._replacements = PendingReplacements()
+        # What runs in each sandbox, as its process table would show; nothing by default.
+        self.uses: dict[str, str] = {}
         # Workspace snapshots: location -> the files they hold.
         self._snapshots: dict[str, dict[str, str]] = {}
 
@@ -181,7 +212,25 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
                 )
             )
         self._files.setdefault(session_id, dict(self._seed))
+        spec, made_to = self._specs[session_id], self.started.setdefault(session_id, [])
+        if self._status.get(session_id) is SandboxStatus.RUNNING and made_to:
+            if changes := _changes(made_to[-1], spec):
+                if await is_in_use(self._file_runner(session_id)):
+                    refuse_without_tools(changes)
+                    self._replacements.postpone(session_id, repr(spec), changes)
+                    return
+            else:
+                self._replacements.settle(session_id)
+                return
+        self._replacements.settle(session_id)
+        made_to.append(spec)
         self._status[session_id] = SandboxStatus.RUNNING
+
+    def pending_changes(self, session_id: str) -> frozenset[str]:
+        return self._replacements.changes(session_id)
+
+    def take_restart_notice(self, session_id: str) -> str | None:
+        return self._replacements.take_notice(session_id)
 
     async def hibernate_sandbox(self, session_id: str) -> None:
         """Halt compute but keep the workspace contents."""
@@ -256,6 +305,15 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         """Return True if the sandbox is held awake by an active lease."""
         return self._held_until.get(session_id, 0) > time.time()
 
+    def _lifecycle_lock(self, session_id: str) -> asyncio.Lock:
+        return self._lifecycle_locks.setdefault(session_id, asyncio.Lock())
+
+    def _file_runner(self, session_id: str, *, is_activity: bool = True) -> Runner:
+        async def run(command: str, timeout_seconds: int) -> ExecResult:
+            return ExecResult(0, self.uses.get(session_id, ""), "", 0)
+
+        return run
+
     def record_activity(self, session_id: str) -> None:
         self._last_activity[session_id] = time.time()
 
@@ -271,11 +329,7 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
         now = time.time()
         paused: list[str] = []
 
-        activity = dict(self._last_activity)
-        if session_idleness:
-            for s_id, t_stamp in session_idleness.items():
-                if s_id not in activity or t_stamp > activity[s_id]:
-                    activity[s_id] = t_stamp
+        activity = latest_use(self._last_activity, session_idleness)
 
         for session_id, last_time in list(activity.items()):
             if active_sessions and session_id in active_sessions:
@@ -285,9 +339,8 @@ class FakeSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapsho
             if now - last_time >= threshold:
                 status = await self.get_status(session_id)
                 if status == SandboxStatus.RUNNING:
-                    await self._before_idle_pause(session_id)
-                    await self.hibernate_sandbox(session_id)
-                    paused.append(session_id)
+                    if await self._pause_if_idle(session_id, last_time):
+                        paused.append(session_id)
         return paused
 
     async def reconcile_inactivity(

@@ -100,6 +100,16 @@ Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates), `
 
 The API runs as an unprivileged user (10001). Its container starts as root only to take over the files earlier releases wrote as root, and to read the group of the Docker socket, which it keeps. If your setup needs the API to stay root (a kubeconfig or secret files you mount that only root can read), set `MAJORDOME_RUN_AS_ROOT=true` in `.env`.
 
+## Several installations on one host
+
+Sandboxes, their workspaces and their egress proxies carry the name of the installation that made them (`majordome.installation`, see [`MAJORDOME_INSTALLATION_ID`](/install/configuration)), and an installation only pauses and cleans up its own. What an earlier version made has no name: it is taken up when its session exists in this installation's database, and otherwise left alone, because it may be another installation's. To look for such leftovers and remove one you know to be unused (a workspace holds a session's files):
+
+```bash
+docker ps -a --filter label=majordome.managed=true --format '{{.Names}} {{.Label "majordome.session.id"}} {{.Label "majordome.installation"}}'
+docker volume ls --filter label=majordome.managed=true
+docker rm -f sandbox_ctr_<session> sandbox_net_<session> && docker volume rm sandbox_vol_<session>
+```
+
 ## Next
 
 * [Sign-in with your identity provider](/administer/sso)

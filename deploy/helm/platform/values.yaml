@@ -709,10 +709,22 @@ sandbox:
   #     storageClassName: ""
   #     resources: {requests: {cpu: "2", memory: 8Gi}, limits: {cpu: "8", memory: 32Gi}}
   profiles: {}
+  # What a sandbox may write outside its workspace (/tmp, installed packages), on the disk its
+  # node shares with other sandboxes. Past the limit that sandbox is evicted and starts again,
+  # its workspace kept. "0" sets none, as before 0.21. A profile's `resources` may set its own.
+  ephemeralStorage:
+    limit: "10Gi"
+    request: "512Mi"
   quota:
     enabled: true
+    # Sandboxes running at once.
     pods: "50"
-    requestsStorage: "500Gi"
+    # Workspace volumes. A sleeping session keeps its volume and has no pod, so there are many
+    # more of them; empty allows 4 per pod.
+    volumes: ""
+    # What those volumes ask for together: `volumes` times the workspace disk (30Gi by default,
+    # Settings > Sandboxes). Past any of these limits a new session is told what is full.
+    requestsStorage: "6000Gi"
   networkPolicy:
     enabled: true
     # Mitigate SSRF by blocking access to cloud instance metadata (169.254.169.254/32)

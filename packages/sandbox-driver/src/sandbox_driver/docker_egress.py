@@ -27,6 +27,7 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import docker
 import docker.errors
@@ -51,6 +52,8 @@ NETWORK_LABEL = "majordome.network.policy"
 # Deliberately not ``majordome.session.id``: a gate is not a sandbox to adopt or count.
 GATE_LABEL = "majordome.network.session"
 GATE_READY_TIMEOUT_SECONDS = 30.0
+# Which installation made it: several can share a Docker host. Nothing made before 0.21 has one.
+INSTALLATION_LABEL = "majordome.installation"
 # A gate is created just before its sandbox: the sweep leaves young ones alone.
 ORPHAN_GATE_AGE_SECONDS = 600
 
@@ -123,13 +126,19 @@ def needs_gate(spec: WorkspaceSpec) -> bool:
     return is_restricted(spec) or everything not in opened_for(spec)
 
 
-def policy_id(spec: WorkspaceSpec, blocked: Sequence[str] = ()) -> str:
+def installation_label(installation: str) -> dict[str, str]:
+    return {INSTALLATION_LABEL: installation} if installation else {}
+
+
+def policy_id(spec: WorkspaceSpec, blocked: Sequence[str] = (), installation: str = "") -> str:
     canonical = "|".join(sorted(e.strip().lower() for e in spec.egress_allowlist if e.strip()))
     canonical += "#" + ",".join(str(n) for n in opened_for(spec))
     canonical += "#" + ",".join(sorted(spec.platform_endpoints))
     canonical += "#" + ",".join(blocked)
     # A release that changes the proxy must not keep serving through an older one.
     canonical += "#" + inspect.getsource(egress_proxy)
+    # Another installation removes its proxies when it no longer needs them.
+    canonical += f"#{installation}" if installation else ""
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
@@ -162,10 +171,13 @@ def proxy_environment(name: str, port: int) -> dict[str, str]:
 
 
 def ensure_egress(
-    client: docker.DockerClient, spec: WorkspaceSpec, blocked: Sequence[str]
+    client: docker.DockerClient,
+    spec: WorkspaceSpec,
+    blocked: Sequence[str],
+    installation: str = "",
 ) -> EgressSettings:
     """Create (once) the internal network and this policy's proxy; return how to attach."""
-    policy = policy_id(spec, blocked)
+    policy = policy_id(spec, blocked, installation)
     name = proxy_name(policy)
     port = proxy_port(policy)
     try:
@@ -207,12 +219,16 @@ def ensure_egress(
                     "PORT": str(port),
                 },
                 extra_hosts=HOST_GATEWAY,
-                labels={"majordome.managed": "true", PROXY_LABEL: policy},
+                labels={
+                    "majordome.managed": "true",
+                    PROXY_LABEL: policy,
+                    **installation_label(installation),
+                },
                 cap_drop=["ALL"],
                 security_opt=["no-new-privileges:true"],
                 read_only=True,
                 user="65534:65534",
-                mem_limit="256m",
+                mem_limit="512m",
                 pids_limit=256,
                 restart_policy={"Name": "always"},
             )
@@ -370,13 +386,15 @@ class NetworkPlan:
     proxy: EgressSettings | None
 
 
-def plan_network(client: docker.DockerClient, spec: WorkspaceSpec) -> NetworkPlan | None:
+def plan_network(
+    client: docker.DockerClient, spec: WorkspaceSpec, installation: str = ""
+) -> NetworkPlan | None:
     """The sandbox's network, or ``None`` when the operator opened everything to it."""
     if not needs_gate(spec):
         return None
     image = gate_image(client)
     blocked = [str(n) for n in blocked_ranges(opened_for(spec), host_addresses(client, image))]
-    proxy = ensure_egress(client, spec, blocked) if is_restricted(spec) else None
+    proxy = ensure_egress(client, spec, blocked, installation) if is_restricted(spec) else None
     config: dict[str, object] = {
         "blocked": blocked,
         "pinned": sorted(spec.platform_endpoints),
@@ -405,11 +423,106 @@ def gate_is_current(
         return False
     if gate.status != "running" or gate.labels.get(NETWORK_LABEL) != plan.policy_id:
         return False
+    if _rules_were_replaced(gate):
+        return False
     started = gate.attrs.get("State", {}).get("StartedAt", "")
     return not (sandbox_started and started > sandbox_started)
 
 
-def ensure_gate(client: docker.DockerClient, name: str, session_id: str, plan: NetworkPlan) -> None:
+# Labels cannot change once a container is made, its restart policy can: this one, which does the
+# same as ``always`` for a gate, tells every replica that the rules are not the labels' any more.
+_REPLACED_RULES = "unless-stopped"
+
+
+def _rules_were_replaced(gate: docker.models.containers.Container) -> bool:
+    policy = (gate.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
+    return policy.get("Name") == _REPLACED_RULES
+
+
+def _environment(container: docker.models.containers.Container) -> dict[str, str]:
+    listed = (container.attrs.get("Config") or {}).get("Env") or []
+    return dict(entry.split("=", 1) for entry in listed if "=" in entry)
+
+
+def restrict_in_place(
+    client: docker.DockerClient,
+    name: str,
+    sandbox: docker.models.containers.Container,
+    spec: WorkspaceSpec,
+    plan: NetworkPlan | None,
+) -> bool:
+    """Bring a running sandbox no later than now under rules at least as strict as its present
+    ones; True when they are exactly those. A sandbox cannot be given a proxy it was not started
+    with, so where that is what it takes, its network is closed but for the platform's services."""
+    try:
+        gate = client.containers.get(name)
+    except docker.errors.NotFound:
+        if plan is not None:
+            _disconnect(client, sandbox)
+        return False
+    if plan is None or gate.status != "running":
+        return False  # Nothing is stricter; or the network went with the gate.
+    before = json.loads(_environment(gate).get("GATE_CONFIG") or "{}")
+    if plan.proxy is None and before.get("proxy"):
+        return False
+    if plan.proxy is not None and _allows_as_much(client, sandbox, before, spec, plan):
+        return False
+    rules = {**json.loads(plan.config), "replaces": True, "closed": plan.proxy is not None}
+    _replace_rules(gate, rules)
+    return plan.proxy is None
+
+
+def _allows_as_much(
+    client: docker.DockerClient,
+    sandbox: docker.models.containers.Container,
+    before: dict[str, Any],
+    spec: WorkspaceSpec,
+    plan: NetworkPlan,
+) -> bool:
+    """Whether everything the sandbox reaches now is still allowed: its rules may then stay."""
+    if not before.get("proxy") or not set(json.loads(plan.config)["blocked"]) <= set(
+        before.get("blocked", [])
+    ):
+        return False
+    try:
+        proxy = client.containers.get(proxy_name(sandbox.labels.get(POLICY_LABEL, "")))
+    except docker.errors.NotFound:
+        return True  # Nothing is reachable without it.
+    listed = {entry.lower() for entry in _environment(proxy).get("EGRESS_ALLOW", "").split(",")}
+    return listed <= {entry.strip().lower() for entry in spec.egress_allowlist}
+
+
+def _replace_rules(gate: docker.models.containers.Container, rules: dict[str, Any]) -> None:
+    # First: a gate whose rules are half replaced must not pass for one that has its labels'.
+    # (The library's types leave this policy out.)
+    gate.update(restart_policy={"Name": _REPLACED_RULES})  # type: ignore[arg-type]
+    done = gate.exec_run(
+        ["python3", "-c", inspect.getsource(network_gate)],
+        environment={"GATE_CONFIG": json.dumps(rules)},
+        user="0:0",
+    )
+    if done.exit_code:
+        said = done.output if isinstance(done.output, bytes) else b""
+        raise SandboxError(
+            "The sandbox's new network rules could not be applied: "
+            f"{said.decode(errors='replace')[-500:]}"
+        )
+
+
+def _disconnect(client: docker.DockerClient, sandbox: docker.models.containers.Container) -> None:
+    """Close the network of a sandbox made without a firewall, while the operator had opened
+    everything."""
+    for network in sandbox.attrs.get("NetworkSettings", {}).get("Networks") or {}:
+        client.networks.get(network).disconnect(sandbox, force=True)
+
+
+def ensure_gate(
+    client: docker.DockerClient,
+    name: str,
+    session_id: str,
+    plan: NetworkPlan,
+    installation: str = "",
+) -> None:
     """Start the sandbox's gate and wait until its rules are installed."""
     if gate_is_current(client, name, plan):
         return
@@ -428,6 +541,7 @@ def ensure_gate(client: docker.DockerClient, name: str, session_id: str, plan: N
                 "majordome.managed": "true",
                 GATE_LABEL: session_id,
                 NETWORK_LABEL: plan.policy_id,
+                **installation_label(installation),
             },
             cap_drop=["ALL"],
             cap_add=["NET_ADMIN", "NET_RAW"],
@@ -469,22 +583,32 @@ def remove_container(client: docker.DockerClient, name: str) -> None:
         pass
 
 
-def remove_unused_proxies(client: docker.DockerClient) -> list[str]:
-    """Remove gates whose sandbox is gone, then proxies no sandbox refers to any more."""
+def remove_unused_proxies(client: docker.DockerClient, installation: str = "") -> list[str]:
+    """Remove gates whose sandbox is gone, then proxies no sandbox refers to any more: this
+    installation's, and those of a release that did not say whose they are."""
     with EGRESS_STARTS.sweeping() as clear:
-        return _remove_unused(client) if clear else []
+        return _remove_unused(client, installation) if clear else []
 
 
-def _remove_unused(client: docker.DockerClient) -> list[str]:
+def _is_ours(container: docker.models.containers.Container, installation: str) -> bool:
+    made_by = container.labels.get(INSTALLATION_LABEL, "")
+    if made_by == installation:
+        return True
+    # Unnamed: perhaps another installation's, about to start the sandbox that needs it.
+    return not made_by and container_age(container) > ORPHAN_GATE_AGE_SECONDS
+
+
+def _remove_unused(client: docker.DockerClient, installation: str) -> list[str]:
     sandboxes = client.containers.list(all=True, filters={"label": "majordome.session.id"})
-    _remove_orphan_gates(client, {c.labels.get("majordome.session.id") for c in sandboxes})
+    running = {c.labels.get("majordome.session.id") for c in sandboxes}
+    _remove_orphan_gates(client, running, installation)
     in_use = {
         c.labels.get(POLICY_LABEL)
         for c in client.containers.list(all=True, filters={"label": POLICY_LABEL})
     }
     removed: list[str] = []
     for proxy in client.containers.list(all=True, filters={"label": PROXY_LABEL}):
-        if proxy.labels.get(PROXY_LABEL) not in in_use:
+        if proxy.labels.get(PROXY_LABEL) not in in_use and _is_ours(proxy, installation):
             proxy.remove(force=True)
             removed.append(proxy.name or proxy.short_id)
     return removed
@@ -499,11 +623,13 @@ def container_age(container: docker.models.containers.Container) -> float:
         return 0.0
 
 
-def _remove_orphan_gates(client: docker.DockerClient, sessions: set[str | None]) -> None:
+def _remove_orphan_gates(
+    client: docker.DockerClient, sessions: set[str | None], installation: str
+) -> None:
     for gate in client.containers.list(all=True, filters={"label": GATE_LABEL}):
         if gate.labels.get(GATE_LABEL) in sessions:
             continue
-        if container_age(gate) > ORPHAN_GATE_AGE_SECONDS:
+        if container_age(gate) > ORPHAN_GATE_AGE_SECONDS and _is_ours(gate, installation):
             try:
                 gate.remove(force=True)
             except docker.errors.NotFound:

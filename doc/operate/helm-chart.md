@@ -323,8 +323,11 @@ sandbox:
       resources: {requests: {cpu: "2", memory: 8Gi}, limits: {cpu: "8", memory: 32Gi}}
   quota:
     enabled: true
-    pods: "50"
-    requestsStorage: "500Gi"
+    pods: "50"                 # sandboxes running at once
+    volumes: ""                # workspace volumes, sleeping sessions included; empty: 4 per pod
+    requestsStorage: "6000Gi"  # what those volumes ask for together (30Gi each by default)
+  # What a sandbox may write outside its workspace, on its node's disk; "0" sets no limit.
+  ephemeralStorage: {limit: "10Gi", request: "512Mi"}
 ```
 
 ### PostgreSQL Persistence

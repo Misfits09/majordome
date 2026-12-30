@@ -51,7 +51,6 @@ STILL_UNUSED = {
     "get_question_answer",
     "get_session_state",
     "handle_webhook",
-    "is_held",
     "next_fire_after",
     "resolve_destinations",
     "save_org_config",

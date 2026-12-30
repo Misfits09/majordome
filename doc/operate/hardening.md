@@ -161,6 +161,10 @@ With `backend.eventBus: auto` (the default) the chart switches the backend to th
 - Still per pod: the code-index cache (derived, rebuilt on demand) and the API rate-limit counters (effective ceiling up to N times the configured value). `ClientIP` affinity on the backend Service remains as a safety net, not a requirement.
 - An open **terminal** belongs to the pod that holds its connection. A page reload gets the shell back only on that pod; on another one it gets a new shell, and the old one ends with what runs in it after `MAJORDOME_TERMINAL_RECONNECT_SECONDS`. Ingress controllers that send requests straight to the pods, as ingress-nginx does, skip the Service's `ClientIP` affinity: to keep shells across reloads, turn on their own (for ingress-nginx, `nginx.ingress.kubernetes.io/affinity: cookie` in `ingress.annotations`).
 
+### What one sandbox may take from its node
+
+CPU and memory are the sandbox type's. On Kubernetes, what a sandbox writes outside `/workspace` is limited too (`sandbox.ephemeralStorage`, 10Gi): past it that sandbox is evicted and starts again, with its workspace. The number of processes is the kubelet's setting: set [`podPidsLimit`](https://kubernetes.io/docs/concepts/policy/pid-limiting/) (for example `1024`) on the nodes that run sandboxes, or one runaway fork can exhaust the node. Docker sandboxes are limited to 256 processes each. On Docker, a sandbox that takes more than `SANDBOX_DOCKER_DISK_LIMIT` (50Gi, its workspace included) of the host's disk is stopped, its workspace kept. That is a measurement about once a minute, not a quota: a fast writer can pass the limit in between, so keep free space on the host, and PostgreSQL's data on another disk where you can.
+
 ### Database connections
 
 Each API process opens at most this many connections to PostgreSQL, whatever the number of turns that run or wait for a person:

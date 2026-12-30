@@ -7,17 +7,18 @@ bounded (pages, files, characters) before anything is embedded.
 
 from __future__ import annotations
 
+import asyncio
 import base64
-import io
 import re
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
 from agent_core.tools.safe_http import UnsafeURLError, safe_get
-from pypdf import PdfReader
+
+from api.services.pdf_text import PdfError, read_pdf
 
 MAX_SITE_PAGES = 25
 MAX_PAGE_BYTES = 2_000_000
@@ -38,6 +39,8 @@ class ImportedDocument:
     title: str
     content: str
     source: str
+    # What of the source was left out, for the person who imports it; empty when nothing was.
+    notice: str = ""
 
 
 class _TextExtractor(HTMLParser):
@@ -84,9 +87,10 @@ class _TextExtractor(HTMLParser):
         return re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", joined)).strip()
 
 
-async def _fetch(url: str) -> tuple[str, bytes]:
+async def _fetch(url: str, max_bytes: int = MAX_PAGE_BYTES) -> tuple[str, bytes]:
+    """The type and content of ``url``, one byte longer than ``max_bytes`` when there is more."""
     try:
-        response, body = await safe_get(url, max_bytes=MAX_PAGE_BYTES)
+        response, body = await safe_get(url, max_bytes=max_bytes + 1)
     except UnsafeURLError as err:
         raise KnowledgeImportError(str(err)) from err
     except httpx.HTTPError as err:
@@ -98,17 +102,24 @@ async def _fetch(url: str) -> tuple[str, bytes]:
 
 def _page(url: str, body: bytes) -> tuple[ImportedDocument, list[str]]:
     parser = _TextExtractor()
-    parser.feed(body.decode("utf-8", errors="replace"))
+    parser.feed(body[:MAX_PAGE_BYTES].decode("utf-8", errors="replace"))
     title = " ".join(parser.title.split()) or url
-    return ImportedDocument(title[:200], parser.text, url), parser.links
+    notice = (
+        f"{url} is larger than {MAX_PAGE_BYTES // 1_000_000} MB: only its beginning was imported."
+        if len(body) > MAX_PAGE_BYTES
+        else ""
+    )
+    return ImportedDocument(title[:200], parser.text, url, notice), parser.links
 
 
 async def import_url(url: str) -> list[ImportedDocument]:
     """One page (or a PDF the URL serves)."""
-    content_type, body = await _fetch(url)
-    if "pdf" in content_type or url.lower().endswith(".pdf"):
-        return [pdf_document(body, url.rsplit("/", 1)[-1] or url, url)]
-    return [_page(url, body)[0]]
+    content_type, body = await _fetch(url, MAX_PDF_BYTES)
+    path = urlparse(url).path
+    if "pdf" in content_type or body.startswith(b"%PDF-") or path.lower().endswith(".pdf"):
+        name = path.rsplit("/", 1)[-1]
+        return [await pdf_document(body, name or url, url)]
+    return [(await asyncio.to_thread(_page, url, body))[0]]
 
 
 async def import_site(url: str, max_pages: int = MAX_SITE_PAGES) -> list[ImportedDocument]:
@@ -126,7 +137,7 @@ async def import_site(url: str, max_pages: int = MAX_SITE_PAGES) -> list[Importe
             continue
         if "html" not in content_type:
             continue
-        document, links = _page(current, body)
+        document, links = await asyncio.to_thread(_page, current, body)
         if document.content:
             documents.append(document)
             total += len(document.content)
@@ -138,30 +149,38 @@ async def import_site(url: str, max_pages: int = MAX_SITE_PAGES) -> list[Importe
                 queue.append(target)
     if not documents:
         raise KnowledgeImportError(f"No readable page found at {url}")
-    return documents
+    return _stopped(documents, "pages") if queue else documents
 
 
-def pdf_document(data: bytes, title: str, source: str) -> ImportedDocument:
+def _stopped(documents: list[ImportedDocument], items: str) -> list[ImportedDocument]:
+    """``documents`` of a source that has more, which the last one says."""
+    notice = (
+        f"The import stopped at its limit, after {len(documents)} {items}: the source has more."
+    )
+    last = documents[-1]
+    return [*documents[:-1], replace(last, notice=f"{last.notice} {notice}".strip())]
+
+
+async def pdf_document(data: bytes, title: str, source: str) -> ImportedDocument:
     """The text of a PDF, page by page."""
     if len(data) > MAX_PDF_BYTES:
         raise KnowledgeImportError(f"The PDF is larger than {MAX_PDF_BYTES // 1_000_000} MB")
     try:
-        reader = PdfReader(io.BytesIO(data))
-        pages = [page.extract_text() or "" for page in reader.pages[:MAX_PDF_PAGES]]
-    except Exception as err:
-        raise KnowledgeImportError(f"Not a readable PDF: {err}") from err
-    text = "\n\n".join(page.strip() for page in pages if page.strip())
-    if not text:
+        pdf = await read_pdf(data, max_pages=MAX_PDF_PAGES, max_chars=MAX_TOTAL_CHARS)
+    except PdfError as err:
+        raise KnowledgeImportError(str(err)) from err
+    if not pdf.text:
         raise KnowledgeImportError("The PDF has no text (a scanned PDF needs OCR first)")
-    return ImportedDocument(title[:200], text[:MAX_TOTAL_CHARS], source)
+    notice = f"{title[:200]} is long: only its first {pdf.pages} pages were imported."
+    return ImportedDocument(title[:200], pdf.text, source, notice if pdf.cut else "")
 
 
-def pdf_from_base64(content: str, title: str) -> ImportedDocument:
+async def pdf_from_base64(content: str, title: str) -> ImportedDocument:
     try:
-        data = base64.b64decode(content, validate=True)
+        data = await asyncio.to_thread(base64.b64decode, content, validate=True)
     except ValueError as err:
         raise KnowledgeImportError("The PDF upload is not valid base64") from err
-    return pdf_document(data, title or "document.pdf", title or "upload")
+    return await pdf_document(data, title or "document.pdf", title or "upload")
 
 
 async def import_repository_docs(
@@ -189,7 +208,7 @@ async def import_repository_docs(
             if item.get("type") == "blob"
             and str(item.get("path")).lower().endswith(DOC_EXTENSIONS)
             and (not folder or str(item.get("path")).startswith(f"{folder}/"))
-        ][:MAX_REPOSITORY_FILES]
+        ]
         return await _read_files(client, repository, branch, paths, headers)
 
 
@@ -201,11 +220,12 @@ async def _read_files(
     headers: dict[str, str],
 ) -> list[ImportedDocument]:
     documents: list[ImportedDocument] = []
-    total = 0
+    total = read = 0
     raw = {**headers, "Accept": "application/vnd.github.raw+json"}
-    for path in paths:
+    for path in paths[:MAX_REPOSITORY_FILES]:
         if total >= MAX_TOTAL_CHARS:
             break
+        read += 1
         response = await client.get(
             f"/repos/{repository}/contents/{path}", params={"ref": branch}, headers=raw
         )
@@ -217,4 +237,4 @@ async def _read_files(
         total += len(response.text)
     if not documents:
         raise KnowledgeImportError(f"No documentation files found in {repository}")
-    return documents
+    return _stopped(documents, "files") if read < len(paths) else documents

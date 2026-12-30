@@ -55,7 +55,7 @@ kubectl logs -f deployment/majordome-backend -n majordome
      ```bash
      kubectl describe resourcequota -n agent-sandboxes
      ```
-     Increase `sandbox.quota.pods` or `sandbox.quota.requestsStorage` in your Helm values.
+     The session's error names what is full. Increase `sandbox.quota.pods`, `sandbox.quota.volumes` or `sandbox.quota.requestsStorage` in your Helm values, or delete sessions: each keeps a volume (30Gi by default) until it is deleted or released after 7 idle days.
   3. **StorageClass Provisioning Failure:** Check the PVC status:
      ```bash
      kubectl describe pvc <pvc-name> -n agent-sandboxes
