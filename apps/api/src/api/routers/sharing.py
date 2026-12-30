@@ -123,7 +123,7 @@ async def _owned_session(
 ) -> tuple[SessionStoreProtocol, SessionRecord, str, str]:
     org_id, user_id, roles = _get_request_identity(request)
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id, tenant_org_id=org_id)
+    record = await store.get_session(session_id, tenant_org_id=org_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     if not owns_or_administers_session(record, user_id, roles):

@@ -17,7 +17,7 @@ def _ctx(pushed: dict[str, str] | None = None) -> Any:
     """A turn context whose stored session says which heads it pushed."""
     record = SimpleNamespace(metadata={"pushed_heads": pushed or {}})
 
-    async def get_session(_session_id: str) -> Any:
+    async def get_session(_session_id: str, **_options: Any) -> Any:
         return record
 
     return SimpleNamespace(

@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     String,
@@ -206,6 +207,15 @@ class SessionModel(Base):
             text("(metadata_json ->> 'slack_user_id')"),
             "updated_at",
             postgresql_where=text("source = 'slack'"),
+        ),
+        Index("ix_sessions_org_updated", "org_id", text("updated_at DESC"), text("id DESC")),
+        Index(
+            "ix_sessions_processing", "updated_at", postgresql_where=text("is_processing IS TRUE")
+        ),
+        Index(
+            "ix_sessions_with_workspace",
+            "id",
+            postgresql_where=text("sandbox_status <> 'non_existent'"),
         ),
     )
 
@@ -1082,6 +1092,16 @@ class TurnTraceModel(Base):
     """
 
     __tablename__ = "turn_traces"
+    __table_args__ = (
+        Index(
+            "ix_turn_traces_running", "owner_instance", postgresql_where=text("status = 'running'")
+        ),
+        Index(
+            "ix_turn_traces_cut_off",
+            "ended_at",
+            postgresql_where=text("status IN ('interrupted', 'cancelled')"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     session_id: Mapped[str] = mapped_column(
@@ -1095,6 +1115,7 @@ class TurnTraceModel(Base):
     ended_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     reasoning_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Written once, as the turn ends. Until then its calls are ``TurnToolCallModel`` rows.
     tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
@@ -1134,6 +1155,24 @@ class TurnTraceModel(Base):
     pending_decision: Mapped[dict[str, Any] | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
     )
+
+
+class TurnToolCallModel(Base):
+    """A finished tool call of a turn that has not ended: a row each, so that recording the
+    thousandth costs what the first did. Kept when the turn is cut off, and dropped once it ends
+    and its trace holds them all. Protected by PostgreSQL Row-Level Security (RLS)."""
+
+    __tablename__ = "turn_tool_calls"
+    __table_args__ = (Index("ix_turn_tool_calls_trace", "trace_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("turn_traces.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    call: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
 
 
 class SessionMessageModel(Base):

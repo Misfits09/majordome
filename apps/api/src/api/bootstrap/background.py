@@ -465,7 +465,7 @@ class BackgroundServices:
             return None
         token = current_tenant_org_id.set(org_id)
         try:
-            return await store.get_session(session_id)
+            return await store.get_session(session_id, include_history=False)
         finally:
             current_tenant_org_id.reset(token)
 

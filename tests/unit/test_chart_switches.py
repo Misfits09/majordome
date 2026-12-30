@@ -40,6 +40,9 @@ def test_the_content_security_policy_can_be_switched_off_in_a_values_file(
         ("SANDBOX_KEEP_TERMINAL_PROCESSES", "true"),
         ("SANDBOX_FILE_TOOLS_AS_ROOT", "true"),
         ("MAJORDOME_CLUSTER_COORDINATION", "off"),
+        ("MAJORDOME_DB_POOL_SIZE", "3"),
+        ("MAJORDOME_DB_MAX_OVERFLOW", "0"),
+        ("MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS", "0"),
     ],
 )
 def test_a_sandbox_switch_set_on_the_command_line_reaches_the_api(switch: str, value: str) -> None:
@@ -214,6 +217,14 @@ def test_compose_lets_turn_coordination_be_switched_off(name: str) -> None:
     environment = compose["services"]["backend"]["environment"]
 
     assert environment["MAJORDOME_CLUSTER_COORDINATION"] == "${MAJORDOME_CLUSTER_COORDINATION:-on}"
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_compose_passes_the_size_of_the_database_pools(name: str) -> None:
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / name).read_text())
+    environment = compose["services"]["backend"]["environment"]
+    for variable in ("POOL_SIZE", "MAX_OVERFLOW", "COMMAND_TIMEOUT_SECONDS"):
+        assert environment[f"MAJORDOME_DB_{variable}"].startswith(f"${{MAJORDOME_DB_{variable}:-")
 
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")

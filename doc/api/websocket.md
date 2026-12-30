@@ -166,7 +166,8 @@ published after the client's cursor, so a socket that dropped mid-turn loses not
 cursor predates the retained replay window or is ahead of the server, e.g. after a restart, or
 the replica it reconnected to started serving the session later), so the client must refetch
 `GET /v1/sessions/{id}` instead of trusting an incomplete transcript. The replay window is
-bounded by count per session; it is a reconnect buffer, not an audit log.
+bounded (2,000 events per session, less on a busy server) and dropped ten minutes after the last
+event of a session nobody follows; it is a reconnect buffer, not an audit log.
 
 ### F. In-Stream Decision Gates (`decision_required`)
 Prompts the human engineer for clarification. Emitted by the orchestrator's

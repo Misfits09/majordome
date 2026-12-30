@@ -169,7 +169,7 @@ async def get_session_slack_owner(
 ) -> SessionSlackOwner:
     """Whether the signed-in member can open ``session_id`` by connecting its Slack owner."""
     org_id, user_id, _ = _get_request_identity(request)
-    record = await request.app.state.session_store.get_session(session_id)
+    record = await request.app.state.session_store.get_session(session_id, include_history=False)
     if record is None or record.tenant_org_id != org_id:
         return SessionSlackOwner(connect_required=False)
     owner = await slack_owner_of(

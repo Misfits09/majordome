@@ -41,7 +41,9 @@ def _store(request: Request) -> FeedbackStore:
 @router.put("/sessions/{session_id}/feedback", response_model=FeedbackView)
 async def rate_answer(session_id: str, body: FeedbackRequest, request: Request) -> FeedbackView:
     """Rate one answer of a session the caller can see (again to change the rating)."""
-    caller = await session_for_request(request, session_id, require_write=False)
+    caller = await session_for_request(
+        request, session_id, require_write=False, include_history=True
+    )
     try:
         saved = await _store(request).rate(
             caller.record, caller.user_id, body.turn_number, body.rating, body.comment

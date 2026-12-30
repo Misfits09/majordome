@@ -71,7 +71,7 @@ async def start_session_turn(
             headers={"Retry-After": str(limit_decision.retry_after_seconds)},
         )
 
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if not record:
         # Sessions are created by POST /v1/sessions, which applies the caller's organization,
         # its privacy default and the sandbox choice; a turn never creates one implicitly.
@@ -225,7 +225,7 @@ class PendingMessageResponse(BaseModel):
 async def list_queued_messages(session_id: str, request: Request) -> list[PendingMessageResponse]:
     """Messages sent during a turn that no turn has taken yet, oldest first."""
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
     _, req_user, roles = _get_request_identity(request)

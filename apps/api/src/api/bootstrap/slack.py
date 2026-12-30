@@ -627,7 +627,7 @@ class _SlackCallbacks:
     ) -> str | None:
         """Continue a Slack thread whose turn died while it waited for an answer."""
         core = self._core
-        record = await core.session_store.get_session(session_id)
+        record = await core.session_store.get_session(session_id, include_history=False)
         if record is None:
             return None
         stored = await take_stored_question(

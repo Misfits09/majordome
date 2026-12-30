@@ -253,7 +253,7 @@ async def session_spend(
 ) -> SessionSpend:
     """What the caller has left under the limits of this session (the header chip)."""
     org_id, user_id, roles = _get_request_identity(request)
-    record = await request.app.state.session_store.get_session(session_id)
+    record = await request.app.state.session_store.get_session(session_id, include_history=False)
     if record is None or record.tenant_org_id != org_id:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles)

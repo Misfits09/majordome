@@ -138,7 +138,10 @@ async def deliver_to_watch(
     """Show the event in the session; whether the agent takes it up, ``None`` when the session
     is gone."""
     state = app.state
-    record = await state.session_store.get_session(watch.session_id)
+    # What the agent posted is in the conversation; a CI result needs none of it.
+    record = await state.session_store.get_session(
+        watch.session_id, include_history=bool(unmarked_comment(event.text).strip())
+    )
     if record is None or record.is_archived:
         await store.record_delivery(watch, {}, woke=True, finished=True)
         return None

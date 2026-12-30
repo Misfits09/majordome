@@ -356,6 +356,8 @@ Operational environment variables (rendered into the ConfigMap and consumed by t
 | `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` | `16` | Process-wide concurrent-turn ceiling |
 | `MAJORDOME_SESSION_LOCK_CAPACITY` | `256` | Bound on the bounded per-session single-writer lock registry |
 | `MAJORDOME_DB_PING_TIMEOUT_SECONDS` | `2` | Deadline for the `/v1/ready` PostgreSQL ping |
+| `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` | `5`, `10` | Size of each database pool, and what it may open beyond it (see [connections](/operate/hardening#database-connections)) |
+| `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` | `120` | A query without an answer for this long is given up (`0`: never) |
 | `MAJORDOME_TOOL_MAX_CONCURRENCY` | `8` | Concurrent tool calls per session |
 | `MAJORDOME_TOOL_PROCESS_CONCURRENCY` | `64` | Concurrent tool calls per API process (all sessions) |
 | `MAJORDOME_TOOL_TIMEOUT_SECONDS` | `600` | Per-tool working-time budget (waits for a person excluded); a command's own longer `timeout_seconds` raises it for that call |

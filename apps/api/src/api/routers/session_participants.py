@@ -44,7 +44,9 @@ async def _names(db_mgr: Any, org_id: str, user_ids: list[str]) -> dict[str, str
 async def session_participants(session_id: str, request: Request) -> ParticipantList:
     """The authors of the session's messages with their names (a guest's name is its platform's
     placeholder: the web app shows the name the platform gave with each message instead)."""
-    caller = await session_for_request(request, session_id, require_write=False)
+    caller = await session_for_request(
+        request, session_id, require_write=False, include_history=True
+    )
     authors = list(
         dict.fromkeys(
             author

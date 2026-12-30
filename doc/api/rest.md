@@ -3245,6 +3245,8 @@ Retrieve session record and metadata.
 
 Update an existing session's bound agent persona, title, sharing status, or metadata.
 
+The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
+
 **Parameters**
 
 | Name | In | Required | Type |
@@ -3423,6 +3425,8 @@ taken yet.
 ### `POST /v1/sessions/{session_id}/share`
 
 Share session across organization members or configure specific collaborators.
+
+The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
 
 **Parameters**
 

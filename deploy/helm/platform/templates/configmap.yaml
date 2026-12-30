@@ -57,6 +57,15 @@ data:
   {{- if .Values.backend.env.MAJORDOME_SESSION_LOCK_CAPACITY }}
   MAJORDOME_SESSION_LOCK_CAPACITY: {{ .Values.backend.env.MAJORDOME_SESSION_LOCK_CAPACITY | quote }}
   {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_DB_POOL_SIZE" }}
+  MAJORDOME_DB_POOL_SIZE: {{ .Values.backend.env.MAJORDOME_DB_POOL_SIZE | quote }}
+  {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_DB_MAX_OVERFLOW" }}
+  MAJORDOME_DB_MAX_OVERFLOW: {{ .Values.backend.env.MAJORDOME_DB_MAX_OVERFLOW | quote }}
+  {{- end }}
+  {{- if hasKey .Values.backend.env "MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS" }}
+  MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS | quote }}
+  {{- end }}
   {{- if .Values.backend.env.MAJORDOME_DB_PING_TIMEOUT_SECONDS }}
   MAJORDOME_DB_PING_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_DB_PING_TIMEOUT_SECONDS | quote }}
   {{- end }}

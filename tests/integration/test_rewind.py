@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from agent_core import AsyncReActOrchestrator, ToolRegistry
@@ -154,6 +155,8 @@ async def platform(
         monkeypatch.setenv("DATABASE_URL", database or "")
         # As with several replicas: a session's turns are then serialized across them.
         monkeypatch.setenv("MAJORDOME_EVENT_BUS", "postgres")
+        # A turn that another test left in this database would play this one's script.
+        monkeypatch.setattr("api.bootstrap.background.resume_interrupted_turns", AsyncMock())
     else:
         monkeypatch.delenv("DATABASE_URL", raising=False)
         monkeypatch.delenv("TEST_DATABASE_URL", raising=False)

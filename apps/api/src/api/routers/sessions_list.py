@@ -25,7 +25,8 @@ from api.auth.access import (
 from api.auth.context import caller_teams
 from api.auth.roles import is_admin
 from api.models import SessionResponse
-from api.services.session_support import _to_response
+from api.services.session_metadata import listed_metadata
+from api.services.session_support import _to_response, without_conversation
 from api.services.session_updates import publish_session_update
 from specifications.interfaces.events import EventBusProtocol
 from specifications.interfaces.session import (
@@ -66,9 +67,14 @@ def _forked_from(record: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def session_list_item(record: Any) -> SessionListItem:
-    """Serialize a ``SessionRecord`` for the sidebar, reusing the shared session mapping."""
-    base = _to_response(record)
+def session_list_item(record: Any, *, whole: bool = False) -> SessionListItem:
+    """Serialize a ``SessionRecord`` for the sidebar, reusing the shared session mapping.
+
+    ``whole``: with its conversation and all its metadata, for the answer to a fork or a rewind.
+    """
+    base = _to_response(record) if whole else without_conversation(record)
+    if not whole:
+        base.metadata = listed_metadata(record.metadata)
     return SessionListItem(
         **base.model_dump(),
         is_pinned=bool(record.is_pinned),
@@ -164,7 +170,7 @@ async def update_session_flags(
     """Pin or archive one session and broadcast the change to other tabs."""
     store: SessionStoreProtocol = request.app.state.session_store
     _, user_id, roles = _get_request_identity(request)
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=True)

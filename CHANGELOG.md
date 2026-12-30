@@ -16,11 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`:
 - `settings`:
 - `git`:
-- `helm`:
+- `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
 
 ### Changed
 
 ### Fixed
+- `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
+- `api`: the first requests after a database restart or failover no longer fail.
+- `api`: with several replicas, streamed text no longer slows down as more turns stream at once: a replica announces the events of all its turns together instead of with a database commit each.
+- `api`: the memory a server keeps for reconnecting pages is bounded and is given back once a conversation is over, instead of growing until the next restart.
+- `api`: the jobs that run every few seconds or every hour read only what they use, with indexes for them and for the session list, so their cost no longer grows with everything ever stored. The hourly search for unused workspaces no longer loads every conversation of the week, which could exhaust the server's memory. The upgrade adds the indexes while turns go on.
+- `api`: recording a tool call costs the same at the end of a long turn as at its start; it rewrote all the turn's calls each time.
+- `web`: a page that follows a running turn asks for the session's cost once every eight seconds instead of twice, and the answer no longer reads the whole conversation. An update of a session is read once per server for all the open session lists.
+- `api`: checking who may use a session (each file of a preview, each panel, each incoming event) and changing its title, mode or sharing no longer read and write its whole conversation. The answers of `PATCH /v1/sessions/{id}`, `PATCH /v1/sessions/{id}/flags` and `POST /v1/sessions/{id}/share` leave the conversation out; read it with `GET /v1/sessions/{id}`.
+- `api`: the session list no longer sends the agent's plan and progress files with each session, only what a list shows; no answer of the API holds those two files.
 
 ### Security
 

@@ -35,6 +35,7 @@ from api.services.metrics import (
 )
 from api.services.pending_gates import pending_gates
 from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
+from api.services.session_metadata import shown_metadata
 from api.services.session_support import (
     MAX_TAIL_TOOL_CALLS,
     SYNC_HISTORY_TAIL,
@@ -191,7 +192,7 @@ class SessionSocket:
         self._user_id = caller.user_id
         self._org_id = caller.org_id
 
-        session = await self._store.get_session(self._session_id)
+        session = await self._store.get_session(self._session_id, include_history=False)
         if not session or session.tenant_org_id != caller.org_id:
             await self._ws.close(code=1008, reason="Session not found")
             return False
@@ -322,6 +323,8 @@ class SessionSocket:
         catch_up_from = min(seq_before_read, in_flight_cursor)
         catch_up, continuous = bus.replay_since(session_id, catch_up_from)
         session_dict = asdict(self._session)
+        session_dict.pop("history_read", None)
+        session_dict["metadata"] = shown_metadata(session_dict.get("metadata"))
         if _ended_before(history, seq_before_read):
             # The turn marks its record idle just after its closing event: a record read in
             # between says it still runs, and no event is left to tell this client otherwise.

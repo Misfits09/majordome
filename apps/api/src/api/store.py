@@ -61,11 +61,18 @@ class InMemorySessionStore(SessionStoreProtocol):
         record = self._sessions.get(session_id)
         if record is None or include_history:
             return record
-        return replace(record, conversation_history=[])
+        return replace(record, conversation_history=[], history_read=False)
 
     async def update_session(self, record: SessionRecord) -> None:
         """Update session record with latest timestamp and conversation history."""
         record.updated_at = int(time.time())
+        stored = self._sessions.get(record.session_id)
+        if stored is not None and not record.history_read:
+            record = replace(
+                record,
+                conversation_history=stored.conversation_history,
+                history_read=stored.history_read,
+            )
         self._sessions[record.session_id] = record
 
     async def mutate_session(
@@ -96,7 +103,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             and (tenant_user_id is None or s.tenant_user_id == tenant_user_id)
         ]
         matching.sort(key=lambda s: s.updated_at, reverse=True)
-        return [replace(s, conversation_history=[]) for s in matching[:limit]]
+        return [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
 
     async def find_sessions(
         self,
@@ -119,7 +126,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             and s.updated_at >= updated_since
         ]
         matching.sort(key=lambda s: s.updated_at, reverse=True)
-        return [replace(s, conversation_history=[]) for s in matching[:limit]]
+        return [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
 
     async def list_sessions_page(
         self,
@@ -172,7 +179,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             ]
         matching.sort(key=lambda s: (s.updated_at, s.session_id), reverse=True)
 
-        page = [replace(s, conversation_history=[]) for s in matching[:limit]]
+        page = [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
         next_cursor: str | None = None
         if len(matching) > limit and page:
             last = page[-1]

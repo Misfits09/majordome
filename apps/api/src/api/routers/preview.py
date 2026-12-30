@@ -58,7 +58,7 @@ async def create_preview_link(
 ) -> PreviewLink:
     org_id, user_id, roles = _get_request_identity(request)
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=False)
@@ -85,7 +85,7 @@ async def serve_preview(token: str, path: str, request: Request) -> Response:
     store: SessionStoreProtocol = request.app.state.session_store
     tenant = current_tenant_org_id.set(grant.org_id)
     try:
-        if await store.get_session(grant.session_id) is None:
+        if await store.get_session(grant.session_id, include_history=False) is None:
             raise HTTPException(status_code=404, detail="Session not found")
     finally:
         current_tenant_org_id.reset(tenant)

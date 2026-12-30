@@ -13,7 +13,7 @@ from fastapi import (
 
 from api.auth.access import _check_session_access, _get_request_identity
 from api.bootstrap.runtime import default_model
-from api.db.store import TurnTraceStore
+from api.db.store import TurnTraceStore, TurnUsage
 from api.services.session_usage import (
     ActiveContextModel,
     SessionUsage,
@@ -161,7 +161,7 @@ async def get_session_usage(session_id: str, request: Request) -> SessionUsage:
     """
     org_id, user_id, roles = _get_request_identity(request)
     store = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     # Row-level security already hides another organization's session from the real store; checked
     # here too so the answer never depends on that alone, and reads as "no such session".
     if record is None or record.tenant_org_id != org_id:
@@ -169,17 +169,17 @@ async def get_session_usage(session_id: str, request: Request) -> SessionUsage:
     _check_session_access(record, user_id, roles)
 
     windows: list[TurnWindow] = []
-    traces: list[Any] = []
+    traces: list[TurnUsage] = []
     db_mgr = getattr(request.app.state, "db_manager", None)
     if db_mgr is not None:
-        traces = await TurnTraceStore(db_mgr).list_for_session(session_id, org_id, limit=1000)
+        traces = await TurnTraceStore(db_mgr).usage_of_session(session_id, org_id)
         windows = [
             TurnWindow(
                 t.turn_index,
                 t.started_at,
                 t.ended_at,
                 t.status,
-                (t.tokens or {}).get("metrics") if isinstance(t.tokens, dict) else None,
+                t.tokens.get("metrics"),
             )
             for t in traces
         ]

@@ -31,11 +31,12 @@ class SessionCaller:
 
 
 async def session_for_request(
-    request: Request, session_id: str, *, require_write: bool
+    request: Request, session_id: str, *, require_write: bool, include_history: bool = False
 ) -> SessionCaller:
+    """The caller's session, without its conversation unless ``include_history`` asks for it."""
     org_id, user_id, roles = _get_request_identity(request)
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=include_history)
     # Row-level security already hides other organizations' sessions on PostgreSQL; the
     # in-memory store does not, so the organization is compared here as well.
     if record is None or record.tenant_org_id != org_id:

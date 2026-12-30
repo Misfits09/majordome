@@ -21,6 +21,7 @@ from api.db.session import current_tenant_org_id
 from api.services.metrics import websocket_connection_closed, websocket_connection_opened
 from api.services.teams import bind_caller_teams
 from api.sockets.session_socket import FELL_BEHIND_CODE
+from api.sockets.shared_reads import shared_session_reads
 from specifications.interfaces.events import (
     EventBusProtocol,
     EventType,
@@ -28,7 +29,6 @@ from specifications.interfaces.events import (
     SubscriberQueue,
     organization_channel,
 )
-from specifications.interfaces.session import SessionStoreProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class SidebarSocket:
         self._ws = websocket
         self._token = token
         state = websocket.app.state
-        self._store: SessionStoreProtocol = state.session_store
+        self._reads = shared_session_reads(state)
         self._event_bus: EventBusProtocol = state.event_bus
         self._db = getattr(state, "db_manager", None)
         self._user_id = ""
@@ -109,17 +109,18 @@ class SidebarSocket:
             if event.event_type is not EventType.SESSION_UPDATED:
                 continue
             try:
-                if await self._may_see(str(event.payload.get("session_id") or "")):
+                if await self._may_see(event):
                     await self._ws.send_json(_update_frame(event))
             except WebSocketDisconnect:
                 return
             except Exception:
                 logger.exception("Could not relay a session update to a sidebar")
 
-    async def _may_see(self, session_id: str) -> bool:
+    async def _may_see(self, event: SessionEvent) -> bool:
+        session_id = str(event.payload.get("session_id") or "")
         if not session_id:
             return False
-        record = await self._store.get_session(session_id, self._org_id, include_history=False)
+        record = await self._reads.session_of(event, session_id, self._org_id)
         if record is None or record.tenant_org_id != self._org_id:
             return False
         try:

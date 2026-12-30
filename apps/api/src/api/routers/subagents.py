@@ -127,7 +127,7 @@ async def list_session_subagents(
     session_id: str, request: Request
 ) -> list[SubagentTranscriptSummary]:
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)
@@ -148,7 +148,7 @@ async def get_session_subagent_transcript(
     session_id: str, subagent_id: str, request: Request
 ) -> SubagentTranscriptDetail:
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)

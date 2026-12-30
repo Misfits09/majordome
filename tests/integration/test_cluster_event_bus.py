@@ -30,6 +30,7 @@ from api.db.store import PostgresSessionStore, TurnTraceRecord, TurnTraceStore
 from api.events_shared import PostgresEventBus, asyncpg_dsn
 from api.services import cluster
 from api.services.cluster import ClusterRelay, ClusterSessionLocks
+from api.services.pending_gates import pending_gates
 from api.services.shutdown import was_taken_over
 from api.services.transcript import InMemoryTranscriptStore
 from api.services.turn_trace import (
@@ -38,6 +39,7 @@ from api.services.turn_trace import (
 from api.turns.gates import take_stored_question
 from api.turns.running import _active_running_turns
 from fastapi import FastAPI
+from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import text
 
 from specifications.interfaces.agent import (
@@ -49,6 +51,7 @@ from specifications.interfaces.agent import (
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage, LLMGatewayProtocol
 from specifications.interfaces.session import SessionRecord
+from tests.support.replicas import eventually
 
 TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -250,6 +253,83 @@ async def test_events_published_at_once_arrive_in_their_numbered_order(
     remote_first = [event.seq for event in pod_a.replay_since(sid, 0)[0]]
     assert received == sorted(received)
     assert remote_first == list(range(1, 201))
+
+
+async def test_turns_streaming_at_once_share_their_commits_and_keep_their_order(
+    manager: DatabaseSessionManager, pair: tuple[PostgresEventBus, PostgresEventBus]
+) -> None:
+    """32 turns on two replicas, all watched from the first; each session also gets events from
+    the other replica, so both number the same sessions at the same time."""
+    pod_a = pair[0]
+    sessions = [_sid() for _ in range(32)]
+    queues = {sid: pod_a.open_queue(sid) for sid in sessions}
+    commits = 0
+
+    def count(_connection: object) -> None:
+        nonlocal commits
+        commits += 1
+
+    async def turn(bus: PostgresEventBus, sid: str) -> None:
+        for n in range(10):
+            await bus.publish(_token(sid, f"{n}"))
+
+    assert manager.engine is not None
+    sqlalchemy_event.listen(manager.engine.sync_engine, "commit", count)
+    async with asyncio.timeout(30):
+        await asyncio.gather(*(turn(bus, sid) for sid in sessions for bus in pair))
+    sqlalchemy_event.remove(manager.engine.sync_engine, "commit", count)
+
+    for sid, (queue, close) in queues.items():
+        assert [(await _next(queue)).seq for _ in range(20)] == list(range(1, 21)), sid
+        close()
+    assert commits < 640 / 4, "each event paid for a commit of its own"
+
+
+async def test_numbers_never_go_back_when_the_database_loses_its_last_commits(
+    manager: DatabaseSessionManager, pair: tuple[PostgresEventBus, PostgresEventBus]
+) -> None:
+    """A client drops an event numbered below the last one it applied."""
+    pod_a, pod_b = pair
+    sid = _sid()
+    watched_here, close_here = pod_a.open_queue(sid)
+    watched_there, close_there = pod_b.open_queue(sid)
+    for n in range(5):
+        await pod_a.publish(_token(sid, str(n)))
+    async with manager.session() as session:  # The server crashed before it wrote them down.
+        await session.execute(
+            text("UPDATE session_event_counters SET last_seq = 2 WHERE session_id = :sid"),
+            {"sid": sid},
+        )
+    await pod_a.publish(_token(sid, "after the crash"))
+    await pod_b.publish(_token(sid, "from the other replica"))
+    for queue in (watched_here, watched_there):
+        assert [(await _next(queue)).seq for _ in range(7)] == [1, 2, 3, 4, 5, 6, 7]
+    close_here()
+    close_there()
+
+
+async def test_events_published_while_the_database_is_away_keep_their_order_here(
+    manager: DatabaseSessionManager,
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pod_a, _ = pair
+    sid = _sid()
+    queue, close = pod_a.open_queue(sid)
+    await pod_a.publish(_token(sid, "before"))
+    with monkeypatch.context() as away:
+
+        def refuse(*_: Any, **__: Any) -> Any:
+            raise ConnectionError("the database is away")
+
+        away.setattr(manager, "session", refuse)
+        await asyncio.gather(*(pod_a.publish(_token(sid, f"away {n}")) for n in range(3)))
+    await pod_a.publish(_token(sid, "after"))
+
+    received = [await _next(queue) for _ in range(5)]
+    assert [event.seq for event in received] == [1, 2, 3, 4, 5]
+    assert [event.payload["text"] for event in (received[0], received[-1])] == ["before", "after"]
+    close()
 
 
 @pytest.mark.asyncio
@@ -615,6 +695,27 @@ async def test_a_replica_does_not_buffer_sessions_it_does_not_serve(
     await asyncio.sleep(0.3)
 
     assert sid not in pod_a._history and pod_a.latest_seq(sid) == 0
+
+
+async def test_an_approval_is_shown_by_a_replica_that_did_not_serve_its_session(
+    pair: tuple[PostgresEventBus, PostgresEventBus],
+) -> None:
+    pod_a, pod_b = pair
+    sid = _sid()
+    await pod_b.publish(_token(sid, "before"))
+    asked = {"action_id": "ap_1", "action_type": "bash_exec", "command_or_path": "make"}
+    asked["risk_level"] = "medium"
+    await pod_b.publish(SessionEvent(sid, EventType.APPROVAL_REQUIRED, asked))
+    await eventually(lambda: sid in pod_a._history)
+
+    await pod_a.attach(sid)
+    history, continuous = pod_a.replay_since(sid, 0)
+    assert pending_gates(history).approval == asked
+    assert not continuous, "the text before it was not kept here"
+
+    resumed = {"status": "running", "state": "running"}
+    await pod_b.publish(SessionEvent(sid, EventType.STATUS_CHANGED, resumed))
+    await eventually(lambda: pending_gates(pod_a.replay_since(sid, 0)[0]).approval is None)
 
 
 # -- one turn per session, cluster-wide -----------------------------------------------------

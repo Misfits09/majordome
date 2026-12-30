@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from api.db.models import SessionModel
 from api.db.session import DatabaseSessionManager
-from specifications.interfaces.sandbox import SandboxStatus
+from api.db.store import has_workspace
 from specifications.interfaces.session import SessionSource
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ async def sandbox_mcp_activity(owner_db: DatabaseSessionManager) -> dict[str, fl
             rows = await session.execute(
                 select(SessionModel.id, SessionModel.updated_at).where(
                     SessionModel.source == SessionSource.MCP.value,
-                    SessionModel.sandbox_status != SandboxStatus.NON_EXISTENT.value,
+                    has_workspace(),
                 )
             )
             return {row[0]: float(row[1]) for row in rows.all() if row[1] is not None}

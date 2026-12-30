@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from .alembic_config import upgrade_to_head
+from .engine_options import engine_options
 from .maintenance import TURN_MAINTENANCE_ON
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class DatabaseSessionManager:
             db_url,
             echo=False,
             future=True,
+            **engine_options(db_url, maintenance=self._maintenance),
         )
         self.session_factory = async_sessionmaker(
             bind=self.engine,

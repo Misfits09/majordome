@@ -194,7 +194,7 @@ async def fork_session(
             req.up_to_turn,
         )
     await _publish_session_updated(request, record)
-    return session_list_item(record)
+    return session_list_item(record, whole=True)
 
 
 def _without_file_ids(message: ChatMessage) -> ChatMessage:

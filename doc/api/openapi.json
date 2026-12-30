@@ -22038,7 +22038,7 @@
         ]
       },
       "patch": {
-        "description": "Update an existing session's bound agent persona, title, sharing status, or metadata.",
+        "description": "Update an existing session's bound agent persona, title, sharing status, or metadata.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
         "operationId": "update_session_v1_sessions__session_id__patch",
         "parameters": [
           {
@@ -24441,7 +24441,7 @@
     },
     "/v1/sessions/{session_id}/share": {
       "post": {
-        "description": "Share session across organization members or configure specific collaborators.",
+        "description": "Share session across organization members or configure specific collaborators.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
         "operationId": "share_session_v1_sessions__session_id__share_post",
         "parameters": [
           {

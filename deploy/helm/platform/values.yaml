@@ -137,6 +137,12 @@ backend:
     MAJORDOME_SESSION_LOCK_CAPACITY: "256"
     # Readiness probe deadline for the PostgreSQL ping.
     MAJORDOME_DB_PING_TIMEOUT_SECONDS: "2"
+    # Each pod keeps up to three pools of (size + overflow) connections to PostgreSQL, and about
+    # five more. All pods together must stay under the server's max_connections.
+    MAJORDOME_DB_POOL_SIZE: "5"
+    MAJORDOME_DB_MAX_OVERFLOW: "10"
+    # A query that got no answer for this long is given up ("0": never).
+    MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS: "120"
     # Tool calls: per session, per API process, and each call's working time (waits for a
     # person do not count). Consumed by the agent-core dispatcher.
     MAJORDOME_TOOL_MAX_CONCURRENCY: "8"

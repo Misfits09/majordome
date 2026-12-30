@@ -109,12 +109,20 @@ def _check_session_access(
 
 
 async def session_for_caller(
-    request: Request, session_id: str, *, write: bool = False, steers: bool = True
+    request: Request,
+    session_id: str,
+    *,
+    write: bool = False,
+    steers: bool = True,
+    include_history: bool = False,
 ) -> tuple[SessionRecord, str]:
     """The session and the caller's id: 404 when the caller's organization has no such session,
-    403 when they may not read it (or, with ``write``, work in it)."""
+    403 when they may not read it (or, with ``write``, work in it). Its conversation is left
+    out unless ``include_history`` asks for it: most requests only need to know who may."""
     org_id, user_id, roles = _get_request_identity(request)
-    record = await request.app.state.session_store.get_session(session_id, tenant_org_id=org_id)
+    record = await request.app.state.session_store.get_session(
+        session_id, tenant_org_id=org_id, include_history=include_history
+    )
     # The in-memory store does not hide other organizations' sessions as row-level security does.
     if record is None or record.tenant_org_id != org_id:
         raise HTTPException(status_code=404, detail="Session not found")

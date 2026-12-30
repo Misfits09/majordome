@@ -86,7 +86,7 @@ async def list_session_artifacts(
 ) -> list[ArtifactSummaryResponse]:
     """Retrieve all artifacts created in this session."""
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)
@@ -113,7 +113,7 @@ async def get_session_artifact(
 ) -> ArtifactDetailResponse:
     """Retrieve a single artifact including its complete content (or one of its versions)."""
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)
@@ -146,7 +146,7 @@ async def list_artifact_versions(
 ) -> list[ArtifactVersionResponse]:
     """Every version the artifact has had, oldest first."""
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)
@@ -169,7 +169,7 @@ async def list_artifact_versions(
 async def get_session_artifact_raw(session_id: str, artifact_id: str, request: Request) -> Response:
     """Download the raw content with its Content-Type; a browser never opens it as a page."""
     store: SessionStoreProtocol = request.app.state.session_store
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _, user_id, roles = _get_request_identity(request)

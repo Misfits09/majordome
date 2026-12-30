@@ -342,7 +342,7 @@ async def turn_running(
         return await session_running_turn(
             db_manager, session_id, org_id
         ) is not None or await awaiting_resume(db_manager, org_id, session_id)
-    record = await session_store.get_session(session_id)
+    record = await session_store.get_session(session_id, include_history=False)
     return record is not None and record.is_processing
 
 

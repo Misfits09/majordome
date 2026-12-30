@@ -131,10 +131,10 @@ async def provision_session_sandbox(
     harness tools and their vendor's hosts). A turn checks that once, before its first use, so a
     choice changed while it works never restarts the sandbox under its running commands.
     """
-    s_rec = await store.get_session(session_id)
+    s_rec = await store.get_session(session_id, include_history=False)
     ruled_by = s_rec
     if s_rec is None and parent_session_id not in (None, session_id):
-        ruled_by = await store.get_session(str(parent_session_id))
+        ruled_by = await store.get_session(str(parent_session_id), include_history=False)
     if ruled_by is None:
         # Deleted while its turn or its subagent still worked: nothing would ever clean it up.
         raise SandboxError("The session this sandbox works for no longer exists.")
@@ -394,7 +394,7 @@ async def child_workspace_spec(
 ) -> WorkspaceSpec:
     """The workspace of a subagent's own sandbox: the session's image, resources and egress
     rules, so isolating a child never loosens what its sandbox may reach."""
-    s_rec = await store.get_session(session_id)
+    s_rec = await store.get_session(session_id, include_history=False)
     if s_rec is None:
         raise ValueError(f"no session {session_id}")
     return await _spec_under_rules_of(s_rec, child_id, db_mgr, binding, egress, git_engine)

@@ -70,7 +70,7 @@ async def _require_session(request: Request, session_id: str, *, require_write: 
     """Authorise the caller against the session before touching attachments."""
     store: SessionStoreProtocol = request.app.state.session_store
     _, user_id, roles = _get_request_identity(request)
-    record = await store.get_session(session_id)
+    record = await store.get_session(session_id, include_history=False)
     if record is None:
         raise HTTPException(status_code=404, detail="Session not found")
     _check_session_access(record, user_id, roles, require_write=require_write)

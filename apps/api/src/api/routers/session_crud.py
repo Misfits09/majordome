@@ -38,6 +38,7 @@ from api.services.session_support import (
     apply_sharing,
     slice_history_tail,
     user_turns_in,
+    without_conversation,
 )
 from api.services.session_updates import publish_sharing_change
 from api.services.settings import (
@@ -214,7 +215,7 @@ async def get_session(
     ),
 ) -> SessionResponse:
     """Retrieve session record and metadata."""
-    record, _ = await session_for_caller(request, session_id)
+    record, _ = await session_for_caller(request, session_id, include_history=True)
 
     history = record.conversation_history or []
     total = len(history)
@@ -247,7 +248,7 @@ async def get_session_messages(
     ),
 ) -> SessionMessagesPage:
     """Fetch a page of earlier messages from a session's conversation history."""
-    record, _ = await session_for_caller(request, session_id)
+    record, _ = await session_for_caller(request, session_id, include_history=True)
 
     history = record.conversation_history or []
     total = len(history)
@@ -283,7 +284,10 @@ async def get_session_messages(
 async def update_session(
     session_id: str, req: UpdateSessionRequest, request: Request
 ) -> SessionResponse:
-    """Update an existing session's bound agent persona, title, sharing status, or metadata."""
+    """Update an existing session's bound agent persona, title, sharing status, or metadata.
+
+    The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
+    """
     store: SessionStoreProtocol = request.app.state.session_store
     record, req_user = await session_for_caller(request, session_id, write=True)
     _, _, roles = _get_request_identity(request)
@@ -301,7 +305,7 @@ async def update_session(
         raise HTTPException(status_code=404, detail="Session not found")
     if req.is_shared is not None or req.collaborators is not None:
         await publish_sharing_change(request.app.state.event_bus, updated)
-    return _to_response(updated)
+    return without_conversation(updated)
 
 
 def _check_reasoning_effort(metadata: dict[str, Any] | None) -> None:
@@ -399,16 +403,13 @@ def _apply_patch(record: SessionRecord, req: UpdateSessionRequest) -> None:
 async def share_session(
     session_id: str, req: ShareSessionRequest, request: Request
 ) -> SessionResponse:
-    """Share session across organization members or configure specific collaborators."""
+    """Share session across organization members or configure specific collaborators.
+
+    The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
+    """
     store: SessionStoreProtocol = request.app.state.session_store
     req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
+    record = await store.get_session(session_id, tenant_org_id=req_org, include_history=False)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
     if not owns_or_administers_session(record, req_user, roles):
@@ -426,7 +427,7 @@ async def share_session(
     if updated is None:
         raise HTTPException(status_code=404, detail="Session not found")
     await publish_sharing_change(request.app.state.event_bus, updated)
-    return _to_response(updated)
+    return without_conversation(updated)
 
 
 @router.delete("/sessions/{session_id}")
@@ -435,13 +436,7 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     store: SessionStoreProtocol = request.app.state.session_store
 
     req_org, req_user, roles = _get_request_identity(request)
-    if hasattr(store, "get_session"):
-        try:
-            record = await store.get_session(session_id, tenant_org_id=req_org)
-        except TypeError:
-            record = await store.get_session(session_id)
-    else:
-        record = await store.get_session(session_id)
+    record = await store.get_session(session_id, tenant_org_id=req_org, include_history=False)
     if not record:
         raise HTTPException(status_code=404, detail="Session not found")
 

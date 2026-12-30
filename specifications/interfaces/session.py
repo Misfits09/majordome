@@ -52,6 +52,9 @@ class SessionRecord:
     is_pinned: bool = False
     is_archived: bool = False
     is_processing: bool = False
+    # Whether ``conversation_history`` was read. A record read without it can be saved: its
+    # empty list is not the conversation, and never replaces the stored one.
+    history_read: bool = True
 
 
 # The reasoning efforts a person may choose for a session (metadata key ``reasoning_effort``) or
@@ -271,6 +274,7 @@ class SessionStoreProtocol(ABC):
         (row-level security); a store that keeps one process-wide dict ignores it.
         ``include_history=False`` leaves ``conversation_history`` empty: a read of who may see
         the session or where it stands need not load a transcript that can run to megabytes.
+        ``history_read`` is then false, and saving the record keeps the stored conversation.
         """
         pass
 
@@ -291,7 +295,9 @@ class SessionStoreProtocol(ABC):
         writers overlap (a turn appending its answer while the title task renames the
         session: the later write restores the earlier read). Stores that can serialise per
         session override this (PostgreSQL does, under a row lock); ``mutate`` must therefore
-        be synchronous and quick. Returns the saved record, or ``None`` if there is none.
+        be synchronous and quick. Returns the saved record, or ``None`` if there is none. A store
+        may read the conversation only when ``mutate`` does: a caller that wants it from the
+        returned record reads it in ``mutate``.
         """
         record = await self.get_session(session_id)
         if record is None:

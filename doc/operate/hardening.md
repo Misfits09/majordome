@@ -177,6 +177,17 @@ With `backend.eventBus: auto` (the default) the chart switches the backend to th
 - Still per pod: the code-index cache (derived, rebuilt on demand) and the API rate-limit counters (effective ceiling up to N times the configured value). `ClientIP` affinity on the backend Service remains as a safety net, not a requirement.
 - An open **terminal** belongs to the pod that holds its connection. A page reload gets the shell back only on that pod; on another one it gets a new shell, and the old one ends with what runs in it after `MAJORDOME_TERMINAL_RECONNECT_SECONDS`. Ingress controllers that send requests straight to the pods, as ingress-nginx does, skip the Service's `ClientIP` affinity: to keep shells across reloads, turn on their own (for ingress-nginx, `nginx.ingress.kubernetes.io/affinity: cookie` in `ingress.annotations`).
 
+### Database connections
+
+Each API process opens at most this many connections to PostgreSQL, whatever the number of turns that run or wait for a person:
+
+- three pools (requests and turns, background jobs, Slack) of `MAJORDOME_DB_POOL_SIZE` + `MAJORDOME_DB_MAX_OVERFLOW` each: 45 with the defaults;
+- one that listens to the other replicas, one that holds the locks of the sessions with a turn, and one for each job or chat bot this replica is the leader of (three jobs).
+
+So plan about 50 connections per replica plus one per connected bot. PostgreSQL accepts 100 by default (`max_connections`): with three replicas or more, raise it or lower the two variables. Pools reach their maximum only under load.
+
+After a failover each pooled connection is checked before it is used, so requests go on without an error once the server is back.
+
 ## 6. Observability: `/metrics`, Alerts & Dashboard
 
 The backend exposes Prometheus text metrics at `GET /metrics` (no scrape sidecar required). The documented series:

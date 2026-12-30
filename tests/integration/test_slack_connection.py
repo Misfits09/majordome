@@ -173,7 +173,7 @@ def test_a_guests_dm_is_opened_by_connecting_as_its_slack_user(
     guest = slack_guest_id("T1", "U1")
 
     class _Sessions:
-        async def get_session(self, session_id: str) -> SessionRecord | None:
+        async def get_session(self, session_id: str, **_options: Any) -> SessionRecord | None:
             if session_id != "dm":
                 return None
             return SessionRecord(
