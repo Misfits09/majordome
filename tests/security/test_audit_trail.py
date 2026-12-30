@@ -63,13 +63,15 @@ class Trail:
 
 
 @pytest.fixture
-def trail(monkeypatch: pytest.MonkeyPatch) -> Trail:
+def trail(tenant: Tenant, monkeypatch: pytest.MonkeyPatch) -> Trail:
     kept = Trail()
     record = AuditService.record
 
     async def keep(self: AuditService, event_type: str, **values: Any) -> AuditEvent:
         event = await record(self, event_type, **values)
-        kept.events.append(event)
+        # A turn another test left in the database is resumed meanwhile, and records its own.
+        if event.org_id == tenant.org:
+            kept.events.append(event)
         return event
 
     monkeypatch.setattr(AuditService, "record", keep)
